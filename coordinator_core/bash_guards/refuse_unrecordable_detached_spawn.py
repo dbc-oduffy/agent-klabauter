@@ -69,7 +69,7 @@ def check(payload: Dict[str, Any]) -> Any:
             return None
         from coordinator_core.ops._spawn_ledger import detach_shape
 
-        if detach_shape(command) != "opaque":
+        if detach_shape(command, powershell=payload.get("tool_name") == "PowerShell") != "opaque":
             return None
         return _deny_record()
     except Exception:

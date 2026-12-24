@@ -148,6 +148,7 @@ def _live_stage(
     repo_root: Path,
     run_id: str,
     require_token: bool = True,
+    held_ids: Optional[set[str]] = None,
 ) -> Optional[str]:
     """The run's stage when it is live under the shared predicate, else None.
 
@@ -161,7 +162,7 @@ def _live_stage(
     ts = _parse_ts(data.get("last_activity_at"))
     if ts is None or ts < cutoff or not _owner_live(data.get("session_id"), owner_memo):
         return None
-    if require_token and not _token_held(repo_root, run_id):
+    if require_token and not (run_id in held_ids if held_ids is not None else _token_held(repo_root, run_id)):
         return None
     if _record_terminal(repo_root, run_id, stage):
         return None
@@ -468,13 +469,29 @@ def find_live_runs(
                 m = _WARP_DIR_RE.match(rec.parent.name)
                 if m:
                     warp_starts.setdefault(m["stem"], []).append((m["ts"], rec.parent.name))
+        held_ids: Optional[set[str]] = None
+        if require_token:
+            from coordinator_core.ops.dispatch_emit import run_token
+
+            try:
+                held_ids = {
+                    r["run_id"]
+                    for r in run_token.held_records(Path(root))
+                    if isinstance(r, dict) and isinstance(r.get("run_id"), str)
+                }
+            except OSError:
+                held_ids = None
+            except (ValueError, KeyError, TypeError):
+                held_ids = set()
         for rec in records:
+            if held_ids is not None and rec.parent.name not in held_ids:
+                continue
             data = _read_stage(rec)
             if data is None:
                 continue
             stage = _live_stage(
                 data, cutoff, owner_memo, repo_root=Path(root), run_id=rec.parent.name,
-                require_token=require_token,
+                require_token=require_token, held_ids=held_ids,
             )
             if stage is None or (skip_superseded and _superseded(rec, data, warp_starts)):
                 continue

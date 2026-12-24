@@ -117,7 +117,7 @@ def test_oversize_log_takes_rows_into_shards_that_debt_cleanup_and_scope_see(rep
     _append_and_commit(repo, [_row("archive/specs/small.md")])
 
     big = [_row(f"archive/specs/big-{i}.md", "y" * 300) for i in range(1000)]
-    big += [_row("archive/specs/big-last.md"), _row(_PLAN_DONE), _row("state/warp/warp-shard/")]
+    big += [_row("archive/specs/big-last.md"), _row(_PLAN_DONE), _row("state/warp/warp-shard/", disposition="EPHEMERAL")]
     assert sum(len(json.dumps(r)) for r in big) > STATE_BLOB_MAX_BYTES
     assert len(_append_and_commit(repo, big)) > 1
 

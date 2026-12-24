@@ -105,6 +105,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     op_scope_coverage_gate,
     registration_quad_gate,
     reparse_advisory_gate,
+    scratch_input_advisory_gate,
 )
 from coordinator_core.ops.ceremony.commit_admission import (
     derived_artifact_admission_refusal,
@@ -365,12 +366,15 @@ def _lineage_self_sids(worktree_root: Path, own_sid: Optional[str]) -> frozenset
     if not own_sid:
         return frozenset()
     try:
-        from coordinator_core import pickup_brief
         from coordinator_core.session import claims as session_claims, record_homes
 
         matches, _errors = session_claims.list_claims_by_session_checked(
             own_sid, str(worktree_root), classes=("handoff-claims",)
         )
+        if not matches:
+            return frozenset()
+        from coordinator_core import pickup_brief  # cold import; paid only when a baton is claimed
+
         related: set = set()
         for _class, basename in matches:
             try:
@@ -589,10 +593,9 @@ def _pre_commit_gates(
 
     Runs now, in order: `declared_deletion_gate`, `carry_gate`, `residue_gate`,
     `op_scope_coverage_gate`, `leak_gate`, `registration_quad_gate`,
-    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
-    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): the last
-    five and `op_scope_coverage_gate` judge the tree this commit lands, never the
-    worktree or the index.
+    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `reparse_advisory_gate`, `scratch_input_advisory_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
+    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): every gate
+    handed it judges the tree this commit lands, never the worktree or the index.
 
     `run_commit_pipeline` ran four; C3 repointed every caller onto this op,
     which ran none, and the resulting capability drop was filed as a P1
@@ -684,9 +687,12 @@ def _pre_commit_gates(
     if not gate_paths:
         return None
 
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
     # `declared_deletion_gate` takes the declaration the other gates do not, so it runs outside the
     # `(name, gate)` loop, explicitly and BEFORE `commit_paths`: a refusal after the commit is none.
     mark = (time.process_time(), spawn_counter.spawn_count())
+    land_deadline.mark("commit_gates.declared_deletion_gate")
     deletion_outcome = declared_deletion_gate(
         worktree_root, gate_paths, deleted_paths,
         known_present={p.replace("\\", "/") for p in known_present} if known_present else None,
@@ -694,6 +700,7 @@ def _pre_commit_gates(
     if report is not None:
         report.append(_gate_row("declared_deletion_gate", deletion_outcome.passed, mark))
     if not deletion_outcome.passed:
+        land_deadline.mark("commit_v2.after_gates")
         return "declared_deletion_gate: " + "; ".join(deletion_outcome.diagnostics[:5])
 
     # One read per landed path for every gate that judges landed bytes. With `fast_worktree_read`
@@ -736,6 +743,7 @@ def _pre_commit_gates(
             grandfathered=grandfathered,
         )),
         ("reparse_advisory_gate", reparse_advisory_gate),
+        ("scratch_input_advisory_gate", partial(scratch_input_advisory_gate, read_source=read_source)),
         ("import_closure_gate", partial(import_closure_gate, read_source=read_source)),
         ("landed_names_gate", partial(landed_names_gate, read_source=read_source)),
         ("attribution_gate", partial(
@@ -745,21 +753,24 @@ def _pre_commit_gates(
         )),
     ):
         mark = (time.process_time(), spawn_counter.spawn_count())
+        land_deadline.mark(f"commit_gates.{name}")
         outcome = gate(worktree_root, gate_paths)
         if report is not None:
             report.append(_gate_row(name, outcome.passed, mark))
         # A failing gate's diagnostics go to its refusal, never to advisories.
-        if name in ("reparse_advisory_gate", "landed_names_gate", "import_closure_gate") and advisories is not None and (
-            name == "reparse_advisory_gate" or outcome.passed
-        ):
+        if name in (
+            "reparse_advisory_gate", "scratch_input_advisory_gate", "landed_names_gate", "import_closure_gate",
+        ) and advisories is not None and (name == "reparse_advisory_gate" or outcome.passed):
             advisories.extend(outcome.diagnostics)
         if not outcome.passed:
+            land_deadline.mark("commit_v2.after_gates")
             shown = (
                 outcome.diagnostics if name == "attribution_gate"
                 else outcome.diagnostics[:5]
             )
             return f"{name}: " + "; ".join(shown)
 
+    land_deadline.mark("commit_v2.after_gates")
     return None
 
 
@@ -2030,8 +2041,9 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         }
     if gate_refusal is not None:
         return _error(gate_refusal)
-    if reparse_advisories:
-        _record_reparse_advisories(reparse_advisories, repo_root)
+    reparse_only = [a for a in reparse_advisories if not a.startswith("[scratch-input]")]
+    if reparse_only:
+        _record_reparse_advisories(reparse_only, repo_root)
 
     # EOL repair (`docs/reference/eol-drift-detection.md`) runs BEFORE the commit and never refuses; a
     # repair-side exception is worse than the drift. `prefer_staged` paths are excluded.

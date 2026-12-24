@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_evict as hte
-from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, sibling_claims
+from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_holder_lookup, halted_withheld_index, sibling_claims
 from coordinator_core.session import core as session_core
 
 SELF = "5e1f0000-0000-4000-8000-0000000000b2"
@@ -27,6 +27,8 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SELF)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # The cold lookup build reads old records in its own thread; these tests count the caller's reads.
+    monkeypatch.setattr(halted_holder_lookup, "_start_rebuild", lambda root: None)
     session_core.init(SELF, cwd=str(root))
     return root
 

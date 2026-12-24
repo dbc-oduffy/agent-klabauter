@@ -164,7 +164,22 @@ def _journal_answer(root: Path, key: str) -> Optional[dict]:
             },
         }
     if land is not None:
-        return {**_NO_ENGINE, "land_record": {"verdict": dispatch_ack.LAND_VERDICT_UNRESOLVED, "phase": land.get("phase")}}
+        answer = {**_NO_ENGINE, "land_record": {"verdict": dispatch_ack.LAND_VERDICT_UNRESOLVED, "phase": land.get("phase")}}
+        intent = dispatch_ack.read_pool_intent(journal, key)
+        engine_pid = intent.get("pid") if intent is not None else None
+        worker_pid = dispatch_ack.claim_worker_gone(journal, key, engine_pid=engine_pid)
+        if worker_pid is None:
+            return answer
+        finished = dispatch_ack.read_outcome(journal, key)
+        if finished is not None:
+            return {**finished, "engine_boot_ns": None, "engine_pid": None}
+        return {
+            **answer,
+            "reason": dispatch_ack.REASON_WORKER_DEAD,
+            "worker_alive": False,
+            "worker_pid": worker_pid,
+            "journaled": True,
+        }
     return None
 
 
@@ -190,8 +205,9 @@ def _unknowable(detail: str) -> dict:
 
 
 def _journaled_answer(key: str) -> dict:
-    """The answer the engine's on-disk ack journal gives for `key`; `unknowable` only when it holds no
-    record of `key`, and `detail` then says why. Never raises (a guard that cannot run allows and says so)."""
+    """The answer the engine's on-disk ack journal gives for `key`. `unknowable` carries `reason`:
+    `no-resident-engine` (with `detail`) or `worker_dead`. Never raises (a guard that cannot run allows
+    and says so)."""
     try:
         from coordinator_core.warm import breadcrumb, dispatch_ack
         from coordinator_core.warm.engine_root import current_engine_clone
@@ -217,12 +233,26 @@ def _journaled_answer(key: str) -> dict:
         intent = dispatch_ack.read_pool_intent(journal, key)
         if intent is not None:
             pid = intent.get("pid")
-            return {
-                "state": "executing",
-                "journaled": True,
-                "engine_boot_ns": None,
-                "engine_pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
-            }
+            engine_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+            worker_pid = dispatch_ack.claim_worker_gone(journal, key, engine_pid=engine_pid)
+            claim = dispatch_ack._read_claim(journal, key)
+            # A worker can outlive its engine; its live claim still means the request is running.
+            worker_running = worker_pid is None and claim is not None and claim[0] != engine_pid
+            if worker_pid is not None or not (worker_running or dispatch_ack._intent_owner_alive(intent)):
+                # The engine journals the outcome after the worker returns: read it again.
+                answer = _journal_answer(root, key)
+                if answer is not None:
+                    return answer
+                return {
+                    "state": dispatch_ack.STATE_UNKNOWABLE,
+                    "reason": dispatch_ack.REASON_WORKER_DEAD,
+                    "worker_alive": False,
+                    "worker_pid": worker_pid,
+                    "journaled": True,
+                    "engine_boot_ns": None,
+                    "engine_pid": engine_pid,
+                }
+            return {"state": "executing", "journaled": True, "engine_boot_ns": None, "engine_pid": engine_pid}
         return _unknowable(f"no resident engine store and no journal record for this key under {journal}")
     except Exception as exc:  # noqa: BLE001 -- the journal read is best effort
         return _unknowable(f"no resident engine store and the ack journal could not be read: {type(exc).__name__}: {exc}")

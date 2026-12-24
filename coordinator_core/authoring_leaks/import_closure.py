@@ -27,7 +27,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from coordinator_core.authoring_leaks import HeadView, LeakFinding, added_lines, normalize_path, run_owner
-from coordinator_core.authoring_leaks.module_attrs import AttrRef, attribute_refs, module_aliases
+from coordinator_core.authoring_leaks.module_attrs import AttrRef, attribute_refs, module_aliases, walk_nodes
+from coordinator_core.git import call_io_scope
 from coordinator_core.pyimports import (
     ImportRecord, collect_imports, import_test_is_type_checking, module_name_for_file, resolve_relative_module,
 )
@@ -118,13 +119,38 @@ def read_text(path: Path) -> Optional[str]:
     return _read_text(path)
 
 
-@functools.lru_cache(maxsize=8)
-def _parse(text: str) -> Optional[ast.Module]:
-    """`ast.parse(text)` or `None`; memoised, because one landing text is parsed as importer and as target. Read-only."""
+def _parse_source(text: str) -> Tuple[Optional[ast.Module], Optional[str]]:
     try:
-        return ast.parse(text)
-    except (SyntaxError, ValueError):
-        return None
+        return ast.parse(text), None
+    except (SyntaxError, ValueError) as exc:
+        return None, f"{getattr(exc, 'lineno', 0) or 0}: syntax error: {exc}"
+
+
+_parse_recent = functools.lru_cache(maxsize=8)(_parse_source)
+
+
+def parse_result(text: str) -> Tuple[Optional[ast.Module], Optional[str]]:
+    """`(tree, None)`, or `(None, "<line>: syntax error: <message>")`. One parse per distinct text inside a
+    `call_io_scope`, so every closure pass shares it; outside one, the last 8 texts. The tree is read-only."""
+    if call_io_scope.scope_open():
+        return call_io_scope.memo("py-parse", text, lambda: _parse_source(text))
+    return _parse_recent(text)
+
+
+def parse_shared(text: str) -> Optional[ast.Module]:
+    """The tree of `parse_result(text)`; None when `text` does not parse. Read-only."""
+    return parse_result(text)[0]
+
+
+def shared_nodes(text: str) -> Optional[list]:
+    """Every node of `parse_shared(text)` in `ast.walk` order, once per text inside a `call_io_scope`; None when
+    it does not parse. The list is shared: read-only."""
+
+    def compute() -> Optional[list]:
+        tree = parse_shared(text)
+        return None if tree is None else walk_nodes(tree)
+
+    return call_io_scope.memo("py-nodes", text, compute)
 
 
 _STMT_LISTS = frozenset(("body", "orelse", "finalbody", "handlers", "cases"))
@@ -161,7 +187,7 @@ def _target_bound_names(text: str) -> Optional[Set[str]]:
 
     Memoised on `text`: the returned set is shared, never mutate it.
     """
-    tree = _parse(text)
+    tree = parse_shared(text)
     if tree is None:
         return None
     names: Set[str] = set()
@@ -575,7 +601,7 @@ def residue_findings(
     for rel, text in importers:
         if not prefilter.search(_import_text(text)):
             continue
-        tree = _parse(text)
+        tree = parse_shared(text)
         if tree is None:
             continue
         records, _ = collect_imports(tree)
@@ -605,21 +631,49 @@ def residue_findings(
 
 
 def _file_state(rel: str, wt_text: str, head: HeadView) -> _FileState:
-    added = added_lines(head.head_text(rel), wt_text)
-    is_import = any(_IMPORT_LINE.match(text) for _, text in added)
-    aliases = _alias_hits(wt_text, rel, added)
-    pfx = prefixes(rel)
-    alias_files = frozenset(f for mods in aliases.values() for mod in mods for f in module_files(mod, pfx))
-    return _FileState(wt_text, is_import, aliases, alias_files)
+    """A new `_FileState`; its prefilter answer is computed once per (rel, text, HEAD text) inside a
+    `call_io_scope`. The `_FileState` itself is never shared: `detect` writes findings onto it."""
+    head_text = head.head_text(rel)
+
+    def compute() -> Tuple[bool, Dict[str, frozenset], frozenset]:
+        added = added_lines(head_text, wt_text)
+        is_import = any(_IMPORT_LINE.match(text) for _, text in added)
+        aliases = _alias_hits(wt_text, rel, added)
+        pfx = prefixes(rel)
+        alias_files = frozenset(f for mods in aliases.values() for mod in mods for f in module_files(mod, pfx))
+        return is_import, aliases, alias_files
+
+    held = "-" if head_text is None else "+" + head_text
+    key = f"{len(rel)}:{rel}{len(wt_text)}:{wt_text}{held}"
+    return _FileState(wt_text, *call_io_scope.memo("import-prefilter", key, compute))
+
+
+def _records_of(text: str) -> List[ImportRecord]:
+    """Import records of `text`, once per text inside a `call_io_scope`. Read-only."""
+
+    def compute() -> List[ImportRecord]:
+        tree = parse_shared(text)
+        return [] if tree is None else _import_records(tree)
+
+    return call_io_scope.memo("import-records", text, compute)
+
+
+def _refs_of(text: str, rel: str) -> List[AttrRef]:
+    """`attribute_refs` of `text` as `rel`, once per pair inside a `call_io_scope`. Read-only."""
+
+    def compute() -> List[AttrRef]:
+        tree = parse_shared(text)
+        return [] if tree is None else attribute_refs(tree, rel)
+
+    return call_io_scope.memo(f"attr-refs\0{rel}", text, compute)
 
 
 def _refresh(rel: str, st: _FileState, is_attr: bool) -> None:
     """Parse `st.text` once and recompute the file's own findings; `st.deps` records every path they consulted."""
-    tree = _parse(st.text) if st.records is None or (is_attr and st.refs is None) else None
     if st.records is None:
-        st.records = _import_records(tree) if tree is not None and st.is_import else []
+        st.records = _records_of(st.text) if st.is_import else []
     if is_attr and st.refs is None:
-        st.refs = attribute_refs(tree, rel) if tree is not None else []
+        st.refs = _refs_of(st.text, rel)
     refs = st.refs if is_attr and st.refs is not None else []
     needed = _needed_paths((rel, rec) for rec in st.records)
     pfx = prefixes(rel)

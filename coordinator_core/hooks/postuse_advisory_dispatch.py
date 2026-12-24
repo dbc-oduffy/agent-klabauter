@@ -2402,6 +2402,21 @@ def _record_run_write_print_sync(
     run_write_prints.record_write(repo_root, session_id, agent_id, touch_path, tool_input)
 
 
+def _end_write_span_sync(params: dict) -> None:
+    """End the writer span of an edit call that has written; no other window can fear it afterwards."""
+    from coordinator_core.write_guards import record_run_own_edit  # noqa: PLC0415 -- leg-local
+
+    record_run_own_edit.end_write(params)
+
+
+def _close_notebook_then_print_sync(params: dict, *print_args: object) -> None:
+    """Journal a NotebookEdit from its window, then print it: in one thread, as both write the run's prints."""
+    from coordinator_core.write_guards import record_run_own_edit  # noqa: PLC0415 -- leg-local
+
+    record_run_own_edit.close_notebook_window(params)
+    _record_run_write_print_sync(*print_args)
+
+
 @register_op("hooks.postuse_advisory_dispatch")
 async def _handler(params: dict, repo_root=None) -> dict:
     """PostToolUse advisory dispatcher: folds context-pressure + runtime-tripwire +
@@ -2628,6 +2643,10 @@ async def _handler(params: dict, repo_root=None) -> dict:
         asyncio.to_thread(_em_turn_budget_sync, params) if transcript_path and em_own else _idle(),
         (
             asyncio.to_thread(
+                _close_notebook_then_print_sync, params, session_id, agent_id, touch_path, repo_root
+            )
+            if tool_name == "NotebookEdit" and touch_path and agent_id
+            else asyncio.to_thread(
                 _record_run_write_print_sync, session_id, agent_id, touch_path, repo_root,
                 params.get("tool_input") if tool_name == "Edit" else None,
             )
@@ -2639,6 +2658,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
             if transcript_path and em_own
             else _idle()
         ),
+        asyncio.to_thread(_end_write_span_sync, params) if tool_name in _TOUCH_RECORDING_TOOLS else _idle(),
         return_exceptions=True,
     )
     labels = (
@@ -2676,6 +2696,9 @@ async def _handler(params: dict, repo_root=None) -> dict:
 
     if isinstance(results[12], BaseException):
         _text_or_breadcrumb("grind_bookkeep_on_completion", results[12])
+
+    if isinstance(results[13], BaseException):
+        _text_or_breadcrumb("write_span_end", results[13])
 
     # One stat when no notice is pending, so it runs inline rather than on a thread.
     spool_text = ""

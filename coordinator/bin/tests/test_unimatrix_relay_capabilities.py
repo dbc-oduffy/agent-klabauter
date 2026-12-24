@@ -35,6 +35,8 @@ def test_main_prints_capabilities_and_sha(monkeypatch, capsys):
     assert reply["relay_sha"] == R.relay_sha()
     assert reply["capabilities"] == R.CAPABILITIES
     assert "capabilities" in reply["capabilities"]
+    assert reply["handover"] == 1
+    assert "handover" not in R.CAPABILITIES and R.parse_mode("handover") is None
 
 
 def test_capabilities_include_inbox_pipe():

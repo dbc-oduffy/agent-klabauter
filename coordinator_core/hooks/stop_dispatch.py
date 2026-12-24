@@ -586,6 +586,8 @@ async def _handler(params: dict, repo_root=None) -> dict:
     specifically); this handler itself never raises.
     """
     payload = payload_of(params)
+    if payload.get("agent_id"):
+        return no_advisory()
     leg_params = {"payload": payload}
 
     block_reasons: list = []

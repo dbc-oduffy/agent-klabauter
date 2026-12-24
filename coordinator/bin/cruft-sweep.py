@@ -46,6 +46,7 @@ Options:
   --scratch-age-days N    Scratch retention threshold in days (default: 7)
   --repo-root <path>      Scratch scan root (default: enclosing git repo
                           root, or cwd if not in a git repo); useful for tests
+  --trigger <name>        What started this run; recorded in the deletion log
   --quiet                 Suppress human-readable banner
 
   cruft_sweep.projects_size_cap_gib (machine-local registry key, default: 2)
@@ -187,6 +188,7 @@ CHUNK BOUNDARY (2026-07-28 collapse addendum — duplicate-port unification):
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -363,6 +365,7 @@ Options:
   --parent-root <path>    (repeatable) Phase C orphan-scan roots
   --scratch-age-days N    Scratch retention threshold in days (default: 7)
   --repo-root <path>      Scratch scan root
+  --trigger <name>        What started this run; recorded in the deletion log
   --quiet                 Suppress human-readable banner
   -h, --help              Show this help and exit
 
@@ -408,6 +411,7 @@ class SweepConfig:
     parent_roots: List[str] = field(default_factory=list)
     scratch_age_days: str = "7"
     repo_root: str = ""
+    trigger: str = ""
     size_cap_gib: str = "2"
     size_cap_floor_hours: str = "24"
     # Mirror of claude_home_census.DEFAULT_MAX_MB / DEFAULT_MAX_AGE_HOURS; keep in step.
@@ -517,6 +521,11 @@ def parse_args(argv: List[str]) -> SweepConfig:
             if i + 1 >= n or not argv[i + 1]:
                 sys.exit(_usage_error("--repo-root requires a value"))
             cfg.repo_root = argv[i + 1]
+            i += 2
+        elif arg == "--trigger":
+            if i + 1 >= n or not argv[i + 1]:
+                sys.exit(_usage_error("--trigger requires a value"))
+            cfg.trigger = argv[i + 1]
             i += 2
         elif arg == "--quiet":
             cfg.quiet = True
@@ -886,9 +895,21 @@ def _restore_banner() -> None:
     engine._banner = getattr(engine._banner, "_original", engine._banner)
 
 
+def _deletion_log_scopes():
+    """``(trigger_scope, collect_unwritable)``; trap: an engine without the deletion log must still sweep."""
+    try:
+        from coordinator_core.ops.cruft_sweep import collect_unwritable
+        from coordinator_core.ops.deletion_journal import trigger_scope
+    except ImportError:
+        return (lambda name: contextlib.nullcontext()), (lambda: contextlib.nullcontext([]))
+    return trigger_scope, collect_unwritable
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _bootstrap_engine()
     from coordinator_core.cli_entry import recording_declared_writes
+
+    trigger_scope, collect_unwritable = _deletion_log_scopes()
 
     args = list(sys.argv[1:] if argv is None else argv)
 
@@ -905,7 +926,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     _acquire_lock(cfg.lock_dir)
     prune_failures = _record_prune_failures()
     try:
-        with recording_declared_writes():
+        with recording_declared_writes(), contextlib.ExitStack() as scopes:
+            if cfg.trigger:
+                scopes.enter_context(trigger_scope(cfg.trigger))
+            unwritable = scopes.enter_context(collect_unwritable())
             totals = Totals()
 
             # Mirrors the bash oracle's `case "$CLASS" in ... esac` main dispatch
@@ -935,6 +959,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             if cfg.apply and not cfg.json_mode:
                 _write_run_marker(cfg, totals, total_bytes)
 
+        if unwritable:
+            sys.stderr.write(
+                f"{SELF_NAME}: deletion log unwritable; deleted and not logged:\n"
+                + "".join(f"  {path}\n" for path in unwritable)
+            )
         if prune_failures:
             sys.stderr.write(
                 f"{SELF_NAME}: {len(prune_failures)} auto-prune(s) failed; "

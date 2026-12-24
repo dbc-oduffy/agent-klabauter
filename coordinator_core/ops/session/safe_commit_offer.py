@@ -3039,7 +3039,14 @@ def _handler(params: dict, repo_root=None) -> dict:
     if report["failed_groups"]:
         _log_failed_groups_diagnostic(worktree_root, session_id, report["failed_groups"])
 
-    return {**report, "rendered": _render_report(report, worktree_root)}
+    from coordinator_core.ops.ceremony.hand_land import _scratch_input_advisory
+
+    rendered = _render_report(report, worktree_root)
+    advisory = _scratch_input_advisory(Path(worktree_root), report["outcome"]["committed_paths"])
+    if not advisory:
+        return {**report, "rendered": rendered}
+    # Ahead of the report: its verdict stays the last line.
+    return {**report, "scratch_input_advisory": advisory, "rendered": "\n".join([*advisory, rendered])}
 
 
 def _render_dry_run(

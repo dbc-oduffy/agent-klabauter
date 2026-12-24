@@ -39,10 +39,14 @@ def _refusal_text(root: Path, rec: Path, paths: dict) -> str:
 def _handler(params: dict, repo_root: Path | None = None) -> dict:
     """Restore the run's evicted own delta; `refused` (a non-null string naming each path and both blobs) appears
     only when every path was skipped for a reason other than own-edit or foreign drift.
-    With `hand_edit_paths` (list) it instead records the EM's hand edit of those run-declared paths as the run's own write print (halted or not)."""
+    With `hand_edit_paths` (list) it instead records the EM's hand edit of those run-declared paths as the run's own write print (halted or not).
+    `accept_blobs` (`{path: digest}`, as a landing refusal prints it) accepts exactly those file bytes as the run's own;
+    the digest `deleted` accepts that the file is gone, and `snapshot_id` takes the bytes from that frozen snapshot."""
     if repo_root is None:
         raise CallerFacingValidationError("dispatch.restore_evicted requires a repository")
     root = Path(repo_root)
+    if "accept_blobs" in params and "hand_edit_paths" not in params:
+        raise CallerFacingValidationError("accept_blobs needs hand_edit_paths")
     if "hand_edit_paths" in params:
         from coordinator_core.ops.dispatch_emit.hand_edit_record import record_hand_edits
 
@@ -50,7 +54,10 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
             record_dir(root, params.get("run_id"))
         except ValueError as exc:
             raise CallerFacingValidationError(str(exc)) from exc
-        return record_hand_edits(root, params["run_id"], params["hand_edit_paths"], str(params.get("session_id") or ""))
+        return record_hand_edits(
+            root, params["run_id"], params["hand_edit_paths"], str(params.get("session_id") or ""),
+            params.get("accept_blobs"), params.get("snapshot_id"), params.get("snapshot_run_id"),
+        )
     run_id = params.get("run_id")
     try:
         record = record_dir(root, run_id)

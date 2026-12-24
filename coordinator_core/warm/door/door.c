@@ -259,6 +259,7 @@ typedef struct door_call {
     volatile LONG wd_spooled;
     int precheck_armed;
     buf_t precheck_env;
+    int no_verdict;
     long fall_code;
     const wchar_t *fall_reason;
     wchar_t project_dir_w[4096];
@@ -2168,9 +2169,14 @@ typedef char door_hook_bounds_match_core_h[
 /* The warm-call leg in flight (connect, deliver, read; "-" before the pipe is touched) and when
  * it began; door_log_fail_open reports both so a freeze names its leg. */
 #define g_leg (door_call()->leg)
+/* DOOR_NO_VERDICT_* once a delivered hook call is known to have no verdict; a broken answer or a lost connection
+ * leaves it 0, and the call is then allowed with a warning. */
+#define g_no_verdict (door_call()->no_verdict)
 /* `door_submission_kind` of the payload in `g_hook_payload`. */
 #define g_submission_kind (door_call()->submission_kind)
 static int door_wd_emit_submission(int delivered);
+static int work_loss_state(char *form, size_t cap);
+static int work_loss_logged(void);
 #define g_leg_started_ticks (door_call()->leg_started_ticks)
 static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ticks = GetTickCount64(); }
 static int door_read_deadline_ms_for_mode(void);
@@ -2225,6 +2231,13 @@ static void door_wd_expire(void) {
                                                             sizeof delete_reason) &&
             buf_init(&deny, 512) && door_built(build_hook_deny_envelope(&deny, delete_reason))) {
             write_all(hout, deny.data, deny.len);
+            ExitProcess(0);
+        }
+        g_no_verdict = g_wd_delivered ? DOOR_NO_VERDICT_LATE : 0;
+        if (work_loss_state(NULL, 0) == 1 && buf_init(&deny, 512) &&
+            door_built(build_hook_deny_envelope(&deny, DOOR_WORK_LOSS_REFUSAL))) {
+            write_all(hout, deny.data, deny.len);
+            work_loss_logged();
             ExitProcess(0);
         }
     }
@@ -2798,8 +2811,36 @@ static void hook_precheck_prepare(void) {
     }
 }
 
+/* `door_work_loss_without_verdict` of this call: 0 unless a guard question ran out of time. */
+static int work_loss_state(char *form, size_t cap) {
+    if (!g_no_verdict || !g_door_hook_mode || !g_hook_payload ||
+        !door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) return 0;
+    return door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, form, cap);
+}
+
+/* `work_loss_state`, with the line that counts it. */
+static int work_loss_logged(void) {
+    char form[32] = "", cause[120];
+    int state = work_loss_state(form, sizeof form);
+    if (!state) return 0;
+    snprintf(cause, sizeof cause, "work-loss %s, %s: %s", state == 1 ? "refused" : "allowed",
+             g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? "the guard's worker died" : "no guard verdict in time", form);
+    if (state == 1) g_fail_open_denied = 1;
+    door_log_fail_open(cause);
+    return state;
+}
+
+/* 1 when the call was refused here; an allowed work-loss command only leaves its log line. */
+static int emit_work_loss_refusal(int *rc) {
+    if (work_loss_logged() != 1) return 0;
+    *rc = emit_hook_deny(g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? DOOR_WORK_LOSS_WORKER_LOST
+                                                                     : DOOR_WORK_LOSS_REFUSAL);
+    return 1;
+}
+
 static int emit_precheck_if_matched(void) {
     if (!g_precheck_armed || g_precheck_env.len == 0) return 0;
+    if (work_loss_state(NULL, 0) == 1) return 0; /* the rewrite is an allow */
     write_all(GetStdHandle(STD_OUTPUT_HANDLE), g_precheck_env.data, g_precheck_env.len);
     return 1;
 }
@@ -3175,6 +3216,13 @@ static int hook_fall_through(int argc, wchar_t **wargv, const wchar_t *engine_ro
         if (post_detail) return emit_hook_post_delivery(post_detail);
         if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
         return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard returned no verdict");
+    }
+    if (post_detail && door_reply_ran_out_of_time(verdict.data, verdict.len)) {
+        int refused_rc = 0;
+        if (emit_work_loss_refusal(&refused_rc)) {
+            free(verdict.data);
+            return refused_rc;
+        }
     }
     write_all(GetStdHandle(STD_OUTPUT_HANDLE), verdict.data, verdict.len);
     free(verdict.data);
@@ -3588,6 +3636,8 @@ static int door_engine_failure_allow_envelope(buf_t *out, const char *detail, co
 /* Hook mode, non-irreversible payload: an engine-ask is spooled, anything else
  * gets the one-line engine-failure allow advisory, never the JSON-RPC body. */
 static int emit_hook_post_delivery(const char *full_detail) {
+    int refused_rc = 0;
+    if (emit_work_loss_refusal(&refused_rc)) return refused_rc;
     if (hook_op_is_submit_bug_blitz()) {
         emit_submit_bug_blitz_advisory();
         return 0;
@@ -4336,7 +4386,19 @@ typedef struct {
     int at_eof;         /* 0: more stdin is still unread */
     const char *extra;  /* bytes read after `payload` that it could not hold */
     size_t extra_len;
+    int guard;          /* a `--repeatable` line: each script is sent as a guard */
 } door_foreign_t;
+
+#define DOOR_GUARD_REPEATABLE_W L"--repeatable"
+#define DOOR_GUARD_CONNECT_MS 60
+#define DOOR_GUARD_REPLY_MS 500
+#define DOOR_GUARD_POLL_MAX_MS 100
+/* After a refusal the rest get until this long after the launcher started, or LAST_MS, if later. */
+#define DOOR_GUARD_ALL_MS 2000
+#define DOOR_GUARD_LAST_MS 100
+#define DOOR_GUARD_OUTPUT_MAX (16u << 20)
+/* invariant: only a row of 4 s or more is hosted, so this is within a third of its timeout. */
+#define DOOR_GUARD_HEDGE_MS 1000
 
 enum { DOOR_ASK_NOT_SENT, DOOR_ASK_CUT, DOOR_ASK_REPLIED };
 
@@ -4556,7 +4618,7 @@ static int door_foreign_start(door_foreign_t *f) {
         door_lose(DOOR_LOST_GUARD);
         if (in_w) CloseHandle(in_w);
         fwprintf(stderr, L"coordinator-door: hook %s could not be started\n", named);
-        return 127;
+        return f->guard ? 1 : 127;
     }
 
     if (in_w) {
@@ -4616,7 +4678,8 @@ static int door_foreign_request(const door_foreign_t *f, const char *ticket, con
     ok = ok && cwd_u8 && buf_append_json_escaped(req, cwd_u8, (size_t)cwd_u8_len) &&
          buf_append_cstr(req, "\",\"stdin\":\"") &&
          buf_append_json_escaped(req, f->payload.data, f->payload.len) &&
-         buf_append_cstr(req, "\"},\"_engine_token\":\"") && buf_append_cstr(req, engine_token) &&
+         buf_append_cstr(req, f->guard ? "\",\"guard\":true" : "\"") &&
+         buf_append_cstr(req, "},\"_engine_token\":\"") && buf_append_cstr(req, engine_token) &&
          buf_append_cstr(req, "\"");
     free(cwd_u8);
 
@@ -4683,6 +4746,411 @@ static int door_foreign_lost(const door_foreign_t *f) {
     return 1;
 }
 
+/* How many scripts a `--repeatable` line names: `<script> --repeatable`, or several paths ending
+ * in `.py` before the word. 0: not a guard line. */
+static int door_guard_count(const door_foreign_t *f) {
+    int n = f->argc - 1;
+    if (n < 1 || wcscmp(f->words[n], DOOR_GUARD_REPEATABLE_W) != 0) return 0;
+    for (int i = 0; i < n; i++) {
+        const wchar_t *word = f->words[i];
+        size_t len = wcslen(word);
+        if (word[0] == L'-') return 0;
+        if (n > 1 && (len < 3 || _wcsicmp(word + len - 3, L".py") != 0)) return 0;
+    }
+    return n;
+}
+
+enum { DOOR_GUARD_UNSENT, DOOR_GUARD_HOSTED, DOOR_GUARD_CHILD, DOOR_GUARD_IN };
+enum { DOOR_GUARD_DONE, DOOR_GUARD_RUNNING, DOOR_GUARD_DIRECT, DOOR_GUARD_NO_HOST };
+
+typedef struct {
+    int where;
+    const wchar_t *script;
+    buf_t req;
+    HANDLE process, out, err; /* a direct start and the files that take its output */
+    door_hook_part_t part;
+    int hosted;         /* a host may still answer, also beside a direct start */
+    ULONGLONG asked_at; /* 0 once no direct start is owed beside the host */
+} door_guard_t;
+
+typedef struct {
+    const wchar_t *pipe_name, *root_w;
+    const char *clone_hash;
+} door_guard_host_t;
+
+/* One guard request on its own connection; 0 when no whole reply line came in the limits. */
+static int door_guard_ask(const door_guard_host_t *host, const buf_t *req, buf_t *resp) {
+    door_enter_leg("connect");
+    ULONGLONG started = GetTickCount64();
+    DWORD error = 0;
+    HANDLE pipe;
+    for (;;) {
+        pipe = CreateFileW(host->pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        error = pipe == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        DWORD left = remaining_ms(started, DOOR_GUARD_CONNECT_MS);
+        if (pipe != INVALID_HANDLE_VALUE || error != ERROR_PIPE_BUSY || left == 0) break;
+        if (!WaitNamedPipeW(host->pipe_name, left)) break;
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        if (error == ERROR_FILE_NOT_FOUND) door_maybe_spawn_server(host->root_w, host->clone_hash);
+        return 0;
+    }
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    int replied = 0;
+    size_t off = 0;
+    started = GetTickCount64();
+    door_enter_leg("deliver");
+    while (event && off < req->len) {
+        DWORD budget = remaining_ms(started, DOOR_GUARD_REPLY_MS), wrote = 0;
+        if (budget == 0) break;
+        OVERLAPPED ov;
+        ZeroMemory(&ov, sizeof(ov));
+        ov.hEvent = event;
+        ResetEvent(event);
+        BOOL ok = WriteFile(pipe, req->data + off, (DWORD)(req->len - off), NULL, &ov);
+        DWORD err = GetLastError();
+        int state = await_overlapped(pipe, &ov, ok, err, budget, &wrote);
+        off += wrote;
+        if (state != 1 || wrote == 0) break;
+    }
+    door_enter_leg("read");
+    resp->len = 0;
+    while (event && off == req->len && resp->len <= DOOR_GUARD_OUTPUT_MAX) {
+        DWORD budget = remaining_ms(started, DOOR_GUARD_REPLY_MS), got = 0;
+        if (budget == 0) break;
+        char chunk[4096];
+        OVERLAPPED ov;
+        ZeroMemory(&ov, sizeof(ov));
+        ov.hEvent = event;
+        ResetEvent(event);
+        BOOL ok = ReadFile(pipe, chunk, sizeof(chunk), NULL, &ov);
+        DWORD err = GetLastError();
+        int state = await_overlapped(pipe, &ov, ok, err, budget, &got);
+        if (got > 0 && !buf_append(resp, chunk, got)) break;
+        if (got > 0 && memchr(chunk, '\n', got) != NULL) { replied = 1; break; }
+        if (state != 1 || got == 0) break;
+    }
+    if (event) CloseHandle(event);
+    CloseHandle(pipe);
+    return replied;
+}
+
+/* The script's part is one stderr line about it. */
+static void door_guard_note(door_guard_t *g, const wchar_t *what) {
+    wchar_t line[MAX_PATH * 4 + 128];
+    if (swprintf(line, MAX_PATH * 4 + 128, L"coordinator-door: hook %s %s\n", g->script, what) < 0) line[0] = 0;
+    int len = 0;
+    char *u8 = wide_to_utf8(line, &len);
+    g->part.code = 1;
+    g->part.out.len = 0;
+    g->part.err.len = 0;
+    if (u8 && (g->part.err.data || buf_init(&g->part.err, 256))) buf_append(&g->part.err, u8, (size_t)len);
+    free(u8);
+    g->where = DOOR_GUARD_IN;
+}
+
+/* Sends or polls one script. */
+static int door_guard_reply(const door_guard_host_t *host, door_guard_t *g, buf_t *resp) {
+    if (!door_guard_ask(host, &g->req, resp)) return DOOR_GUARD_NO_HOST;
+    char *nl = (char *)memchr(resp->data, '\n', resp->len);
+    result_fields_t rf;
+    int have_error = 0;
+    long code = 0;
+    int verdict = DOOR_GUARD_NO_HOST;
+    if (parse_response_envelope(resp->data, nl ? (size_t)(nl - resp->data) : resp->len, &rf, &have_error,
+                                &code)) {
+        if (strcmp(rf.state, "done") == 0) {
+            g->part.code = rf.exit_code;
+            g->part.out = rf.stdout_buf;
+            g->part.err = rf.stderr_buf;
+            g->where = DOOR_GUARD_IN;
+            return DOOR_GUARD_DONE;
+        }
+        if (strcmp(rf.state, "running") == 0) {
+            verdict = DOOR_GUARD_RUNNING;
+        } else if (strcmp(rf.state, "overdue") == 0) {
+            door_guard_note(g, L"ran past its time limit");
+            verdict = DOOR_GUARD_DONE;
+        } else if (strcmp(rf.state, "lost") == 0 || (strcmp(rf.state, "not_started") == 0 && !rf.queued)) {
+            verdict = DOOR_GUARD_DIRECT;
+        }
+    }
+    free(rf.stdout_buf.data);
+    free(rf.stderr_buf.data);
+    return verdict;
+}
+
+/* Starts a script beside the others: stdin, stdout and stderr are files, so no child waits on
+ * another's full pipe. */
+static void door_guard_start(door_foreign_t *f, door_guard_t *g) {
+    door_foreign_t none;
+    ZeroMemory(&none, sizeof none);
+    none.at_eof = 1;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    wchar_t found[MAX_PATH * 4];
+    const wchar_t *exe = door_foreign_interpreter_w(found, MAX_PATH * 4) ? found : python_exe_w();
+    buf_t cmd;
+    int ok = buf_init(&cmd, 512) && quote_arg_w(&cmd, exe) && buf_append(&cmd, " ", 1) &&
+             quote_arg_w(&cmd, g->script) && buf_append(&cmd, "", 1);
+    wchar_t *cmdline = ok ? utf8_to_wide(cmd.data) : NULL;
+    free(cmd.data);
+
+    HANDLE in = door_foreign_stdin_file(f, &sa);
+    g->out = door_foreign_stdin_file(&none, &sa);
+    g->err = door_foreign_stdin_file(&none, &sa);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
+    si.hStdInput = in;
+    si.hStdOutput = g->out;
+    si.hStdError = g->err;
+    BOOL spawned = cmdline && in != INVALID_HANDLE_VALUE && g->out != INVALID_HANDLE_VALUE &&
+        g->err != INVALID_HANDLE_VALUE &&
+        CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                       f->env_block, NULL, &si, &pi);
+    if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+    free(cmdline);
+    if (!spawned) {
+        if (g->hosted) return; /* the host may still answer */
+        door_lose(DOOR_LOST_GUARD);
+        door_guard_note(g, L"could not be started");
+        return;
+    }
+    CloseHandle(pi.hThread);
+    g->process = pi.hProcess;
+    g->where = DOOR_GUARD_CHILD;
+}
+
+static void door_guard_read(HANDLE h, buf_t *to, size_t max) {
+    char chunk[4096];
+    DWORD got = 0;
+    if (!buf_init(to, 256)) return;
+    SetFilePointer(h, 0, NULL, FILE_BEGIN);
+    while (to->len <= max && ReadFile(h, chunk, sizeof chunk, &got, NULL) && got > 0) {
+        if (!buf_append(to, chunk, got)) break;
+    }
+}
+
+/* Takes the answer of a direct start that has exited. */
+static void door_guard_collect(door_guard_t *g, size_t max) {
+    if (g->where != DOOR_GUARD_CHILD || WaitForSingleObject(g->process, 0) != WAIT_OBJECT_0) return;
+    DWORD code = 1;
+    if (!GetExitCodeProcess(g->process, &code)) code = 1;
+    g->part.code = (long)code;
+    door_guard_read(g->out, &g->part.out, max);
+    door_guard_read(g->err, &g->part.err, max);
+    g->where = DOOR_GUARD_IN;
+    /* A cut answer may have held a deny: the script failed. Exit 2 refuses whatever was cut. */
+    if (g->part.code != 2 && (g->part.out.len > max || g->part.err.len > max)) {
+        door_guard_note(g, L"wrote more than 16 MiB; its output was cut and it gave no verdict");
+    }
+}
+
+/* 1 iff the part refuses by door_hook_merge's own rule: merged ahead of an exit-2 part it wins. */
+static int door_guard_refuses(const char *event, const door_hook_part_t *part) {
+    if (part->code == 2) return 1;
+    if (part->code != 0) return 0;
+    door_hook_part_t pair[2], out;
+    ZeroMemory(pair, sizeof pair);
+    pair[0] = *part;
+    pair[1].code = 2;
+    int refuses = door_hook_merge(event, pair, 2, &out) && out.code == 0;
+    free(out.out.data);
+    free(out.err.data);
+    return refuses;
+}
+
+/* Collects what has arrived and notes the first refusal. 1 while a script is still out. */
+static int door_guard_settle(door_guard_t *all, int n, const char *event, ULONGLONG *refused_at) {
+    int out = 0;
+    for (int i = 0; i < n; i++) {
+        /* One script is passed on whole, as a direct start of it would be. */
+        door_guard_collect(&all[i], n > 1 ? DOOR_GUARD_OUTPUT_MAX : SIZE_MAX);
+        if (all[i].where != DOOR_GUARD_IN) out = 1;
+        else if (!*refused_at && door_guard_refuses(event, &all[i].part)) *refused_at = GetTickCount64();
+    }
+    return out;
+}
+
+static int door_guard_late(ULONGLONG refused_at) {
+    if (!refused_at) return 0;
+    ULONGLONG until = g_call_started_ticks + DOOR_GUARD_ALL_MS;
+    if (refused_at + DOOR_GUARD_LAST_MS > until) until = refused_at + DOOR_GUARD_LAST_MS;
+    return GetTickCount64() >= until;
+}
+
+/* Starts directly, beside its host, each script with no final answer HEDGE_MS after it was asked. */
+static void door_guard_hedge(door_foreign_t *f, door_guard_t *all, int n) {
+    static const DWORD streams[] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    for (int i = 0; i < n; i++) {
+        door_guard_t *g = &all[i];
+        if (g->where != DOOR_GUARD_HOSTED || !g->asked_at ||
+            GetTickCount64() - g->asked_at < DOOR_GUARD_HEDGE_MS) continue;
+        g->asked_at = 0;
+        /* trap: one script's own streams stay inheritable until here, for door_foreign_start. */
+        DWORD flags[3] = { 0, 0, 0 };
+        for (int s = 0; n == 1 && !door_io() && s < 3; s++) {
+            GetHandleInformation(GetStdHandle(streams[s]), &flags[s]);
+            SetHandleInformation(GetStdHandle(streams[s]), HANDLE_FLAG_INHERIT, 0);
+        }
+        door_guard_start(f, g);
+        for (int s = 0; n == 1 && !door_io() && s < 3; s++) {
+            SetHandleInformation(GetStdHandle(streams[s]), HANDLE_FLAG_INHERIT, flags[s] & HANDLE_FLAG_INHERIT);
+        }
+    }
+}
+
+/* A `--repeatable` line. A script runs in a host or is started here, and may do both. */
+static int door_guard_run(door_foreign_t *f, buf_t *resp, int n) {
+    wchar_t **scripts = f->words;
+    f->guard = 1;
+    f->argc = 1;
+    door_wd_disarm();
+    while (n > 1 && !f->at_eof) {
+        char chunk[8192];
+        long got = door_stdin_read_chunk(NULL, chunk, sizeof chunk);
+        if (got <= 0) f->at_eof = 1;
+        else if (!buf_append(&f->payload, chunk, (size_t)got)) break;
+    }
+
+    door_guard_t *all = (door_guard_t *)calloc((size_t)n, sizeof *all);
+    if (!all || (n > 1 && !f->at_eof) || (!resp->data && !buf_init(resp, 4096))) {
+        door_lose(DOOR_LOST_GUARD);
+        fputs("coordinator-door: hooks.foreign_hook guards could not be started\n", stderr);
+        return 1;
+    }
+
+    wchar_t *root_w = NULL, *sid_w = NULL;
+    char *root_u8 = NULL;
+    size_t root_u8_len = 0;
+    char engine_token[17], clone_hash[17];
+    wchar_t pipe_name[512];
+    int ask = f->at_eof && f->payload.len <= DOOR_STDIN_MAX_BYTES && !door_env_warm_is_falsy();
+    if (ask) {
+        resolve_own_basename();
+        door_enter_leg("root-resolve");
+        ask = resolve_engine_root(&root_w, &root_u8, &root_u8_len) && (sid_w = owner_sid_w()) != NULL &&
+              door_engine_address_w(root_w, root_u8, root_u8_len, sid_w, engine_token, clone_hash, pipe_name);
+    }
+    door_guard_host_t host = { pipe_name, root_w, clone_hash };
+
+    buf_t event;
+    ZeroMemory(&event, sizeof event);
+    if (!buf_init(&event, 64) ||
+        !door_json_top_string(f->payload.data, f->payload.len, "hook_event_name", &event)) {
+        event.len = 0;
+    }
+    const char *event_name = event.len ? event.data : "";
+    if (n > 1 && !door_io()) {
+        /* A child cut short must leave nothing behind that holds this door's own streams open. */
+        SetHandleInformation(GetStdHandle(STD_INPUT_HANDLE), HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(GetStdHandle(STD_OUTPUT_HANDLE), HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(GetStdHandle(STD_ERROR_HANDLE), HANDLE_FLAG_INHERIT, 0);
+    }
+
+    ULONGLONG refused_at = 0;
+    for (int i = 0; i < n; i++) {
+        all[i].script = scripts[i];
+    }
+    for (int i = 0; i < n; i++) {
+        door_guard_t *g = &all[i];
+        door_guard_settle(all, n, event_name, &refused_at);
+        if (door_guard_late(refused_at)) break;
+        door_guard_hedge(f, all, n);
+        int verdict = DOOR_GUARD_DIRECT;
+        if (ask) {
+            LARGE_INTEGER counter;
+            QueryPerformanceCounter(&counter);
+            char ticket[33];
+            snprintf(ticket, sizeof ticket, "%08lx%08lx%016llx", (unsigned long)GetCurrentProcessId(),
+                     door_io() ? door_io()->seq : (unsigned long)GetTickCount(),
+                     (unsigned long long)counter.QuadPart + (unsigned long long)i);
+            f->words = &scripts[i];
+            if (door_foreign_request(f, ticket, engine_token, &g->req)) {
+                g->asked_at = GetTickCount64();
+                verdict = door_guard_reply(&host, g, resp);
+            }
+        }
+        if (verdict == DOOR_GUARD_RUNNING) {
+            g->where = DOOR_GUARD_HOSTED;
+            g->hosted = 1;
+        }
+        if (verdict == DOOR_GUARD_NO_HOST) ask = 0;
+        if (verdict == DOOR_GUARD_DIRECT || verdict == DOOR_GUARD_NO_HOST) {
+            f->words = &scripts[i];
+            if (n == 1) return door_foreign_start(f);
+            door_guard_start(f, g);
+        }
+    }
+
+    DWORD pause = DOOR_FOREIGN_POLL_FIRST_MS;
+    while (door_guard_settle(all, n, event_name, &refused_at) && !door_guard_late(refused_at)) {
+        HANDLE children[MAXIMUM_WAIT_OBJECTS];
+        DWORD waiting = 0;
+        for (int i = 0; i < n && waiting < MAXIMUM_WAIT_OBJECTS; i++) {
+            if (all[i].where == DOOR_GUARD_CHILD) children[waiting++] = all[i].process;
+        }
+        if (waiting) WaitForMultipleObjects(waiting, children, FALSE, pause);
+        else Sleep(pause);
+        pause = pause * 2 > DOOR_GUARD_POLL_MAX_MS ? DOOR_GUARD_POLL_MAX_MS : pause * 2;
+        door_guard_hedge(f, all, n);
+        for (int i = 0; i < n; i++) {
+            if (all[i].where == DOOR_GUARD_IN || !all[i].hosted) continue;
+            int verdict = door_guard_reply(&host, &all[i], resp);
+            if (verdict == DOOR_GUARD_DIRECT || verdict == DOOR_GUARD_NO_HOST) {
+                all[i].hosted = 0;
+                if (all[i].where != DOOR_GUARD_HOSTED) continue; /* already started beside it */
+                f->words = &scripts[i];
+                if (n == 1) return door_foreign_start(f);
+                door_guard_start(f, &all[i]);
+            }
+        }
+    }
+
+    door_hook_part_t *parts = (door_hook_part_t *)calloc((size_t)n, sizeof *parts);
+    for (int i = 0; i < n; i++) {
+        door_guard_t *g = &all[i];
+        /* Also the direct start a host answered first; on one that exited this does nothing. */
+        if (g->process) TerminateProcess(g->process, 1);
+        if (g->where != DOOR_GUARD_IN) {
+            door_guard_note(g, L"was cut short after a refusal");
+        }
+        if (parts) parts[i] = g->part;
+    }
+    door_hook_part_t merged;
+    ZeroMemory(&merged, sizeof merged);
+    int rc = 1;
+    if (parts && door_hook_merge(event_name, parts, (size_t)n, &merged)) {
+        write_all(GetStdHandle(STD_OUTPUT_HANDLE), merged.out.data, merged.out.len);
+        write_all(GetStdHandle(STD_ERROR_HANDLE), merged.err.data, merged.err.len);
+        rc = (int)merged.code;
+    } else {
+        door_lose(DOOR_LOST_MEMORY);
+        fputs("coordinator-door: hooks.foreign_hook answers could not be merged\n", stderr);
+        rc = refused_at ? 2 : 1;
+    }
+    free(merged.out.data);
+    free(merged.err.data);
+    for (int i = 0; i < n; i++) {
+        if (all[i].process) {
+            CloseHandle(all[i].process);
+        }
+        if (all[i].out && all[i].out != INVALID_HANDLE_VALUE) CloseHandle(all[i].out);
+        if (all[i].err && all[i].err != INVALID_HANDLE_VALUE) CloseHandle(all[i].err);
+        free(all[i].part.out.data);
+        free(all[i].part.err.data);
+        free(all[i].req.data);
+    }
+    free(parts);
+    free(all);
+    free(event.data);
+    return rc;
+}
+
 static int door_foreign_run(door_foreign_t *f, buf_t *req, buf_t *resp);
 
 static int door_foreign_hook_main(int argc, wchar_t **words) {
@@ -4712,11 +5180,19 @@ static int door_foreign_run(door_foreign_t *f, buf_t *req, buf_t *resp) {
         if (!buf_append(&f->payload, chunk, (size_t)n)) {
             f->extra = chunk;
             f->extra_len = (size_t)n;
+            /* A direct start runs one script; the rest of a guard line must not pass unseen. */
+            if (!g_door_advisory && door_guard_count(f) > 1) {
+                door_lose(DOOR_LOST_GUARD);
+                fputs("coordinator-door: hooks.foreign_hook guards could not be started\n", stderr);
+                return 1;
+            }
             return door_foreign_start(f);
         }
     }
-    /* invariant: only a registration declared --advisory reaches a host. A host can be lost after
-     * the script started, which a direct run cannot, so a hook that may block is started here. */
+    /* invariant: a host can be lost after the script started. So a hook that may block reaches one
+     * only when its line says it may run twice (--repeatable), and is started here on any doubt. */
+    int guards = g_door_advisory ? 0 : door_guard_count(f);
+    if (guards) return door_guard_run(f, resp, guards);
     if (!g_door_advisory || !door_foreign_plain(f) || !f->at_eof || f->payload.len > DOOR_STDIN_MAX_BYTES || f->argc < 1 ||
         door_env_warm_is_falsy()) {
         return door_foreign_start(f);
@@ -5924,6 +6400,7 @@ static int door_call_main(int argc, wchar_t **wargv) {
                          "waiting, the engine did not stop working",
                          (unsigned)read_total_ms);
             }
+            g_no_verdict = DOOR_NO_VERDICT_LATE;
             return emit_post_delivery_failure(detail, argc, wargv, engine_root_w);
         }
 
@@ -6038,6 +6515,7 @@ static int door_call_main(int argc, wchar_t **wargv) {
             if (have_error) {
                 door_format_server_error_detail(server_detail, sizeof server_detail, error_code,
                                                 error_message.data ? &error_message : NULL);
+                g_no_verdict = door_error_no_verdict(error_code, server_detail);
             }
             int rc = emit_post_delivery_failure(
                 have_error

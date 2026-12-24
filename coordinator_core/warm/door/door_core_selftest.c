@@ -146,6 +146,17 @@ static int run_native_guard_mode(void) {
     return 0;
 }
 
+/* `--work-loss`: payloads from stdin, one per line; prints `<state> <form>` for each. */
+static int run_work_loss_mode(void) {
+    static char line[1 << 18];
+    while (fgets(line, sizeof line, stdin)) {
+        char form[32];
+        int r = door_work_loss_without_verdict(line, strlen(line), form, sizeof form);
+        printf("%d %s\n", r, form);
+    }
+    return 0;
+}
+
 /* `--when-applies <legs>`: reads a whole payload from stdin, prints `0`/`1`. */
 static int run_when_applies_mode(const char *legs) {
     buf_t in;
@@ -212,6 +223,15 @@ static void check_native(const char *tool, const char *cmd, int want) {
     else check_int("native/allow_reason_empty", reason[0] == '\0', 1);
 }
 
+/* `cmd` is JSON-escaped by the caller. */
+static void check_work_loss(const char *tool, const char *cmd, const char *env, int want) {
+    char payload[1024], label[160];
+    snprintf(payload, sizeof payload,
+             "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"%s\",%s\"tool_input\":{\"command\":\"%s\"}}", tool, env, cmd);
+    snprintf(label, sizeof label, "work-loss/%s/%.60s%.80s", tool, env, cmd);
+    check_int(label, door_work_loss_without_verdict(payload, strlen(payload), NULL, 0), want);
+}
+
 static void print_hex(const char *label, const char *data, size_t len) {
     printf(" %s=", label);
     for (size_t i = 0; i < len; i++) printf("%02x", (unsigned char)data[i]);
@@ -274,9 +294,97 @@ static int run_serve_lines_mode(void) {
     return 0;
 }
 
+static int read_all_stdin(buf_t *in) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    char chunk[65536];
+    size_t n;
+    if (!buf_init(in, sizeof chunk)) return 0;
+    while ((n = fread(chunk, 1, sizeof chunk, stdin)) > 0)
+        if (!buf_append(in, chunk, n)) return 0;
+    return buf_append(in, "", 1);
+}
+
+static int hex_nibble(char ch) { return ch <= '9' ? ch - '0' : ch - 'a' + 10; }
+
+static int take_hex(const char **at, buf_t *out) {
+    const char *p = *at;
+    while (*p == ' ') p++;
+    if (!buf_init(out, 64)) return 0;
+    if (*p == '-') p++;
+    while (*p && *p != ' ' && *p != '\n') {
+        char byte = (char)(hex_nibble(p[0]) * 16 + hex_nibble(p[1]));
+        if (!buf_append(out, &byte, 1)) return 0;
+        p += 2;
+    }
+    *at = p;
+    return 1;
+}
+
+static void print_part(const door_hook_part_t *part) {
+    printf("%ld ", part->code);
+    for (size_t i = 0; i < part->out.len; i++) printf("%02x", (unsigned char)part->out.data[i]);
+    printf("%s ", part->out.len ? "" : "-");
+    for (size_t i = 0; i < part->err.len; i++) printf("%02x", (unsigned char)part->err.data[i]);
+    printf("%s\n", part->err.len ? "" : "-");
+}
+
+/* stdin: the event name, then one `code hex-out hex-err` line per part, `-` for no bytes. */
+static int run_merge_mode(void) {
+    buf_t in;
+    if (!read_all_stdin(&in)) return 1;
+    char *nl = strchr(in.data, '\n');
+    if (!nl) return 1;
+    *nl = '\0';
+    door_hook_part_t parts[16], merged;
+    size_t n = 0;
+    for (const char *at = nl + 1; *at && n < 16; n++) {
+        char *end;
+        parts[n].code = strtol(at, &end, 10);
+        at = end;
+        if (!take_hex(&at, &parts[n].out) || !take_hex(&at, &parts[n].err)) return 1;
+        while (*at == '\n') at++;
+    }
+    if (!door_hook_merge(in.data, parts, n, &merged)) return 1;
+    print_part(&merged);
+    for (size_t i = 0; i < n; i++) {
+        free(parts[i].out.data);
+        free(parts[i].err.data);
+    }
+    free(merged.out.data);
+    free(merged.err.data);
+    free(in.data);
+    return 0;
+}
+
+/* stdin: one response envelope. */
+static int run_envelope_mode(void) {
+    buf_t in;
+    if (!read_all_stdin(&in)) return 1;
+    result_fields_t rf;
+    int have_error = 0;
+    long code = 0;
+    if (parse_response_envelope(in.data, in.len - 1, &rf, &have_error, &code)) {
+        door_hook_part_t part = {rf.exit_code, rf.stdout_buf, rf.stderr_buf};
+        printf("ok %d ", rf.queued);
+        print_part(&part);
+    } else {
+        printf("invalid\n");
+    }
+    free(rf.stdout_buf.data);
+    free(rf.stderr_buf.data);
+    free(in.data);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--merge") == 0) return run_merge_mode();
+    if (argc >= 2 && strcmp(argv[1], "--envelope") == 0) return run_envelope_mode();
     if (argc >= 2 && strcmp(argv[1], "--serve-lines") == 0) return run_serve_lines_mode();
     if (argc >= 2 && strcmp(argv[1], "--native-guard") == 0) return run_native_guard_mode();
+    if (argc >= 2 && strcmp(argv[1], "--work-loss") == 0) return run_work_loss_mode();
     if (argc >= 3 && strcmp(argv[1], "--when-applies") == 0) return run_when_applies_mode(argv[2]);
     if (argc >= 3 && strcmp(argv[1], "--precheck") == 0) return run_precheck_mode(0, argv[2]);
     if (argc >= 2 && strcmp(argv[1], "--precheck-payload") == 0) return run_precheck_mode(1, NULL);
@@ -674,12 +782,39 @@ int main(int argc, char **argv) {
         static const char *const find_deny[] = {
             "find / -delete", "find ~ -delete", "find C:/ -delete", "find $HOME -delete", "find ~ -name x -delete",
             "find build / -delete", "find / -exec rm -rf {} +", "find / -ok rmdir {} \\\\;", "find / -execdir unlink {} +",
-            "sudo -n find / -delete", "ls; find / -delete", "bash -c 'find / -delete'", "(find / -delete)", NULL };
+            "sudo -n find / -delete", "ls; find / -delete", "bash -c 'find / -delete'", "(find / -delete)", "xargs find / -delete",
+            "find ~ -print0 | xargs -0 rm -rf", "find ~ -name x | sudo xargs rm", "find -O3 / -delete",
+            "find / \\\\( -name x \\\\) -delete", NULL };
         static const char *const find_allow[] = {
             "find ./build -name '*.pyc' -delete", "find . -name x -print", "find / -name x", "find . -delete",
-            "find /tmp/x -delete", "find ~/x -delete", "echo 'find / -delete'", "xargs find / -delete", NULL };
+            "find /tmp/x -delete", "find ~/x -delete", "echo 'find / -delete'", "find ~ -print0", "find ~/x -print0 | xargs -0 rm",
+            "find . -name x -delete; ls", NULL };
         for (const char *const *c = find_deny; *c; c++) check_native("Bash", *c, 1);
         for (const char *const *c = find_allow; *c; c++) check_native("Bash", *c, 0);
+        static const char *const loss[] = {
+            "git reset --hard", "git reset -q --hard HEAD~1", "git clean -fd", "git clean --force -d", "ls && git clean -f; echo x",
+            "git -C sub -c a.b=c reset --hard origin/x", "bash -c 'git reset --hard'", "GIT_DIR=x git reset --hard",
+            "echo \\\"$(git reset --hard)\\\"", "git clean -f -e -n", NULL };
+        static const char *const no_loss[] = {
+            "git reset --soft HEAD~1", "git reset -- --hard", "git clean -n", "git clean -nfd", "git clean -fd --dry-run", "git clean -d -ef",
+            "git commit -m 'then git reset --hard'", "echo git reset --hard", "cat <<EOF\\ngit clean -fd\\nEOF", "git status", NULL };
+        static const char *const counted[] = { "git checkout -- .", "git checkout -f", "git restore .", NULL };
+        for (const char *const *c = loss; *c; c++) check_work_loss("Bash", *c, "", 1);
+        for (const char *const *c = no_loss; *c; c++) check_work_loss("Bash", *c, "", 0);
+        for (const char *const *c = counted; *c; c++) check_work_loss("Bash", *c, "", 2);
+        check_work_loss("PowerShell", "git reset `\\n --hard", "", 1);
+        check_work_loss("PowerShell", "git commit -m @'\\ngit reset --hard\\n'@", "", 0);
+        check_work_loss("Bash", "git reset --hard", "\"env\":{\"COORDINATOR_ALLOW_ORPHAN\":\"1\"},", 2);
+        check_work_loss("Bash", "git reset --hard", "\"env\":{\"COORDINATOR_OVERRIDE_GIT_REVERT\":\"1\"},", 2);
+        check_work_loss("Bash", "git clean -f", "\"env\":{\"COORDINATOR_OVERRIDE_GIT_CLEAN\":\"1\"},", 2);
+        check_work_loss("Bash", "git clean -f", "\"env\":{\"COORDINATOR_ALLOW_ORPHAN\":\"1\"},", 1);
+        check_work_loss("Read", "git reset --hard", "", 0);
+        check_work_loss("Bash", "\\n\\\\  git reset --hard", "", 0); /* an empty first line is kept */
+        check_int("work-loss/late", door_error_no_verdict(JSONRPC_WARM_DISPATCH_INDETERMINATE, "x"), DOOR_NO_VERDICT_LATE);
+        check_int("work-loss/busy", door_error_no_verdict(JSONRPC_POOL_NOT_STARTED, "x"), DOOR_NO_VERDICT_LATE);
+        check_int("work-loss/worker", door_error_no_verdict(JSONRPC_WARM_DISPATCH_INDETERMINATE, "y [worker_died: op='x'"),
+                  DOOR_NO_VERDICT_WORKER_LOST);
+        check_int("work-loss/break", door_error_no_verdict(-32603, "[worker_died: x"), 0);
         const char *fo = "{\"tool_name\":\"Bash\",\"env\":{\"COORDINATOR_ALLOW_FIND_ROOT\":\"1\"},\"tool_input\":{\"command\":\"find / -delete\"}}";
         check_int("native/find_override_allows", door_native_guard_verdict(fo, strlen(fo), NULL, 0), 0);
         const char *np = "{\"tool_name\":\"Read\",\"tool_input\":{\"command\":\"git worktree add x\"}}";

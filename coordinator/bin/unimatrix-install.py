@@ -2001,9 +2001,15 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
     windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directory)
     if windows_path:
         script_path = script_path.casefold()
+    script_name = Path(script_path).name
+    in_legacy_home = ".coordinator-claude-settings/unimatrix/" in (
+        script_path if windows_path else argv[0].replace("\\", "/")
+    )
     for script in scripts:
         wanted = (Path(directory) / script).as_posix()
-        if script_path == (wanted.casefold() if windows_path else wanted):
+        wanted_cmp = wanted.casefold() if windows_path else wanted
+        script_cmp = script.casefold() if windows_path else script
+        if script_path == wanted_cmp or (in_legacy_home and script_name == script_cmp):
             return script
     return None
 
@@ -2691,9 +2697,13 @@ def seed_grok_hook(hooks_path, dest_dir, engine_root=None):
             else:
                 del hooks[event]
     if not changed:
+        if path.parent.name == "hooks" and (path.parent.parent / "hooks.json").is_file():
+            unseed_grok_hook(path.parent.parent / "hooks.json")
         return "present"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if path.parent.name == "hooks" and (path.parent.parent / "hooks.json").is_file():
+        unseed_grok_hook(path.parent.parent / "hooks.json")
     return "created" if not existed else "updated" if had_owned else "added"
 
 
@@ -4207,7 +4217,8 @@ def _orphan_daemon_state(ps, kill) -> str:
 
 def reap_stale_relays(dest_dir, ps=None, kill=None):
     """SIGTERM relay sessions that are orphaned (sshd parent gone) or older than the installed relay
-    script's st_ctime; a live current session is kept. POSIX only. Returns (stale, mismatched, failed) pid lists."""
+    script's st_ctime; a live current session is kept, as is one on replaced code that hands over itself.
+    POSIX only. Returns (stale, mismatched, failed) pid lists."""
     if sys.platform == "win32":
         return [], [], []
     rs = _lib("unimatrix_relay_sessions")
@@ -4231,6 +4242,7 @@ def reap_stale_relays(dest_dir, ps=None, kill=None):
         except OSError:
             continue
     groups = rs.classify_relay_sessions(sessions, stamps, _pid_alive)
+    groups[rs.MISMATCHED] = [s for s in groups[rs.MISMATCHED] if not rs.hands_over(s, dest)]
     victims = groups[rs.STALE] + groups[rs.MISMATCHED]
     _, failed = rs.reap(victims, kill)
     return [s.pid for s in groups[rs.STALE]], [s.pid for s in groups[rs.MISMATCHED]], failed

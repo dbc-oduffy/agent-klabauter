@@ -68,6 +68,30 @@ def remove_record(pid: int) -> None:
         pass
 
 
+def has_unreadable_live_record() -> bool:
+    """True when a record that `live_records` skips as unreadable belongs to a live pid, or the
+    roster itself cannot be listed."""
+    try:
+        names = os.listdir(roster_dir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    for name in names:
+        stem, dot, suffix = name.partition(".")
+        if dot + suffix != ".json" or not stem.isdigit():
+            continue
+        try:
+            rec = json.loads((roster_dir() / name).read_text(encoding="utf-8"))
+            int(rec["pid"])
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            if _pid_alive(int(stem)):
+                return True
+    return False
+
+
 def live_records() -> List[Dict[str, Any]]:
     """Every readable record whose pid is alive; unreadable or dead-pid records are skipped."""
     out: List[Dict[str, Any]] = []

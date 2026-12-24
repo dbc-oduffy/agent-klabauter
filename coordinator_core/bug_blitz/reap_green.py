@@ -45,7 +45,7 @@ DEFAULT_BUDGET_S = 420.0
 
 _ERROR_RE = re.compile(r"^ERROR (\S+)", re.MULTILINE)
 _RAN_RE = re.compile(r"^(?:PASSED|FAILED|XFAIL|XPASS) (\S+)", re.MULTILINE)
-_PYTEST_FLAGS = ("-q", "-rA", "-p", "no:cacheprovider", "--continue-on-collection-errors")
+_PYTEST_FLAGS = ("-q", "-rap", "-p", "no:cacheprovider", "--continue-on-collection-errors")
 
 _Member = tuple[str, str]  # (file, node id; equals file for a file-only member)
 

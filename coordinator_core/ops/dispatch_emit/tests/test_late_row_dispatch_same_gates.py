@@ -18,6 +18,14 @@ from coordinator_core.win_portability import no_console_creationflags
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 
+@pytest.fixture(autouse=True)
+def _literal_script(monkeypatch):
+    """These tests cut named pieces out of the composed text, so it is composed unminified."""
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
+
+
 def _compose(monkeypatch, arm: str) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
     return compose_ask_script(

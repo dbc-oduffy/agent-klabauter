@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a repo's output-tree layout: no flat entry in a month tree, no undeclared state tree.
 
-Print each finding and exit 1. A flat entry a live or parked run names is listed as held and not counted:
+Print each finding and exit 1. A flat entry a live or parked run names, and any other of its stem, is listed as held and not counted:
 `output-tree-migrate.py` leaves it until that run ends. Exit 0 when there is none, or 2 when the layout cannot be verified (bad
 repo layout file, or a root that is not a git worktree).
 """
@@ -50,7 +50,7 @@ def _overridden(otl: ModuleType, root: str) -> list[str]:
 
 
 def _held(root: str, flat: list[str]) -> dict[str, str]:
-    """`{flat entry: live run naming it}`, by the rule the move itself uses; empty when that cannot be read."""
+    """`{flat entry: why it is held}`, by the rule the move itself uses; empty when that cannot be read."""
     if not flat:
         return {}
     import importlib.util
@@ -64,7 +64,12 @@ def _held(root: str, flat: list[str]) -> dict[str, str]:
     except mig.MigrateError as exc:
         print(f"# held entries cannot be told apart: {exc}", file=sys.stderr)
         return {}
-    return {rel: run for rel in flat if (run := mig._run_for(rel, named, run_ids))}
+    held = {rel: f"named by live run {run}" for rel in flat if (run := mig._run_for(rel, named, run_ids))}
+    by_stem = {mig._stem(rel): rel for rel in held}
+    for rel in flat:
+        if rel not in held and (first := by_stem.get(mig._stem(rel))):
+            held[rel] = f"kept with {first}, {held[first]}"
+    return held
 
 
 def main(argv=None) -> int:
@@ -89,8 +94,8 @@ def main(argv=None) -> int:
         return 2
     for tree in overridden:
         print(f"# note: {tree}: the shared row applies; the row in {otl.REPO_LAYOUT_REL} can go", file=sys.stderr)
-    for item, run in held.items():
-        print(f"held: {item} -- named by live run {run}")
+    for item, why in held.items():
+        print(f"held: {item} -- {why}")
     found = [item for item in found if item not in held]
     for item in found:
         if item in undeclared:

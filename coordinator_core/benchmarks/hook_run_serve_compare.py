@@ -1033,13 +1033,15 @@ def last_line_whole(launcher: Path, tmp: Path) -> list[str]:
 
 
 def non_utf8_output(launcher: Path, tmp: Path) -> list[str]:
-    """Bytes that are not UTF-8 are replaced. A dropped answer would make the caller run the command again."""
+    """Bytes that are not UTF-8 are replaced in the text fields and carried exactly in the base64 ones. A dropped
+    answer would make the caller run the command again."""
     code = ("import sys; sys.stdout.buffer.write(b'a\\xffb\\xc3\\xa9\\xe6\\xbc'); "
             "sys.stderr.buffer.write(b'\\x80'); sys.exit(3)")
     with serving(launcher, tmp) as serve:
         serve.send(1, _python(code))
         got = serve.answer(1)
-    want = {"id": 1, "code": 3, "out": "a\ufffdb\u00e9\ufffd\ufffd", "err": "\ufffd"}
+    want = {"id": 1, "code": 3, "out": "a\ufffdb\u00e9\ufffd\ufffd", "err": "\ufffd",
+            "out_b64": "Yf9iw6nmvA==", "err_b64": "gA=="}
     return [] if got == want else [f"{got!r}, not {want!r}"]
 
 

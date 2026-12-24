@@ -116,8 +116,9 @@ int buf_append_cstr(buf_t *b, const char *s);
 int buf_append_json_escaped(buf_t *b, const char *s, size_t len);
 
 /* The `--serve` answer: appends `{"id":<id>,"code":N,"out":"..","err":".."}` and a newline to `b`.
- * A NULL `out`/`err` is empty; a byte in them that is not UTF-8 becomes U+FFFD. Returns 0, leaving
- * `b` as it was, when memory runs out. */
+ * A NULL `out`/`err` is empty; a byte in them that is not UTF-8 becomes U+FFFD, and that stream's
+ * exact bytes follow as `out_b64` or `err_b64`. Returns 0, leaving `b` as it was, when memory runs
+ * out. */
 int door_serve_answer(buf_t *b, const char *id, long code, const buf_t *out, const buf_t *err);
 
 
@@ -127,9 +128,26 @@ typedef struct {
     long exit_code;
     int have_stdout, have_stderr, have_exit_code;
     char state[16]; /* hooks.foreign_hook's `state`; "" when the result has none. */
+    int queued;
 } result_fields_t;
 
-/* Top-level envelope reader.
+/* One hook script's result. A zeroed `out`/`err` is empty. */
+typedef struct {
+    long code;
+    buf_t out;
+    buf_t err;
+} door_hook_part_t;
+
+/* The one answer for `n` scripts of a registration, `parts` in listed order, for the hook event
+ * `event`. `guard_merge_vectors.json` states the rule by example; the Python launcher reads it too.
+ * One part passes through untouched. Otherwise the first part that exits 2, or exits 0 with a deny
+ * or block answer, wins; a JSON output is written compact with keys in first-seen order, numbers as
+ * copied, and one newline. `out->out` and `out->err` are allocated here and are the caller's to
+ * `free()` on every return. Returns 0 when `n` is 0 or memory runs out. */
+int door_hook_merge(const char *event, const door_hook_part_t *parts, size_t n, door_hook_part_t *out);
+
+/* Top-level envelope reader. A result's `stdout_b64`/`stderr_b64` win over `stdout`/`stderr`; bad
+ * base64 in one makes the envelope invalid.
  *
  * Returns 1 and fills `rf` iff `json[0..len)` is a well-formed SUCCESS
  * envelope carrying all three result fields -- the fast path.
@@ -545,6 +563,22 @@ int door_native_guard_verdict(const char *payload, size_t plen, char *reason, si
  * when the payload recursively deletes a drive root, home, the settings home, a repository or a folder
  * holding one. Reads env and a few file attributes; no spawn, no directory listing. */
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap);
+
+/* For a call the engine took and gave no verdict on in time: 1 when a PreToolUse Bash or PowerShell command runs
+ * `git reset --hard` or a forced `git clean` (refuse it with one of the texts below), 2 when it is allowed and only
+ * counted (an override is set, or `git checkout -f`, `git checkout -- .`, `git restore .`), else 0. `form` receives
+ * the command's name. Reads env only; no spawn, no file. */
+#define DOOR_WORK_LOSS_REFUSAL "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
+#define DOOR_WORK_LOSS_WORKER_LOST     "The guard's worker stopped before it gave a verdict; this can destroy uncommitted work. Run it again."
+int door_work_loss_without_verdict(const char *payload, size_t plen, char *form, size_t cap);
+
+/* 1 when a guard's reply says its own time ran out before a verdict (`preuse_bash_dispatch.NO_VERDICT_NOTICE`). */
+int door_reply_ran_out_of_time(const char *out, size_t len);
+
+/* Why a delivered question has no verdict, where asking again can get one: its budget ran out or every worker was
+ * busy, or its worker died. 0 for any other engine error: that is a break, and a retry would meet it again. */
+enum { DOOR_NO_VERDICT_LATE = 1, DOOR_NO_VERDICT_WORKER_LOST = 2 };
+int door_error_no_verdict(long code, const char *detail);
 
 /* 1 when a hook reply's stdout carries the "coordinator: guard did not run" note of hook-run.py or
  * hook_http.py. A caller only judges the delete natively on it, so a false match never loosens a verdict. */

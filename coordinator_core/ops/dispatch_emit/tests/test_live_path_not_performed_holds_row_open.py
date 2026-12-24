@@ -9,6 +9,8 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as tcl
@@ -217,6 +219,7 @@ def _fire(repo: Path, note: str, handler) -> dict:
     (repo / "run.mjs").write_text(f"{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{_RUN}/manifest.json\n", encoding="utf-8")
     (repo / _NOTE).write_text(note, encoding="utf-8")
     rl.start(repo, _RUN, all_of_pm_ask=False)
+    own_edit_journal.append(record_dir(repo, _RUN), "a.py", "write", "", "a\n")
     rl.bind(repo, _RUN, _SIZING)
     judged = {"status": "met", "observation": "obs", "sidecar": "j.md", "register_rows": [
         {"id": "R1", "claim": "this-plan", "status": "met", "wired": True, "surface": "ui",

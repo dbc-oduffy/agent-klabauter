@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import halt_tree_evict, land_run, land_r
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (  # noqa: F401
     DLV,
@@ -83,8 +84,9 @@ def _green_leg(root: Path, monkeypatch) -> None:
 def test_a_green_test_leg_vouches_for_the_met_item_and_the_commit_names_both_product_paths(repo, no_rerun, monkeypatch):  # noqa: F811
     _leg_target(repo)
     _claim_product(repo)
-    _write(repo, "a.py", "A = 1\n")
-    _write(repo, "b.py", "B = 1\n")
+    (repo / "a.py").unlink(missing_ok=True)
+    journaled_write(repo, RUN, "a.py", "A = 1\n")
+    journaled_write(repo, RUN, "b.py", "B = 1\n")
 
     _green_leg(repo, monkeypatch)
 

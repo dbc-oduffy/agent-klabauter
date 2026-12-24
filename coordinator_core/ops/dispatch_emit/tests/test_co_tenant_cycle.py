@@ -14,9 +14,11 @@ pytestmark = pytest.mark.complete
 from coordinator_core.ops.dispatch_emit import co_tenant_cycle, live_run_index, run_token, stage_wait
 
 SHARED = "bin/agent-klabauter-doctor-probe.py"
-A = "ask-20261121T100000-aaaaaa"
-B = "ask-20261121T101000-bbbbbb"
-C = "ask-20261121T102000-cccccc"
+# trap: halts older than `halted_withheld_index.stale_after_days` are ignored, so a fixed date in a run id expires.
+DAY = time.strftime("%Y%m%d", time.gmtime(time.time() - 86400))
+A = f"ask-{DAY}T100000-aaaaaa"
+B = f"ask-{DAY}T101000-bbbbbb"
+C = f"ask-{DAY}T102000-cccccc"
 
 
 @pytest.fixture

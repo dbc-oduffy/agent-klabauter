@@ -471,6 +471,24 @@ def test_admit_bad_booking_field_values_return_error(home: Path, extra: dict) ->
     assert "error" in op._groupem_capacity_admit({"job_type": "fits", **extra})
 
 
+def test_fleet_capacity_lists_one_machine_under_two_names_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("zz-one", "zz-one-lan", "zz-two"):
+        box_registry.register(home.parent / name, {}, directory=home / "state" / "group-em", box_id=name,
+                              transport={"kind": "ssh", "host": f"u@{name}"})
+
+    def invoke(box: dict, op_name: str, params: dict, runner=None, *, timeout: float) -> dict:
+        if box["box_id"] == "zz-one-lan":
+            return {"ok": False, "reason": "ssh_unreachable"}
+        return {"ok": True, "reply": {"row": dict(_LIVE_SAMPLE)}}
+
+    monkeypatch.setattr(box_transport, "invoke_remote", invoke)
+    out = _call("fleet_capacity", {})
+    local = out["local_box_id"]
+    assert sorted(b["box_id"] for b in out["boxes"]) == sorted([local, "zz-one", "zz-two"])
+    assert sorted(r["box"] for r in out["live"]) == sorted([local, "zz-one", "zz-two"])
+    assert len(out["table"].splitlines()) == 1 + 3 and out["power_on"] == []
+
+
 def test_job_progress_binds_a_started_process_and_refuses_a_dead_one(home: Path, monkeypatch) -> None:
     from coordinator_core.group_em import session_registry
 

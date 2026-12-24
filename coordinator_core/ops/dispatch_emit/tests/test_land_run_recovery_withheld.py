@@ -13,6 +13,7 @@ from coordinator_core.ops.dispatch_emit import ledger_recovery as lr
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_ask_run_product_commit as base
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import repo  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -52,8 +53,8 @@ def _message(repo: Path) -> str:
 
 
 def test_a_backed_exhausted_chunk_stays_out_and_the_others_land(repo):
-    base._write(repo, "b.py", "b\n")
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "b.py", "b\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["b.py"], "C3": ["c.py"]})
     _record(repo, {"C3": _exhausted()})
 
@@ -71,7 +72,7 @@ def test_a_backed_exhausted_chunk_stays_out_and_the_others_land(repo):
 
 
 def test_an_unbacked_param_refuses_and_nothing_lands(repo):
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
     _record(repo, {"C3": {**_exhausted(), "status": "fixed"}})
     head = base._git(repo, "rev-parse", "HEAD")
@@ -87,7 +88,7 @@ _BLOCKED = {"rows": ["R1"], "attempts": 1, "status": "blocked", "paths": [], "la
 
 
 def test_the_engine_record_param_backs_a_withheld_chunk_with_no_file_entry(repo):
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
     assert not (repo / RUN_DIR_ROOT / base.RUN / lr.RECOVERY_RECORD_FILE).exists()
 
@@ -102,7 +103,7 @@ def test_the_engine_record_param_backs_a_withheld_chunk_with_no_file_entry(repo)
 
 
 def test_an_unbacked_refusal_names_an_em_invocable_remedy(repo):
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
 
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"], lr.RECOVERY_RECORD_PARAM: {"chunks": {"C9": _BLOCKED}}})
@@ -114,8 +115,8 @@ def test_an_unbacked_refusal_names_an_em_invocable_remedy(repo):
 
 
 def test_an_exhausted_record_backs_the_param_at_any_positive_attempt_count(repo):
-    base._write(repo, "b.py", "b\n")
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "b.py", "b\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["b.py"], "C3": ["c.py"]})
     _record(repo, {"C3": {**_exhausted(), "attempts": 7}})
 
@@ -128,8 +129,8 @@ def test_an_exhausted_record_backs_the_param_at_any_positive_attempt_count(repo)
 def test_a_no_progress_exhausted_record_backs_the_param(repo):
     from coordinator_core.ops.dispatch_emit import self_correction as sc
 
-    base._write(repo, "b.py", "b\n")
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "b.py", "b\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["b.py"], "C3": ["c.py"]})
     _record(repo, {"C3": {**_exhausted(), "attempts": 1, "last_reason": sc.NO_PROGRESS}})
 
@@ -142,7 +143,7 @@ def test_a_no_progress_exhausted_record_backs_the_param(repo):
 def test_a_no_progress_reason_at_zero_attempts_does_not_back_the_param(repo):
     from coordinator_core.ops.dispatch_emit import self_correction as sc
 
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
     _record(repo, {"C3": {**_exhausted(), "attempts": 0, "last_reason": sc.NO_PROGRESS}})
 
@@ -153,8 +154,8 @@ def test_a_no_progress_reason_at_zero_attempts_does_not_back_the_param(repo):
 
 def test_a_finished_chunk_importing_the_exhausted_chunks_new_module_is_withheld_not_refused(repo):
     _package(repo)
-    base._write(repo, "pkg/new_mod.py", "X = 1\n")
-    base._write(repo, "pkg/user.py", "from pkg.new_mod import X\n")
+    journaled_write(repo, base.RUN, "pkg/new_mod.py", "X = 1\n")
+    journaled_write(repo, base.RUN, "pkg/user.py", "from pkg.new_mod import X\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["pkg/user.py"], "C3": ["pkg/new_mod.py"]})
     _record(repo, {"C3": _exhausted()})
 
@@ -169,9 +170,9 @@ def test_a_finished_chunk_importing_the_exhausted_chunks_new_module_is_withheld_
 
 def test_a_dependent_of_a_dependent_is_withheld_too(repo):
     _package(repo)
-    base._write(repo, "pkg/new_mod.py", "X = 1\n")
-    base._write(repo, "pkg/mid.py", "from pkg.new_mod import X\nY = X\n")
-    base._write(repo, "pkg/top.py", "from pkg.mid import Y\n")
+    journaled_write(repo, base.RUN, "pkg/new_mod.py", "X = 1\n")
+    journaled_write(repo, base.RUN, "pkg/mid.py", "from pkg.new_mod import X\nY = X\n")
+    journaled_write(repo, base.RUN, "pkg/top.py", "from pkg.mid import Y\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["pkg/mid.py"], "C4": ["pkg/top.py"], "C3": ["pkg/new_mod.py"]})
     _record(repo, {"C3": _exhausted()})
 
@@ -186,10 +187,10 @@ def test_a_dependent_of_a_dependent_is_withheld_too(repo):
 
 def test_an_out_of_footprint_fix_path_the_record_names_withholds_its_importer(repo):
     _package(repo)
-    base._write(repo, "pkg/_substrate.py", "S = 1\n")
-    base._write(repo, "pkg/user.py", "from pkg._substrate import S\n")
+    journaled_write(repo, base.RUN, "pkg/_substrate.py", "S = 1\n")
+    journaled_write(repo, base.RUN, "pkg/user.py", "from pkg._substrate import S\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["pkg/user.py"], "C3": ["c.py"]})
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _record(repo, {"C3": _exhausted(paths=["pkg/_substrate.py"])})
 
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"]})
@@ -203,8 +204,8 @@ def test_an_out_of_footprint_fix_path_the_record_names_withholds_its_importer(re
 def test_an_import_of_a_path_no_withheld_chunk_owns_is_recorded_as_provenance_not_refused(repo):
     _package(repo)
     base._write(repo, "pkg/orphan.py", "O = 1\n")
-    base._write(repo, "pkg/user.py", "from pkg.orphan import O\n")
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "pkg/user.py", "from pkg.orphan import O\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C1": ["a.py"], "C2": ["pkg/user.py"], "C3": ["c.py"]})
     _record(repo, {"C3": _exhausted()})
 
@@ -218,7 +219,7 @@ def test_an_import_of_a_path_no_withheld_chunk_owns_is_recorded_as_provenance_no
 
 
 def test_a_held_only_run_lands_no_product_and_the_reply_still_names_the_recovery(repo):
-    base._write(repo, "c.py", "c\n")
+    journaled_write(repo, base.RUN, "c.py", "c\n")
     _chunks(repo, {"C3": ["c.py"]})
     _record(repo, {"C3": _exhausted()})
 

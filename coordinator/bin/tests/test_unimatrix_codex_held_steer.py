@@ -303,9 +303,10 @@ def test_a_held_message_never_outlives_its_deliver_by(tmp_path, monkeypatch):
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         resp = await _send(r, "two")
-        await asyncio.sleep(max(0.0, resp["deliver_by"] - time.time()) + 0.03)
-        assert r.outbox[NAME]["held"] == [] and r.outbox[NAME]["inflight"] is not None
-        assert "two" in r.outbox[NAME]["inflight"]["text"]
+        # the adapter's queue outlives the inflight slot, which the age bound frees again
+        await _until(lambda: any("two" in text for text, _ in fake.queue),
+                     timeout=max(0.0, resp["deliver_by"] - time.time()) + 1.0)
+        assert r.outbox[NAME]["held"] == []
         await _drain(r)
         first.cancel()
 
@@ -703,6 +704,6 @@ def test_status_reads_a_codex_held_id_as_held_then_a_drained_id_as_delivered_hoo
     assert "unknown" not in held_out and "held at the router" in held_out
     assert send._print_status(drained_id) == 0
     drained_out = capsys.readouterr().out
-    assert "unknown" not in drained_out and "drained by" in drained_out and "PostToolUse hook" in drained_out
+    assert "unknown" not in drained_out and "drained by" in drained_out and "'s hook into" in drained_out
     assert send._print_status("ffffffff") == 0
     assert "unknown" in capsys.readouterr().out

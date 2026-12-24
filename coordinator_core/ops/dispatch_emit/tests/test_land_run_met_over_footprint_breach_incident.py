@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import 
     _second_run,
     halted,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
     DLV,
     PLAN,
@@ -87,9 +88,9 @@ def _stage_replanned_run(root, c5_register_rows: str) -> str:
     ).to_json()
     manifest["head_sha"] = _git(root, "rev-parse", "HEAD").strip()
     _write(root, f"{RUN_DIR_ROOT}/{RUN2}/manifest.json", json.dumps(manifest))
-    _write(root, C3_PATH, "a = 2\n")
-    _write(root, LANE, "lane = 1\n")
-    _write(root, LANE_TEST, "def test_lane():\n    pass\n")
+    journaled_write(root, RUN2, C3_PATH, "a = 2\n")
+    journaled_write(root, RUN2, LANE, "lane = 1\n")
+    journaled_write(root, RUN2, LANE_TEST, "def test_lane():\n    pass\n")
     return token
 
 

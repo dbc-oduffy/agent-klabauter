@@ -11,6 +11,7 @@ from typing import Callable, Mapping, Sequence, Optional
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
 from coordinator_core.ops.dispatch_emit import review_floor
+from coordinator_core.ops.dispatch_emit.requirements_ledger import has_explicit_owed_by
 from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_WITHHELD_PARAM
 from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
 from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY, REFUSED_OUTSIDE_SELECTED_ROWS
@@ -130,7 +131,12 @@ def _halt_commit_base(digest: dict, items: list) -> dict:
         "held": [],
         "ledger_verdict": {
             "items": [
-                {"essential": True, **{k: i[k] for k in keep if k in i}}
+                {
+                    "essential": True, **{k: i[k] for k in keep if k in i},
+                    **({"owed_by": i["owed_by"],
+                        **({"status": "not_met"} if i.get("status") in ("met", "post_commit") else {})}
+                       if has_explicit_owed_by(i) else {}),
+                }
                 for i in items if isinstance(i, dict)
             ]
         },

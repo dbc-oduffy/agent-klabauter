@@ -33,6 +33,14 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 @pytest.fixture(autouse=True)
+def _literal_script(monkeypatch):
+    """These tests cut named pieces out of the composed text, so it is composed unminified."""
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def _no_runner_byte_cap(monkeypatch):
     from coordinator_core.ops.dispatch_emit import ask_compose
 
@@ -141,6 +149,7 @@ S.agent = async (prompt, opts) => {
 };
 S._adoptStageReply = async () => { S._stagedManifest = { rows: [{ id: 'C2', writes: ['pkg/C2.py'], deps: [] }] }; };
 S._runRow = (id, deps, x, fn) => fn();
+S._execRetryNull = (id, call) => call();
 S._rowPrompt = (r) => 'brief ' + r.id;
 S._groupRun = async () => null;
 S.S = S;
@@ -320,7 +329,9 @@ def _run_reopen(tmp_path, reopen_ids):
         pytest.skip("node not on PATH")
     script = _compose()
     defs = _between(script, "_reopenVerify = async (_ids) => {", r"(?s)\n    \};\n    _reopenPass = async \(_close\) => \{.*?\n    \};")
+    carry = _between(script, "function _carryOwed(previous, fresh) {", r"\n  \}")
     body = "\n".join([
+        carry,
         "let _verify = { all_of_pm_ask: true, conflicts: [], items: [{ id: 'R1', status: 'met' }, { id: 'R2', status: 'met' }] };",
         "let _vOnly = null; let _vMissing = '';",
         "const _vOwedIds = () => _vOnly ?? ['R1', 'R2'];",

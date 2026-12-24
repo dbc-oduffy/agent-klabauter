@@ -50,7 +50,8 @@ def test_slow_guard_is_named_and_later_guards_do_not_run(monkeypatch):
     ]
     out, fields = _drive(monkeypatch, guards, door_s=2.1)
     assert ran == ["slow_guard"]
-    assert out == pp.no_advisory()
+    assert "guards did not finish; allowed, not evaluated." in out["systemMessage"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
     assert fields["slow_phase"] == "slow_guard"
     assert fields["deadline_stop"] == "later_guard"
     assert fields["spans"][0]["wall_ms"] >= 150

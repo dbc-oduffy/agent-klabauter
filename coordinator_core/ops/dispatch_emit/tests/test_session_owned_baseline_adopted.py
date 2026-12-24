@@ -95,6 +95,19 @@ def test_the_submitting_sessions_own_dirty_paths_are_adopted_out_of_baseline_and
     assert not {OWN_A, OWN_B} & (set(recorded["foreign_at_baseline"]) | set(recorded["write_baseline"]))
 
 
+def test_the_stage_records_the_adopted_bytes_and_a_later_stage_keeps_them(repo):
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    _stage(repo, session_id=S)
+    first = hand_edit_record.adopted_blobs(repo, RUN)
+    _put(repo, OWN_A, "V = 3  # typed after the stage\n")
+    hand_edit_record.record_adopted(repo, RUN, [OWN_A])
+
+    assert set(first) == {OWN_A, OWN_B}
+    assert first[OWN_A]["blob"] == _git(["hash-object", OWN_B], repo).strip()
+    assert hand_edit_record.adopted_blobs(repo, RUN) == first
+
+
 def test_a_path_a_live_peer_claims_stays_foreign_and_baselined(repo):
     staged = _stage(repo, session_id=S)
 

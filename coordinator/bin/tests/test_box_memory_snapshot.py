@@ -419,7 +419,46 @@ def _run_darwin(argv, **kw):
     argv = [*argv, "--local"]
     kw.setdefault("status_fn", _status())
     kw.setdefault("gpu_fn", lambda: {"unavailable": "nvml-absent"})
+    kw.setdefault("fseventsd_fn", lambda: None)
     return mod.main(argv, platform="darwin", governor=GOV, **kw)
+
+
+@pytest.mark.parametrize("mb,warns", [(24 * 1024, True), (1025, True), (1024, False), (4.5, False), (None, False)])
+def test_darwin_fseventsd_advisory_only_above_1gb(capsys, mb, warns):
+    assert _run_darwin([], fseventsd_fn=lambda: mb) == 0
+    assert ("Advisory: fseventsd holds" in capsys.readouterr().out) is warns
+    assert _run_darwin(["--json"], fseventsd_fn=lambda: mb) == 0
+    assert ("fseventsd_advisory" in json.loads(capsys.readouterr().out)) is warns
+
+
+def test_darwin_failed_fseventsd_read_changes_nothing(capsys):
+    def boom():
+        raise OSError("top failed")
+
+    assert _run_darwin([], fseventsd_fn=boom) == 0
+    assert "fseventsd" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["--admit-peak", "4"], ["--command-key", "k"], ["--reservation"]])
+def test_darwin_admission_calls_never_read_fseventsd(tmp_path, capsys, argv):
+    calls = []
+    _run_darwin([*argv, "--admission-file", str(tmp_path / "a.jsonl")], fseventsd_fn=lambda: calls.append(1))
+    assert calls == []
+
+
+@pytest.mark.parametrize("plat", ["win32", "linux"])
+def test_other_platforms_never_read_fseventsd(capsys, plat):
+    def forbidden():
+        raise AssertionError("fseventsd read off macOS")
+
+    calls = []
+    mod.main(
+        ["--local", "--json"], platform=plat, governor=GOV, status_fn=_status(), nonpaged_fn=lambda: None,
+        cache_host_fn=lambda: None, gpu_fn=lambda: {"unavailable": "nvml-absent"},
+        fseventsd_fn=lambda: calls.append(1) or forbidden(),
+    )
+    assert calls == []
+    assert "fseventsd" not in capsys.readouterr().out
 
 
 def test_darwin_admit(capsys):

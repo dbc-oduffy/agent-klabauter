@@ -101,10 +101,11 @@ def scene(_land_repo) -> Path:
 
 
 def _x_stage(root: Path, *, baselined: bool) -> str:
-    """Run X (``base.RUN``) baselines the tree holding Y's hunk, then writes its own hunk."""
+    """Run X (``base.RUN``) baselines the tree holding Y's hunk, then writes its own hunk.
+    Not baselined, nothing on record tells X's hunk from Y's."""
     base._write(root, TARGET, PEER_TEXT)
     baseline = wb.capture(root, [TARGET]) if baselined else {}
-    base._author(root, TARGET, BOTH)
+    base._author(root, TARGET, BOTH, journal=baselined)
     request = CommitRequest(
         chunks=(ChunkCommit(id="X1", title="t", paths=(TARGET,)),), deliverable_id=base.DLV, plan_path=base.PLAN,
     )

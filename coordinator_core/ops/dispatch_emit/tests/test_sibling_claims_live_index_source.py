@@ -125,6 +125,11 @@ def test_unlanded_run_ids_lists_a_live_and_a_halted_indexed_run_and_skips_the_ow
 
 @pytest.mark.parametrize("sentinel", [STALLED, MISSING])
 def test_unreadable_live_index_holds_rather_than_clears(repo, monkeypatch, sentinel):
+    if sentinel is MISSING:  # the token records stand in for a missing index; here they cannot all be read
+        def unreadable(root, *, strict=False):
+            raise OSError("token scan incomplete")
+
+        monkeypatch.setattr(run_token, "held_records", unreadable)
     run_id = _aged(100, "dd0001")
     _declare(repo, run_id, "p/a.py")
     run_token.mint(repo, run_id, "a.mjs", session_id="5e1f0000-0000-4000-8000-0000000000d1")
@@ -135,7 +140,17 @@ def test_unreadable_live_index_holds_rather_than_clears(repo, monkeypatch, senti
     claims = sibling_claims.sibling_run_claims(repo, OWN, ["p/a.py", "q/z.py"])
     assert claims == {"p/a.py": sibling_claims.LIVE_INDEX_UNAVAILABLE, "q/z.py": sibling_claims.LIVE_INDEX_UNAVAILABLE}
     assert sibling_claims.shared_dir_holds(repo, OWN, ["p/own.py"], ["p/x.py"]) == ["p/x.py"]
-    assert sibling_claims._unlanded_run_ids(repo, OWN) == []
+    with pytest.raises(sibling_claims.LiveIndexUnavailable):
+        sibling_claims._unlanded_run_ids(repo, OWN)
+
+
+def test_missing_live_index_is_answered_by_the_token_records(repo, monkeypatch):
+    run_id = _aged(100, "dd0002")
+    _declare(repo, run_id, "p/a.py")
+    run_token.mint(repo, run_id, "a.mjs", session_id=SELF)
+    monkeypatch.setattr(live_run_index, "read", lambda root, deadline_ms, **k: MISSING)
+    assert sibling_claims.live_unlanded_candidates(repo) == [run_id]
+    assert sibling_claims._unlanded_run_ids(repo, OWN) == [run_id]
 
 
 def test_missing_live_index_with_no_token_records_is_an_empty_live_set_not_a_hold(repo, monkeypatch):

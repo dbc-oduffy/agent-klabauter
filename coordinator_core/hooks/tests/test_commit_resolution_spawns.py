@@ -44,9 +44,9 @@ def spawns(monkeypatch: pytest.MonkeyPatch):
     log = []
     real = cr._run_git
 
-    def counting(args, timeout) -> bytes:
+    def counting(args, *rest) -> bytes:
         log.append(list(args))
-        return real(args, timeout)
+        return real(args, *rest)
 
     monkeypatch.setattr(cr, "_run_git", counting)
     return log

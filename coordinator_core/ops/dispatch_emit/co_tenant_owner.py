@@ -317,30 +317,30 @@ def _names(path: str, held: tuple) -> bool:
 class _PathSet:
     """A path set indexed so `names(path)` answers `live_run_writes.overlaps([path], {"_": paths})` (equal, containing or contained) in O(depth)."""
 
-    __slots__ = ("_paths", "_members", "_ancestors")
+    __slots__ = ("_paths", "_members", "_joined")
 
     def __init__(self, paths) -> None:
         self._paths = paths if isinstance(paths, (tuple, frozenset)) else tuple(paths)
         self._members = None
-        self._ancestors = None
+        self._joined = None
 
     @property
     def members(self) -> frozenset:
         if self._members is None:
-            self._members = frozenset(_norm(p) for p in self._paths if isinstance(p, str) and p)
+            norm = live_run_writes._norm_s
+            self._members = frozenset([norm(p) for p in self._paths if isinstance(p, str) and p])
         return self._members
-
-    @property
-    def ancestors(self) -> frozenset:
-        if self._ancestors is None:
-            self._ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
-        return self._ancestors
 
     def names(self, path: str, parents: Optional[tuple] = None) -> bool:
         """`parents` is `path`'s `_ancestors_s` tuple when the caller asks many sets about one path."""
-        if path in self.members or path in self.ancestors:
+        members = self.members
+        if path in members or not members.isdisjoint(live_run_writes._ancestors_s(path) if parents is None else parents):
             return True
-        return any(a in self.members for a in (live_run_writes._ancestors_s(path) if parents is None else parents))
+        if path == ".":
+            return bool(members)
+        if self._joined is None:
+            self._joined = "\0" + "\0".join(members)
+        return f"\0{path}/" in self._joined
 
 
 class _PeerState:
@@ -351,6 +351,7 @@ class _PeerState:
         self.exclude = exclude_run_id
         footprints = _live_footprints(root, exclude_run_id)
         self.live = {rid: _PathSet(fp) for rid, fp in footprints.items() if fp is not None}
+        # trap: a by-path read of the index misses a run whose kept set is wider than its withheld paths.
         self._halted_entries = {
             rid: entry for rid, entry in halted_withheld_index.entries(root).items() if rid != exclude_run_id
         }
@@ -419,9 +420,14 @@ def peer_hunk_runs_many(root: Path, paths, *, exclude_run_id: str) -> dict:
 
     root = Path(root)
     given = list(dict.fromkeys(paths))
+    # An answer is held for the scope, so a later per-path `peer_hunk_runs` is a lookup; a raise holds nothing.
+    answered: dict = call_io_scope.memo("peer-hunk-named", f"{root}\0{exclude_run_id}", dict)
+    asked = [p for p in given if p not in answered]
+    if not asked:
+        return {p: answered[p] for p in given}
     state = call_io_scope.memo("peer-hunk-state", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _PeerState(root, exclude_run_id)))
     named_by: dict = {}
-    for given_path in given:
+    for given_path in asked:
         path = _norm(given_path)
         up = tuple(live_run_writes._ancestors_s(path))
         named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path, up) and state.alive(rid)}
@@ -430,8 +436,9 @@ def peer_hunk_runs_many(root: Path, paths, *, exclude_run_id: str) -> dict:
                 named.add(rid)
         named |= {rid for rid, held in state.resumed.items() if held.names(path) and state.alive(rid) and not state.landed(rid)}
         named_by[given_path] = named
-    kin = state.kin_of(set().union(*named_by.values())) if named_by else set()
-    return {path: tuple(sorted(rid for rid in named if rid not in kin)) for path, named in named_by.items()}
+    kin = state.kin_of(set().union(*named_by.values()))
+    answered.update({path: tuple(sorted(rid for rid in named if rid not in kin)) for path, named in named_by.items()})
+    return {p: answered[p] for p in given}
 
 
 def owner_of(root: Path, path: str, *, exclude_run_id: str, include_waiting: bool = False) -> dict:

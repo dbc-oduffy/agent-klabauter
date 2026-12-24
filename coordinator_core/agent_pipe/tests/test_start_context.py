@@ -421,3 +421,13 @@ def test_workflow_mistral_stage_env_carries_the_depth_at_the_fallback_tier(tmp_p
     for key, value in VIBE_DEPTH_ENV:
         assert seen[-1].get(key) == value
 
+
+def test_zero_mcp_shell_judges_keep_code_profile_and_vibe_muse_helpers():
+    assert profile_for("coordinator:plan-coverage-checker") == "code"
+    assert profile_for("coordinator:exit-criterion-judge") == "code"
+    assert start_context.muse_isolation() == ()
+    assert start_context.muse_isolation(enabled=True) == ("--no-session-log",)
+    assert start_context.vibe_omits_mcp("relay", withheld=False) is True
+    assert start_context.vibe_omits_mcp("read", withheld=True) is True
+    assert start_context.vibe_omits_mcp("code", withheld=False) is False
+

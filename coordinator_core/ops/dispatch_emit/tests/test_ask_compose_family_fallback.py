@@ -34,7 +34,7 @@ def _family_fn(script: str) -> str:
 def test_opted_in_script_carries_the_family_arm_in_the_row_loop_and_the_late_loop(monkeypatch):
     script = _script(monkeypatch, _OPTED)
     assert script.count("r.family ? _familyRun(r) : ") == 1
-    assert "r.kept_from ? _keptRun(r) : r.family ? _familyRun(r) : r.group ? _groupRun(r)" in script
+    assert "r.kept_from ? _keptRun(r) : r.family ? _familyRun(r) : r.group && !_contOf[r.id] ? _groupRun(r)" in script
     assert "for (const r of _manifest.rows.filter((x) => x.wave === w)) _launchRow(r);" in script
     assert "for (const r of _lateRows.filter((x) => x.wave === w)) _launchRow(r);" in script
 

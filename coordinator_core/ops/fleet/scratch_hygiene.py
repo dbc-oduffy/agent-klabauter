@@ -4,8 +4,13 @@ The op result carries ``records`` (the contract's JSON objects, ending with the 
 caller prints one per line), ``contract_exit`` (0/1/2 per the contract) and ``exit_code`` (0, or 2 for
 bad input), so a findings report never reads as an in-band failure.
 
+An apply run records each deletion through ``DeletionJournal`` before it starts; ``trigger`` names
+what started the run, and the result also carries ``named_inputs``, ``tracked_deleted`` and
+``log_unwritable``.
+
 Negative-spec: deletes nothing unless ``apply`` is true; never touches scratch-hold, ``_fleet`` or
-another repo's Temp subtree; spawns no process.
+another repo's Temp subtree. The only process spawned is one ``git grep``, on an apply run that
+deletes something under ``scratch/`` or ``state/scratch/``.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.deletion_journal import DeletionJournal, current_trigger
 from coordinator_core.ops.fleet.scratch_hygiene_apply import apply_purge
 from coordinator_core.ops.fleet.scratch_hygiene_nag import hold_nag, hold_pending_nag
 from coordinator_core.ops.fleet.scratch_hygiene_plan import (
@@ -50,6 +56,8 @@ RETRY_ALLOWANCE_CAP_SECS = 60.0
 
 #: Most over-allowance entries the cursor file remembers; the oldest cut are dropped first.
 MAX_RETRY = 256
+
+LOOKUP_CHARGE_SECS = 0.15
 
 
 def _bad(message: str) -> dict[str, Any]:
@@ -125,7 +133,7 @@ def _walk_counts(records: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def run_hygiene(params: dict) -> dict[str, Any]:
-    """Validate ``params`` and produce the op result; synchronous, in-process, zero spawns."""
+    """Validate ``params`` and produce the op result; synchronous and in-process."""
     raw_root = params.get("repo_root")
     if not isinstance(raw_root, str) or not raw_root:
         return _bad("repo_root is required")
@@ -155,6 +163,9 @@ def run_hygiene(params: dict) -> dict[str, Any]:
             return _bad("verify_copy must be {source, dest} strings")
         verify_copy = {"source": verify_copy["source"], "dest": verify_copy["dest"]}
 
+    trigger = params.get("trigger")
+    if trigger is not None and not (isinstance(trigger, str) and trigger):
+        return _bad("trigger must be a non-empty string")
     budget = _number(params.get("budget_secs", DEFAULT_BUDGET_SECS))
     if budget is None:
         return _bad("budget_secs must be a non-negative number")
@@ -166,6 +177,14 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     applied = False
     walk: dict[str, int] | None = None
     ctx = _Context()
+    journal: DeletionJournal | None = None
+    if apply and not nag_only:
+        journal = DeletionJournal(
+            repo_root,
+            "scratch_hygiene",
+            trigger=trigger or current_trigger() or f"unlabelled:cadence={cadence}",
+            roots=("scratch", "state/scratch"),
+        )
     if not nag_only:
         after, after_dir = _read_cursor(repo_root)
         scan = ordered_candidate_scan(repo_root, after, after_dir)
@@ -185,6 +204,7 @@ def run_hygiene(params: dict) -> dict[str, Any]:
         eligible = deleted = 0
         last_walked: str | None = None
         gated: list[dict[str, Any]] = []
+        lookup_credited = False
         for i, entry in enumerate(candidates):
             resumed = entry == resume
             own = allowance
@@ -201,8 +221,11 @@ def run_hygiene(params: dict) -> dict[str, Any]:
             )
             gated.append(rec)
             if apply:
-                out = apply_purge(repo_root, [rec], recheck=lambda _entry, _rec=rec: _rec)
+                out = apply_purge(repo_root, [rec], recheck=lambda _entry, _rec=rec: _rec, journal=journal)
                 records.extend(out)
+                if journal is not None and journal.lookup_secs and not lookup_credited:
+                    deadline += max(0.0, journal.lookup_secs - LOOKUP_CHARGE_SECS)
+                    lookup_credited = True
             else:
                 out = [rec]
                 records.append(rec)
@@ -232,6 +255,8 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     result: dict[str, Any] = {"records": records, "contract_exit": contract_exit(records), "exit_code": 0}
     if walk is not None:
         result["walk"] = walk
+    if journal is not None:
+        result.update(journal.finish())
     return result
 
 

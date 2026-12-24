@@ -1525,6 +1525,11 @@ def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path
             "of its lineage or owner session, so they may be hand edits and no owner is recorded; evidence missing; "
             "next: have the owner commit or record those lines, or re-stage the file clean, then re-send review.prep"
         )
+    if res.get("unproven"):
+        return (
+            f"hunks {lines}: {res['unproven']} line(s) are recorded only by a superseded or abandoned run, so "
+            f"no owner is proved; next: {_hand_edit_remedy(repo_root, run_id, path)}, then re-send review.prep"
+        )
     if owner and isinstance(res.get("peers"), dict):
         counts = ", ".join(f"{n}: {c}" for n, c in sorted(res["peers"].items()))
         return (

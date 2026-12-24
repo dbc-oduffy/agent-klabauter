@@ -58,6 +58,7 @@ from coordinator_core.bash_guards._shape_classifier import (
     classify_command as _bt_classify_command,
 )
 from coordinator_core import request_cwd
+from coordinator_core.bash_guards.destructive_rm_support import protected_find_start
 
 
 # ---------------------------------------------------------------------------
@@ -848,6 +849,7 @@ def check_runaway_find(
     cmd: str,
     session_id: str = "",
     payload: Optional[Dict[str, Any]] = None,
+    _unwrapped: bool = False,
 ) -> Optional[Dict[str, Any]]:
     if not cmd:
         return None
@@ -931,8 +933,17 @@ def check_runaway_find(
     #: note there. The loop variable is a command string; the guard payload is
     #: this function's own parameter and is forwarded explicitly (C14c).
     for unwrapped_cmd in _shell_c_unwrap_payloads(cmd):
-        result = check_runaway_find(unwrapped_cmd, session_id, payload=payload)
+        result = check_runaway_find(unwrapped_cmd, session_id, payload=payload, _unwrapped=True)
         if result is not None and getattr(result, "verdict_kind", "") != "advisory":
             return result
         bounded_advisory = bounded_advisory or result
+    # A `sh -c` text was already followed from the outer command's directory.
+    protected = None if find_override or _unwrapped else protected_find_start(
+        cmd, (payload or {}).get("cwd") or request_cwd.current())
+    if protected:
+        return _alt_record(
+            "deny", "runaway-find", protected, (),
+            report="the delete you need", authorize="a deleting find over a protected directory",
+            em_text=protected,
+        )
     return bounded_advisory

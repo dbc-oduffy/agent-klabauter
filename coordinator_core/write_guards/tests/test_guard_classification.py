@@ -211,6 +211,7 @@ ADVISORY_NAMES = [
     "nudge_plan_sidecar_family_split",
     "nudge_private_git_fact_resolver",
     "nudge_prose_queue_append",
+    "nudge_scratch_needed_file",
     "nudge_sentinel_retained_review_sidecar",
     "nudge_session_display_name_as_identifier",
     "nudge_shell_shaped_spawn",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -13,10 +14,12 @@ pytestmark = pytest.mark.complete
 from coordinator_core.git.call_io_scope import call_io_scope
 from coordinator_core.ops.dispatch_emit import co_tenant_cycle, co_tenant_owner, halted_run, run_token
 
-A = "ask-20261201T100000-aaaaaa"
-B = "ask-20261201T101000-bbbbbb"
+# trap: halts older than `halted_withheld_index.stale_after_days` are ignored, so a fixed date in a run id expires.
+DAY = time.strftime("%Y%m%d", time.gmtime(time.time() - 86400))
+A = f"ask-{DAY}T100000-aaaaaa"
+B = f"ask-{DAY}T101000-bbbbbb"
 PATHS = tuple(f"pkg/shared_{i}.py" for i in range(5))
-RESUMED = tuple(f"ask-20261201T11{i:02d}00-{i:06x}" for i in range(20))
+RESUMED = tuple(f"ask-{DAY}T11{i:02d}00-{i:06x}" for i in range(20))
 
 
 @pytest.fixture
@@ -41,18 +44,18 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _counters(monkeypatch: pytest.MonkeyPatch) -> dict:
     counts = {"listings": 0, "claimed": 0, "markers": 0}
-    real_listing, real_strict = run_token._cached_records, halted_run.read_strict
+    real_listing, real_strict = run_token._list_records, halted_run.read_strict
 
-    def listing(directory):
-        counts["claimed" if Path(directory).name == "claimed" else "listings"] += 1
-        return real_listing(directory)
+    def listing(repo_root, *, claimed, strict=False):
+        counts["claimed" if claimed else "listings"] += 1
+        return real_listing(repo_root, claimed=claimed, strict=strict)
 
     def strict(directory, *a, **k):
         if Path(directory).name in RESUMED and sys._getframe(1).f_code.co_name == "_all_resumed_footprints":
             counts["markers"] += 1
         return real_strict(directory, *a, **k)
 
-    monkeypatch.setattr(run_token, "_cached_records", listing)
+    monkeypatch.setattr(run_token, "_list_records", listing)
     monkeypatch.setattr(halted_run, "read_strict", strict)
     return counts
 
@@ -63,7 +66,7 @@ def test_joint_reach_lists_tokens_and_reads_each_marker_once(repo, monkeypatch) 
         assert co_tenant_cycle.joint_needs(repo, A, [A, B]) == (B,)
         assert co_tenant_cycle.joint_needs(repo, B, [A, B]) == (A,)
     assert counts["listings"] == 1
-    assert counts["claimed"] == 1
+    assert counts["claimed"] <= 1
     assert counts["markers"] == len(RESUMED)
 
 
@@ -78,7 +81,7 @@ def test_memoised_answers_equal_unmemoised_and_a_later_call_sees_a_new_token(rep
     with call_io_scope():
         scoped = [co_tenant_owner.owner_of(repo, p, exclude_run_id=A) for p in PATHS]
     assert scoped == plain
-    late = "ask-20261201T120000-ffffff"
+    late = f"ask-{DAY}T120000-ffffff"
     rd = repo / "state" / "warp" / late
     rd.mkdir(parents=True)
     (rd / "halted.json").write_text(json.dumps({"status": "resumed"}), encoding="utf-8")

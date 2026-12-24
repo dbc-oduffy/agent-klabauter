@@ -449,6 +449,10 @@ class QueueFull(QueueFailed):
         self.cap = cap
 
 
+class QueueNotSubmitted(QueueFailed):
+    """The daemon route failed before the message was submitted, so nothing can be queued."""
+
+
 def queue_full_state(thread_id) -> dict | None:
     """The live queue-full record for `thread_id`, or None once cleared or past QUEUE_FULL_TTL_S."""
     record = _QUEUE_FULL.get(thread_id)
@@ -1099,12 +1103,21 @@ async def _daemon_active_view(ws, thread_id, name, owns_listener) -> bool:
 
 
 async def daemon_enqueue(endpoint, thread_id, name, daemon, owns_listener, text) -> dict:
-    """Prove the thread's native view and queue on the same verified daemon connection."""
-    async with _verified_daemon(endpoint, daemon) as ws:
-        async with asyncio.timeout(0.45):
-            if not await _daemon_active_view(ws, thread_id, name, owns_listener):
-                raise QueueFailed("Codex peer has no matching active native view")
-        message_id = await _submit_native(ws, thread_id, text)
+    """Prove the thread's native view and queue on the same verified daemon connection.
+
+    A failure before submission starts raises QueueNotSubmitted; a later one propagates unchanged."""
+    submitting = False
+    try:
+        async with _verified_daemon(endpoint, daemon) as ws:
+            async with asyncio.timeout(0.45):
+                if not await _daemon_active_view(ws, thread_id, name, owns_listener):
+                    raise QueueNotSubmitted("Codex peer has no matching active native view")
+            submitting = True
+            message_id = await _submit_native(ws, thread_id, text)
+    except Exception as exc:
+        if submitting:
+            raise
+        raise QueueNotSubmitted(str(exc) or type(exc).__name__) from exc
     return {"queued": True, "msg_id": message_id}
 
 

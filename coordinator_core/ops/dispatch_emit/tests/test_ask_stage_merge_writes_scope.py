@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit.ask_stage import AskStageError, stage
+from coordinator_core.ops.dispatch_emit.ask_stage import MERGE_HELD_KEY, AskStageError, _handler, stage
+from coordinator_core.session import touch_record
 
 SIZING_REL = "state/sizings/2026-12-11-merge-fixture.yaml"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -174,6 +175,87 @@ def test_an_ask_that_is_no_git_merge_is_not_refused_on_the_plan_path(tmp_path: P
     (repo / PLAN_REL).write_text(EMPTY_PLAN.format(sizing=SIZING_REL), encoding="utf-8", newline="\n")
     m = stage(repo, run_id="r1", plan_rel=PLAN_REL)
     assert [r.writes for r in m.rows] == [()]
+
+
+MERGE_INTENT = "Merge the local branch `feature/side` into main."
+
+
+def _dirty(repo: Path, rel: str) -> None:
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text("someone else\n", encoding="utf-8")
+
+
+def test_a_merged_path_with_a_foreign_uncommitted_edit_is_left_out_and_named(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    _dirty(repo, "pkg/a.py")
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+    assert _x1_writes(m) == ["b.txt"]
+    assert [d["path"] for d in m.dropped_writes] == ["pkg/a.py"]
+
+
+def test_the_handler_reply_names_the_held_path(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    _dirty(repo, "pkg/a.py")
+    reply = _handler({"run_id": "r1", "sizing_path": SIZING_REL}, repo_root=repo)
+    assert reply[MERGE_HELD_KEY] == ["pkg/a.py"], reply
+
+
+def test_a_replayed_reply_and_a_refire_still_name_the_held_path(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    _dirty(repo, "pkg/a.py")
+    params = {"run_id": "r1", "sizing_path": SIZING_REL}
+    _handler(params, repo_root=repo)
+    replay = _handler(params, repo_root=repo)
+    assert replay[MERGE_HELD_KEY] == ["pkg/a.py"], replay
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+    assert _x1_writes(m) == ["b.txt"]
+    assert [d["path"] for d in m.dropped_writes] == ["pkg/a.py"]
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_modified_tracked_merged_file_is_held(tmp_path: Path, staged: bool) -> None:
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature/edit")
+    (repo / "base.txt").write_text("edited\n", encoding="utf-8")
+    (repo / "c.txt").write_text("c\n", encoding="utf-8")
+    _git(repo, "add", "base.txt", "c.txt")
+    _git(repo, "commit", "-q", "-m", "edit")
+    _git(repo, "checkout", "-q", "main")
+    _sizing(repo, "Merge the branch `feature/edit` into main.")
+    _dirty(repo, "base.txt")
+    if staged:
+        _git(repo, "add", "base.txt")
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+    assert _x1_writes(m) == ["c.txt"]
+    assert [d["path"] for d in m.dropped_writes] == ["base.txt"]
+
+
+def test_this_sessions_own_uncommitted_edit_stays_in_the_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    _dirty(repo, "pkg/a.py")
+    mine = touch_record.compute_content_hash(repo / "pkg" / "a.py")
+    monkeypatch.setattr(
+        touch_record, "last_seen_hashes",
+        lambda sid, paths, root: {p: mine for p in paths if p == "pkg/a.py"},
+    )
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[], session_id="sess-mine")
+    assert sorted(_x1_writes(m)) == ["b.txt", "pkg/a.py"]
+    assert not m.dropped_writes
+
+
+def test_a_merge_whose_every_path_is_held_is_refused_naming_them(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    _dirty(repo, "pkg/a.py")
+    _dirty(repo, "b.txt")
+    with pytest.raises(AskStageError, match="^MERGE-WRITES-HELD: .*b.txt, pkg/a.py"):
+        stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
 
 
 def test_the_branch_merged_into_adds_no_writes(tmp_path: Path) -> None:

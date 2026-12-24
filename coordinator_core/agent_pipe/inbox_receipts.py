@@ -14,6 +14,7 @@ from coordinator_core.agent_pipe.contract import PIPE_DIRNAME, _checked_id
 from coordinator_core.agent_pipe.mailbox import _append_lock
 
 SETTINGS_KEY = "COORDINATOR_SETTINGS_HOME"
+RECEIPTS_MAX_BYTES = 2 * 1024 * 1024
 
 
 class ReceiptRootMissing(RuntimeError):
@@ -38,6 +39,11 @@ def write(sender_conversation: str, msg_id: str, receiver: str, ts: str) -> Path
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps({"msg_id": _checked_id("msg_id", msg_id), "receiver": receiver, "ts": ts}, ensure_ascii=False) + "\n").encode("utf-8")
     with _append_lock(path):
+        try:
+            if path.stat().st_size > RECEIPTS_MAX_BYTES:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except OSError:
+            pass
         fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             os.write(fd, data)
@@ -48,16 +54,18 @@ def write(sender_conversation: str, msg_id: str, receiver: str, ts: str) -> Path
 
 def read(sender_conversation: str) -> dict[str, dict]:
     """Map msg_id to its first receipt `{"msg_id","receiver","ts"}`; {} when the sender has none. Torn or non-object lines are skipped."""
-    try:
-        text = receipts_path(sender_conversation).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
+    base = receipts_path(sender_conversation)
     out: dict[str, dict] = {}
-    for line in text.splitlines():
+    for candidate in (base.with_name(base.name + ".1"), base):
         try:
-            rec = json.loads(line)
-        except ValueError:
+            text = candidate.read_text(encoding="utf-8")
+        except FileNotFoundError:
             continue
-        if isinstance(rec, dict) and isinstance(rec.get("msg_id"), str):
-            out.setdefault(rec["msg_id"], rec)
+        for line in text.splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("msg_id"), str):
+                out.setdefault(rec["msg_id"], rec)
     return out

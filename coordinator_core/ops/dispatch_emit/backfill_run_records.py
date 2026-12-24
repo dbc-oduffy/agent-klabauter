@@ -1,10 +1,12 @@
 """`dispatch.backfill_run_records`: commit ended runs' untracked run dirs and record writes in scoped batches.
 
-Params: `repo_root` (the target tree; falls back to the caller's worktree), `max_batches` (default 1, capped at `MAX_BATCHES`).
+Params: `repo_root` (the target tree; falls back to the caller's worktree), `max_batches` (default 1, capped at `MAX_BATCHES`),
+`dry_run` (true: `would_commit: [{runs, paths}]`, nothing committed and the cursor unmoved). An unknown param is refused.
 Reply: `{ok, committed: [{sha, runs, paths}], remaining, complete, unattributed}`; `remaining` counts run dirs in the whole
 record root still holding owed files, less the runs this call finished and the runs a live index entry holds; `complete` is true once a whole pass since
 the last commit examined every run dir and found none owing. Discovery stops taking windows after `SCAN_DEADLINE_S` once a batch
-is pending; commits are never cut.
+is pending; commits are never cut. A batch whose every owed path holds a peer's edits is passed over: its paths are in
+`unattributed`, its runs stay in `remaining`, and `complete` stays false until they are committed.
 A run is ended on a terminal record, or when no live index entry holds it, its run-dir listing is whole and its newest file
 predates the oldest live run's start. Discovery is one `git ls-files` per window of run dirs; a cursor (last run id examined)
 lives in the engine record dir and is only a hint. Each batch is one `ceremony.commit_v2` call over named paths from
@@ -29,6 +31,7 @@ WINDOW_RUNS = 50
 MAX_WINDOWS = 20
 MAX_BATCHES = 10
 DEFAULT_MAX_BATCHES = 1
+_PARAMS = ("repo_root", "max_batches", "dry_run")
 UNATTRIBUTED_CAP = 100
 CURSOR_FILE = "coordinator-backfill-run-records-cursor.json"
 CURSOR_DEADLINE_MS = 2000.0
@@ -256,7 +259,7 @@ def _commit(root: Path, batch: list, dirty: dict) -> dict:
     if not paths:
         if oversize:
             return {"committed": True, "sha": None, "paths": [], "held": held, "oversize": oversize}
-        return {"committed": False, "error": "every owed record path holds a peer hunk", "held": held}
+        return {"committed": False, "all_held": True, "held": held}
     params = {"paths": paths, "message": message, "one_commit": True, "on_main_reason": _ON_MAIN_REASON}
     if blobs:
         params["supplied_blobs"] = blobs
@@ -266,8 +269,8 @@ def _commit(root: Path, batch: list, dirty: dict) -> dict:
     return out
 
 
-def backfill(root: Path, max_batches: int) -> dict:
-    """Commit up to `max_batches` batches of ended runs' owed record paths; see the module docstring for the reply."""
+def backfill(root: Path, max_batches: int, *, dry_run: bool = False) -> dict:
+    """Commit (or, with `dry_run`, list) up to `max_batches` batches of ended runs' owed record paths; see the module docstring."""
     from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
 
     from coordinator_core.ops.dispatch_emit import process_artifact_policy
@@ -316,6 +319,19 @@ def backfill(root: Path, max_batches: int) -> dict:
             break
 
     batches = _batches(pending)
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "committed": [],
+            "would_commit": [
+                {"runs": list(dict.fromkeys(r for r, _ in b)), "paths": sorted({p for _, ps in b for p in ps})}
+                for b in batches[:max_batches]
+            ],
+            "remaining": len(all_hits - set(starts)),
+            "complete": False,
+            "unattributed": sorted(set(unattributed))[:UNATTRIBUTED_CAP],
+        }
     committed: list = []
     held_all: list = []
     oversize_all: list = []
@@ -332,6 +348,10 @@ def backfill(root: Path, max_batches: int) -> dict:
             continue
         held_all.extend(out.get("held") or ())
         oversize_all.extend(out.get("oversize") or ())
+        if out.get("all_held"):
+            # Trap: a failure here leaves the cursor in front of the batch, so no later run is ever reached.
+            done_units += len(batch)
+            continue
         if out.get("committed") is not True:
             failure = str(out.get("error") or out)
             break
@@ -368,11 +388,18 @@ def backfill(root: Path, max_batches: int) -> dict:
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.backfill_run_records" handler -- mutating, sync.
 
-    Params: ``repo_root`` (target tree; else the caller's worktree), ``max_batches`` (positive int, default 1, capped).
+    Params: ``repo_root`` (target tree; else the caller's worktree), ``max_batches`` (positive int, default 1, capped),
+    ``dry_run`` (bool, default false).
     Reply: ``{ok, committed: [{sha, runs, paths}], remaining, complete, unattributed}`` or ``{ok: false, error}``.
     ``remaining`` counts run dirs still holding owed files over the whole record root, live runs excluded.
     """
     params = params if isinstance(params, dict) else {}
+    unknown = sorted(str(k) for k in params if k not in _PARAMS and not str(k).startswith("_"))
+    if unknown:
+        return _error(f"unknown params: {', '.join(unknown)}. Accepted: {', '.join(_PARAMS)}")
+    dry_run = params.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        return _error("params.dry_run must be true or false")
     given = params.get("repo_root")
     if isinstance(given, str) and given.strip():
         root = Path(given)
@@ -388,4 +415,4 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if isinstance(max_batches, bool) or not isinstance(max_batches, int) or max_batches < 1:
         return _error("params.max_batches must be a positive integer")
     with call_io_scope.call_io_scope():
-        return backfill(root, max_batches)
+        return backfill(root, max_batches, dry_run=dry_run)

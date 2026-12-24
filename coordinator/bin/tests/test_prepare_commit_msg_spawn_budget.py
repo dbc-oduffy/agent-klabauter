@@ -240,9 +240,9 @@ def test_staged_path_derivation_is_one_index_only_spawn(repo, monkeypatch: pytes
     spawned = []
     real = cr._run_git
 
-    def _spy(args, timeout) -> bytes:
+    def _spy(args, *rest) -> bytes:
         spawned.append(list(args))
-        return real(args, timeout)
+        return real(args, *rest)
 
     monkeypatch.setattr(cr, "_run_git", _spy)
     assert mod._resolve_staged_paths() == ["staged.txt"]

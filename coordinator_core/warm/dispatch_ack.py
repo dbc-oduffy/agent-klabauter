@@ -20,6 +20,7 @@ import shutil
 import threading
 import time
 from collections import OrderedDict, deque
+from functools import partial
 from typing import Any, Callable, Optional
 
 DEFAULT_CAPACITY = 4000
@@ -255,6 +256,8 @@ _JOURNAL_SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU
 
 
 JOURNAL_DIRNAME = "ack-journal"
+#: The claims dir beside the journal; must equal `server._CLAIMS_DIRNAME`.
+_CLAIMS_DIRNAME = "dispatch-claims"
 
 
 def journal_dir_under(svc_dir: Any) -> str:
@@ -366,7 +369,7 @@ def _write_json(journal_dir: Any, path: str, payload: dict, *, exclusive: bool =
     """Write `payload` to `path` by tmp + `os.replace`, creating its bucket. The write
     never deletes and never starts retention. `exclusive` publishes by `os.link` instead, so an
     existing `path` is never replaced; that case returns True (the entry exists)."""
-    tmp = f"{path}.{os.getpid()}.tmp"
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
     bucket = os.path.dirname(path)
     try:
         try:
@@ -406,15 +409,16 @@ def record_outcome(
     result: Any = None,
     error_code: Optional[int] = None,
     error_message: Optional[str] = None,
+    replace: bool = False,
 ) -> bool:
     """Durably record that `key`'s op landed (`result`) or failed (`error`); an existing
-    entry is kept (check-then-replace, not atomic: two racing writers record the same outcome). Callable from the pool worker the moment its handler returns, so the
+    entry is kept, unless `replace` (AckStore.amend). Callable from the pool worker the moment its handler returns, so the
     outcome survives a worker killed, a broken pool or an engine restart before the
     accept process can stamp it. Stdlib-only, never raises; True when an entry now exists."""
     path = _write_path(journal_dir, key, _JOURNAL_SUFFIX)
     if path is None or outcome not in _FINISHED_OUTCOMES:
         return False
-    if _entry_exists(journal_dir, key, _JOURNAL_SUFFIX):
+    if not replace and _entry_exists(journal_dir, key, _JOURNAL_SUFFIX):
         return True
     entry: dict = {"outcome": outcome, "error_code": error_code}
     if outcome == OUTCOME_ERROR:
@@ -429,6 +433,12 @@ def record_outcome(
             entry["result"] = result
         else:
             entry["result_dropped"] = dropped
+    # An overdue worker may write while `amend` does: only `amend` may replace. A drive without hard links
+    # cannot publish exclusively and is written the plain way.
+    if not replace and (
+        _write_json(journal_dir, path, entry, exclusive=True) or _entry_exists(journal_dir, key, _JOURNAL_SUFFIX)
+    ):
+        return True
     return _write_json(journal_dir, path, entry)
 
 
@@ -659,21 +669,28 @@ def read_resolution(journal_dir: Any, key: str) -> Optional[dict]:
     return None
 
 
-def _intent_owner_alive(intent: dict) -> bool:
-    """Whether the engine that wrote `intent` still runs. A pid whose start time differs from the
-    recorded one is another process. When neither psutil nor a safe probe can answer, the owner
-    reads alive: an unresolved intent is retried, a wrong verdict is not undone."""
-    pid = intent.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool):
-        return False
-    if pid == os.getpid():
+def pid_alive(pid: int, *, started: Optional[float] = None, started_by: Optional[float] = None) -> bool:
+    """Whether the process that held `pid` still runs. `started` is its recorded start time;
+    `started_by` is a time it had already started by (a claim's write time): a process started
+    later reused the pid. An unreaped zombie is gone where psutil can tell. Liveness that cannot
+    be read counts as alive. Never calls `os.kill` on Windows."""
+    if pid <= 0 or pid == os.getpid():
         return True
+    try:
+        import psutil
+
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return False
+        except psutil.NoSuchProcess:  # ZombieProcess is a subclass
+            return False
+    except Exception:  # noqa: BLE001 -- no psutil, or unreadable: the probes below decide
+        pass
     now = pid_start_time(pid)
     if now is not None:
-        recorded = intent.get("pid_start")
-        if isinstance(recorded, (int, float)):
-            return abs(now - float(recorded)) <= _START_TIME_TOLERANCE_SECS
-        return True
+        if started is not None and abs(now - started) > _START_TIME_TOLERANCE_SECS:
+            return False
+        return started_by is None or now <= started_by + _START_TIME_TOLERANCE_SECS
     try:
         import psutil
 
@@ -690,6 +707,44 @@ def _intent_owner_alive(intent: dict) -> bool:
     except OSError:
         return True
     return True
+
+
+def _read_claim(journal_dir: Any, key: str) -> "Optional[tuple[int, float]]":
+    """`(pid, write time)` of `key`'s claim file in the claims dir beside `journal_dir`, else None."""
+    if not _valid_key(journal_dir, key):
+        return None
+    path = os.path.join(os.path.dirname(os.fspath(journal_dir).rstrip("/\\")), _CLAIMS_DIRNAME, key)
+    try:
+        with open(path, "rb") as handle:
+            pid = int(handle.read(32).strip())
+            written = os.fstat(handle.fileno()).st_mtime
+    except (OSError, ValueError):
+        return None
+    return pid, written
+
+
+def claim_worker_gone(journal_dir: Any, key: str, *, engine_pid: Any = None) -> Optional[int]:
+    """The pid of the worker that claimed `key` when that process is gone, else None (unclaimed,
+    released, still running, or unreadable). A claim naming `engine_pid` or this process is an
+    accept-side withdrawal, not a worker."""
+    claim = _read_claim(journal_dir, key)
+    if claim is None:
+        return None
+    pid, written = claim
+    if pid == engine_pid or pid_alive(pid, started_by=written):
+        return None
+    return pid
+
+
+def _intent_owner_alive(intent: dict) -> bool:
+    """Whether the engine that wrote `intent` still runs. A pid whose start time differs from the
+    recorded one is another process. When liveness cannot be read the owner reads alive: an
+    unresolved intent is retried, a wrong verdict is not undone."""
+    pid = intent.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return False
+    recorded = intent.get("pid_start")
+    return pid_alive(pid, started=float(recorded) if isinstance(recorded, (int, float)) else None)
 
 
 def reconcile_intent(
@@ -1089,6 +1144,39 @@ class AckStore:
                 self._pin(key)
             self._changed.notify_all()
 
+    def amend(self, key: str, result: Any) -> Optional[Callable[[], bool]]:
+        """`key` reads `result` from now on, whatever it was stamped with: its caller got this answer in place
+        of the op's. Returns the journal write still to be done, None when there is none; no disk is touched here."""
+        size, dropped = self._measure(result)
+        with self._lock:
+            record = self._records.get(key)
+            if record is None:
+                return None
+            for stale in ("is_alive", "worker_pid", "worker_dead", "worker_start", "locate", "result_dropped",
+                          "failure_text", "failure_at", "failure_read", "journaled"):
+                record.pop(stale, None)
+            record.update(state=_STAMPED, outcome=OUTCOME_RESULT, error_code=None, result_offered=True,
+                          result_digest=_outcome_digest(result))
+            self._drop_result(key)
+            record.pop("result_dropped", None)
+            if size is not None:
+                self._retain_result(key, result, size)
+            else:
+                record["result_dropped"] = dropped
+            self._pin(key)
+            self._changed.notify_all()
+        if not self._journal_dir:
+            return None
+
+        def journal() -> bool:
+            for _attempt in range(10):
+                if record_outcome(self._journal_dir, key, OUTCOME_RESULT, result=result, replace=True):
+                    return True
+                time.sleep(0.02)  # Windows refuses to replace an entry a poll is just reading
+            return False
+
+        return journal
+
     def stamp_killing(
         self, key: str, worker_pid: Optional[int], is_alive: Callable[[], bool],
         *, writers_ended: Optional[Callable[[], bool]] = None,
@@ -1145,14 +1233,20 @@ class AckStore:
             return
         pid, probe = found
         start = pid_start_time(pid)
+        if probe is None:
+            # The pool no longer lists the pid: read the process itself. `pid_alive` owns the
+            # start-time check, so no `worker_start` is kept and an unreadable pid stays alive.
+            claim = _read_claim(self._journal_dir, key)
+            written = claim[1] if claim is not None and claim[0] == pid else None
+            probe = partial(pid_alive, pid, started=start, started_by=written)
+            start = None
         with self._lock:
             record = self._records.get(key)
             if record is None or record["state"] != _ADMITTED or "worker_pid" in record:
                 return
             record["worker_pid"] = pid
             record["worker_start"] = start
-            if probe is not None:
-                record["is_alive"] = probe
+            record["is_alive"] = probe
             record.pop("locate", None)
 
     def mark_worker_dead(self, pid: int) -> int:

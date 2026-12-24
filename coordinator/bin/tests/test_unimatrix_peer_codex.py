@@ -99,6 +99,9 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
     monkeypatch.setattr(proc, "codex_terminal_owns_listener", lambda alias, port, tabs=None:
                         alias == name and port == 50717 and case not in ("switched", "detached", "wrong-port"))
 
+    dormant = case in ("switched", "detached", "wrong-port", "expired", "wrong-daemon", "invalid-origin")
+    held = dormant or (case == "alias" and route == "local")
+
     async def send():
         service = router.Router([peer], sessions_dir=tmp_path, state_dir=tmp_path,
                                 endpoint_dir=tmp_path, codex_locks_dir=tmp_path / "thread-writer-locks")
@@ -112,8 +115,9 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
         if route == "relay":
             advertised = await service._dispatch({"op": "daemon-roster"})
             assert advertised.get("peers") == ([{"vendor": "codex", "target": target, "name": name,
-                                                  "box": router._contract().local_box()}]
-                                                if case in ("attended", "alias") else [])
+                                                  "box": router._contract().local_box(),
+                                                  **({"dormant": True} if dormant else {})}]
+                                                if dormant or case in ("attended", "alias") else [])
             calls.clear()
             frame = {"from": "uds:/tmp/relay", "message": {"content":
                      '<cross-session-message from="claude.machine-a" from-name="claude" from-box="machine-a">C1 challenge</cross-session-message>'}}
@@ -139,6 +143,8 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
         if route == "relay":
             sent = next(params["input"][0]["text"] for method, params in calls if method == "thread/queue/add")
             assert sent.startswith("[claude] C1 challenge") and "--to claude.machine-a" in sent
+    elif held:
+        assert response["ok"] is True and response["held"] is True and response["hold_expires_at"]
     else:
         assert response["ok"] is False
     if case in ("switched", "detached", "wrong-port"):

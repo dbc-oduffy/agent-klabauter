@@ -506,3 +506,18 @@ def test_ledger_capture_is_windows_only(ledger_seams, monkeypatch: pytest.Monkey
     monkeypatch.setattr(rec.sys, "platform", "linux")
     rec._handler({"payload": _fg("nohup python loop.py &")})
     assert snaps == []
+
+
+def test_a_powershell_call_operator_is_no_detached_stage() -> None:
+    command = "Start-Process python; & git status"
+    needles = rec._detached_needles(command, powershell=True)
+    assert needles and not any("git" in needle for needle in needles)
+    assert rec._detached_needles("& git status", powershell=True) == []
+
+
+def test_a_powershell_launch_behind_a_call_operator_is_ledgered() -> None:
+    from coordinator_core.ops import _spawn_ledger as ledger
+
+    command = "if ($x) { & $exe status }\nStart-Process python -ArgumentList run.py"
+    assert ledger.detach_shape(command, powershell=True) == "recordable"
+    assert any("python" in needle for needle in rec._detached_needles(command, powershell=True))

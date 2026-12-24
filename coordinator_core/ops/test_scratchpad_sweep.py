@@ -1012,3 +1012,23 @@ def test_watchdog_ceiling_bails_remaining_directories_never_touches_them(tmp_pat
     assert bail_sids == {_SID_LIVE, _SID_DEAD_RECENT, _SID_DEAD_OLD, _SID_NO_SCRATCHPAD}
     assert result["bytes_reclaimed"] == 0
     assert result["bytes_reclaimable"] == 0
+
+
+def test_a_reclaimed_scratchpad_is_logged_before_removal(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from coordinator_core.ops.deletion_journal import DeletionJournal
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    _build_fixture(tmp_path)
+    log = tmp_path / "settings" / "logs" / "deletions.jsonl"
+    real, seen = shutil.rmtree, []
+
+    def spy(path, *a, **k):
+        seen.append((str(path), log.read_text(encoding="utf-8") if log.exists() else ""))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(shutil, "rmtree", spy)
+    _sweep(tmp_path, reclaim=True, journal=DeletionJournal(None, "cruft_sweep"))
+    removed = [(path, text) for path, text in seen if _SID_DEAD_OLD in path]
+    assert removed and all(_SID_DEAD_OLD in text for _path, text in removed)

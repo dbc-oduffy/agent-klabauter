@@ -17,7 +17,8 @@ run's raw ``kept.json`` image while its ``withheld-own-delta.json`` holds a diff
 Reply: ``{ok, sha, rebased, sync_refused}``; a non-empty ``sync_refused`` adds ``sync_incomplete: true`` and
 ``worktree_sync_refused`` (the landing stands, those paths stay byte-intact); ``ownerless`` names landed paths no run
 manifest declares (advisory); ``gate_unverified`` names a pre-commit gate that could not run and so allowed
-(advisory); ``stranded`` names ``[{path, kind, reason, run_id}]``, the recorded sibling paths of a
+(advisory); ``scratch_input_advisory`` holds one ``[scratch-input]`` line when a landed file reads a needed
+file from a scratch folder (advisory); ``stranded`` names ``[{path, kind, reason, run_id}]``, the recorded sibling paths of a
 halted run (``touched-blobs.json``) the landing leaves behind (advisory: the landing stands). Refusal:
 ``{ok: false, error, refused}``.
 """
@@ -244,6 +245,19 @@ def _uncommitted_attr_names(root: Path, paths: list) -> Optional[list]:
         return None
 
 
+def _scratch_input_advisory(root: Path, paths: list) -> list:
+    """At most one ``[scratch-input]`` line over the landed worktree bytes; never a refusal."""
+    from coordinator_core.ops.ceremony.commit_gates import scratch_input_advisory_gate
+
+    def read(rel: str) -> Optional[bytes]:
+        try:
+            return (root / rel).read_bytes()
+        except OSError:
+            return None
+
+    return scratch_input_advisory_gate(root, paths, read).diagnostics
+
+
 def hand_land(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Land ``params['paths']`` with ``params['message']`` on HEAD; see the module docstring for the reply."""
     from coordinator_core.git import git_state
@@ -325,6 +339,7 @@ def hand_land(params: dict, repo_root: Optional[Path] = None) -> dict:
         land_intent.mark(land_intent.PHASE_CLAIMED)
         return _refuse(f"{type(exc).__name__}: {exc}", "commit")
     land_intent.mark(land_intent.PHASE_COMMITTED, outcome.sha)
+    scratch_input = _scratch_input_advisory(root, paths)
     return {
         "ok": True,
         "sha": outcome.sha,
@@ -333,6 +348,7 @@ def hand_land(params: dict, repo_root: Optional[Path] = None) -> dict:
         **({"stranded": stranded} if stranded else {}),
         **({"ownerless": ownerless} if ownerless else {}),
         **({"gate_unverified": gate_unverified} if gate_unverified else {}),
+        **({"scratch_input_advisory": scratch_input} if scratch_input else {}),
         **sync_report(outcome),
     }
 

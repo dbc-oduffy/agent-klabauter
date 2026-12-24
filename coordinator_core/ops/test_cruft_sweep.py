@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import sys
 import time
@@ -1763,3 +1764,42 @@ def test_unlink_links_in_on_a_link_root_removes_only_the_link(tmp_path):
 
     assert cruft_sweep._unlink_links_in(link) == 1
     assert not link.exists() and (outside / "precious.txt").exists()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_sweep_scratch_keeps_codex_dirs_only_while_a_worker_is_live(tmp_path, monkeypatch, live):
+    from coordinator_core.ops import test_cruft_sweep_export_trees as trees
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(cruft_sweep, "codex_scratch_in_use", lambda root: live)
+    scratch = tmp_path / "repo" / "scratch"
+    scratch.mkdir(parents=True)
+    homes = [trees._make_tree(scratch, name) for name in ("codex-home", "codex-tmp")]
+
+    trees._sweep(scratch.parent, apply=True)
+
+    assert [p.exists() for p in homes] == [live, live]
+
+
+def test_cli_trigger_reaches_the_rows(tmp_path, monkeypatch):
+    from coordinator_core.ops.deletion_journal import DeletionJournal
+
+    script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "cruft-sweep.py"
+    monkeypatch.syspath_prepend(str(script.parent))
+    spec = importlib.util.spec_from_file_location("cruft_sweep_cli_trigger", script)
+    cli = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, cli)
+    spec.loader.exec_module(cli)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    for name in ("_bootstrap_engine", "_resolve_and_guard_content_root", "_acquire_lock", "_release_lock",
+                 "_apply_machine_local_days_override"):
+        monkeypatch.setattr(cli, name, lambda *a: None)
+    monkeypatch.setattr(
+        cli, "_sweep_harness",
+        lambda cfg, totals: DeletionJournal(None, "cruft_sweep").before([(tmp_path / "x", 1)]),
+    )
+
+    assert cli.main(["--class", "harness", "--trigger", "workday-complete"]) == 0
+
+    log = tmp_path / "settings" / "logs" / "deletions.jsonl"
+    assert '"trigger":"workday-complete"' in log.read_text(encoding="utf-8")

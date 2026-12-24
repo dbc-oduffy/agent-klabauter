@@ -194,6 +194,7 @@ def test_rendered_remedy_is_three_shell_tokens(tmp_path, monkeypatch):
         "repo_root": str(tmp_path),
         "cadence": "workday_complete",
         "apply": True,
+        "trigger": "manual:scratch-banner",
     }
 
 
@@ -212,10 +213,22 @@ def test_over_size_launches_the_op_once_and_says_so(tmp_path, monkeypatch):
     calls = _recording_launcher(monkeypatch)
     out = _banner(tmp_path, ScratchRead(True, 3, SCRATCH_WARN_BYTES + 1), monkeypatch)
     assert calls == [
-        (str(tmp_path), {"repo_root": str(tmp_path), "cadence": "workday_complete", "apply": True})
+        (str(tmp_path), {"repo_root": str(tmp_path), "cadence": "workday_complete", "apply": True,
+                         "trigger": "session-start:unknown"})
     ]
     assert "cleanup started in the background" in out[0]
     assert out[0].startswith("── ⚠ Scratch is")
+
+
+@pytest.mark.parametrize(("source", "expected"), [("compact", "compact"), ("", "unknown"), (None, "unknown")])
+def test_handler_names_the_session_start_source_in_the_launch(tmp_path, monkeypatch, source, expected):
+    calls = _recording_launcher(monkeypatch)
+    monkeypatch.setattr(
+        po, "read_scratch", lambda roots, **kw: ScratchRead(True, 3, SCRATCH_WARN_BYTES + 1)
+    )
+    monkeypatch.setattr(po, "_resolve_repo_root", lambda env, cwd: str(tmp_path))
+    po._handler({"payload": {"cwd": str(tmp_path), "env": {}, "source": source}})
+    assert [p["trigger"] for _, p in calls] == [f"session-start:{expected}"]
 
 
 def test_entry_bound_launches(tmp_path, monkeypatch):

@@ -48,8 +48,10 @@ Negative-spec:
     positive "is this a container" detection — the latter is rejected because a
     misdetect there would wrongly ADMIT a workstation. A negative check can only
     wrongly REFUSE a real container, which is loud and recoverable.
-  - Never fetches the engine corpus. It is the lazy tier — see `Report.corpus`
-    and the § "The example-retrieval-repo half" banner below.
+  - Never fetches the engine corpus in the foreground, and never fetches it itself.
+    The full corpus is the lazy tier (`Report.corpus`). When a mounted repo needs
+    Unreal retrieval, `start_ue_retrieval_install` starts the UE addon's own
+    installer detached for the light tier (structural index and docs band).
 
 Two halves, one script. The steps above `main`'s doctrine rows land a working COORDINATOR
 and no retrieval; the rag rows after them land the retrieval surfaces a session cannot
@@ -68,6 +70,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import contextlib
 import json
 import os
 import platform
@@ -250,15 +253,52 @@ NETWORK_MAX_ATTEMPTS = 3
 #: installer's own internal pip ceiling so a wedged pip is reported by the layer
 #: that can name the package. A ceiling is not a budget.
 #:
-#: example-retrieval-repo's `--cloud` mode installs its READ profile only (no torch, no
-#: embed-model prefetch, no scip builds), so the cold install is base wheels
-#: plus LSP provisioning. The figure is provisional headroom, not a measurement.
+#: example-retrieval-repo's `--cloud` mode installs its READ profile (no torch, no index-side
+#: weights, no scip builds): base wheels, LSP provisioning, each addon's own
+#: pre-boot step, and the serving query encoders, which it prefetches on every
+#: profile.
 RAG_INSTALL_TIMEOUT_S = 960
-#: Foreground budget for the retrieval install. Past it the install is NOT
-#: killed for good: it is restarted detached (`RAG_INSTALL_DEFERRED_LOG`) and
-#: the rest of the pipeline proceeds, so the settings writes always land inside
-#: the platform's setup-script budget. Provisional, not measured.
-RAG_INSTALL_BUDGET_S = 420
+#: Measured: this step's `elapsed_s` in a cold container's `cloud-setup-report.json`,
+#: before the installer prefetched its query encoders (one container, one run).
+RAG_INSTALL_COLD_MEASURED_S = 347
+#: external-constraint: the installer's `--cloud` run prefetches the serving query
+#: encoders on every profile, about 1 GB by its own figures: the code class's pinned
+#: archive (`size_bytes` in its `onnx_artifacts.json`) plus its ~550 MB size hint for
+#: the text class (`prefetch_embed_model.py`).
+RAG_ENCODER_PREFETCH_BYTES = 505_467_560 + 550 * 1_000_000
+#: Measured on that container: the prefetch step with every encoder already cached.
+RAG_ENCODER_PREFETCH_WARM_S = 22
+#: Measured on that container: one 64 MiB range of the pinned encoder weights, in bytes/s.
+RAG_ENCODER_FETCH_MEASURED_BYTES_PER_S = 41_000_000
+#: Foreground budget for the retrieval install: the measured cold install, the
+#: measured warm prefetch, and the cold encoder transfer at half the measured
+#: rate. Past it the install is NOT killed for good: it is restarted detached
+#: (`RAG_INSTALL_DEFERRED_LOG`) and the rest of the pipeline proceeds, so the
+#: settings writes always land inside the platform's setup-script budget. A link
+#: slower than half the measured rate therefore defers the install, never fails it.
+RAG_INSTALL_BUDGET_S = (
+    RAG_INSTALL_COLD_MEASURED_S
+    + RAG_ENCODER_PREFETCH_WARM_S
+    + -(-2 * RAG_ENCODER_PREFETCH_BYTES // RAG_ENCODER_FETCH_MEASURED_BYTES_PER_S)
+)
+#: external-constraint: the hosts the retrieval installer's `--cloud` run fetches from
+#: (its `docs/install/AGENT.md`, "Network prerequisite"), each with what a session
+#: does not get when the host is unreachable.
+RETRIEVAL_EGRESS_HOSTS = {
+    "github.com": "release downloads: the code query encoder (semantic search over code), "
+                  "prebuilt repo indexes, the UE engine corpus, the clang toolchain",
+    "api.github.com": "authenticated release downloads: the code query encoder, prebuilt repo "
+                      "indexes, the UE engine corpus",
+    "release-assets.githubusercontent.com": "every GitHub release asset (the redirect target): the "
+                                            "code query encoder, prebuilt repo indexes, the UE engine corpus",
+    "huggingface.co": "query-encoder metadata: semantic search cannot embed a query",
+    "cas-bridge.xethub.hf.co": "query-encoder weights: semantic search cannot embed a query",
+}
+RETRIEVAL_GITHUB_AUTH_LOSS = (
+    "private release assets: the code query encoder, prebuilt repo indexes, the UE engine corpus"
+)
+EGRESS_PROBE_TIMEOUT_S = 10.0
+GH_AUTH_PROBE_TIMEOUT_S = 15.0
 RAG_INSTALL_DEFERRED_LOG = Path("/root/example-retrieval-repo-cloud-install.log")
 MACHINE_LOCAL_TIMEOUT_S = 60
 #: Kill ceiling for a direct `machine-local` spawn (== coordinator_core.machine_local_spawn
@@ -437,6 +477,12 @@ class Report:
     #: `start_work_target_indexing`: the detached readiness worker started for the
     #: session's work targets, and the status file it keeps current.
     rag_work_targets: dict | None = None
+    #: Verdict of `check_retrieval_prerequisites`: how GitHub is authenticated, the
+    #: hosts that answered, and each gap with what the session is not served for it.
+    retrieval_prerequisites: dict | None = None
+    #: Verdict of `start_ue_retrieval_install`: why UE retrieval is needed and the
+    #: detached worker's pid, status file and log; or why nothing was started.
+    ue_retrieval: dict | None = None
     #: Verdicts of `pin_hook_interpreter`, `register_path_probe_hook` and
     #: `follow_engine_link_in_pth`.
     hook_interpreter: dict | None = None
@@ -456,11 +502,12 @@ class Report:
     #: Verdict of the post-install uv cache reclaim: the cache dir, bytes before
     #: and after, or why nothing was cleaned. See `reclaim_uv_cache`.
     uv_cache_reclaim: dict | None = None
-    #: The engine corpus is never fetched here: it is the lazy tier, and nothing
+    #: The engine vector store is never fetched here: it is the lazy tier, and nothing
     #: about launching a session needs it. Declared as a constant on the report
     #: rather than produced by a pipeline step — a step that assigns a literal
     #: buys timing, a failure envelope and a step-list row for no work.
-    #: Review: coordinator:overengineering-reviewer (F7).
+    #: Review: coordinator:overengineering-reviewer (F7). The light tier a session
+    #: does need is `ue_retrieval`.
     corpus: dict = field(
         default_factory=lambda: {
             "hydrated": False,
@@ -1753,32 +1800,56 @@ def _claude_home() -> Path:
     return Path(base) / ".claude"
 
 
-def _read_manifest_name(path: Path, default: str) -> str:
+def _coordinator_plugin_identity() -> "tuple[str, list[str]]":
+    """`(marketplace name, [<plugin>@<marketplace>, ...])` as the coordinator
+    clone's own marketplace manifest declares them.
+
+    invariant: the harness resolves an `enabledPlugins` key against the name the
+    manifest declares, never the clone's directory name, so no caller spells
+    either half as a literal. A clone with no manifest yet answers the published
+    names; a manifest that is there but unreadable, or names no marketplace or
+    no plugin, raises.
+    """
+    manifest = Path(CLONES["coordinator-claude"]["dest"]).joinpath(
+        *_hook_plane_module().MARKETPLACE_MANIFEST_REL
+    )
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return default
-    if isinstance(data, dict):
-        name = data.get("name")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    return default
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"name": "agent-coordinator", "plugins": [{"name": "coordinator"}]}
+    name = data.get("name") if isinstance(data, dict) else None
+    entries = data.get("plugins") if isinstance(data, dict) else None
+    plugins = [
+        entry["name"]
+        for entry in entries or []
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]
+    ]
+    if not isinstance(name, str) or not name or not plugins:
+        raise ValueError(f"{manifest} declares no usable marketplace name or plugin")
+    return name, [f"{plugin}@{name}" for plugin in plugins]
 
 
-def _coordinator_marketplace_identity(plugin_root: Path) -> tuple[str, str]:
-    marketplace_name = _read_manifest_name(
-        plugin_root / ".claude-plugin" / "marketplace.json", "agent-coordinator"
-    )
-    plugin_name = _read_manifest_name(
-        plugin_root / ".claude-plugin" / "plugin.json", "coordinator"
-    )
-    return marketplace_name, plugin_name
+def _marketplaces_at(settings: dict, path: str) -> "list[str]":
+    """Names `settings` registers as a directory marketplace at `path`."""
+    registered = settings.get("extraKnownMarketplaces")
+    return [
+        name
+        for name, spec in (registered if isinstance(registered, dict) else {}).items()
+        if isinstance(spec, dict)
+        and isinstance(spec.get("source"), dict)
+        and spec["source"].get("path") == path
+    ]
 
 
 def register_plugin_settings() -> None:
     """Write `$CLAUDE_HOME/settings.json` (or `$HOME/.claude/settings.json`)
     so the coordinator plugin is registered before Claude Code launches in
     this cloud VM.
+
+    The marketplace name and each `enabledPlugins` key come from the clone's
+    marketplace manifest (`_coordinator_plugin_identity`). A registration of
+    the same clone under any other name is removed with the keys enabled
+    against it: it names nothing the harness can resolve.
 
     Modelled on coordinator-content-repo's `coordinator/templates/cloud-env/setup.sh`
     phase 3 (lines 125-161): a `directory` marketplace source pointing at the
@@ -1825,17 +1896,20 @@ def register_plugin_settings() -> None:
         settings = {}
 
     marketplace_path = CLONES["coordinator-claude"]["dest"]
-    mp_name, plugin_name = _coordinator_marketplace_identity(Path(marketplace_path))
-    extra_mkts = settings.setdefault("extraKnownMarketplaces", {})
-    if mp_name != "coordinator-claude":
-        extra_mkts.pop("coordinator-claude", None)
-    extra_mkts[mp_name] = {
+    marketplace_name, plugin_keys = _coordinator_plugin_identity()
+    marketplaces = settings.setdefault("extraKnownMarketplaces", {})
+    enabled = settings.setdefault("enabledPlugins", {})
+    for stale in _marketplaces_at(settings, marketplace_path):
+        if stale == marketplace_name:
+            continue
+        del marketplaces[stale]
+        for key in [key for key in enabled if key.rsplit("@", 1)[-1] == stale]:
+            del enabled[key]
+    marketplaces[marketplace_name] = {
         "source": {"source": "directory", "path": marketplace_path}
     }
-    enabled = settings.setdefault("enabledPlugins", {})
-    if mp_name != "coordinator-claude":
-        enabled.pop(f"{plugin_name}@coordinator-claude", None)
-    enabled[f"{plugin_name}@{mp_name}"] = True
+    for key in plugin_keys:
+        enabled[key] = True
     env_block = settings.setdefault("env", {})
     env_block["COORDINATOR_PROBE_CANARY"] = "1"
     # The install lands in a non-default settings home, and this process' own
@@ -1853,15 +1927,15 @@ def register_plugin_settings() -> None:
     _atomic_write_json(settings_path, settings)
 
     known_mp_path = claude_home / "plugins" / "known_marketplaces.json"
-    if known_mp_path.is_file() and mp_name != "coordinator-claude":
+    if known_mp_path.is_file() and marketplace_name != "coordinator-claude":
         try:
             km = json.loads(known_mp_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             km = None
         if isinstance(km, dict) and "coordinator-claude" in km:
             old_entry = km.pop("coordinator-claude")
-            if mp_name not in km and isinstance(old_entry, dict):
-                km[mp_name] = old_entry
+            if marketplace_name not in km and isinstance(old_entry, dict):
+                km[marketplace_name] = old_entry
             _atomic_write_json(known_mp_path, km)
 
 
@@ -1908,10 +1982,18 @@ def verify_plugin_settings(report: Report) -> None:
     `register_plugin_settings` just wrote in memory, which is the failure mode
     this half exists to prevent (a write that silently no-ops would otherwise
     still report success).
+
+    The marketplace and plugin keys it looks for are the manifest's
+    (`_coordinator_plugin_identity`), the same derivation the write used.
+    Raises after recording when the manifest cannot be read, the marketplace is
+    not registered under its declared name, or a declared plugin is not
+    enabled: `run_step` carries that to the session verdict.
     """
     settings_path = _claude_home() / "settings.json"
     result = {
         "settings_path": str(settings_path),
+        "marketplace_name": None,
+        "plugin_keys": [],
         "marketplace_registered": False,
         "marketplace_path": None,
         "plugin_enabled": False,
@@ -1925,12 +2007,21 @@ def verify_plugin_settings(report: Report) -> None:
         report.plugin_settings = result
         return
 
-    mp_name, plugin_name = _coordinator_marketplace_identity(Path(CLONES["coordinator-claude"]["dest"]))
-    marketplace = settings.get("extraKnownMarketplaces", {}).get(mp_name, {})
+    identity_error = None
+    try:
+        marketplace_name, plugin_keys = _coordinator_plugin_identity()
+    except Exception as exc:  # noqa: BLE001 - recorded, then raised below
+        marketplace_name, plugin_keys = None, []
+        identity_error = f"{type(exc).__name__}: {exc}"
+        result["identity_error"] = identity_error
+    result["marketplace_name"] = marketplace_name
+    result["plugin_keys"] = plugin_keys
+    marketplace = settings.get("extraKnownMarketplaces", {}).get(marketplace_name, {})
     marketplace_path = marketplace.get("source", {}).get("path")
     result["marketplace_registered"] = marketplace_path is not None
     result["marketplace_path"] = marketplace_path
-    result["plugin_enabled"] = bool(settings.get("enabledPlugins", {}).get(f"{plugin_name}@{mp_name}"))
+    enabled = settings.get("enabledPlugins", {})
+    result["plugin_enabled"] = bool(plugin_keys) and all(enabled.get(key) for key in plugin_keys)
     result["probe_canary_seeded"] = bool(settings.get("env", {}).get("COORDINATOR_PROBE_CANARY"))
     result["auto_compact_window_env"] = settings.get("env", {}).get(AUTO_COMPACT_WINDOW_ENV)
     result["auto_compact_window_setting"] = settings.get(AUTO_COMPACT_WINDOW_SETTING)
@@ -1954,6 +2045,11 @@ def verify_plugin_settings(report: Report) -> None:
             "this window; it does not set the window. At 80 the cut is ~0.8x."
         ),
     }
+    if identity_error or not (result["marketplace_registered"] and result["plugin_enabled"]):
+        raise RuntimeError(
+            "the coordinator plugin is not registered under the names its marketplace "
+            f"manifest declares: {identity_error or result}"
+        )
 
 
 def register_live_plugin_record() -> None:
@@ -2052,6 +2148,29 @@ def _resolve_marketplace_plugin_source(marketplace_path: Path, plugin_name: str)
     return None
 
 
+def _enabled_coordinator_plugin_keys() -> "list[str]":
+    """Every `enabledPlugins` key `settings.json` turns on for the coordinator
+    clone: the manifest's own keys, plus any key enabled against a marketplace
+    name registered at the clone's path. Empty when nothing is readable."""
+    clone = CLONES["coordinator-claude"]["dest"]
+    try:
+        settings = json.loads((_claude_home() / "settings.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - an unreadable settings file enables nothing
+        return []
+    if not isinstance(settings, dict):
+        return []
+    enabled = settings.get("enabledPlugins")
+    enabled = enabled if isinstance(enabled, dict) else {}
+    names = set(_marketplaces_at(settings, clone))
+    try:
+        names.add(_coordinator_plugin_identity()[0])
+    except Exception:  # noqa: BLE001 - verify_plugin_settings reports the manifest
+        pass
+    return sorted(
+        key for key, on in enabled.items() if on and key.rsplit("@", 1)[-1] in names
+    )
+
+
 def verify_plugin_install_path(report: Report) -> None:
     """Read the installed-plugin record back OFF DISK and check that the path it
     names actually resolves to a plugin root.
@@ -2068,6 +2187,10 @@ def verify_plugin_install_path(report: Report) -> None:
     Never raises: a miss is a RECORDED verdict. Presence of the directory is not
     accepted on its own — the plugin manifest must be readable under it, because
     an empty directory at the right path resolves and serves nothing.
+
+    An `enabledPlugins` key for the coordinator clone that no installed record
+    carries is an unresolvable entry too: the harness enables a name nothing
+    answers to, and the plugin's skills, agents and hooks never load.
 
     Each unresolvable entry carries a `reason` naming WHICH of the two probes
     failed and on WHAT path — `installPath` itself missing/not-a-directory, or
@@ -2097,6 +2220,7 @@ def verify_plugin_install_path(report: Report) -> None:
         "entries": [],
         "resolves": False,
     }
+    enabled_keys = _enabled_coordinator_plugin_keys()
     try:
         data = json.loads(record_path.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001 - an absent/unreadable record is a recorded miss
@@ -2171,6 +2295,19 @@ def verify_plugin_install_path(report: Report) -> None:
             else:
                 entry["reason"] = "no installPath was recorded for this entry"
             result["entries"].append(entry)
+
+    for key in enabled_keys:
+        if not isinstance(plugins.get(key), list) or not plugins[key]:
+            result["entries"].append(
+                {
+                    "key": key,
+                    "install_path": None,
+                    "path_exists": False,
+                    "manifest_readable": False,
+                    "pinned_sha": None,
+                    "reason": "enabled in settings.json, but no installed plugin carries this key",
+                }
+            )
 
     result["unresolvable"] = [
         entry["key"]
@@ -2330,9 +2467,10 @@ def verify_global_doctrine(report: Report) -> None:
 #   - NO dependency list is declared here. Example-retrieval-repo's installer derives the
 #     pinned pre-boot set from its own tracked list at run time; a second copy
 #     living here would be the copy nobody updates and the one that is stale.
-#   - NO corpus is fetched. The engine corpus is the lazy tier whatever the
-#     transfer rate makes it look like it could afford — see
-#     `Report.corpus`.
+#   - NO corpus is fetched by this script. The engine vector store is the lazy
+#     tier whatever the transfer rate makes it look like it could afford — see
+#     `Report.corpus`. The light tier is the UE addon installer's to fetch, in
+#     the background (`start_ue_retrieval_install`).
 #   - NO cloud DETECTION is performed here. The mode is the installer's own
 #     decision from the documented harness signal (`resolve_cloud_mode`); this
 #     caller passes `--cloud` because it KNOWS first-hand it is the cloud
@@ -2609,6 +2747,161 @@ def register_mounted_sibling_keys(report: Report) -> None:
             str(path) if result.returncode == 0
             else f"failed (exit {result.returncode}): {result.stderr.strip()}"
         )
+
+
+#: Machine-local keys the fleet's test gates and run-scratch claims refuse to
+#: start without, and the directory each gets beside the managed Temp root. A
+#: workstation's operator sets them once with `machine-local set`; a cloud
+#: container has no operator, so provisioning does.
+SCRATCH_ROOT_KEYS: dict[str, str] = {
+    "paths.scratch_root": "coordinator-scratch",
+    "paths.build_root": "coordinator-build",
+}
+
+#: The UE addon's own build-scratch key, placed under ``paths.build_root`` when
+#: its checkout is on the box.
+UE_ADDON_BUILD_SCRATCH_KEY = f"{RETRIEVAL_MODULE_PREFIX}_ue_addon.build_scratch_root"
+
+_TEMP_LAYOUT_MODULE_REL = Path("coordinator_core") / "temp_layout.py"
+_LOCKED_WRITE_MODULE_REL = Path("coordinator_core") / "locked_write.py"
+_engine_modules: dict = {}
+
+
+def _engine_module(rel: Path):
+    """The engine module at `rel`, loaded once by file path for the same
+    reason and from the same two trees as `_hook_plane_module`."""
+    if rel in _engine_modules:
+        return _engine_modules[rel]
+    import importlib.util
+
+    name = f"_cloud_setup_{rel.stem}"
+    for path in (
+        Path(__file__).resolve().parent.parent / rel,
+        Path(CLONES["klabauter"]["dest"]) / rel,
+    ):
+        if not path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        # trap: the modules declare dataclasses, which resolve their own module through sys.modules.
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        _engine_modules[rel] = module
+        return module
+    raise RuntimeError(f"{rel} not found beside this script or in the engine clone")
+
+
+def try_file_lock(path: Path) -> "int | None":
+    """Take the OS lock on `path` without waiting: an open descriptor, or None when another
+    holder has it. invariant: the kernel releases it when the holder dies, so nothing here
+    reads a pid to decide liveness, and the file is never unlinked (two openers would then
+    lock two files)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        if _engine_module(_LOCKED_WRITE_MODULE_REL)._plat_try_lock(fd):
+            return fd
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def release_file_lock(fd: int) -> None:
+    try:
+        _engine_module(_LOCKED_WRITE_MODULE_REL)._plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+
+#: Held by whichever process is installing into the shared retrieval interpreter: the
+#: work-target worker's write profile, the UE worker's structural step, the uv cache clean.
+RETRIEVAL_ENV_LOCK = RAG_INSTALL_DEFERRED_LOG.with_name("retrieval-interpreter-install.lock")
+ENV_LOCK_POLL_S = 2.0
+
+
+@contextlib.contextmanager
+def interpreter_install_lock(wait_s: float = 0.0, *, sleep=time.sleep, clock=time.monotonic):
+    """Hold `RETRIEVAL_ENV_LOCK`; yields False when it stayed taken for `wait_s`."""
+    deadline = clock() + wait_s
+    fd = try_file_lock(RETRIEVAL_ENV_LOCK)
+    while fd is None and clock() < deadline:
+        sleep(ENV_LOCK_POLL_S)
+        fd = try_file_lock(RETRIEVAL_ENV_LOCK)
+    try:
+        yield fd is not None
+    finally:
+        if fd is not None:
+            release_file_lock(fd)
+
+
+def scratch_root_targets(report: Report) -> "dict[str, Path]":
+    """Registry key -> directory for every scratch key this container carries.
+
+    Each sits under the parent the engine's own Temp layout resolves
+    (`temp_layout._disk_backed_parent` of the process temp dir), so nothing here
+    spells a host path and the roots stay off a RAM-backed temp dir. The
+    container lives for one session, so its temp dir is already session-scoped.
+    """
+    parent = _engine_module(_TEMP_LAYOUT_MODULE_REL)._disk_backed_parent(Path(tempfile.gettempdir()))
+    targets = {key: parent / dirname for key, dirname in SCRATCH_ROOT_KEYS.items()}
+    addon_key = MACHINE_LOCAL_REPO_KEYS[RETRIEVAL_UE_ADDON_SLUG]
+    if report.rag_roots.get(RETRIEVAL_UE_ADDON_SLUG) or addon_key in mounted_sibling_checkouts():
+        targets[UE_ADDON_BUILD_SCRATCH_KEY] = targets["paths.build_root"] / RETRIEVAL_UE_ADDON_SLUG
+    return targets
+
+
+def register_scratch_roots(report: Report) -> None:
+    """Set the scratch and build roots in the machine-local registry and create
+    their directories.
+
+    Never overwrites: a key that already answers keeps its value, and its
+    directory is created too when it is gone. Each key's verdict lands in
+    ``report.machine_local_keys``; a write or a directory that was refused
+    raises once every key has been tried.
+    """
+    targets = scratch_root_targets(report)
+    for key in targets:
+        report.machine_local_keys.setdefault(key, "skipped: no machine-local CLI resolved")
+    argv = _machine_local_argv()
+
+    def _ml(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*argv, *args],
+            capture_output=True,
+            text=True,
+            timeout=ML_SPAWN_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    refused: list[str] = []
+    for key, directory in targets.items():
+        existing = _ml("get", key)
+        current = existing.stdout.strip() if existing.returncode == 0 else ""
+        directory = Path(current) if current else directory
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            report.machine_local_keys[key] = f"failed to create {directory}: {exc}"
+            refused.append(key)
+            continue
+        if current:
+            report.machine_local_keys[key] = current
+            continue
+        result = _ml("set", key, str(directory))
+        if result.returncode == 0:
+            report.machine_local_keys[key] = str(directory)
+        else:
+            report.machine_local_keys[key] = (
+                f"failed (exit {result.returncode}): {result.stderr.strip()}"
+            )
+            refused.append(key)
+    if refused:
+        raise RuntimeError(f"not usable: {', '.join(f'{key} ({report.machine_local_keys[key]})' for key in refused)}")
 
 
 def register_machine_local_repo_keys(report: Report) -> None:
@@ -3090,6 +3383,87 @@ def _keep_failed_output(log: Path, text: str, verdict: dict) -> None:
         verdict["output_log"] = f"unwritable: {exc}"
 
 
+def _egress_refusal(host: str) -> "str | None":
+    """None when `host` answers over HTTPS through this process's proxy settings, else why
+    not. Any HTTP status from the host is an answer; a refused tunnel, a proxy-auth
+    demand, a name that does not resolve and a timeout are not."""
+    import urllib.error
+    import urllib.request
+
+    try:
+        urllib.request.urlopen(
+            urllib.request.Request(f"https://{host}/", method="HEAD"), timeout=EGRESS_PROBE_TIMEOUT_S
+        ).close()
+    except urllib.error.HTTPError as exc:
+        return f"the proxy answered {exc.code}" if exc.code == 407 else None
+    except (OSError, ValueError) as exc:
+        return " ".join(str(getattr(exc, "reason", None) or exc).split())[:200] or type(exc).__name__
+    return None
+
+
+def _github_auth() -> "str | None":
+    """How this process authenticates to GitHub: the token variable that is set, `gh` when
+    its own status check passes, else None."""
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if os.environ.get(name):
+            return name
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        status = subprocess.run(
+            [gh, "auth", "status"],
+            capture_output=True,
+            timeout=GH_AUTH_PROBE_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return "gh" if status.returncode == 0 else None
+
+
+def check_retrieval_prerequisites(report: Report) -> None:
+    """Check, before the retrieval installer runs, what it needs from outside the box:
+    GitHub auth and every host in `RETRIEVAL_EGRESS_HOSTS`.
+
+    Each gap is recorded with what the session is not served for it, and the step
+    raises naming them all, so the report and the session surfaces say which host
+    is closed instead of a download failing inside the installer. The installer
+    still runs and serves what it can reach.
+    """
+    if retrieval_half_skipped(report):
+        report.retrieval_prerequisites = {"skipped": "retrieval half not installed"}
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    hosts = list(RETRIEVAL_EGRESS_HOSTS)
+    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        refusals = dict(zip(hosts, pool.map(_egress_refusal, hosts)))
+    auth = _github_auth()
+    gaps = [
+        {"what": host, "reason": reason, "not_served": RETRIEVAL_EGRESS_HOSTS[host]}
+        for host, reason in refusals.items()
+        if reason
+    ]
+    if auth is None:
+        gaps.append({
+            "what": "GitHub auth",
+            "reason": "neither GH_TOKEN nor GITHUB_TOKEN is set and `gh auth status` does not pass",
+            "not_served": RETRIEVAL_GITHUB_AUTH_LOSS,
+        })
+    report.retrieval_prerequisites = {
+        "github_auth": auth,
+        "reachable": [host for host in hosts if not refusals[host]],
+        "gaps": gaps,
+    }
+    if gaps:
+        raise RuntimeError(
+            "missing before the retrieval install: "
+            + "; ".join(f"{gap['what']} ({gap['reason']}), not served: {gap['not_served']}" for gap in gaps)
+        )
+
+
 def run_example_retrieval_repo_cloud_install(report: Report) -> None:
     """Run example-retrieval-repo's installer in ITS cloud pre-boot mode.
 
@@ -3099,11 +3473,15 @@ def run_example_retrieval_repo_cloud_install(report: Report) -> None:
     re-asserting one here would create a second place to keep in step.
 
     ``--cloud`` installs example-retrieval-repo's READ profile: enough to query pre-built
-    indexes and embeddings pulled down to the box. The write profile (torch,
-    embed-model prefetch, scip builds) and the test extra are left out; a write
+    indexes and embeddings pulled down to the box, including the serving query
+    encoders it prefetches on every profile. The write profile (torch,
+    index-side weights, scip builds) and the test extra are left out; a write
     or test entry point run without them names the missing packages and the
     install command. The per-OS persistent service is also that mode's own
-    skip; this module asserts nothing about either.
+    skip; this module asserts nothing about either. The installer does not stop
+    on a daemon that is not ready yet: it goes on, reads the daemon again at
+    its end, and a box with no serving URL declares its own standalone role.
+    This module provisions no encoder artefact and repeats no installer step.
 
     Addons install INSIDE this call, never as a step of this module: the
     ``--cloud`` install runs each addon's own declared cloud pre-boot step,
@@ -3537,8 +3915,17 @@ def start_work_target_indexing(report: Report) -> None:
         report.rag_work_targets = {"skipped": f"no work target: {SESSION_FOCUS_ENV} unset"}
         return
     rag_root = report.rag_roots.get(RETRIEVAL_REPO_SLUG)
-    known = {k: v for k, v in report.machine_local_keys.items() if isinstance(v, str)}
-    worker.write_status(worker.initial_status(worker.resolve_roots(keys, known), rag_root))
+    known = {k: v for k, v in report.machine_local_keys.items() if isinstance(v, str) and Path(v).is_dir()}
+    malformed = worker.malformed_targets(keys)
+    roots = worker.resolve_roots([k for k in keys if k not in malformed], known)
+    # invariant: the worker refuses a list holding one target it cannot resolve, so only resolved
+    # keys reach it; the rest are recorded here.
+    unresolved = [k for k in keys if not roots.get(k)]
+    keys = [k for k in keys if roots.get(k)]
+    if not keys:
+        report.rag_work_targets = {"skipped": "no work target names a checkout", "unresolved": unresolved}
+        return
+    worker.write_status(worker.initial_status({k: roots[k] for k in keys}, rag_root))
     worker.LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(worker.LOG_PATH, "ab") as log:
         proc = subprocess.Popen(  # popup-intentional-last-resort: Linux-only cloud bootstrap
@@ -3550,9 +3937,155 @@ def start_work_target_indexing(report: Report) -> None:
         )
     report.rag_work_targets = {
         "targets": keys,
+        "unresolved": unresolved,
         "pid": proc.pid,
         "status_file": str(worker.STATUS_PATH),
         "log": str(worker.LOG_PATH),
+    }
+
+
+UE_RETRIEVAL_SCRIPT = "rag_ue_retrieval_install.py"
+_UNREAL_DESCRIPTOR_SUFFIXES = (".uproject", ".uplugin")
+_UNREAL_SCAN_DEPTH = 4
+_UNREAL_SCAN_MAX_DIRS = 4000
+
+
+def ue_retrieval_script(report: Report) -> Path | None:
+    """The UE retrieval worker on disk, by `work_target_script`'s two rungs."""
+    for candidate in (
+        Path(__file__).resolve().parent / UE_RETRIEVAL_SCRIPT,
+        Path(report.engine_root or ENGINE_CURRENT_LINK) / "scripts" / UE_RETRIEVAL_SCRIPT,
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _holds_unreal_descriptor(root: Path) -> bool:
+    """True when `root` carries an Unreal project or plugin descriptor within
+    `_UNREAL_SCAN_DEPTH` levels. Bounded: dot directories are skipped and the
+    walk stops after `_UNREAL_SCAN_MAX_DIRS` directories."""
+    pending = [(root, 1)]
+    visited = 0
+    while pending and visited < _UNREAL_SCAN_MAX_DIRS:
+        directory, depth = pending.pop()
+        visited += 1
+        try:
+            children = list(directory.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            if child.suffix in _UNREAL_DESCRIPTOR_SUFFIXES and child.is_file():
+                return True
+            if depth < _UNREAL_SCAN_DEPTH and child.is_dir() and not child.is_symlink():
+                pending.append((child, depth + 1))
+    return False
+
+
+def ue_addon_checkout(report: Report) -> Path | None:
+    """The UE addon checkout this run resolved or finds mounted, or None."""
+    resolved = report.rag_roots.get(RETRIEVAL_UE_ADDON_SLUG)
+    if resolved and Path(resolved).is_dir():
+        return Path(resolved)
+    mounted = mounted_sibling_checkouts().get(MACHINE_LOCAL_REPO_KEYS[RETRIEVAL_UE_ADDON_SLUG])
+    return mounted or locate_existing_checkout(RETRIEVAL_UE_ADDON_SLUG)
+
+
+def ue_retrieval_need(report: Report) -> "list[str]":
+    """Why this container needs Unreal retrieval, one reason per repo: the UE
+    addon checkout itself, and every mounted checkout that carries an Unreal
+    project or plugin (a UE-kind work target is one). Empty when none does."""
+    addon = ue_addon_checkout(report)
+    reasons = [f"{RETRIEVAL_UE_ADDON_SLUG} is on this box"] if addon else []
+    for key, path in sorted(mounted_sibling_checkouts().items()):
+        if addon is not None and path.resolve() == addon.resolve():
+            continue
+        if _holds_unreal_descriptor(path):
+            reasons.append(f"{key} carries an Unreal project or plugin")
+    return reasons
+
+
+def start_ue_retrieval_install(report: Report) -> None:
+    """Start `rag_ue_retrieval_install.py` detached when a mounted repo needs
+    Unreal retrieval.
+
+    invariant: not gated on the retrieval host's install verdict. The addon's
+    hydrating install provisions itself against the host interpreter and records
+    why it failed; a host install this run moved to the background is named to
+    the worker (`after_pid`), which waits for it. A run already in flight is
+    left alone. The readiness file is written here, synchronously, so a session
+    that reads it before the worker's first write still finds a verdict.
+    """
+    reasons = ue_retrieval_need(report)
+    if not reasons:
+        report.ue_retrieval = {"skipped": "no mounted repo needs Unreal retrieval"}
+        return
+    script = ue_retrieval_script(report)
+    if script is None:
+        report.ue_retrieval = {
+            "needed_because": reasons,
+            "error": f"{UE_RETRIEVAL_SCRIPT} is in neither this file's dir nor the engine checkout",
+        }
+        return
+    _scripts_dir = str(script.parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    try:
+        import rag_ue_retrieval_install as ue_worker
+    except ImportError as exc:
+        report.ue_retrieval = {"needed_because": reasons, "error": f"import rag_ue_retrieval_install failed: {exc}"}
+        return
+
+    addon = ue_addon_checkout(report)
+    if addon is None:
+        ue_worker.write_status(ue_worker.blocked_status(reasons))
+        report.ue_retrieval = {
+            "needed_because": reasons,
+            "blocked": f"no {RETRIEVAL_UE_ADDON_SLUG} checkout to install from",
+            "status_file": str(ue_worker.STATUS_PATH),
+        }
+        return
+    in_flight = ue_worker.lock_holder()
+    if in_flight is not None:
+        report.ue_retrieval = {
+            "needed_because": reasons,
+            "in_flight": in_flight,
+            "status_file": str(ue_worker.STATUS_PATH),
+            "log": str(ue_worker.LOG_PATH),
+        }
+        return
+    rag_root = report.rag_roots.get(RETRIEVAL_REPO_SLUG)
+    steps = ue_worker.plan(str(addon), rag_root, ue_worker.engine_version(str(addon)))
+    status = ue_worker.initial_status(str(addon), rag_root, steps, ue_worker.read_status())
+    status["needed_because"] = reasons
+    deferred = ((report.rag_install or {}).get("deferred") or {}).get("pid")
+    if isinstance(deferred, int):
+        status["after_pid"] = deferred
+    ue_worker.write_status(status)
+    ue_worker.LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(ue_worker.LOG_PATH, "ab") as log:
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(ue_worker.__file__).resolve()), "--run"],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except OSError as exc:
+        for entry in status["steps"].values():
+            if entry["state"] == "queued":
+                entry.update(state="failed", reason=f"the install worker could not start: {exc}")
+        ue_worker.write_status(status)
+        raise
+    report.ue_retrieval = {
+        "needed_because": reasons,
+        "pid": proc.pid,
+        "status_file": str(ue_worker.STATUS_PATH),
+        "log": str(ue_worker.LOG_PATH),
     }
 
 
@@ -4241,6 +4774,96 @@ def _readiness_section(script: Path | None) -> str:
     )
 
 
+UE_READINESS_HEADING = "## UE retrieval readiness\n\n"
+
+
+def ue_readiness_text(
+    because: "list[str]", script: Path | None, not_served: "list[str] | None" = None
+) -> str:
+    """The UE retrieval readiness instruction, stated the way index readiness
+    is; empty when no mounted repo needs Unreal retrieval.
+
+    `not_served` is what the addon's installer recorded for a degraded install
+    (exit 20): the tiers the published release does not supply. Listed so a
+    session knows which engine tools answer.
+    """
+    if not because:
+        return ""
+    reasons = "; ".join(because)
+    if script is None:
+        return (
+            UE_READINESS_HEADING
+            + f"Unreal retrieval is needed here ({reasons}), but the readiness worker "
+            f"(`{UE_RETRIEVAL_SCRIPT}`) is not in this container, so readiness is unknown: say so "
+            "before relying on engine facts, and never answer an Unreal question from memory silently.\n\n"
+        )
+    degraded = ""
+    if not_served:
+        degraded = (
+            "The install is working and degraded. The published engine release does not supply, "
+            "and this box does not serve:\n\n"
+            + "".join(f"- {' '.join(str(entry).split())}\n" for entry in not_served)
+            + "\nEngine tools backed by those answer a typed not-served verdict; the structural "
+            "index and docs band answer.\n\n"
+        )
+    return (
+        UE_READINESS_HEADING
+        + f"Unreal retrieval is needed here ({reasons}). At session start run "
+        f"`python3 {script.as_posix()} --status` (exit 0 = ready: the engine structural index and "
+        "docs band are installed and served; its `not_served` list names what is not). Not ready "
+        "and nothing installing: run the same script with `--run` (`--plan` prints what it would "
+        "do); never answer an Unreal question from memory without saying so.\n\n"
+        + degraded
+    )
+
+
+def _prerequisites_section(report: Report) -> str:
+    """What the retrieval installer could not reach at pre-boot, and what the session is
+    not served for it; empty when nothing was missing."""
+    gaps = (report.retrieval_prerequisites or {}).get("gaps") or []
+    if not gaps:
+        return ""
+    return (
+        "## Retrieval prerequisites missing at pre-boot\n\n"
+        + "".join(f"- `{gap['what']}` ({gap['reason']}). Not served: {gap['not_served']}.\n" for gap in gaps)
+        + "\nTreat what is listed as absent, not slow: say so before relying on it. It needs the "
+        "host allowed in this environment's network settings, or GitHub auth supplied, and a new "
+        "session.\n\n"
+    )
+
+
+def _ue_readiness_section(report: Report) -> str:
+    state = report.ue_retrieval or {}
+    return ue_readiness_text(
+        state.get("needed_because") or [], ue_retrieval_script(report), state.get("not_served")
+    )
+
+
+def refresh_ue_orientation(
+    because: "list[str]", script: Path | None, not_served: "list[str] | None"
+) -> bool:
+    """Rewrite the UE readiness section of the orientation rule in place, for the
+    worker to call once its install has ended. False, changing nothing, when the
+    rule or its UE section is absent."""
+    path = _claude_home() / "rules" / SESSION_ORIENTATION_RULE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    start = text.find(UE_READINESS_HEADING)
+    if start < 0:
+        return False
+    following = text.find("\n## ", start + len(UE_READINESS_HEADING))
+    end = len(text) if following < 0 else following + 1
+    try:
+        return _write_rule_surface(
+            SESSION_ORIENTATION_RULE,
+            text[:start] + ue_readiness_text(because, script, not_served) + text[end:],
+        )
+    except OSError:
+        return False
+
+
 def _orientation_body(report: Report) -> str | None:
     """Render the container's ordinary shape, or None when there is nothing to state.
 
@@ -4249,9 +4872,16 @@ def _orientation_body(report: Report) -> str | None:
     system to run at all — so a session whose working directory sits above them
     all is the normal case, not a degraded one. What follows from it is that no
     single work target is implied, which is a fact to state plainly and once.
+    One mounted repo leaves only what Unreal retrieval needs or lacks to state.
     """
     if not report.rag_project_root_ambiguity:
-        return None
+        retrieval = _ue_readiness_section(report) + _prerequisites_section(report)
+        if not retrieval:
+            return None
+        return (
+            "# Cloud session orientation\n\n"
+            "Written by `cloud_setup.py` before this session started.\n\n" + retrieval
+        )
     mounted = ", ".join(f"`{name}`" for name in sorted(report.rag_project_root_ambiguity))
     keys = [key for key, value in (report.machine_local_keys or {}).items() if "/" in str(value)]
     known = ", ".join(f"`{key}`" for key in sorted(keys)) if keys else "none registered"
@@ -4273,6 +4903,8 @@ def _orientation_body(report: Report) -> str | None:
         f"Addressable keys: {known}. Pass one as `repo=\"repos.<key>\"` on a call, or set "
         f"`{SESSION_FOCUS_ENV}` (e.g. `repos.a,repos.b`) for the whole session.\n\n"
         + _readiness_section(work_target_script(report))
+        + _ue_readiness_section(report)
+        + _prerequisites_section(report)
         + "## Working in the shared tree\n\n"
         "- A mid-turn user interrupt kills every background subagent: commit early and often, "
         "and prefer short-lived agents.\n"
@@ -4381,10 +5013,18 @@ def _print_summary(report: Report) -> None:
     # The corpus non-action still reaches the log, without buying a pipeline step
     # for a literal — Review: coordinator:overengineering-reviewer (F7).
     _safe_print(
-        "[cloud_setup] engine corpus: NOT hydrated, by design (lazy tier). "
+        "[cloud_setup] engine vector store: NOT hydrated, by design (lazy tier). "
         "Structural and lexical retrieval work now; semantic retrieval reports a typed "
         "not-hydrated verdict rather than an empty result list."
     )
+    ue = report.ue_retrieval or {}
+    if ue.get("pid"):
+        _safe_print(
+            f"[cloud_setup] UE retrieval (structural index + docs band): installing in the background, "
+            f"pid {ue['pid']}; status file {ue['status_file']}."
+        )
+    elif ue.get("needed_because"):
+        _safe_print(f"[cloud_setup] UE retrieval: needed, NOT started: {ue.get('blocked') or ue.get('error')}.")
     if report.auto_compact:
         _safe_print(
             "[cloud_setup] auto-compact window pinned: "
@@ -4544,15 +5184,19 @@ def reclaim_uv_cache(report: Report) -> None:
         return
     verdict["bytes_before"] = _dir_size_bytes(cache_dir)
     try:
-        result = subprocess.run(
-            [uv, "cache", "clean"],
-            capture_output=True,
-            text=True,
-            timeout=UV_CACHE_CLEAN_TIMEOUT_S,
-            # stdin explicitly closed, not inherited; see _git_clone's comment.
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        with interpreter_install_lock() as free:
+            if not free:
+                verdict["skipped"] = "a background worker is installing into the retrieval interpreter"
+                return
+            result = subprocess.run(
+                [uv, "cache", "clean"],
+                capture_output=True,
+                text=True,
+                timeout=UV_CACHE_CLEAN_TIMEOUT_S,
+                # stdin explicitly closed, not inherited; see _git_clone's comment.
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
     except (OSError, subprocess.TimeoutExpired) as e:
         verdict["error"] = f"{type(e).__name__}: {e}"
         return
@@ -4912,6 +5556,7 @@ def main(argv: "list[str] | None" = None) -> int:
         report,
     )
     run_step("register machine-local repo keys", lambda: register_machine_local_repo_keys(report), report)
+    run_step("register scratch roots", lambda: register_scratch_roots(report), report)
     # AFTER repo-key registration, not before: the fleet installer enumerates
     # registered `repos.*` keys, so running it earlier heals nothing.
     run_step("install git hooks fleet", lambda: install_hooks_fleet(report), report)
@@ -4923,6 +5568,9 @@ def main(argv: "list[str] | None" = None) -> int:
         lambda: register_publish_mirror_keys(report),
         report,
     )
+    # BEFORE the install: a closed host or absent GitHub auth is named here, with
+    # what the session will not be served, not found as a failed download inside it.
+    run_step("check retrieval prerequisites", lambda: check_retrieval_prerequisites(report), report)
     run_step(f"{RETRIEVAL_REPO_SLUG} cloud install", lambda: run_example_retrieval_repo_cloud_install(report), report)
     # AFTER the retrieval install: a declared step may use the daemon/registry it lands.
     run_step("run declared cloud preboots", lambda: run_declared_cloud_preboots(report), report)
@@ -4936,15 +5584,15 @@ def main(argv: "list[str] | None" = None) -> int:
         lambda: land_example_retrieval_repo_repo_bundle(report),
         report,
     )
+    # invariant: BEFORE both background workers start, since they install through the cache.
+    run_step("reclaim uv cache", lambda: reclaim_uv_cache(report), report)
     # AFTER the bundle pull: it reads the focus key that step writes.
     run_step(
         "start work-target indexing",
         lambda: start_work_target_indexing(report),
         report,
     )
-    # Directly after the one step that fills the cache, so no later step runs
-    # on a volume still carrying it.
-    run_step("reclaim uv cache", lambda: reclaim_uv_cache(report), report)
+    run_step("start UE retrieval install", lambda: start_ue_retrieval_install(report), report)
     run_step("arm retrieval connect helper", lambda: arm_retrieval_connect_helper(report), report)
     run_step("verify MCP registration", lambda: verify_mcp_registration(report), report)
     # AFTER the retrieval install, not beside the other settings writes: that

@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
@@ -65,34 +66,33 @@ HELPER_IMPORT_HOPS = 3
 
 def _imported_files(root: Path, rel: str, text: str) -> list:
     """Repo-local `.py` paths (posix, relative to `root`) that the import statements of `text`, the source of
-    `rel`, name; an unparsable text or an import with no file under `root` contributes nothing."""
-    import ast
+    `rel`, name; an import with no file under `root` contributes nothing. Line scan, no AST: it also sees
+    import lines inside strings, which only widens the closure. Inside a `call_io_scope` each (path, text) is
+    scanned once; the list is shared, read-only."""
+    from coordinator_core.git import call_io_scope
 
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return []
+    return call_io_scope.memo(f"imported-files\0{root}\0{rel}", text, lambda: _scan_imported_files(root, rel, text))
+
+
+def _scan_imported_files(root: Path, rel: str, text: str) -> list:
+    from coordinator_core.ops.dispatch_emit.landing_reach import _scan_imports
+
     pkg = rel.split("/")[:-1]
-    names: list = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.extend(a.name.split(".") for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module.split(".") if node.module else []
-            if node.level:
-                keep = len(pkg) - (node.level - 1)
-                if keep < 0:
-                    continue
-                base = pkg[:keep] + base
-            names.append(base)
-            names.extend(base + [a.name] for a in node.names if a.name != "*")
+    names: set = set()
+    for rec in _scan_imports(text.replace("\\\n", " ")):
+        base = [part for part in rec.module.split(".") if part]
+        if rec.level:
+            keep = len(pkg) - (rec.level - 1)
+            if keep < 0:
+                continue
+            base = pkg[:keep] + base
+        names.add("/".join(base))
+        names.update("/".join([*base, name]) for name in rec.names if name != "*")
     files: list = []
-    for parts in names:
-        if not parts:
-            continue
-        stem = "/".join(parts)
+    prefix = os.fspath(root)
+    for stem in sorted(names - {""}):
         for cand in (f"{stem}.py", f"{stem}/__init__.py"):
-            if (root / cand).is_file():
+            if os.path.isfile(f"{prefix}/{cand}"):
                 files.append(cand)
                 break
     return files
@@ -329,19 +329,59 @@ def _lineage_ids(root: Path, run_id: str) -> frozenset:
         return frozenset({run_id})
 
 
-def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
-    """`{run id: record dir}` of the most recent other runs (`stranded_sibling.recent_run_dirs` bounds
-    them) plus the halted runs holding hunks of `path`, less each peer that landed or whose recorded delta
-    for `path` is already in HEAD (`hunk_provenance._co_owner_live`); a peer whose liveness cannot be read stays."""
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner, hunk_provenance, stranded_sibling
+def _recent_dirs(root: Path, run_id: str, cap: Optional[int] = None) -> list:
+    """`stranded_sibling.recent_run_dirs` of the record root without `run_id`, listed once per `call_io_scope`
+    per cap."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
+    base = Path(root) / RECORD_DIR_ROOT
+    if cap is None:
+        return call_io_scope.memo(
+            "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+        )
+    return call_io_scope.memo(
+        "review-prep-same-session-dirs", f"{base}\0{run_id}",
+        lambda: stranded_sibling.recent_run_dirs(base, run_id, cap),
+    )
+
+
+def _json_doc(path: Path) -> dict:
+    """The JSON object at `path`, `{}` when absent or unreadable; read and parsed once per `call_io_scope` while
+    its (mtime_ns, size) is unchanged. Callers never mutate the result."""
     from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+
+    if not call_io_scope.scope_open():
+        return _read_json_object(path) or {}
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    return call_io_scope.memo(
+        "own-hunk-json", f"{path}\0{st.st_mtime_ns}\0{st.st_size}", lambda: _read_json_object(path) or {}
+    )
+
+
+def _journal(rdir: Path) -> dict:
+    """`own_edit_journal.entries(rdir)`, read once per `call_io_scope`. Callers never mutate the result."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    return call_io_scope.memo("own-hunk-journal", str(rdir), lambda: own_edit_journal.entries(rdir))
+
+
+def _peer_dirs(root: Path, run_id: str, path: str, dropped: Optional[dict] = None) -> dict:
+    """`{run id: record dir}` of the most recent other runs (`stranded_sibling.recent_run_dirs` bounds
+    them) plus the halted runs holding hunks of `path`, less each peer that landed or whose recorded delta
+    for `path` is already in HEAD (`hunk_provenance._co_owner_live`'s two halves); a peer whose liveness cannot be
+    read stays. `dropped` (out-param) receives the peers left out."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, hunk_provenance
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
     base = Path(root) / RECORD_DIR_ROOT
-    recent = call_io_scope.memo(
-        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
-    )
+    recent = _recent_dirs(root, run_id)
     own = _lineage_ids(root, run_id)
     dirs = {name: rdir for name, rdir in recent if name not in own}
     try:
@@ -350,15 +390,41 @@ def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
                 dirs.setdefault(name, base / name)
     except Exception:  # noqa: BLE001 -- no halted attribution: the recent runs stand
         pass
+    from coordinator_core.git import call_io_scope
+
+    # `_co_owner_live` in two halves: landed is per run and asked once per scope, the HEAD delta is per path.
+    landed: dict = call_io_scope.memo("peer-run-landed", str(root), dict)
     live: dict = {}
     for name, rdir in dirs.items():
         try:
-            if not hunk_provenance._co_owner_live(Path(root), name, path):
+            if name not in landed:
+                landed[name] = hunk_provenance._owner_landed(Path(root), name)
+            if landed[name] or hunk_provenance._delta_in_head(Path(root), name, path):
+                if dropped is not None:
+                    dropped[name] = rdir
                 continue
         except Exception:  # noqa: BLE001 -- unreadable landing evidence keeps the peer
             pass
         live[name] = rdir
     return live
+
+
+def _landed_dirs(root: Path, dropped: dict) -> dict:
+    """The runs of `dropped` that landed: a line HEAD lacks and only they recorded has no proven owner."""
+    from coordinator_core.ops.dispatch_emit import hunk_provenance
+
+    return {name: rdir for name, rdir in dropped.items() if hunk_provenance._owner_landed(Path(root), name)}
+
+
+def _holds_nothing(rdir: Path) -> bool:
+    """True when the run behind `rdir` is superseded or abandoned: it is no holder of any line, and a line only
+    it recorded has no proven owner. `_peer_dirs` already leaves out a landed run (`_landed_dirs`)."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+    from coordinator_core.ops.dispatch_emit.halted_run import STATUS_HALTED, STATUS_SUPERSEDED
+
+    marker = _read_json_object(Path(rdir) / "halted.json") or {}
+    status = marker.get("status")
+    return status == STATUS_SUPERSEDED or (status == STATUS_HALTED and marker.get("halted") == "abandoned")
 
 
 def _peer_owners(root: Path, common: Path, run_id: str, path: str, head_keys: list, dirs: Optional[dict] = None) -> dict:
@@ -423,11 +489,13 @@ def _touches(span: tuple, other: tuple) -> bool:
 
 
 def _declares(root: Path, run_id: str, path: str) -> bool:
+    from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
     from coordinator_core.ops.dispatch_emit.stranded_sibling import _declared_paths
 
-    return path in _declared_paths(_manifest_doc(record_dir(root, run_id)))
+    rdir = record_dir(root, run_id)
+    return path in call_io_scope.memo("own-hunk-declared", str(rdir), lambda: _declared_paths(_manifest_doc(rdir)))
 
 
 def _chain_ask(root: Path, run_id: str) -> Optional[Path]:
@@ -448,14 +516,15 @@ def _chain_ask(root: Path, run_id: str) -> Optional[Path]:
 
 def _superseded_parent(root: Path, run_id: str, run_dir: Path) -> Optional[Path]:
     from coordinator_core.ops._path_guard import safe_id
-    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object, record_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halted_run import STATUS_SUPERSEDED, SUPERSEDED_BY_SUCCESSOR
+    from coordinator_core.ops.dispatch_emit.run_lineage import read_run_once
 
-    parent = (_read_json_object(run_dir / "run.json") or {}).get("chain_parent")
+    parent = (read_run_once(run_dir) or {}).get("chain_parent")
     if not isinstance(parent, str) or parent == run_id or not safe_id(parent):
         return None
     parent_dir = record_dir(root, parent)
-    marker = _read_json_object(parent_dir / "halted.json") or {}
+    marker = _json_doc(parent_dir / "halted.json")
     evidence = marker.get("superseded_evidence")
     if (
         marker.get("status") == STATUS_SUPERSEDED
@@ -498,17 +567,13 @@ def _stripped(root: Path, common: Path, path: str, sha: str) -> Optional[list]:
 
 def _owner_sessions(rdir: Path) -> frozenset:
     """Session ids that own the run behind `rdir` (`run-stage.json`); empty when unrecorded."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
-
-    doc = _read_json_object(Path(rdir) / "run-stage.json") or {}
+    doc = _json_doc(Path(rdir) / "run-stage.json")
     ids = {doc.get("session_id"), doc.get("submitter_session_id"), *(doc.get("driver_session_ids") or [])}
     return frozenset(i for i in ids if isinstance(i, str) and i)
 
 
 def _pre_stage_sha(rdir: Path, path: str) -> Optional[str]:
-    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
-
-    pre = (_read_json_object(Path(rdir) / "stage-dirt.json") or {}).get("pre_stage")
+    pre = _json_doc(Path(rdir) / "stage-dirt.json").get("pre_stage")
     sha = pre.get(path) if isinstance(pre, dict) else None
     return sha if isinstance(sha, str) and sha else None
 
@@ -518,11 +583,12 @@ def _em_sessions(root: Path, run_id: str) -> frozenset:
     driver, its `chain_parent` ask names the EM that submitted it."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.run_lineage import read_run_once
 
     sessions: frozenset = frozenset()
     for member in _lineage_ids(root, run_id):
         sessions |= _owner_sessions(record_dir(root, member))
-        parent = (ledger.read_run(record_dir(root, member)) or {}).get(ledger.CHAIN_PARENT_FIELD)
+        parent = (read_run_once(record_dir(root, member)) or {}).get(ledger.CHAIN_PARENT_FIELD)
         if isinstance(parent, str) and ledger.safe_id(parent):
             sessions |= _owner_sessions(record_dir(root, parent))
     return sessions
@@ -531,19 +597,16 @@ def _em_sessions(root: Path, run_id: str) -> frozenset:
 def _same_owner_recorded(root: Path, run_id: str, path: str, sha: str) -> bool:
     """True when a recent run of the same owner session recorded or withheld exactly blob `sha` for `path`, whether it
     still holds the path or was released or superseded: the bytes are that EM's engine work, not a hand edit."""
-    from coordinator_core.ops.dispatch_emit import stranded_sibling
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, _read_json_object
+    from coordinator_core.ops.dispatch_emit import hunk_provenance
 
     mine = _em_sessions(root, run_id)
     if not mine:
         return False
     own = _lineage_ids(root, run_id)
-    for name, rdir in stranded_sibling.recent_run_dirs(Path(root) / RECORD_DIR_ROOT, run_id):
+    for name, rdir in _recent_dirs(root, run_id):
         if name in own:
             continue
-        held = (_read_json_object(rdir / "withheld-own-delta.json") or {}).get("paths")
-        entry = held.get(path) if isinstance(held, dict) else None
-        if not (isinstance(entry, dict) and entry.get("blob") == sha) and sha not in _recorded(rdir, path):
+        if hunk_provenance.recorded_own_delta(root, name).get(_norm(path)) != sha and sha not in _recorded(rdir, path):
             continue
         if mine & _em_sessions(root, name):
             return True
@@ -563,16 +626,11 @@ def _same_session_explained(
     import json
 
     from coordinator_core.git import call_io_scope
-    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, run_write_prints, stranded_sibling
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, run_write_prints
 
     if not sessions or not wanted:
         return set()
-    base = Path(root) / RECORD_DIR_ROOT
-    recent = call_io_scope.memo(
-        "review-prep-same-session-dirs", f"{base}\0{run_id}",
-        lambda: stranded_sibling.recent_run_dirs(base, run_id, SAME_SESSION_SCAN_CAP),
-    )
+    recent = _recent_dirs(root, run_id, SAME_SESSION_SCAN_CAP)
     keys = {journal.norm_path(path), run_write_prints._norm(path)}
     found: set = set()
     for name, rdir in recent:
@@ -605,6 +663,8 @@ def _same_session_explained(
 
 TRIVIAL_LINE_ALNUM = 12
 COMMON_LINE_OWNERS = 3
+#: A line this often in one file (a generated catalog's boilerplate) is no lone evidence of an owner.
+COMMON_LINE_REPEATS = 3
 CONTIGUOUS_RUN = 3
 #: A peer whose record matches only one added line is named only while its run (by its run id's stamp) is this young:
 #: one shared line from a weeks-old run is coincidence, not an unlanded edit (Mac c7b973: 12 November runs, 1 line each).
@@ -622,10 +682,12 @@ def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict
     seq = [ln for ln in tree_lines if ln]
     theirs = [ln for ln in peer_lines if ln]
     pairs = set(zip(theirs, theirs[1:]))
+    counts = Counter(seq)
     real = {
         ln for ln in mine
         if sum(c.isalnum() for c in ln.decode("utf-8", errors="replace")) >= TRIVIAL_LINE_ALNUM
         and holders.get(ln, 0) < COMMON_LINE_OWNERS
+        and counts[ln] < COMMON_LINE_REPEATS
     }
     run: list = []
     for i, ln in enumerate(seq):
@@ -670,13 +732,13 @@ def _replay_explained(
     entry's `new` held the line. Every text the replay passes through is derived from HEAD by that session's
     edits alone, so each of its lines is that session's work, a state equal to the tree included: the trap on a
     blob equal to the tree is about a recorded copy, which proves no authorship; a replay from HEAD does."""
-    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, stranded_sibling
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     if not sessions or not wanted:
         return set()
     dirs = {m: record_dir(root, m) for m in _lineage_ids(root, run_id)} | dict(same)
-    for name, rdir in stranded_sibling.recent_run_dirs(Path(root) / RECORD_DIR_ROOT, run_id, SAME_SESSION_SCAN_CAP):
+    for name, rdir in _recent_dirs(root, run_id, SAME_SESSION_SCAN_CAP):
         if name not in dirs and sessions & _owner_sessions(rdir):
             dirs[name] = rdir
     key = journal.norm_path(path)
@@ -684,7 +746,7 @@ def _replay_explained(
     bases = [head.decode("utf-8", errors="replace").replace("\r\n", "\n")]
     seen: set = set()
     for rdir in dirs.values():
-        for e in journal.entries(rdir).get(key, []):
+        for e in _journal(rdir).get(key, []):
             sig = (e.get("old"), e.get("new"), bool(e.get("replace_all")))
             if sig in seen:
                 continue
@@ -725,11 +787,10 @@ def _replay_from(text: str, edits: list, wanted: set) -> set:
 def _departed(root: Path, rdir: Path) -> bool:
     """True when the run behind `rdir` is halted, records at least one owner session, and every owner session reads
     not live. A liveness read that raises counts as live."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
     from coordinator_core.session import liveness
 
-    if (_read_json_object(Path(rdir) / "halted.json") or {}).get("status") != STATUS_HALTED:
+    if _json_doc(Path(rdir) / "halted.json").get("status") != STATUS_HALTED:
         return False
     owners = _owner_sessions(rdir)
     if not owners:
@@ -757,7 +818,7 @@ def _run_lines(root: Path, common: Path, name: str, rdir: Path, path: str, tree_
         lines = _stripped(root, common, path, sha)
         if lines is not None and lines != tree_lines:
             found.update(lines)
-    for entry in journal.entries(rdir).get(journal.norm_path(path), []):
+    for entry in _journal(rdir).get(journal.norm_path(path), []):
         lines = [ln.strip() for ln in _key(str(entry.get("new") or "").encode("utf-8"))]
         if lines != tree_lines:
             found.update(lines)
@@ -858,7 +919,7 @@ def _inherited_split(
 
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
-    peer_dirs: dict, parent_dir: Optional[Path],
+    peer_dirs: dict, parent_dir: Optional[Path], dropped: Optional[dict] = None,
 ) -> dict:
     """The answer for a tree that is exactly a blob the run recorded but whose changed spans are too coarse to
     split: the run's whole file when every line it adds over HEAD is the run's. Added lines are explained by an
@@ -892,7 +953,7 @@ def _whole_file_own(
             lines = _stripped(root, common, path, sha)
             if lines is not None:
                 explained.update(lines)
-    for entry in own_edit_journal.entries(record_dir(root, run_id)).get(own_edit_journal.norm_path(path), []):
+    for entry in _journal(record_dir(root, run_id)).get(own_edit_journal.norm_path(path), []):
         lines = [ln.strip() for ln in _key(str(entry.get("new") or "").encode("utf-8"))]
         if lines != tree_lines:
             explained.update(lines)
@@ -953,6 +1014,7 @@ def _whole_file_own(
     differing: dict = {}
     tied: list = []
     candidates: list = []
+    dead_lines: list = []
     for name, rdir in sorted(peer_dirs.items()):
         if name in same or (parent_dir is not None and name == parent_dir.name):
             if parent_dir is None or name != parent_dir.name:
@@ -961,6 +1023,9 @@ def _whole_file_own(
                     tied.append(name)
             continue
         shas = _recorded(rdir, path)
+        if _holds_nothing(rdir):
+            dead_lines += [lines for sha in sorted(shas) if (lines := _stripped(root, common, path, sha)) is not None]
+            continue
         unreadable = 0
         blobs: list = []
         for sha in sorted(shas):
@@ -990,6 +1055,19 @@ def _whole_file_own(
             "refused": COARSE, "lines": "all", "owner": ",".join(sorted(differing)), "foreign": [],
             "peers": differing,
         }
+    # A line the run recorded as its own is in `explained`; what is left here only a dead run wrote.
+    if dropped and tree_added - explained:
+        for name, rdir in sorted(_landed_dirs(root, dropped).items()):
+            if name not in same and (parent_dir is None or name != parent_dir.name):
+                dead_lines += [
+                    lines for sha in sorted(_recorded(rdir, path))
+                    if (lines := _stripped(root, common, path, sha)) is not None
+                ]
+    unproven = sum(_real_matches(tree_lines, tree_added - explained, lines, holders) for lines in dead_lines)
+    if unproven:
+        return {
+            "refused": NO_EVIDENCE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [], "unproven": unproven,
+        }
     extra = {"ambiguous": [{"lines": "all", "owner": n} for n in tied]} if tied else {}
     return {**(inherited or {"bytes": tree, "excluded": []}), **extra}
 
@@ -999,19 +1077,16 @@ def _joint_replay(root: Path, run_id: str, path: str, head: bytes, tree: bytes) 
     `tree` exactly from HEAD, the run's first or last alike; None otherwise. Byte equality is the proof that no
     unrecorded edit is in the tree. A peer edit that does not apply is left out: equality then fails if it matters."""
     from coordinator_core.git import call_io_scope
-    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, stranded_sibling
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     run_dir = record_dir(root, run_id)
     key = journal.norm_path(path)
-    own = journal.entries(run_dir).get(key) or []
+    own = _journal(run_dir).get(key) or []
     alone = journal.replay(head, own, root=root, path=path) if own else None
     if alone is None:
         return None
-    base = Path(root) / RECORD_DIR_ROOT
-    recent = call_io_scope.memo(
-        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
-    )
+    recent = _recent_dirs(root, run_id)
     skip = {d.name for d in journal._lineage_dirs(run_dir)} | set(_lineage_ids(root, run_id))
     needle = key.rsplit("/", 1)[-1].encode("utf-8")
     edit = lambda e: (e.get("kind"), e.get("old"), e.get("new"), bool(e.get("replace_all")))  # noqa: E731
@@ -1025,7 +1100,7 @@ def _joint_replay(root: Path, run_id: str, path: str, head: bytes, tree: bytes) 
         raw = call_io_scope.read_bytes(journal.journal_path(rdir))
         if not raw or needle not in raw:
             continue
-        theirs = journal.entries(rdir).get(key) or []
+        theirs = _journal(rdir).get(key) or []
         used = 0
         for entry in theirs:
             step = None if edit(entry) in seen else journal.replay(image, [entry], root=root, path=path)
@@ -1110,18 +1185,23 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
             return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
         recorded_only = not exact
         if coarse:
-            whole = _whole_file_own(
-                root, common, run_id, path, head, tree, lineage | printed, _peer_dirs(root, run_id, path), parent_dir
-            )
+            dropped: dict = {}
+            live = _peer_dirs(root, run_id, path, dropped)
+            whole = _whole_file_own(root, common, run_id, path, head, tree, lineage | printed, live, parent_dir, dropped)
             return whole if "bytes" in whole else _joint_replay(root, run_id, path, head, tree) or whole
         hunks = [op for op in ops if op[0] != "equal"]
     lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
     own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, sorted(printed))
     owns_path = declared if declared is not None else _declares(root, run_id, path)
-    peer_dirs = _peer_dirs(root, run_id, path)
+    dropped = {}
+    peer_dirs = _peer_dirs(root, run_id, path, dropped)
     if parent_dir is not None:
         peer_dirs.pop(parent_dir.name, None)
+        dropped.pop(parent_dir.name, None)
+    landed: Optional[dict] = None
+    dead = {name: peer_dirs.pop(name) for name in [n for n, d in peer_dirs.items() if _holds_nothing(d)]}
     peers = _peer_owners(root, common, run_id, path, head_keys, peer_dirs)
+    unproven = _peer_owners(root, common, run_id, path, head_keys, dead)
     own_logged = _logged(root, common, run_id, path, head_keys)
     if parent_dir is not None:
         own_logged += _logged(root, common, parent_dir.name, path, head_keys)
@@ -1150,6 +1230,13 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
                 ambiguous.append({"lines": lines, "owner": peers[block]})
         elif block in peers and block in own_first:
             keep = verdict == "own"
+        elif block in unproven and block not in peers and block not in own_first:
+            keep = False
+        elif owns_path and block not in peers and block not in own_first and dropped and block in (
+            landed := _peer_owners(root, common, run_id, path, head_keys, _landed_dirs(root, dropped))
+            if landed is None else landed
+        ):
+            keep = False
         else:
             if recorded_only and block not in peers:
                 return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}

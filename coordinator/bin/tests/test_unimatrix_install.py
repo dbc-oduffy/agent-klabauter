@@ -3580,6 +3580,32 @@ def test_reap_reports_a_pid_it_cannot_signal(monkeypatch, tmp_path):
     assert ui.reap_stale_relays(dest, lambda: ps, deny) == ([301], [], [301])
 
 
+@pytest.mark.parametrize("marker, ppid, killed_pids", [
+    ("current", 100, []),
+    (None, 100, [401]),
+    ("older", 100, [401]),
+    ("current", 1, [401]),
+])
+def test_reap_keeps_only_a_marked_parented_relay_on_replaced_code(monkeypatch, tmp_path, marker, ppid, killed_pids):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ui, "_pid_alive", lambda pid: True)
+    dest = tmp_path / "unimatrix"
+    dest.mkdir()
+    (dest / "unimatrix-relay.py").write_text("# new\n", encoding="utf-8")
+    started = (dest / "unimatrix-relay.py").stat().st_ctime - 3600
+    lstart = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(started))
+    if marker:
+        path = dest / "relay-handover" / "401"
+        path.parent.mkdir()
+        path.touch()
+        if marker == "older":
+            os.utime(path, (started - 60, started - 60))
+    ps = f"401 {ppid} {lstart} /usr/bin/python3 {(dest / 'unimatrix-relay.py').resolve()}\n"
+    killed = []
+    ui.reap_stale_relays(dest, lambda: ps, killed.append)
+    assert killed == killed_pids
+
+
 def test_reap_is_skipped_on_windows(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "win32")
     assert ui.reap_stale_relays(tmp_path, lambda: pytest.fail("ps ran"), lambda p: pytest.fail("kill ran")) == ([], [], [])
@@ -4121,7 +4147,7 @@ def test_codex_advisory_events_use_one_bounded_owned_handler(tmp_path):
     matcher = events["PostToolUse"]["matcher"]
     assert matcher == ui.CODEX_POST_TOOL_MATCHER
     for tool in ("close_agent", "multi_agent_v1close_agent", "mcp__project-rag__project_symbol",
-                 "mcp__example_retrieval_repo__project_file"):
+                 "mcp__project_rag__project_file"):
         assert re.fullmatch(matcher, tool)
     for tool in ("Bash", "exec_command", "apply_patch", "Read", "mcp__other__project_file"):
         assert re.fullmatch(matcher, tool)
@@ -7848,3 +7874,17 @@ def test_seed_agy_allow_rule_prunes_leaked_ephemeral_coordinator_rules_and_keeps
     assert operator_rule in allow
     for rule in ui.agy_absolute_allow_rules():
         assert rule in allow
+
+
+def test_owned_hook_script_matches_retired_settings_home_and_grok_seed_cleans_legacy_hooks_json(tmp_path):
+    legacy_path = (tmp_path / ".coordinator-claude-settings" / "unimatrix" / ui.GUARD_SCRIPT).as_posix()
+    legacy_cmd = f"python3 {legacy_path} --host muse"
+    assert ui._owned_hook_script({"command": legacy_cmd}, tmp_path / "unimatrix", (ui.GUARD_SCRIPT,)) == ui.GUARD_SCRIPT
+
+    legacy_grok = tmp_path / ".grok" / "hooks.json"
+    assert ui.seed_grok_hook(legacy_grok, tmp_path / "dest") == "created"
+    assert "PreToolUse" in json.loads(legacy_grok.read_text(encoding="utf-8"))["hooks"]
+
+    split_grok = tmp_path / ".grok" / "hooks" / "coordinator.json"
+    assert ui.seed_grok_hook(split_grok, tmp_path / "dest") == "created"
+    assert "PreToolUse" not in json.loads(legacy_grok.read_text(encoding="utf-8")).get("hooks", {})

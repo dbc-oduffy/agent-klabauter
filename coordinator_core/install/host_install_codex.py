@@ -139,6 +139,26 @@ def _strip_foreign_entry(before: str, after: str, data: dict) -> Optional[tuple[
     return (new_before, new_after) if rest == expected else None
 
 
+KEEP_BACKUPS = 3
+
+
+def _prune_backups(config_path: Path) -> None:
+    prefix = f"{config_path.name}.bak-"
+    try:
+        backups = sorted(
+            (p for p in config_path.parent.iterdir() if p.is_file() and p.name.startswith(prefix)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except OSError:
+        return
+    for old in backups[KEEP_BACKUPS:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
 def _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry) -> str:
     new_before, new_after = stripped
     command = entry.get("command")
@@ -148,6 +168,7 @@ def _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry) -> 
     stamp = time.strftime("%Y%m%dT%H%M%S")
     backup = hp.config_path.with_name(f"{hp.config_path.name}.bak-{stamp}")
     _atomic_write(backup, text)
+    _prune_backups(hp.config_path)
     wanted = render_block(url)
     if block is not None:
         _atomic_write(hp.config_path, new_before + wanted + new_after)

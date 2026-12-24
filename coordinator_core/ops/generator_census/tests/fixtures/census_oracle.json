@@ -598,6 +598,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/group_em/operator_start.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/group_em/operator_start.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/group_em/obligations.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
     "generator": "coordinator_core/group_em/obligations.py",
     "mutates": [

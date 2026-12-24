@@ -86,7 +86,7 @@ def test_last_distill_run_comes_from_newest_shard(repo) -> None:
 def test_run_prune_filter_reads_shard_rows(repo) -> None:
     root, logged = repo
     last = sorted((root / SHARD_DIR_RELPATH).glob("*.md"))[-1]
-    row = f"- state/warp/run-in-shard/ -> DISTILLED, wiki (run: {_SHARD_B})\n"
+    row = f"- state/warp/run-in-shard/ -> EPHEMERAL, harvested (run: {_SHARD_B})\n"
     last.write_text(last.read_text(encoding="utf-8") + row, encoding="utf-8")
     assert [r.path for r in warp_consumed.read_log_rows(root)][: len(logged)] == [_spec(n) for n in logged]
     assert warp_consumed.distill_read_runs(root) == {"run-in-shard"}

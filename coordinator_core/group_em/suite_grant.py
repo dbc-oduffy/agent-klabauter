@@ -141,13 +141,19 @@ def _parse_iso(value: object) -> Optional[float]:
 
 def names_this_box(stamped: object, home: Optional[Path] = None) -> bool:
     """True when ``stamped`` is this box's id, or the same id under ``box_registry.fold_box_id`` (case, ``.local``,
-    ``-lan``). An unconfigured box (id "local") matches only itself; any other box id never matches."""
+    ``-lan``), or is this box's own verified member name. An unconfigured box (id "local") matches only itself; any
+    other box id never matches."""
     local = box_registry.local_box_id(home)
     if not isinstance(stamped, str):
         return False
     if stamped == local:
         return True
-    return local != box_registry.LOCAL_BOX_ID and box_registry.same_box(stamped, local)
+    if local == box_registry.LOCAL_BOX_ID:
+        return False
+    if box_registry.same_box(stamped, local):
+        return True
+    own = member_box.own_member_name(home)
+    return own is not None and box_registry.same_box(stamped, own)
 
 
 def _is_local_target(
@@ -287,6 +293,15 @@ def _far_box(
     return None, BOX_UNKNOWN if why == BOX_UNKNOWN else f"{BOX_UNKNOWN}:{why}"
 
 
+def _issuer_name(box: dict, home: Optional[Path]) -> str:
+    """The issuer name to sign for ``box``: this box's member name when a relay login proves it there, else the box
+    id, which is the name an operator pinned on a box reached by file system or full shell."""
+    transport = box.get("transport")
+    if isinstance(transport, dict) and transport.get("relay_key") is not None:
+        return member_box.wire_name(home)
+    return box_registry.local_box_id(home)
+
+
 def _relay_grant(
     sid: str,
     holder: dict,
@@ -308,12 +323,13 @@ def _relay_grant(
     if box is None:
         return IssueResult(False, unknown, None)
     issued = time.time() if now is None else now
+    issuer_box = _issuer_name(box, home)
     record = {
         "schema_version": SCHEMA_VERSION,
         "kind": KIND,
         "issuer_session_id": sid,
         "issuer_name": nomination._holder_name(holder),
-        "issuer_box_id": box_registry.local_box_id(home),
+        "issuer_box_id": issuer_box,
         "grantee_session_id": grantee_sid,
         "grantee_box_id": box.get("box_id") or box_id,
         "grantee_name": "",
@@ -331,7 +347,7 @@ def _relay_grant(
         pinned = transport.deliver_key_pin(
             box,
             {
-                "box_id": box_registry.local_box_id(home),
+                "box_id": issuer_box,
                 "key_b64": base64.b64encode(box_key.ensure_key(home)).decode("ascii"),
             },
         )
@@ -394,6 +410,7 @@ def _audit_relayed(
 def receive_relayed_grant(
     envelope: object,
     *,
+    peer: Optional[str] = None,
     home: Optional[Path] = None,
     directory: Optional[Path] = None,
     now: Optional[float] = None,
@@ -401,11 +418,15 @@ def receive_relayed_grant(
     """Arrival check for a grant another box issued; ``{"ok": True}`` after writing
     ``relayed/<grantee_sid>.json``, else ``{"ok": False, "reason"}`` having written nothing.
 
-    The tag must verify under the issuer box's key pinned on this box. ``scope_root`` is the
+    ``peer`` is the member the relay proved from the caller's key. With it, the tag must verify under the key
+    pinned for that member, whatever ``issuer_box_id`` says, and the record keeps the name as ``issuer_member``.
+    Without it (an issuer with file system or full shell access here) the pin is looked up by ``issuer_box_id``.
+    trap: the tag is symmetric, so every box that pins a key can also sign with it. A forced command must
+    pass ``peer``. ``scope_root`` is the
     envelope's when the issuer named one, else the grantee's cwd in this box's registry. Every
     arrival, accepted or refused, appends one line to ``suite-grant-relay-audit.jsonl``. Never raises.
     """
-    reply = _receive_relayed_grant(envelope, home=home, directory=directory, now=now)
+    reply = _receive_relayed_grant(envelope, peer=peer, home=home, directory=directory, now=now)
     _audit_relayed(envelope, reply, directory, home, now)
     return reply
 
@@ -434,6 +455,7 @@ def _bad_signature_reason(why: dict) -> str:
 def _receive_relayed_grant(
     envelope: object,
     *,
+    peer: Optional[str] = None,
     home: Optional[Path] = None,
     directory: Optional[Path] = None,
     now: Optional[float] = None,
@@ -446,7 +468,12 @@ def _receive_relayed_grant(
         issuer_box = envelope.get("issuer_box_id")
         if not box_registry._valid_id(issuer_box):
             return {"ok": False, "reason": "bad_issuer_box"}
-        why = box_key.diagnose(envelope, member_box.issuer_pin_name(issuer_box, home), home)
+        member = None
+        if peer is not None:
+            member, unproven = member_box.peer_member(peer, home)
+            if member is None:
+                return {"ok": False, "reason": unproven}
+        why = box_key.diagnose(envelope, member or member_box.issuer_pin_name(issuer_box, home), home)
         if why is not None:
             return {"ok": False, "reason": _bad_signature_reason(why)}
         grantee_sid = envelope.get("grantee_session_id")
@@ -480,6 +507,8 @@ def _receive_relayed_grant(
         target = _relayed_path(grantee_sid, directory, home).parent
         target.mkdir(parents=True, exist_ok=True)
         body = {"envelope": envelope, "scope_root": scope_root}
+        if member is not None:
+            body["issuer_member"] = member
         atomic_write_bytes(
             target / f"{grantee_sid}.json", (json.dumps(body, indent=2) + "\n").encode("utf-8")
         )
@@ -614,7 +643,10 @@ def issue_suite_grant(
 def _revoke_remote(
     sid: str, grantee: str, directory: Optional[Path], home: Optional[Path], now: Optional[float]
 ) -> IssueResult:
-    """Sign a revoke for ``box:session`` under this box's key and deliver it; the far box decides."""
+    """Sign a revoke for ``box:session`` under this box's key and deliver it; the far box decides.
+
+    An engine without ``issuer_member`` compares the raw id, so a grant it stored under this box's id answers
+    ``issuer_mismatch`` to the member name: that one reply is retried once under the id."""
     local = box_registry.local_box_id(home)
     box_id, grantee_sid = remote_identity.parse_key(grantee, local)
     if not _safe_sid(grantee_sid):
@@ -622,18 +654,22 @@ def _revoke_remote(
     box, unknown = _far_box(box_id, directory, home)
     if box is None:
         return IssueResult(False, unknown, None)
-    envelope = box_key.sign(
-        {
-            "kind": REVOKE_KIND,
-            "issuer_box_id": local,
-            "issuer_session_id": sid,
-            "grantee_session_id": grantee_sid,
-            "grantee_box_id": box.get("box_id") or box_id,
-            "revoked_at": _iso(time.time() if now is None else now),
-        },
-        home,
-    )
-    reply = node_transport.select(box, directory).deliver_revoke(box, envelope)
+    transport = node_transport.select(box, directory)
+    for issuer_box in dict.fromkeys((_issuer_name(box, home), local)):
+        envelope = box_key.sign(
+            {
+                "kind": REVOKE_KIND,
+                "issuer_box_id": issuer_box,
+                "issuer_session_id": sid,
+                "grantee_session_id": grantee_sid,
+                "grantee_box_id": box.get("box_id") or box_id,
+                "revoked_at": _iso(time.time() if now is None else now),
+            },
+            home,
+        )
+        reply = transport.deliver_revoke(box, envelope)
+        if not isinstance(reply, dict) or reply.get("reason") != "issuer_mismatch":
+            break
     if not isinstance(reply, dict) or reply.get("ok") is not True:
         far = reply.get("reason") if isinstance(reply, dict) else None
         return IssueResult(False, f"{RELAY_FAILED}:{far or 'no_reply'}", None)
@@ -715,6 +751,7 @@ RELAYED_DENIAL_REMEDY = {
     "unsigned": "the relayed grant carries no signature; ask the Group EM to re-issue",
     "forged": "the relayed grant fails verification under the pinned issuer key; do not trust it",
     "no_pin": "no issuer key is pinned for the issuing box; pin it (groupem.box_key_pin)",
+    "not_member": "the issuing box is not in this box's verified membership now; ask a member box to re-issue",
 }
 
 
@@ -735,7 +772,13 @@ def _check_relayed(sid, cwd, repo_root, directory, now) -> tuple[bool, Optional[
     local_scope = body.get("scope_root") if isinstance(body, dict) else None
     if not isinstance(envelope, dict):
         return False, None, "forged"
-    why = box_key.diagnose(envelope, member_box.issuer_pin_name(envelope.get("issuer_box_id"), home), home)
+    if "issuer_member" in body:
+        pin_name, _why = member_box.peer_member(body["issuer_member"], home)
+        if pin_name is None:
+            return False, None, "not_member"
+    else:
+        pin_name = member_box.issuer_pin_name(envelope.get("issuer_box_id"), home)
+    why = box_key.diagnose(envelope, pin_name, home)
     if why is not None:
         return False, None, _DENIAL_KIND.get(why.get("kind"), "forged")
     record = {**envelope, "scope_root": local_scope}

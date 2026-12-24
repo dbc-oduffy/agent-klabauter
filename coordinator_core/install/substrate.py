@@ -367,7 +367,7 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     ),
     "pruner_runner.py": (
         CARVE_OUT_INSTALL_PLANE,
-        "appends the pruner ledger under <settings_home>/logs/pruner.log; an unwritable log must not stop a prune tick",
+        "rotates <settings_home>/logs/pruner.log, the job's stdout/stderr file; an unrotatable log must not stop a prune tick",
     ),
 }
 

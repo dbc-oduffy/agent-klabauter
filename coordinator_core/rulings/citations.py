@@ -137,6 +137,71 @@ def _read(path: Path) -> Optional[str]:
         return None
 
 
+#: Head of the unquoted line a shortened requirements view leaves: `Full text: <repo-relative file> <id>[, <id>]`.
+FULL_TEXT_PREFIX = "Full text: "
+_FULL_TEXT_RE = re.compile(r"^Full text: (\S+) ([A-Z]\d+(?:, [A-Z]\d+)*)[ \t]*$")
+_ROW_SPEC_RE = re.compile(r"^[RNQW]\d+$")
+_SHELL_SIZING_RE = re.compile(r"^- sizing: (\S+)[ \t]*$", re.MULTILINE)
+
+
+def full_text_pointers(text: str) -> list[tuple[str, list[str]]]:
+    """``(file, ids)`` of each ``Full text:`` line in a requirements view, in order; quoted lines never match."""
+    found = (_FULL_TEXT_RE.match(line) for line in text.splitlines())
+    return [(m.group(1), m.group(2).split(", ")) for m in found if m]
+
+
+def read_full_text(root: Path, rel: str, item_id: str) -> Optional[str]:
+    """The whole text of ``item_id`` in the file a ``Full text:`` line names (a run's ``notes.jsonl`` or
+    ``revisions.jsonl``, or a sizing, live or archived); None when unreadable or absent."""
+    root = Path(root)
+    path = _contained(root, rel)
+    if path is None:
+        return None
+    if path.name == "notes.jsonl":
+        from coordinator_core.ops.dispatch_emit import run_notes
+
+        return next((e["note"] for e in run_notes.entries(path, "") if e["id"] == item_id), None)
+    if path.name == "revisions.jsonl":
+        texts = []
+        for line in (_read(path) or "").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"].strip():
+                texts.append(entry["text"].strip())
+        n = int(item_id[1:]) if item_id[:1] == "Q" else 0
+        return texts[n - 1] if 0 < n <= len(texts) else None
+    if not path.is_file():
+        from coordinator_core.ops._sizing_citation import resolve_sizing_citation
+
+        path = resolve_sizing_citation(root, rel)
+        if path is None:
+            return None
+    text = _read(path)
+    return None if text is None else _structured_turn(path, text, item_id)
+
+
+def expand_full_text(root: Path, text: str) -> str:
+    """``text`` with each shortened item's cut quote replaced by its whole quoted text. A cut line is
+    dropped even when the whole text is unreadable, so nothing is ever matched against part of it."""
+    out: list[str] = []
+    for line in text.splitlines():
+        m = _FULL_TEXT_RE.match(line)
+        if not m:
+            out.append(line)
+            continue
+        while out and out[-1].startswith(">"):
+            out.pop()
+        blocks = []
+        for item_id in m.group(2).split(", "):
+            whole = read_full_text(root, m.group(1), item_id)
+            if whole is not None:
+                blocks.append("\n".join(f"> {part}" if part else ">" for part in whole.splitlines()))
+        out.append("\n\n".join(blocks) if blocks else line)
+    return "\n".join(out)
+
+
 def _turn_from_jsonl(path: Path, n: int) -> Optional[str]:
     text = _read(path)
     if text is None:
@@ -217,6 +282,24 @@ def _resolve_turn_text(root: Path, ref: str, turn_spec: Union[str, int, None], s
     text = _read(path)
     if text is None:
         return None
+    if path.name == "requirements.md":
+        from coordinator_core.distill.run_shell import is_shell
+
+        if is_shell(text):
+            if not spec:
+                return text
+            named = _SHELL_SIZING_RE.search(text)
+            if named is None or not named.group(1).endswith((".yaml", ".yml")):
+                return None
+            row = _TURN_SPEC_RE.match(spec)
+            row_id = f"{row.group(1) or 'R'}{row.group(2)}".upper() if row else spec.upper()
+            return read_full_text(root, named.group(1), row_id)
+        if not spec:
+            return expand_full_text(root, text)
+        if _ROW_SPEC_RE.match(spec.upper()):
+            for rel, ids in full_text_pointers(text):
+                if spec.upper() in ids:
+                    return read_full_text(root, rel, spec.upper())
     if not spec:
         return text
     sm = _TURN_SPEC_RE.match(spec)

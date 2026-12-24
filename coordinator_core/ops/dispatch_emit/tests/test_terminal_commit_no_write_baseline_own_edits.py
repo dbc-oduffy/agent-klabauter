@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -136,7 +137,7 @@ def _measure_own_write(root: Path) -> str:
     from coordinator_core.ops.dispatch_emit import measured_rev
     from coordinator_core.session import touch_record
 
-    (root / DECLARED).write_text("a = 1\nb = 3\n", encoding="utf-8")
+    journaled_write(root, RUN, DECLARED, "a = 1\nb = 3\n")
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)), session_id=SELF, agent_id=None,
         verb="T", path=DECLARED, content_hash=touch_record.compute_content_hash(root / DECLARED), kind="w",

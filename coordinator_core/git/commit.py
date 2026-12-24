@@ -1524,6 +1524,7 @@ def commit_paths(
     finish_merge: bool = False,
     written_content: Optional[Mapping[str, Tuple[bytes, int]]] = None,
     validate_tree: Optional[Callable[[str], None]] = None,
+    sign: bool = True,
 ) -> CommitOutcome:
     """Commit exactly `paths` (+ remove `deleted_paths`). Zero git spawns.
 
@@ -1536,6 +1537,9 @@ def commit_paths(
     equal the merge's own path set, no unmerged path may be left out, and no conflict marker
     may remain (`merge_state.merge_refusal`); the merge state is cleared once the ref moves.
     Without MERGE_HEAD it is an ordinary commit. The other four sequencer files still refuse.
+
+    `sign=False` commits unsigned even when `commit.gpgsign` is set, so the call never waits
+    on a signer's approval prompt.
 
     `validate_tree`, if supplied, receives the assembled tree object ID before commit creation
     or any ref or index update. Raising refuses the commit.
@@ -2319,7 +2323,7 @@ def commit_paths(
 
     sign_warning: Optional[str] = None
     commit_sha: Optional[str] = None
-    if _gpgsign_enabled(repo):
+    if sign and _gpgsign_enabled(repo):
         # The ONE conditional spawn on this route, gated behind a zero-spawn
         # config read -- `commit.gpgsign` unset (the default) costs nothing
         # extra, matching claude-klabauter#34's "zero cost when unset".

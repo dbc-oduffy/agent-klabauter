@@ -29,7 +29,7 @@ def test_every_scan_of_one_leg_shares_one_claim_index_and_one_liveness_per_holde
         return {"a.py": ("holder-1",), "b.py": ("holder-1", "holder-2")}
 
     monkeypatch.setattr(co_tenant_owner, "_claim_index", index)
-    monkeypatch.setattr(co_tenant_owner, "_holder_liveness", lambda root, rid: probes.append(rid) or co_tenant_owner.LIVE)
+    monkeypatch.setattr(co_tenant_owner, "_probe_liveness", lambda root, rid: probes.append(rid) or co_tenant_owner.LIVE)
     monkeypatch.setattr("coordinator_core.ops.dispatch_emit.test_reach._tracked", lambda root: frozenset())
     monkeypatch.setattr(co_tenant_owner, "_own_claims", lambda root, rid: frozenset())
 

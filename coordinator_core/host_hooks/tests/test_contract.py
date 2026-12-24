@@ -33,7 +33,25 @@ from coordinator_core.host_hooks.contract import (
     HOSTS,
     HostEvent,
     neutral_fallback,
+    worker_env_agent_id,
 )
+
+
+@pytest.mark.parametrize("flag", [None, "", "  ", "0", "FALSE", "no"])
+def test_worker_flag_excludes_blank_and_false_values(flag):
+    env = {} if flag is None else {"COORDINATOR_AGENT_WORKER": flag}
+    assert worker_env_agent_id("session", env) == ""
+
+
+@pytest.mark.parametrize("flag", ["1", " YES ", "TrUe", "codex", "agy", "junk"])
+def test_worker_flag_accepts_truthy_values(flag):
+    assert worker_env_agent_id("session", {"COORDINATOR_AGENT_WORKER": flag}) == "session"
+
+
+@pytest.mark.parametrize("signal", [{"COORDINATOR_AGENT_ROLE": "reviewer"},
+                                    {"COORDINATOR_PARENT_SESSION_ID": "parent"}])
+def test_false_worker_flag_does_not_override_identity(signal):
+    assert worker_env_agent_id("session", {"COORDINATOR_AGENT_WORKER": "false", **signal}) == "session"
 
 
 def test_host_event_is_frozen_with_payload_session() -> None:

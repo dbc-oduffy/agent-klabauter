@@ -154,7 +154,33 @@ def test_no_census_flag_runs_one_retention(monkeypatch):
     monkeypatch.setattr(retention_run, "run_retention", lambda **k: seen.append(k) or {})
 
     assert retention_run.main(["retention_run.py", "--force"]) == 0
-    assert seen == [{"force": True}]
+    assert seen == [{"force": True, "trigger": None}]
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([], "retention-run"), (["--trigger", "memory-governor"], "memory-governor")])
+def test_deletions_carry_the_given_trigger(tmp_path, monkeypatch, argv, expected):
+    from coordinator_core.ops.deletion_journal import current_trigger
+
+    seen = []
+    real = retention_run.run_retention
+    monkeypatch.setattr(retention_run, "_transcripts", lambda *a: seen.append(current_trigger()) or (0, 0))
+    monkeypatch.setattr(
+        retention_run,
+        "run_retention",
+        lambda **k: real(claude_home=tmp_path / "home", temp_root=tmp_path / "t", live_session_ids=frozenset(), **k),
+    )
+
+    retention_run.main(["retention_run.py", "--force", *argv])
+
+    assert seen == [expected]
+
+
+def test_spawn_if_due_passes_the_trigger_to_the_child(tmp_path):
+    calls = []
+    spawn = lambda *a: calls.append(a[2]) or True
+    retention_run.spawn_if_due(str(tmp_path), claude_home=tmp_path, spawn=spawn)
+    retention_run.spawn_if_due(str(tmp_path), claude_home=tmp_path, spawn=spawn, trigger="memory-governor")
+    assert calls == [["--trigger", "session-start:startup"], ["--trigger", "memory-governor"]]
 
 
 def test_spawn_if_due_only_spawns_when_due(tmp_path):

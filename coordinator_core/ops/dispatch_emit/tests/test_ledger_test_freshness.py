@@ -532,6 +532,28 @@ def test_a_stale_rerun_leg_after_the_last_edit_clears_the_refusal(tmp_path):
     assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
 
 
+@pytest.mark.parametrize("wider, fresh", (
+    (None, True),
+    ({**_GREEN, "measured_at": (EDIT - timedelta(hours=1)).isoformat()}, True),
+    ({"status_after": "fail", "tests_run": 12, "failing": ["t.py::x"]}, False),
+))
+def test_the_stale_rerun_record_counts_only_while_the_wider_leg_is_not_red(tmp_path, wider, fresh):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    if wider is not None:
+        _leg_file(tmp_path, "test-leg.json", wider)
+    narrow = {**_GREEN, "measured_at": LEG.isoformat(), TESTS_RAN_AT_KEY: LEG.isoformat()}
+    _leg_file(tmp_path, "stale-rerun-leg.json", narrow)
+    assert (stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None) is fresh
+
+
+def test_other_evidence_keeps_its_weight_under_a_red_wider_leg(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _leg_file(tmp_path, "test-leg.json", {"status_after": "fail", "tests_run": 12, "failing": ["t.py::x"]})
+    assert stale_tests_refusal(tmp_path, ["a.py"], _item(LEG.isoformat()), RUN) is None
+
+
 def test_a_resumed_run_reads_the_ancestor_reverify_record(tmp_path):
     _touch(tmp_path / "a.py")
     _record(tmp_path, leg=None)

@@ -9,7 +9,7 @@ judge's own re-run, at the main worktree root, under its shared 0.3s budget) and
 of ``true``/``echo``/``date``/``env``/``printenv``/``git``, or a head other than ``python``/``python3`` when the row's commit
 changes a ``.py`` file); the proof is stored as ``met_by_wired: {row: {command, output}}`` beside ``met_by`` on every route and
 echoed. A row whose only proof is a test instead names one git-tracked ``pytest_node`` (``path.py::name``): it credits only on
-the engine's own stored ``test_leg_run`` pass for that node at the row's sha (``test_result_reuse``, read in-process; the op never
+the engine's own fresh exact-selection ``test_leg_run`` all-pass evidence at the row's sha (``test_result_reuse``, read in-process; the op never
 spawns pytest), stored as ``met_by_wired: {row: {command, pytest_node, output}}``. A bare sha, a missing field or a failed re-run credits nothing and is echoed under ``met_by_unwired: {row: reason}``;
 a blocking row left uncredited refuses ``halt reason stands`` with a pasteable ``met_by`` and the run stays halted and
 refirable. ``keep_open`` with every row unproved refuses with those reasons. A route with no standing halt lands without the
@@ -1862,6 +1862,7 @@ def _rerun_failure(got: dict) -> str:
 def _pytest_node_problems(root: Path, nodes: dict) -> dict:
     """``{node: reason}`` for each of *nodes* that is not one ``path.py::name`` node of a git-tracked file; one ``git ls-files`` spawn for all well-formed nodes."""
     from coordinator_core.git.run import run_git
+    from coordinator_core.ops._path_guard import contained_path
 
     problems: dict = {}
     files: dict = {}
@@ -1870,7 +1871,14 @@ def _pytest_node_problems(root: Path, nodes: dict) -> dict:
         if not _PYTEST_NODE.fullmatch(node) or ".." in path.split("/") or path.startswith("/") or "*" in node or "?" in node:
             problems[node] = f"{PYTEST_NODE_MALFORMED}: want one `<repo-relative .py file>::<test name>` with no flags, spaces or globs"
         else:
-            files[node] = path
+            try:
+                safe = contained_path(root / path, [root]) is not None
+            except (RuntimeError, ValueError):
+                safe = False
+            if safe:
+                files[node] = path
+            else:
+                problems[node] = f"{PYTEST_NODE_MALFORMED}: {path} escapes the repository"
     if files:
         done = run_git(["ls-files", "-z", "--", *dict.fromkeys(files.values())], cwd=str(root))
         tracked = set(done.stdout.split("\0")) if done.returncode == 0 else set()
@@ -1899,7 +1907,7 @@ def _pytest_route(root: Path, run_id: Optional[str], sha: str, command: str) -> 
 
 
 def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str) -> tuple[Optional[str], Optional[str]]:
-    """``(output, None)`` when ``test_leg_run`` stored a pass for *node* at *sha* under *run_id*, else ``(None, reason)``.
+    """``(output, None)`` when ``test_leg_run`` stored an exact all-pass measurement for *node* at *sha* under *run_id*, else ``(None, reason)``.
 
     The op's own measurement is the engine's stored verdict (``test_result_reuse``, one in-process read); it never spawns pytest
     and a caller cannot supply the result.
@@ -1907,23 +1915,49 @@ def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str)
     from coordinator_core.ops.dispatch_emit import test_result_reuse
 
     key = test_result_reuse.key_for(root, run_id, [node], head_sha=sha)
-    held = test_result_reuse.lookup(root, run_id, key)
+    held = test_result_reuse.lookup(root, run_id, key, node_only=True)
     if held is None:
         return None, f"{PYTEST_NODE_UNMEASURED}: no test-leg verdict is stored for {node} at {sha[:12]}; run `{_measure_command(root, run_id or '<run_id>', sha, node)}` then call again"
     if held.get("status") != "pass":
         return None, f"{PYTEST_NODE_FAILED}: the stored test-leg verdict for {node} at {sha[:12]} is {held.get('status')}"
-    ran = held.get("tests_run")
-    if not ran:
-        return None, f"{PYTEST_NODE_UNMEASURED}: the stored pass for {node} at {sha[:12]} ran no test"
-    count = f" ({ran} tests run)" if isinstance(ran, int) else f" ({len(ran)} tests run)" if isinstance(ran, (list, tuple)) else ""
-    return f"test_leg_run pass at {sha[:12]}: {node}{count}", None
+    evidence = held.get("pytest_node_evidence")
+    counts = evidence.get("counts") if isinstance(evidence, dict) else None
+    nodes = evidence.get("passed_nodes") if isinstance(evidence, dict) else None
+    required = {"passed", "failed", "xfailed", "xpassed", "skipped", "errors", "deselected"}
+    if (held.get("head_sha") != sha or held.get("status_after") != "pass"
+            or held.get("over_budget") is not False
+            or type(held.get("pytest_exit_code")) is not int or held["pytest_exit_code"] != 0
+            or type(held.get("tests_failed")) is not int or held["tests_failed"] != 0
+            or held.get("failing")
+            or held.get("incomplete_evidence") or held.get("revision_check_skipped")
+            or held.get("peer_edits_verdict") not in (None, "pass") or held.get("peer_edits_unread")
+            or (held.get("peer_edits") and held.get("peer_edits_verdict") != "pass")
+            or any(held.get(k) for k in ("peer_edits_shared", "peer_edits_unclaimed_tests", "peer_edits_data_unchecked"))
+            or not isinstance(evidence, dict) or evidence.get("targets") != [node]
+            or type(evidence.get("exit_code")) is not int or evidence["exit_code"] != 0
+            or not isinstance(counts, dict) or counts.keys() != required
+            or any(type(n) is not int or n < 0 for n in counts.values())
+            or not isinstance(nodes, list) or any(not isinstance(n, str) for n in nodes)):
+        return None, f"{PYTEST_NODE_FAILED}: the stored pass lacks complete exact-node evidence for {node} at {sha[:12]}"
+    ran = counts["passed"]
+    if (not ran or any(counts[k] for k in required - {"passed"}) or type(held.get("tests_run")) is not int or held["tests_run"] != ran
+            or len(nodes) != ran or len(set(nodes)) != ran
+            or any(n != node and (node.endswith("]") or not n.startswith(node + "[") or not n.endswith("]"))
+                   for n in nodes)):
+        return None, f"{PYTEST_NODE_FAILED}: not every measured test passed for {node} at {sha[:12]}"
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    problem = _evidence_problem(resolve_git_common_dir(root), sha, held.get("measured_at"))
+    if problem:
+        return None, problem
+    return f"test_leg_run pass at {sha[:12]}: {node} ({ran} tests run)", None
 
 
 def _prove_met_by(root: Path, met_by: dict, proofs: dict, run_id: Optional[str] = None) -> tuple[dict, dict, dict]:
     """``(credited {row: sha}, wired {row: {command, output, recorded_at}}, unwired {row: reason})`` for the full-sha *met_by* rows.
 
     A row whose proof names ``pytest_node`` (not with a ``command``) credits on the stored ``test_leg_run`` pass for that node
-    at its sha (``_pytest_node_verdict``), keyed under *run_id*, and carries ``pytest_node`` in its ``wired`` entry.
+    at its sha with complete exact-node all-pass evidence (``_pytest_node_verdict``), keyed under *run_id*, and carries ``pytest_node`` in its ``wired`` entry.
 
     A row credits only when its ``command`` and ``observed`` are given, it is a live path, its evidence is not
     dated before its commit (``_evidence_problem``; an omitted ``recorded_at`` is this call's start time, and a

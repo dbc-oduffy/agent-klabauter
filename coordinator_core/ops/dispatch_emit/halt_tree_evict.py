@@ -296,7 +296,8 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
                 from coordinator_core.ops.dispatch_emit.refire_own_delta_union import own_delta_union
 
                 union = own_delta_union(root, run_id)
-            if rel in union.refused:
+            # A path only ``evicted.json`` names holds the parked raw image: that is a missing delta, not a refusal.
+            if rel in union.refused and union.refused[rel].source != "evicted":
                 result[rel] = {"status": "skipped", "reason": f"refire-own-delta-refused: {union.refused[rel].reason}"}
                 continue
             image = union.paths[rel].image if rel in union.paths else None

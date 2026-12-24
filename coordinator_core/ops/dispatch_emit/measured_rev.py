@@ -272,7 +272,7 @@ def _undetermined_writers(root: Path, run_id: str, paths: Sequence[str]) -> dict
         return {}
 
     from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
-    from coordinator_core.ops.dispatch_emit import halted_hold_release, hunk_provenance
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, hunk_provenance, sibling_claims
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE, bounded_json_object, resolve_fingerprint_plan
 
@@ -293,6 +293,8 @@ def _undetermined_writers(root: Path, run_id: str, paths: Sequence[str]) -> dict
             for path in paths:
                 try:
                     writers[path] = hunk_provenance._other_writer(root, run_id, path, own_plan)
+                except sibling_claims.LiveIndexUnavailable as exc:
+                    raise MeasuredRevRefused(f"{path}: holder list unavailable, repeat ({exc})") from exc
                 except (OSError, ValueError) as exc:
                     raise MeasuredRevRefused(f"{path}: other-writer provenance could not be read ({exc})") from exc
     finally:

@@ -3558,6 +3558,11 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
             ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/terminal_commit.py", "_spawn_index_refresh",
              _GLOBAL_SUBPROCESS_SPAWN,
              "coordinator_core/ops/dispatch_emit/tests/test_foreign_repo_terminal_commit_product_paths_only.py"),
+            # Reached since fbf0d30af9e; `failed_fire_halt._commit` always sends `halted_by`, and that call returns
+            # from `commit_halted_record` ahead of the ledger gate holding this launch.
+            ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/ledger_stale_rerun.py", "_spawn_detached",
+             _GLOBAL_SUBPROCESS_SPAWN,
+             "coordinator_core/ops/dispatch_emit/tests/test_ledger_stale_rerun.py"),
             ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/comment_only_verifier.py", "verify_pairs",
              _GLOBAL_SUBPROCESS_RUN,
              "coordinator_core/ops/dispatch_emit/tests/test_comment_only_verifier.py"),
@@ -3566,6 +3571,12 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
              "coordinator_core/git/tests/test_commit_signing.py"),
         )
     },
+    ("fleet.scratch_hygiene", "coordinator_core/git/run.py", "run_git", "git", 0): _Legitimation(
+        counter=_GLOBAL_SUBPROCESS_SPAWN,
+        counted_by="coordinator_core/ops/fleet/tests/test_scratch_hygiene_journal.py",
+        executed="`deletion_citations.tracked_scratch_citations`, one `git grep` per run that deletes "
+        "under scratch; `test_several_deletions_spawn_once_from_run_git` counts it.",
+    ),
 }
 
 #: Sites this gate keeps RED that a static reading would wrongly clear. EMPTY as of 2026-08-19,
@@ -8251,7 +8262,8 @@ def _measure_static_spawn_counts(op_names, entrypoints) -> dict[str, int]:
 #: Both pinned at their freshly measured 1.
 _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "install.content_root_resolve": 1,
-    "bug_blitz.submit": 21,
+    # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "bug_blitz.submit": 22,
     # Added 2026-12-14: measured reach-only static ceilings, `run_git` for checkpoint_candidate and
     # `run_git` plus `_git_lines` for provenance.verify.
     "dispatch.checkpoint_candidate": 1,
@@ -8326,7 +8338,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 17 -> 20, 2026-12-09: reach-only `interpreter_pin._probe_pytest`, `pending_oracle.closing_check_passes`,
     # `verify_coverage.coverage._run_sites` via the halted-run recompose and gate legs.
     # 20 -> 19, 2026-12-12: re-measured reach-only static ceiling.
-    "engine_ask.submit": 21,
+    # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "engine_ask.submit": 22,
     # Enrolled 2026-08-30 (second reconciliation pass): both entered the live
     # registry mid-close from concurrent peer work, measured at their live
     # reachable-site counts.
@@ -8495,13 +8508,15 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
     # 12 -> 13 (e615b9ddc11): `_distill_refused_repos.refused_repos` asks the machine-local CLI,
     # the only reader that expands the list's `${repos.<key>}` entries; once per call, not per row.
-    "distill.apply_disposal": 13,
+    # 13 -> 12, 2026-12-23: the disposal commit lands in process.
+    "distill.apply_disposal": 12,
     # distill.bookkeeping: in-process composition of apply_disposal, archive_plans and
     # scratch_hygiene, so the sites are theirs; measured 14 reachable static git sites.
     # 14 -> 15, measured 2026-12-02: same f495372a2a site as distill.apply_disposal above.
     # 15 -> 14, 2026-12-12: re-measured reach-only static ceiling.
     # 14 -> 15: same e615b9ddc11 site as distill.apply_disposal above.
-    "distill.bookkeeping": 15,
+    # 15 -> 14, 2026-12-23: same in-process landing as distill.apply_disposal above.
+    "distill.bookkeeping": 14,
     "memo.transition": 4,
     "merge_assemble.apply": 1,
     # 8 -> 9 -> 8, 2026-10-22: sweep_scratch asks `_unborn_scratch_repo.scratch_clone_failures`
@@ -8523,7 +8538,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # and `fire.py::_shim_plugin_dir`/`fire_workflow`/`codex_app_server.py` to the reachable set.
     # 17 -> 16, 2026-12-12: re-measured reach-only static ceiling.
     # 16 -> 19, 2026-12-14: re-measured reach-only static ceiling.
-    "workflow.fire": 21,
+    # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "workflow.fire": 22,
     "machine.hibernate": 4,
     # 4 -> 1, 2026-10-12: build_cache resolves its git facts once through `_git`; the
     # `find` argv, the `is_inside_work_tree` probe and the per-fact rev-parse spawns are gone.
@@ -8719,11 +8735,13 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # reach-only static ceiling, not execution evidence. The chained start is NOT among them.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
     # 12 -> 16, 2026-12-15: reach of `fire.py::_shim_plugin_dir` and `fire_workflow` (see _CLUSTER_D5_OPEN_DISPOSITION).
-    "workflow.fire_status": 18,
+    # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "workflow.fire_status": 19,
     # `fire_wait` reaches `git/run.py::run_git` once, only after the record reads `exited` with no landing sha.
     # 1 -> 13, 2026-12-08: same `fire_status` reach (`wait._workflow_fire_wait` calls `fire_status`) plus `wait._commit_sha`.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "workflow.fire_wait": 18,
+    # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "workflow.fire_wait": 19,
     # Newly live ops measured at their reachable-site counts when first pinned.
     "ci.run_commenting_sweep": 1,
     # close.background's legs run lazy imports and a detached launch the static walk does not
@@ -8757,7 +8775,10 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # apply_verdict`; one spawn per distinct `wired: true` command, census.screen read-only form only,
     # inside one aggregate 300ms budget; pytest and pipelines demote unspawned.
     # 11 -> 10, 2026-12-12: re-measured reach-only static ceiling.
-    "dispatch.terminal_commit": 12,
+    # 12 -> 13, 2026-12-24: `ledger_stale_rerun._spawn_detached`, reached since fbf0d30af9e made
+    # `terminal_commit_ledger._ledger_gate` call `land_run._rerun_stale_then_rejudge`. One detached, admission-gated
+    # child per stale write set, only when every ledger failure is stale tests; a live child is reused.
+    "dispatch.terminal_commit": 13,
     # Static reachability, not the runtime ceiling. A landing runs at most 2 spawns (the budget test's
     # per-shape ceilings): `git hash-object --stdin-paths` through run_git, only for a filter- or
     # attribute-pinned path `commit_paths` cannot hash in process, and the one detached close-job
@@ -8908,6 +8929,14 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # Plugin hook hosts: `foreign_hook_host._spawn`, at most one per root, none when it is up.
     "hooks.foreign_hook": 1,
     "hooks.foreign_hook_warm": 1,
+    # The script legs reach the same `_spawn` (at most one per lane, none when it is up) and `_direct`, which
+    # only a guard whose host gave no answer runs.
+    "hooks.plugin_leg_guard_family_stage_prompt_preamble": 2,
+    "hooks.plugin_leg_guard_runaway_spawn": 2,
+    "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": 2,
+    "hooks.plugin_leg_postuse_split_readme_autosync": 2,
+    "hooks.plugin_leg_pretooluse_config_abs_path_guard": 2,
+    "hooks.plugin_leg_preuse_write_dispatch": 2,
     "orientation.read_cache": 1,
     "reconcile.bind_conflict_paths": 1,
     # Enrolled 2026-10-26: objective_* ops, pinned at measured reachable counts (7 (op, site) pairs).
@@ -8959,7 +8988,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "dispatch.fire_next_sibling": 1,
     # 6 -> 11, 2026-12-09: reach-only recompose/gate/wired/coverage legs and the halted-record push chain.
     # 11 -> 13, 2026-12-14: re-measured reach-only static ceiling.
-    "dispatch.resume_paused": 15,
+    # 15 -> 16, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "dispatch.resume_paused": 16,
     # Enrolled 2026-12-09: the stage preview reaches the compose/gate/coverage legs and `run_git`; reach-only static ceiling.
     "dispatch.stage_preview": 8,
     "dispatch.ship_hand_landed_batons": 1,
@@ -8969,16 +8999,21 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "groupem.job_ledger": 1,
     "groupem.job_ledger_local": 1,
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "headless.execute": 18,
+    # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
+    "headless.execute": 19,
     "push.restore_dirt_aside": 1,
     "push.state": 1,
     "research.promote_out": 1,
-    "warp.consumed_cleanup": 6,
+    "warp.consumed_cleanup": 5,
     # Re-measured 2026-12-19: the +1..+4 raises above are reach-only static ceilings. The halted-run
     # commit closure (`halt_landed_closure._git_lines`, `halted_record_eviction._dirty_journaled`,
     # `halted_record_commit._run_git`) is the +3 on the land/emit/fire family; `ops/test_leg_remote.py`
     # and `dispatch_test_leg` account for the test_leg/agent_leg rows. No op gained a per-call spawn.
     "external_session.handle": 1,
+    # One site, `run_git`: `_commit_holding` and, for `discharged` only, `_served_refusal` each make two local reads
+    # (rev-parse, merge-base), so at most 4 git processes per call, each under run_git's local budget. An
+    # EM-sent verdict on one register row; no hook or commit path calls the op.
+    "ledger.post_serve_verdict": 1,
 }
 _STATIC_SPAWN_COUNT_PINS__SUBJECT_CLASS = "op-name"
 

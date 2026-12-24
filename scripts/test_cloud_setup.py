@@ -64,6 +64,22 @@ def _isolate_host_paths(cloud_mod, tmp_path, monkeypatch):
     breaks every engine CLI on the box."""
     monkeypatch.setattr(cloud_mod, "SHIM_DIR", tmp_path / "host-shims")
     monkeypatch.setattr(cloud_mod, "ENGINE_CURRENT_LINK", tmp_path / "host-engine-current")
+    monkeypatch.setattr(cloud_mod, "RETRIEVAL_ENV_LOCK", tmp_path / "interpreter.lock")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_box_mounts(cloud_mod, tmp_path, monkeypatch):
+    """Keep every arm off the checkouts mounted on the box that runs it.
+
+    Measured 2026-12-24 on a cloud container: three arms that run `main()` found the
+    mounted retrieval host and UE addon, and each started the real addon installer
+    detached against the live addon data, headed for a restart of the box's shared
+    daemon. `scripts/conftest.py` refuses those spawns; this keeps the arms from
+    asking for them."""
+    empty = tmp_path / "no-mounts"
+    monkeypatch.setattr(cloud_mod, "SESSION_SOURCE_ROOTS", (empty,))
+    monkeypatch.setattr(cloud_mod, "retrieval_search_roots", lambda: [empty])
+    monkeypatch.delenv(cloud_mod.RETRIEVAL_ROOT_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -171,6 +187,7 @@ def _patch_network_steps_ok(monkeypatch, cloud_mod):
 
     monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _fake_run_agent_klabauter_setup)
     monkeypatch.setattr(cloud_mod, "apply_settings_manifest_env", lambda report: None)
+    monkeypatch.setattr(cloud_mod, "check_retrieval_prerequisites", lambda report: None)
 
 
 def _patch_network_steps_all_raise(monkeypatch, cloud_mod):
@@ -182,6 +199,7 @@ def _patch_network_steps_all_raise(monkeypatch, cloud_mod):
 
     monkeypatch.setattr(cloud_mod, "clone_repo", _raise_clone)
     monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _raise_setup)
+    monkeypatch.setattr(cloud_mod, "check_retrieval_prerequisites", _raise_setup)
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +627,29 @@ def test_reclaim_uv_cache_clears_via_uv_cache_clean(cloud_mod, monkeypatch, tmp_
     assert "error" not in verdict
 
 
+def test_reclaim_uv_cache_leaves_the_cache_to_a_live_installer(cloud_mod, monkeypatch, tmp_path):
+    cache = tmp_path / "uv-cache"
+    cache.mkdir()
+    monkeypatch.setattr(cloud_mod, "_uv_cache_dir", lambda: cache)
+    monkeypatch.setattr(cloud_mod.shutil, "which", lambda _name: "uv")
+    monkeypatch.setattr(cloud_mod.subprocess, "run", lambda *a, **k: pytest.fail("cleaned under a live installer"))
+    report = cloud_mod.Report()
+    report.rag_install = {"exit_code": 0}
+
+    with cloud_mod.interpreter_install_lock() as held:
+        assert held
+        cloud_mod.reclaim_uv_cache(report)
+
+    assert "installing into the retrieval interpreter" in report.uv_cache_reclaim["skipped"]
+
+
+def test_the_uv_cache_is_reclaimed_before_any_worker_starts(cloud_mod):
+    source = Path(cloud_mod.__file__).read_text(encoding="utf-8")
+    reclaim = source.index('run_step("reclaim uv cache"')
+    assert reclaim < source.index('"start work-target indexing",\n')
+    assert reclaim < source.index('run_step("start UE retrieval install"')
+
+
 def test_reclaim_uv_cache_skips_when_uv_not_on_path(cloud_mod, monkeypatch, tmp_path):
     """No `uv` on PATH is a recorded miss, never a raise -- the pipeline's
     exit-zero contract holds even when the cache cannot be reclaimed."""
@@ -632,3 +673,374 @@ def test_any_argument_short_circuits_before_provisioning(monkeypatch, capsys, cl
     monkeypatch.setattr(cloud_mod, "host_precondition_met", _boom)
     assert cloud_mod.main(argv) == code
     assert capsys.readouterr().out.strip()
+
+
+# ---------------------------------------------------------------------------
+# Arm: the coordinator plugin is registered under its manifest's names
+# ---------------------------------------------------------------------------
+
+
+def _coordinator_clone(cloud_mod, monkeypatch, tmp_path, *, marketplace="agent-coordinator"):
+    """A clone whose directory name (`coordinator-claude`) differs from the
+    marketplace name its manifest declares."""
+    clones = _make_scratch_clones(cloud_mod, tmp_path)
+    monkeypatch.setattr(cloud_mod, "CLONES", clones)
+    home = tmp_path / "claude-home" / ".claude"
+    monkeypatch.setattr(cloud_mod, "_claude_home", lambda: home)
+    root = Path(clones["coordinator-claude"]["dest"])
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": marketplace, "plugins": [{"name": "coordinator", "source": "./"}]}),
+        encoding="utf-8",
+    )
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "coordinator"}), encoding="utf-8"
+    )
+    return root, home
+
+
+def test_plugin_settings_use_the_manifest_marketplace_name(monkeypatch, tmp_path, cloud_mod):
+    root, home = _coordinator_clone(cloud_mod, monkeypatch, tmp_path)
+
+    cloud_mod.register_plugin_settings()
+    cloud_mod.register_live_plugin_record()
+
+    settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    assert settings["enabledPlugins"] == {"coordinator@agent-coordinator": True}
+    assert settings["extraKnownMarketplaces"] == {
+        "agent-coordinator": {"source": {"source": "directory", "path": str(root)}}
+    }
+    installed = json.loads((home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+    assert sorted(settings["enabledPlugins"]) == sorted(installed["plugins"])
+
+    report = cloud_mod.Report()
+    cloud_mod.verify_plugin_settings(report)
+    cloud_mod.verify_plugin_install_path(report)
+    assert report.plugin_settings["plugin_keys"] == ["coordinator@agent-coordinator"]
+    assert report.plugin_settings["plugin_enabled"] is True
+    assert report.plugin_settings["marketplace_registered"] is True
+    assert report.plugin_install_path["resolves"] is True
+
+
+def test_a_registration_under_the_clone_directory_name_is_replaced(monkeypatch, tmp_path, cloud_mod):
+    root, home = _coordinator_clone(cloud_mod, monkeypatch, tmp_path)
+    home.mkdir(parents=True)
+    (home / "settings.json").write_text(
+        json.dumps(
+            {
+                "extraKnownMarketplaces": {
+                    "coordinator-claude": {"source": {"source": "directory", "path": str(root)}},
+                    "elsewhere": {"source": {"source": "directory", "path": str(tmp_path / "other")}},
+                },
+                "enabledPlugins": {"coordinator@coordinator-claude": True, "tool@elsewhere": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cloud_mod.register_plugin_settings()
+
+    settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+    assert settings["enabledPlugins"] == {
+        "tool@elsewhere": True,
+        "coordinator@agent-coordinator": True,
+    }
+    assert sorted(settings["extraKnownMarketplaces"]) == ["agent-coordinator", "elsewhere"]
+
+
+def test_an_enabled_key_that_names_no_installed_plugin_fails_verification(
+    monkeypatch, tmp_path, cloud_mod
+):
+    root, home = _coordinator_clone(cloud_mod, monkeypatch, tmp_path)
+    cloud_mod.register_live_plugin_record()
+    (home / "settings.json").write_text(
+        json.dumps(
+            {
+                "extraKnownMarketplaces": {
+                    "coordinator-claude": {"source": {"source": "directory", "path": str(root)}}
+                },
+                "enabledPlugins": {"coordinator@coordinator-claude": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = cloud_mod.Report()
+    with pytest.raises(RuntimeError, match="not registered under the names"):
+        cloud_mod.verify_plugin_settings(report)
+    cloud_mod.verify_plugin_install_path(report)
+
+    assert report.plugin_settings["plugin_enabled"] is False
+    assert report.plugin_settings["marketplace_registered"] is False
+    assert report.plugin_install_path["resolves"] is False
+    assert report.plugin_install_path["unresolvable"] == ["coordinator@coordinator-claude"]
+    assert "coordinator@coordinator-claude" in cloud_mod._verdict_body(report)
+
+
+def test_no_coordinator_plugin_key_is_spelled_as_a_literal():
+    source = (Path(__file__).resolve().parent / "cloud_setup.py").read_text(encoding="utf-8")
+    assert "coordinator@" not in source
+    assert '["coordinator-claude"] = {' not in source
+
+
+# ---------------------------------------------------------------------------
+# Arm: the scratch and build roots are registered
+# ---------------------------------------------------------------------------
+
+
+def _scratch_registry(cloud_mod, monkeypatch, tmp_path, *, existing=None, mounted=None):
+    """A fake machine-local registry and a temp dir under `tmp_path`."""
+    store = dict(existing or {})
+    calls: list = []
+
+    class _Result:
+        def __init__(self, returncode=0, stdout="", stderr=""):
+            self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+    def _run(argv, **kwargs):
+        calls.append(list(argv))
+        verb, key = argv[1], argv[2]
+        if verb == "get":
+            return _Result(0, store[key] + "\n") if key in store else _Result(1, "", "not found")
+        store[key] = argv[3]
+        return _Result()
+
+    temp = tmp_path / "container-temp"
+    temp.mkdir()
+    monkeypatch.setattr(cloud_mod.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(cloud_mod, "_machine_local_argv", lambda: ["machine-local"])
+    monkeypatch.setattr(cloud_mod.subprocess, "run", _run)
+    monkeypatch.setattr(cloud_mod, "mounted_sibling_checkouts", lambda: dict(mounted or {}))
+    parent = cloud_mod._engine_module(cloud_mod._TEMP_LAYOUT_MODULE_REL)._disk_backed_parent(temp)
+    return store, calls, parent
+
+
+def test_scratch_and_build_roots_are_registered_under_the_temp_parent(
+    cloud_mod, monkeypatch, tmp_path
+):
+    store, _calls, parent = _scratch_registry(cloud_mod, monkeypatch, tmp_path)
+
+    report = cloud_mod.Report()
+    cloud_mod.register_scratch_roots(report)
+
+    assert sorted(store) == ["paths.build_root", "paths.scratch_root"]
+    for key, value in store.items():
+        assert Path(value).parent == parent
+        assert Path(value).is_dir()
+        assert report.machine_local_keys[key] == value
+    assert store["paths.scratch_root"] != store["paths.build_root"]
+
+
+def test_the_ue_addon_build_scratch_root_follows_a_mounted_addon(cloud_mod, monkeypatch, tmp_path):
+    addon_key = cloud_mod.MACHINE_LOCAL_REPO_KEYS[cloud_mod.RETRIEVAL_UE_ADDON_SLUG]
+    store, _calls, _parent = _scratch_registry(
+        cloud_mod, monkeypatch, tmp_path, mounted={addon_key: tmp_path / "addon"}
+    )
+
+    cloud_mod.register_scratch_roots(cloud_mod.Report())
+
+    addon_root = Path(store[cloud_mod.UE_ADDON_BUILD_SCRATCH_KEY])
+    assert addon_root.parent == Path(store["paths.build_root"])
+    assert addon_root.is_dir()
+
+
+def test_a_scratch_root_already_set_is_kept(cloud_mod, monkeypatch, tmp_path):
+    operators = str(tmp_path / "operator-scratch")
+    store, calls, _parent = _scratch_registry(
+        cloud_mod, monkeypatch, tmp_path, existing={"paths.scratch_root": operators}
+    )
+
+    report = cloud_mod.Report()
+    cloud_mod.register_scratch_roots(report)
+
+    assert store["paths.scratch_root"] == operators
+    assert report.machine_local_keys["paths.scratch_root"] == operators
+    assert ["machine-local", "set", "paths.scratch_root"] not in [call[:3] for call in calls]
+    assert "paths.build_root" in store
+
+
+def test_a_registered_scratch_root_that_was_cleared_is_created_again(cloud_mod, monkeypatch, tmp_path):
+    cleared = tmp_path / "cleared" / "scratch"
+    _scratch_registry(cloud_mod, monkeypatch, tmp_path, existing={"paths.scratch_root": str(cleared)})
+
+    cloud_mod.register_scratch_roots(cloud_mod.Report())
+
+    assert cleared.is_dir()
+
+
+def test_a_scratch_root_that_cannot_be_created_fails_the_step(cloud_mod, monkeypatch, tmp_path):
+    blocked = tmp_path / "a-file"
+    blocked.write_text("", encoding="utf-8")
+    _scratch_registry(cloud_mod, monkeypatch, tmp_path, existing={"paths.scratch_root": str(blocked / "scratch")})
+    report = cloud_mod.Report()
+
+    with pytest.raises(RuntimeError, match="paths.scratch_root"):
+        cloud_mod.register_scratch_roots(report)
+
+    assert Path(report.machine_local_keys["paths.build_root"]).is_dir()
+
+
+def test_a_refused_scratch_root_write_fails_the_step(cloud_mod, monkeypatch, tmp_path):
+    _scratch_registry(cloud_mod, monkeypatch, tmp_path)
+
+    class _Refused:
+        returncode, stdout, stderr = 3, "", "registry is read-only"
+
+    monkeypatch.setattr(cloud_mod.subprocess, "run", lambda argv, **kwargs: _Refused())
+
+    report = cloud_mod.Report()
+    with pytest.raises(RuntimeError, match="paths.scratch_root"):
+        cloud_mod.register_scratch_roots(report)
+    assert report.machine_local_keys["paths.build_root"].startswith("failed (exit 3)")
+
+
+def test_scratch_roots_are_registered_by_the_pipeline(cloud_mod):
+    source = Path(cloud_mod.__file__).read_text(encoding="utf-8")
+    assert 'run_step("register scratch roots", lambda: register_scratch_roots(report), report)' in source
+
+
+# ---------------------------------------------------------------------------
+# Arm: only work targets that name a checkout reach the readiness worker
+# ---------------------------------------------------------------------------
+
+
+def test_only_work_targets_that_name_a_checkout_reach_the_worker(cloud_mod, monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    import rag_work_target_index as worker
+
+    alpha = tmp_path / "alpha"
+    alpha.mkdir()
+    monkeypatch.setattr(worker, "STATUS_PATH", tmp_path / "readiness.json")
+    monkeypatch.setattr(worker, "LOG_PATH", tmp_path / "index.log")
+    monkeypatch.setattr(worker, "_registry_root", lambda _key: None)
+    monkeypatch.setattr(worker.cloud_setup, "mounted_sibling_checkouts", lambda: {})
+    monkeypatch.setattr(cloud_mod, "retrieval_half_skipped", lambda _report: False)
+    monkeypatch.setenv(cloud_mod.SESSION_FOCUS_ENV, "repos.alpha,--help,repos.ghost")
+    spawned: list = []
+
+    class _Spawned:
+        pid = 7
+
+    monkeypatch.setattr(
+        cloud_mod.subprocess, "Popen", lambda argv, **kwargs: spawned.append(list(argv)) or _Spawned()
+    )
+    report = cloud_mod.Report()
+    report.rag_install = {"exit_code": 0}
+    report.rag_roots = {cloud_mod.RETRIEVAL_REPO_SLUG: str(tmp_path / "host")}
+    report.machine_local_keys = {"repos.alpha": str(alpha), "repos.ghost": "failed (exit 1): no"}
+
+    cloud_mod.start_work_target_indexing(report)
+
+    assert [argv[-1] for argv in spawned] == ["repos.alpha"]
+    assert report.rag_work_targets["targets"] == ["repos.alpha"]
+    assert report.rag_work_targets["unresolved"] == ["--help", "repos.ghost"]
+    assert list(json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))["targets"]) == ["repos.alpha"]
+
+
+# ---------------------------------------------------------------------------
+# Arm: what the retrieval installer needs from outside the box is checked first
+# ---------------------------------------------------------------------------
+
+
+def test_a_closed_host_and_absent_auth_are_named_with_what_is_lost(cloud_mod, monkeypatch):
+    closed = "release-assets.githubusercontent.com"
+    monkeypatch.setattr(cloud_mod, "_egress_refusal", lambda host: "tunnel refused: 403" if host == closed else None)
+    monkeypatch.setattr(cloud_mod, "_github_auth", lambda: None)
+    report = cloud_mod.Report()
+
+    with pytest.raises(RuntimeError, match=closed):
+        cloud_mod.check_retrieval_prerequisites(report)
+
+    recorded = report.retrieval_prerequisites
+    assert [gap["what"] for gap in recorded["gaps"]] == [closed, "GitHub auth"]
+    assert closed not in recorded["reachable"]
+    report.rag_project_root_ambiguity = {"a": "x", "b": "y"}
+    body = cloud_mod._orientation_body(report)
+    assert "## Retrieval prerequisites missing at pre-boot" in body
+    assert f"- `{closed}` (tunnel refused: 403). Not served: {cloud_mod.RETRIEVAL_EGRESS_HOSTS[closed]}." in body
+    assert f"Not served: {cloud_mod.RETRIEVAL_GITHUB_AUTH_LOSS}." in body
+
+
+def test_a_single_repo_container_still_states_what_is_missing(cloud_mod):
+    report = cloud_mod.Report()
+    assert cloud_mod._orientation_body(report) is None
+
+    report.retrieval_prerequisites = {"gaps": [{"what": "github.com", "reason": "closed", "not_served": "code search"}]}
+    report.ue_retrieval = {"needed_because": ["the addon is on this box"]}
+
+    body = cloud_mod._orientation_body(report)
+    assert "- `github.com` (closed). Not served: code search." in body
+    assert cloud_mod.UE_READINESS_HEADING in body
+    assert "Several repos are mounted" not in body
+
+
+def test_open_hosts_and_present_auth_leave_nothing_to_say(cloud_mod, monkeypatch):
+    monkeypatch.setattr(cloud_mod, "_egress_refusal", lambda _host: None)
+    monkeypatch.setattr(cloud_mod, "_github_auth", lambda: "gh")
+    report = cloud_mod.Report()
+
+    cloud_mod.check_retrieval_prerequisites(report)
+
+    assert report.retrieval_prerequisites["reachable"] == list(cloud_mod.RETRIEVAL_EGRESS_HOSTS)
+    assert report.retrieval_prerequisites["gaps"] == []
+    assert cloud_mod._prerequisites_section(report) == ""
+
+
+def test_a_coordinator_only_container_probes_nothing(cloud_mod, monkeypatch):
+    monkeypatch.setattr(cloud_mod, "_egress_refusal", lambda _host: pytest.fail("probed a host"))
+    report = cloud_mod.Report()
+    report.rag_roots = {cloud_mod.RETRIEVAL_REPO_SLUG: None}
+
+    cloud_mod.check_retrieval_prerequisites(report)
+
+    assert "skipped" in report.retrieval_prerequisites
+
+
+def test_any_answer_from_a_host_counts_as_reachable(cloud_mod, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def _answer(outcome):
+        def _open(request, timeout):
+            raise outcome
+
+        monkeypatch.setattr(urllib.request, "urlopen", _open)
+        return cloud_mod._egress_refusal("host.example")
+
+    def _status(code):
+        return urllib.error.HTTPError("https://host.example/", code, "x", None, None)
+
+    assert _answer(_status(403)) is None
+    assert "407" in _answer(_status(407))
+    assert "403" in _answer(urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden")))
+    assert _answer(TimeoutError()) == "TimeoutError"
+
+
+def test_github_auth_is_a_token_or_a_passing_gh(cloud_mod, monkeypatch):
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cloud_mod.shutil, "which", lambda _name: "gh")
+
+    class _Status:
+        returncode = 1
+
+    monkeypatch.setattr(cloud_mod.subprocess, "run", lambda argv, **kwargs: _Status())
+    assert cloud_mod._github_auth() is None
+    _Status.returncode = 0
+    assert cloud_mod._github_auth() == "gh"
+    monkeypatch.setenv("GH_TOKEN", "x")
+    assert cloud_mod._github_auth() == "GH_TOKEN"
+
+
+def test_prerequisites_are_checked_before_the_retrieval_install(cloud_mod):
+    source = Path(cloud_mod.__file__).read_text(encoding="utf-8")
+    check = source.index('run_step("check retrieval prerequisites"')
+    assert check < source.index('run_step(f"{RETRIEVAL_REPO_SLUG} cloud install"')
+
+
+def test_the_install_budget_allows_for_a_cold_encoder_prefetch(cloud_mod):
+    cold_transfer_s = cloud_mod.RAG_ENCODER_PREFETCH_BYTES / cloud_mod.RAG_ENCODER_FETCH_MEASURED_BYTES_PER_S
+    needed = cloud_mod.RAG_INSTALL_COLD_MEASURED_S + cloud_mod.RAG_ENCODER_PREFETCH_WARM_S + cold_transfer_s
+
+    assert cloud_mod.RAG_ENCODER_PREFETCH_BYTES > 1_000_000_000
+    assert needed < cloud_mod.RAG_INSTALL_BUDGET_S < cloud_mod.RAG_INSTALL_TIMEOUT_S

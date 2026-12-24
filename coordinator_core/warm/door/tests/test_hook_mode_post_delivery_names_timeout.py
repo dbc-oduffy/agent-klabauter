@@ -209,14 +209,29 @@ def test_both_doors_warn_and_allow_an_irreversible_command_ahead_of_both_post_de
     assert failure.index("emit_hook_deny(delete_reason)") < failure.index("emit_hook_irreversible_unchecked(detail)")
 
 
-def test_the_watchdogs_one_deny_is_the_verdict_on_the_named_target():
+def test_the_watchdog_denies_a_named_target_and_a_delivered_work_loss_command():
     text = DOOR_WINDOWS_C.read_text(encoding="utf-8")
     expire = text[text.index("static void door_wd_expire("):]
     expire = expire[: expire.index("\n}\n")]
-    assert expire.count("deny_envelope(") == expire.count("build_hook_deny_envelope(&deny, delete_reason)") == 1
+    assert expire.count("deny_envelope(") == 2
+    assert expire.count("build_hook_deny_envelope(&deny, delete_reason)") == 1
+    assert expire.count("build_hook_deny_envelope(&deny, DOOR_WORK_LOSS_REFUSAL)") == 1
+    assert "g_no_verdict = g_wd_delivered ? DOOR_NO_VERDICT_LATE : 0;" in expire
     assert expire.index("g_wd_reply_read") < expire.index("door_protected_delete_verdict(")
     assert expire.index("door_protected_delete_verdict(") < expire.index("build_hook_deny_envelope(")
     assert expire.index("build_hook_deny_envelope(") < expire.index("if (g_wd_delivered)")
+
+
+def test_the_posix_deadline_handler_only_writes_what_was_made_before():
+    text = DOOR_POSIX_C.read_text(encoding="utf-8")
+    handler = text[text.index("static void door_wd_on_alarm("):]
+    handler = handler[: handler.index("\n}\n")]
+    assert not re.search(r"\b(printf|fprintf|snprintf|malloc|buf_\w+|door_log_fail_open|\w*work_loss\w*|door_protected\w*)\(", handler)
+    refusal = handler.index("wd_put(STDOUT_FILENO, deny);")
+    assert handler.index("if (g_wd_reply_read)") < refusal < handler.index("door_wd_emit_submission(") < handler.index("if (g_wd_delivered) {")
+    call = text[text.index("static int door_call_main(int argc, char **argv) {"):]
+    assert call.count("door_wd_prepare();") == 1
+    assert call.index("g_hook_op[n] = ") < call.index("door_wd_prepare();") < call.index("resolve_own_basename();")
 
 
 def _run_hook_door(root: Path, entrypoint: str, timeout: float = 30, command: str | None = None):

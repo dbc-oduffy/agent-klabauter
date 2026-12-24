@@ -1,0 +1,226 @@
+"""The door refuses `git reset --hard` and a forced `git clean` when the engine took the question and gave no verdict
+in time, and only then (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). An engine that is down or
+whose answer broke leaves them allowed. Commands are question text; nothing runs them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.warm.door.tests.test_cold_leg_kill_telemetry import _HANG, _Harness, door  # noqa: F401 -- fixture
+from coordinator_core.warm.door.tests.test_protected_delete_native_verdict import (
+    _EngineStub,
+    _error,
+    _reason,
+    override_door,  # noqa: F401 -- fixture
+)
+from coordinator_core.win_portability import no_console_creationflags
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.warm_tier]
+
+_DOOR_DIR = Path(__file__).resolve().parents[1]
+_OP = "hooks.dispatch_event"
+_LATE = "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
+_LOST = "The guard's worker stopped before it gave a verdict; this can destroy uncommitted work. Run it again."
+_OUT_OF_TIME = _error(-32004, "warm dispatch indeterminate: exceeded its own budget before returning.")
+_CRASH = "raise SystemExit(1)\n"
+_RAN_OUT = "print('{\"systemMessage\": \"coordinator: guard did not finish in time; allowed, not evaluated.\"}')\n"
+_ALLOWS = "print('{}')\n"
+_DENIES = (
+    "print('{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", "
+    "\"permissionDecisionReason\": \"judged cold\"}}')\n"
+)
+
+_REFUSED = [
+    ("Bash", "git reset --hard"), ("Bash", "git clean -fdx"), ("PowerShell", "git clean -fd"),
+    ("Bash", "cd sub && git reset --hard HEAD~1; ls"), ("Bash", "bash -c 'git clean --force'"),
+]
+_PASS = [
+    ("Bash", "git reset --soft HEAD~1"), ("Bash", "git clean -nfd"), ("Bash", "echo git reset --hard"),
+    ("Bash", "git commit -m 'then git reset --hard'"), ("Bash", "ls -la"), ("Read", "git reset --hard"),
+]
+_COUNTED = [("git checkout -- .", "git checkout -- ."), ("git checkout -f", "git checkout -f"), ("git restore .", "git restore .")]
+
+
+class _Asked:
+    def __init__(self, door, tmp_path, monkeypatch) -> None:
+        for name in ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT", "COORDINATOR_OVERRIDE_GIT_CLEAN"):
+            monkeypatch.delenv(name, raising=False)
+        self._door, self._tmp, self._patch, self._made = door, tmp_path, monkeypatch, []
+
+    def __call__(self, reply, cold: str, command: str, tool: str = "Bash", op: str = _OP, exe=None, args=(), **payload):
+        base = self._tmp / f"ask-{len(self._made)}"
+        base.mkdir()
+        harness = _Harness(self._door, base, cold, self._patch)
+        self._made.append(harness)
+        body = {"hook_event_name": "PreToolUse", "session_id": "work-loss", "tool_name": tool, "cwd": str(base),
+                "tool_input": {"command": command}, **payload}
+        env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(harness.root), COORDINATOR_DOOR_STDIN_MODE="hook")
+        stub = None if reply == "absent" else _EngineStub(harness.root, harness._runtime, reply)
+        if exe is not None:
+            harness._exe = harness.root / "watched.exe" if os.name == "nt" else exe
+            if os.name == "nt":
+                shutil.copyfile(exe, harness._exe)
+        try:
+            proc = subprocess.run([str(harness._exe), op, *args], input=json.dumps(body).encode(), capture_output=True, env=env,
+                                  cwd=str(harness.root), timeout=60, **no_console_creationflags())
+        finally:
+            if stub:
+                stub.close()
+        out = proc.stdout.decode("utf-8", "replace")
+        assert proc.returncode == 0, (proc.returncode, out, proc.stderr)
+        log = harness.home / "state" / "door-fail-open.log"
+        self.log = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        return out
+
+    def close(self) -> None:
+        for harness in self._made:
+            harness.close()
+
+
+@pytest.fixture
+def ask(door, tmp_path, monkeypatch):  # noqa: F811
+    asked = _Asked(door, tmp_path, monkeypatch)
+    yield asked
+    asked.close()
+
+
+@pytest.mark.parametrize("cold", [_HANG, _CRASH, _RAN_OUT], ids=["cold-late", "cold-crashed", "cold-out-of-time"])
+@pytest.mark.parametrize("tool, command", _REFUSED)
+def test_a_call_out_of_time_is_refused(ask, cold, tool, command):
+    assert _reason(ask(_OUT_OF_TIME, cold, command, tool)) == _LATE
+    assert "work-loss refused, no guard verdict in time: git " in ask.log
+
+
+@pytest.mark.parametrize("op", [_OP, "hooks.preuse_bash_dispatch"])
+@pytest.mark.parametrize("reply, text", [
+    (_error(-32010, "warm dispatch refused: every dispatch worker (8) has held a task past 5s"), _LATE),
+    (_error(-32004, "warm dispatch indeterminate [worker_died: op='hooks.dispatch_event'"), _LOST),
+    (None, _LATE),
+], ids=["every-worker-busy", "worker-died", "silent"])
+def test_each_way_a_reached_engine_gives_no_verdict_is_refused(ask, op, reply, text):
+    assert _reason(ask(reply, _HANG, "git reset --hard", op=op)) == text
+
+
+@pytest.mark.parametrize("reply", [
+    "absent", b"", b"not json\n", _error(-32603, "ImportError: broken"), _error(-32011, "engine token skew"),
+], ids=["engine-down", "connection-lost", "unreadable", "import-failure", "other-engine"])
+def test_a_broken_or_absent_engine_leaves_it_allowed_with_a_warning(ask, reply):
+    for command in ("git reset --hard", "git clean -fd"):
+        out = ask(reply, _CRASH, command)
+        assert _reason(out) is None and out.strip() not in ("", "{}"), out
+        assert "cause=work-loss" not in ask.log
+
+
+@pytest.mark.parametrize("tool, command", _PASS)
+def test_other_commands_are_not_refused(ask, tool, command):
+    assert _reason(ask(_OUT_OF_TIME, _CRASH, command, tool)) is None
+    assert "cause=work-loss" not in ask.log
+
+
+@pytest.mark.parametrize("command, form", _COUNTED)
+def test_the_other_forms_are_only_counted(ask, command, form):
+    assert _reason(ask(_OUT_OF_TIME, _CRASH, command)) is None
+    assert f"work-loss allowed, no guard verdict in time: {form}" in ask.log
+
+
+@pytest.mark.parametrize("command, name", [
+    ("git reset --hard", "COORDINATOR_ALLOW_ORPHAN"), ("git reset --hard", "COORDINATOR_OVERRIDE_GIT_REVERT"),
+    ("git clean -fd", "COORDINATOR_OVERRIDE_GIT_CLEAN"),
+])
+@pytest.mark.parametrize("place", ["environment", "payload"])
+def test_the_overrides_allow_it(ask, monkeypatch, command, name, place):
+    extra = {"env": {name: "1"}} if place == "payload" else {}
+    if place == "environment":
+        monkeypatch.setenv(name, "1")
+    assert _reason(ask(_OUT_OF_TIME, _CRASH, command, **extra)) is None
+
+
+@pytest.mark.parametrize("cold, reason", [(_ALLOWS, None), (_DENIES, "judged cold")], ids=["allows", "denies"])
+def test_a_cold_verdict_in_time_stands(ask, cold, reason):
+    """At full load the cold guard can miss its 500 ms, which is a refusal of its own; one verdict in time is enough."""
+    for _ in range(5):
+        got = _reason(ask(_OUT_OF_TIME, cold, "git reset --hard"))
+        if got != _LATE:
+            break
+        time.sleep(0.5)
+    assert got == reason
+
+
+@pytest.mark.parametrize("op, payload", [
+    ("hooks.some_other_op", {}), (_OP, {"hook_event_name": "PostToolUse"}),
+], ids=["not-a-guard", "not-pretooluse"])
+def test_a_question_that_is_no_guard_question_refuses_nothing(ask, op, payload):
+    assert "deny" not in ask(_OUT_OF_TIME, _CRASH, "git reset --hard", op=op, **payload)
+
+
+def test_a_search_rewrite_never_lets_the_command_beside_it_through(ask):
+    """The door's own rewrite of a repo-root search is an allow of the whole command."""
+    out = ask(_OUT_OF_TIME, _CRASH, "grep -rn needle . ; git reset --hard", op="hooks.preuse_bash_dispatch")
+    assert _reason(out) == _LATE
+
+
+def test_the_watchdog_refuses_it_too(ask, override_door, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COORDINATOR_DOOR_TEST_CALL_S", "1")
+    assert _reason(ask(None, _HANG, "git reset --hard", exe=override_door)) == _LATE
+    assert ask.log.count("cause=work-loss refused, no guard verdict in time: git reset --hard") == 1
+    if os.name != "nt":
+        assert " elapsed_ms=1000 " in ask.log and " leg=deadline leg_ms=0 " in ask.log
+    assert "is the home directory" in _reason(ask(None, _HANG, "rm -rf ~", exe=override_door))
+
+
+@pytest.fixture(scope="module")
+def selftest(tmp_path_factory) -> Path:
+    compiler = next((shutil.which(c) for c in ("clang", "cc", "gcc") if shutil.which(c)), None)
+    if compiler is None:
+        pytest.skip("no C compiler")
+    exe = tmp_path_factory.mktemp("selftest") / "door_core_selftest.exe"
+    libs = ["-ladvapi32"] if os.name == "nt" else []
+    subprocess.run([compiler, "-O2", "-std=c11", "-o", str(exe), str(_DOOR_DIR / "door_core_selftest.c"),
+                    str(_DOOR_DIR / "door_core.c"), *libs], check=True, capture_output=True, **no_console_creationflags())
+    return exe
+
+
+def test_the_door_reads_commands_as_the_engine_does(selftest):
+    loss = pytest.importorskip("coordinator_core.hooks._unjudged_work_loss", reason="the engine's half is not in this tree")
+    gits = [f"git {sub} {a} {b}".rstrip() for sub in ("reset", "clean", "checkout", "restore")
+            for a in ("--hard", "--har", "-f", "-fd", "-nf", "--force", "-e", "--exclude", ".", "--", "-S", "-SW", "-xdf>o")
+            for b in ("", "--hard", "-n", "-f", "--dry-run", ".", "HEAD", "-- .")]
+    frames = ["%s", "\n\\  %s", "ls; %s", "sudo -u me %s", "bash -c '%s'", 'echo "$(%s)"', "echo '$(%s)'", "x=`%s`", "# %s",
+              "cat <<EOF\n%s\nEOF", "@'\n%s\n'@", "pwsh -Command %s", "git -C sub -c a=b x; %s", "echo %s", "cmd /c %s", "C:/t/git.exe -q; %s"]
+    rows = [(frame % git, tool) for frame in frames for git in gits for tool in ("Bash", "PowerShell")]
+    lines = "".join(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "env": {}, "tool_input": {"command": c}}) + "\n"
+                    for c, tool in rows)
+    proc = subprocess.run([str(selftest), "--work-loss"], input=lines.encode(), capture_output=True, timeout=60,
+                          **no_console_creationflags())
+    got = proc.stdout.decode().replace("\r", "").split("\n")[:-1]
+    want = [f"{1 if form[1] else 2} {form[0]}" if (form := loss.form_of(c, tool == "PowerShell")) else "0 " for c, tool in rows]
+    assert len(got) == len(want) and sum(w[0] == "1" for w in want) > 1000
+    assert [(row, g, w) for row, g, w in zip(rows, got, want) if g != w][:10] == []
+
+
+def test_the_door_and_the_engine_say_the_same():
+    loss = pytest.importorskip("coordinator_core.hooks._unjudged_work_loss", reason="the engine's half is not in this tree")
+    from coordinator_core.hooks.preuse_bash_dispatch import NO_VERDICT_NOTICE
+
+    header, core = ((_DOOR_DIR / name).read_text(encoding="utf-8") for name in ("door_core.h", "door_core.c"))
+    assert (loss.REFUSAL, loss.WORKER_LOST) == (_LATE, _LOST)
+    assert f'"{_LATE}"' in header and f'"{_LOST}"' in header
+    assert NO_VERDICT_NOTICE.startswith("coordinator: guard did not finish in time") and "coordinator: guard did not finish in time" in core
+
+
+@pytest.mark.parametrize("name", ["door.c", "door_posix.c"])
+def test_both_doors_refuse_at_the_same_places(name):
+    text = (_DOOR_DIR / name).read_text(encoding="utf-8")
+    assert text.count("g_no_verdict = door_error_no_verdict(error_code, server_detail);") == 1
+    assert text.count("if (emit_work_loss_refusal(&refused_rc))") == 2
+    assert text.count("work_loss_logged();") == 1  # the whole-call deadline's refusal is counted too
+    passed = text[text.index("static int emit_hook_pass_loudly("):]
+    assert "work_loss" not in passed[: passed.index("\n}\n")]

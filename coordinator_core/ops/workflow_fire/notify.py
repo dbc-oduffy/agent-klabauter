@@ -69,8 +69,12 @@ def _validation_line(record: dict) -> str:
         return run_end_validation.render_line(None)
 
 
+_LANDING_BRIEF_CAP_BYTES = 240
+_LANDING_SUMMARY_KEYS = ("committed", "sha", "run_id", "outcome", "status", "error", "refused", "halted")
+
+
 def _landing_view(record: dict) -> Any:
-    """The record's landing for the notice: the refusal brief when the landing or result carries a halt or refusal, else the landing unchanged."""
+    """The record's landing for the notice: the refusal brief when the landing or result carries a halt or refusal, else a bounded summary when oversized."""
     from coordinator_core.ops import refusal_brief
 
     landing = record.get("landing")
@@ -79,6 +83,10 @@ def _landing_view(record: dict) -> Any:
             brief = refusal_brief.brief(candidate)
             if brief is not None:
                 return brief
+    if isinstance(landing, dict) and len(json.dumps(landing).encode("utf-8")) > _LANDING_BRIEF_CAP_BYTES:
+        summary = {k: landing[k] for k in _LANDING_SUMMARY_KEYS if k in landing}
+        if summary:
+            return summary
     return landing
 
 

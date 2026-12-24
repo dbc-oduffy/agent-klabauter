@@ -14,6 +14,7 @@ import pytest
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import halted_run, kept_work, peer_hunk_gate, terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.session import core as session_core, touch_record
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -96,6 +97,7 @@ def test_a_recorded_kept_blob_lands_and_the_peer_hunk_stays_in_the_worktree(repo
     _declare_sibling(repo)
     blob = _git(["hash-object", "-w", "--stdin"], repo, stdin=OWN_TEXT)
     _record_kept(repo, blob)
+    journaled_write(repo, RUN, PATH, OWN_TEXT)
 
     out = _fire(repo)
 
@@ -145,6 +147,7 @@ def test_a_kept_blob_matching_the_runs_latest_own_write_lands(repo):
     _declare_sibling(repo)
     blob = _git(["hash-object", "-w", "--stdin"], repo, stdin=OWN_TEXT)
     _record_kept(repo, blob)
+    journaled_write(repo, RUN, PATH, OWN_TEXT)
     _record_own_write(repo, OWN_TEXT)
 
     out = _fire(repo)
@@ -172,7 +175,10 @@ def test_a_kept_blob_older_than_the_runs_newer_own_write_refuses_and_commits_not
 
 def test_a_recorded_blob_on_a_path_no_peer_declares_lands_the_worktree_bytes(repo):
     blob = _git(["hash-object", "-w", "--stdin"], repo, stdin="x = 9\n")
+    journaled_write(repo, RUN, PATH, "x = 9\n")
     _record_kept(repo, blob)
+    journaled_write(repo, RUN, PATH, PEER_TEXT)
+    assert kept_work.read(repo / "state" / "warp" / RUN)[kept_work.POST_CHECKPOINT_KEY] == {PATH: blob}
 
     out = _fire(repo)
 

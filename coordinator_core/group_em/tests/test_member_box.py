@@ -392,3 +392,50 @@ def test_config_identity_follows_quoted_and_wildcard_includes_or_asks_ssh(includ
     (ssh / "my keys" / "boxes").write_text(f'Host nobox\n  IdentityFile "{key}"\n', encoding="utf-8")
     got = member_box._config_identity_file(member_box._autolink(), "pm@nobox", ask=lambda: "from-ssh")
     assert got == ("from-ssh" if asked else str(key))
+
+
+class _KeyedMem(_Mem):
+    def member_key_bodies(self, m):
+        return m["keys"]
+
+
+@pytest.mark.parametrize(
+    ("held", "own"),
+    [
+        ({"g1"}, "gipsy"),
+        ({"g1", "both1", "both2"}, "gipsy"),  # a key no other member lists decides
+        ({"both1", "both2"}, "gipsy-windows"),  # no such key: the member whose every key is here
+        ({"both1"}, None),
+        ({"g1", "s1"}, None),  # keys of two members: no answer
+        ({"unknown"}, None),
+        (set(), None),
+    ],
+)
+def test_own_member_name_is_proven_by_the_relay_keys_held_here(monkeypatch, tmp_path, held, own) -> None:
+    mem = _KeyedMem([
+        {"box": "gipsy", "keys": ["g1", "both1", "both2"]},
+        {"box": "gipsy-windows", "keys": ["both1", "both2"]},
+        {"box": "machine-a", "keys": ["s1"]},
+    ])
+    monkeypatch.setattr(member_box, "_membership", lambda: mem)
+    monkeypatch.setattr(member_box, "_own_relay_bodies", lambda: held)
+    monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-00000001")
+    assert member_box.own_member_name(tmp_path) == own
+    assert member_box.wire_name(tmp_path) == (own or "box-00000001")
+
+
+def test_own_member_name_is_none_when_the_membership_does_not_verify(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(member_box, "_membership", lambda: _KeyedMem(error="bad signature"))
+    monkeypatch.setattr(member_box, "_own_relay_bodies", lambda: {"g1"})
+    assert member_box.own_member_name(tmp_path) is None
+    assert member_box.peer_member("gipsy", tmp_path)[0] is None
+
+
+def test_a_public_key_without_its_private_half_is_not_this_box(monkeypatch, tmp_path) -> None:
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "mine.pub").write_text("ssh-ed25519 AAAAmine unimatrix\n", encoding="utf-8")
+    (ssh / "mine").write_text("private", encoding="utf-8")
+    (ssh / "peer.pub").write_text("ssh-ed25519 AAAApeer unimatrix\n", encoding="utf-8")
+    monkeypatch.setattr(member_box.Path, "home", classmethod(lambda cls: tmp_path))
+    assert member_box._own_relay_bodies() == {"AAAAmine"}

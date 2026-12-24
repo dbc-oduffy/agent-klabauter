@@ -154,10 +154,16 @@ def test_box_key_pin_writes_the_peer_key_and_refuses_bad_params(homes) -> None:
     assert "error" in op._groupem_box_key_pin(None)
 
 
-def test_suite_grant_receive_refuses_a_non_object_and_an_unpinned_issuer(homes) -> None:
+def test_suite_grant_receive_refuses_a_non_object_and_an_unpinned_issuer_and_passes_the_member_on(homes, monkeypatch) -> None:
+    from coordinator_core.group_em import relayed_grant_peer, suite_grant
+
     assert "error" in op._groupem_suite_grant_receive({})
     assert "error" in op._groupem_suite_grant_receive({"envelope": "x"})
-    out = op._groupem_suite_grant_receive({"envelope": {"issuer_box_id": "box-unpinned", "sig": "ab"}})
-    assert out["ok"] is False
-    # The refusal names its cause (f6decda38b): an unpinned issuer reads no_pin, not a bare bad_signature.
-    assert out["reason"].startswith("bad_signature:no_pin:")
+    env = {"issuer_box_id": "box-unpinned", "sig": "ab"}
+    for handler in (op._groupem_suite_grant_receive, op._groupem_suite_grant_revoke_receive):
+        out = handler({"envelope": env})
+        assert out["ok"] is False and out["reason"].startswith("bad_signature:no_pin:")
+    monkeypatch.setattr(suite_grant, "receive_relayed_grant", lambda e, *, peer: {"ok": True, "reason": peer})
+    monkeypatch.setattr(relayed_grant_peer, "receive_relayed_revoke", lambda e, *, peer: {"ok": True, "reason": peer})
+    for handler in (op._groupem_suite_grant_receive, op._groupem_suite_grant_revoke_receive):
+        assert handler({"envelope": env, "peer": "machine-a"})["reason"] == "machine-a"

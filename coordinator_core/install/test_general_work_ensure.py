@@ -45,6 +45,19 @@ def test_refused_root_is_an_outcome_not_a_crash(tmp_path):
     assert outcome.status == "refused" and "conflicts with B" in outcome.detail
 
 
+def test_ambiguous_is_its_own_status_with_the_matches(tmp_path):
+    body = (
+        "import json, sys\n"
+        "def main(argv=None):\n"
+        "    print('several found', file=sys.stderr)\n"
+        "    print(json.dumps({'matches': ['a', 'b']}))\n"
+        "    return 4\n"
+    )
+    outcome = ensure_general_work_root(_coord(tmp_path, body))
+    assert outcome.status == "ambiguous" and outcome.matches == ("a", "b")
+    assert outcome.detail == "several found" and outcome.root is None
+
+
 def test_missing_script_and_unresolved_root(tmp_path):
     assert ensure_general_work_root(tmp_path).status == "script_missing"
     assert ensure_general_work_root(None).status == "script_missing"

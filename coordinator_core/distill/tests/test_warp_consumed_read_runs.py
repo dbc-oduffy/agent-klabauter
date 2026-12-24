@@ -14,7 +14,9 @@ LOG = "state/distillation-log.md"
 
 def _log(root: Path, rows: list[tuple[str, str]]) -> None:
     (root / "state").mkdir(parents=True, exist_ok=True)
-    lines = ["## Run r1"] + [f"- state/warp/{run}/ -> {disp}, fate (run: r1)" for run, disp in rows]
+    lines = ["## Run r1"] + [f"- state/warp/{run}/ -> {disp}, docs/wiki/p.md (run: r1)" for run, disp in rows]
+    (root / "docs/wiki").mkdir(parents=True, exist_ok=True)
+    (root / "docs/wiki/p.md").write_text("page\n", encoding="utf-8")
     (root / LOG).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

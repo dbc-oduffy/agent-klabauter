@@ -959,10 +959,12 @@ def _resolve_sidecar_leg(
     per dispatch (brightline: "add no second one") now that the
     contract-blocks leg needs `agent_type`/`subagent_type` too.
 
-    `policy_path=None` on both `load_policy` and `_provision` reuses
-    `load_policy`'s own fallback (env var, then `CLAUDE_PLUGIN_ROOT`, then the
-    plugin content-root rungs). A policy that resolves nowhere emits the miss
-    notice for every dispatch, since eligibility is unknowable.
+    `payload["policy_file"]`, when a non-blank string, is the policy path for
+    both `load_policy` and `_provision`; a policy named that way counts as
+    resolvable. Absent it, `load_policy`'s own fallback applies (env var, then
+    `CLAUDE_PLUGIN_ROOT`, then the plugin content-root rungs). A policy that
+    resolves nowhere emits the miss notice for every dispatch, since
+    eligibility is unknowable.
     """
     if not agent_type and not subagent_type:
         # Nothing-resolved arm: no name leg exists to key a sentinel off
@@ -987,7 +989,9 @@ def _resolve_sidecar_leg(
             sentinel_path, is_named=True, no_repo_cwd=no_repo_cwd
         )
 
-    policy = load_policy(None)
+    raw_policy_file = payload.get("policy_file")
+    policy_file = raw_policy_file if isinstance(raw_policy_file, str) and raw_policy_file else None
+    policy = load_policy(policy_file)
 
     sidecar_eligible = bool(
         (agent_type and agent_type in policy.report_sidecar)
@@ -995,10 +999,10 @@ def _resolve_sidecar_leg(
     )
     if not sidecar_eligible:
         # An absent policy cannot say "ineligible"; only a policy that loaded may stay silent.
-        if not (policy.is_empty and policy_unresolvable()):
+        if not (policy.is_empty and policy_file is None and policy_unresolvable()):
             return "", ""
     else:
-        sidecar_path = _provision(payload, None, cwd) or ""
+        sidecar_path = _provision(payload, policy_file, cwd) or ""
         if sidecar_path:
             return sidecar_path, _compose_sidecar_offer_text(sidecar_path)
 
@@ -1142,7 +1146,21 @@ def _claim_rag_line_once(payload: Dict[str, Any]) -> bool:
         return True
 
 
-def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[str], already: str) -> str:
+def _read_spawn_prompt_cached(payload: Dict[str, Any], cache: Optional[Dict[str, str]] = None) -> str:
+    """Read `payload`'s spawn prompt once per `compose_catering` pass when `cache` is supplied."""
+    if cache is not None and "prompt" in cache:
+        return cache["prompt"]
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+    if cache is not None:
+        cache["prompt"] = prompt
+    return prompt
+
+
+def _compose_example_retrieval_repo_leg(
+    payload: Dict[str, Any], cwd: Optional[str], already: str, prompt_cache: Optional[Dict[str, str]] = None
+) -> str:
     """The example-retrieval-repo-first line for any worker on a example-retrieval-repo-served repo, else "".
 
     Withheld when `already` (the legs composed so far) or the worker's own spawn prompt carries
@@ -1157,7 +1175,6 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
     if not isinstance(root, str) or not root:
         return ""
     top = _show_toplevel_no_spawn(root) or root
-    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
     if emit._carries_example_retrieval_repo_line(already):
         text = already
@@ -1166,7 +1183,7 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
         line = emit._example_retrieval_repo_brief_line(top)
         if not line:
             return ""
-        prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+        prompt = _read_spawn_prompt_cached(payload, prompt_cache)
         sentence_only = emit._carries_example_retrieval_repo_line(prompt)
         text = prompt if sentence_only else line
     if sentence_only:
@@ -1189,6 +1206,7 @@ def _compose_ue_citation_leg(
     already: str,
     agent_type: str,
     subagent_type: str,
+    prompt_cache: Optional[Dict[str, str]] = None,
 ) -> str:
     """The cite-every-UE-fact clause for any worker but op-relay on a UE repo with example-game-repo, else "".
 
@@ -1207,9 +1225,8 @@ def _compose_ue_citation_leg(
     clause = ue_citation_clause(_show_toplevel_no_spawn(root) or root)
     if not clause:
         return ""
-    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
-    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+    prompt = _read_spawn_prompt_cached(payload, prompt_cache)
     if prompt and CITATION_MARK in prompt:
         return ""
     return "\n\n" + clause
@@ -1229,7 +1246,9 @@ def _run_phase_for_stage(stage: str) -> str:
     return ""
 
 
-def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
+def _advance_run_phase(
+    payload: Dict[str, Any], cwd: Optional[str], prompt_cache: Optional[Dict[str, str]] = None
+) -> None:
     """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage, else heartbeat `last_activity_at`.
 
     Any agent type: the Workflow child resolves through `run_stage_lookup`, its stage label picks
@@ -1238,7 +1257,6 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
     """
     try:
         from coordinator_core.ops.dispatch_emit import run_stage_lookup
-        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_agent_dispatch_at
 
         found = run_stage_lookup.resolve(payload)
@@ -1246,7 +1264,7 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
         if not found:
             return
         root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
-        prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+        prompt = _read_spawn_prompt_cached(payload, prompt_cache)
         match = _RUN_ID_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
         if not root or not match:
             return
@@ -1258,7 +1276,9 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
 _WARP_RUN_IN_PROMPT_RE = re.compile(r"(?:state|scratch)/warp/([A-Za-z0-9][A-Za-z0-9._-]{0,200})/")
 
 
-def _bind_leg_to_run(payload: Dict[str, Any], cwd: Optional[str]) -> None:
+def _bind_leg_to_run(
+    payload: Dict[str, Any], cwd: Optional[str], prompt_cache: Optional[Dict[str, str]] = None
+) -> None:
     """Bind this child's `agent_id` to the one live run whose `warp/<run>` path its spawn prompt names, so its first
     write resolves by binding rather than a footprint tie. Binds nothing when the prompt names no live run or
     several; silent unless the named run holds a live token record."""
@@ -1267,10 +1287,9 @@ def _bind_leg_to_run(payload: Dict[str, Any], cwd: Optional[str]) -> None:
         if not (isinstance(agent_id, str) and agent_id):
             return
         from coordinator_core.ops.dispatch_emit import run_token, run_write_prints
-        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
         root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
-        prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+        prompt = _read_spawn_prompt_cached(payload, prompt_cache)
         named = set(_WARP_RUN_IN_PROMPT_RE.findall(prompt.replace("\\", "/"))) if prompt else set()
         if not root or not named:
             return
@@ -1285,7 +1304,11 @@ COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
 
 
 def _compose_params_prewrite_leg(
-    payload: Dict[str, Any], cwd: Optional[str], agent_type: str, subagent_type: str
+    payload: Dict[str, Any],
+    cwd: Optional[str],
+    agent_type: str,
+    subagent_type: str,
+    prompt_cache: Optional[Dict[str, str]] = None,
 ) -> str:
     """Write the run's land_run params file before a commit agent's first tool call; "" unless it refuses.
 
@@ -1301,7 +1324,7 @@ def _compose_params_prewrite_leg(
         return ""
     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
-    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+    prompt = _read_spawn_prompt_cached(payload, prompt_cache)
     if chan.prompt_params(prompt) is None:
         return ""
     _path, leg = chan.prewrite_for_spawn(_show_toplevel_no_spawn(root) or root, prompt)
@@ -1384,16 +1407,19 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     except Exception:
         docs_checker_text = ""
 
+    prompt_cache: Dict[str, str] = {}
     params_text = ""
     try:
-        params_text = _compose_params_prewrite_leg(payload, cwd, agent_type, subagent_type)
+        params_text = _compose_params_prewrite_leg(
+            payload, cwd, agent_type, subagent_type, prompt_cache
+        )
     except Exception:
         params_text = ""
 
     rag_text = ""
     try:
         rag_text = _compose_example_retrieval_repo_leg(
-            payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text
+            payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text, prompt_cache
         )
     except Exception:
         rag_text = ""
@@ -1401,14 +1427,18 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     ue_text = ""
     try:
         ue_text = _compose_ue_citation_leg(
-            payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text + rag_text,
-            agent_type, subagent_type,
+            payload,
+            cwd,
+            sidecar_text + blocks_leg_text + docs_checker_text + rag_text,
+            agent_type,
+            subagent_type,
+            prompt_cache,
         )
     except Exception:
         ue_text = ""
 
-    _advance_run_phase(payload, cwd)
-    _bind_leg_to_run(payload, cwd)
+    _advance_run_phase(payload, cwd, prompt_cache)
+    _bind_leg_to_run(payload, cwd, prompt_cache)
 
     parts: list[str] = []
     if sidecar_text:

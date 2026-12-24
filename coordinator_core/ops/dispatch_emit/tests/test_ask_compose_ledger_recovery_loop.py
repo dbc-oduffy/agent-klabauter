@@ -69,7 +69,7 @@ const agent = async (prompt, opts) => {
   calls.push({ label, prompt: String(prompt) });
   counts[label] = (counts[label] ?? 0) + 1;
   if (label === 'halt-commit' || label === 'commit') return cfg.commit;
-  if (label === 'verify') return cfg.verify;
+  if (label === 'verify' && !cfg.replies.verify) return counts[label] > 1 && cfg.replies.reopen ? cfg.replies.reopen : cfg.verify;
   const r = cfg.replies[label];
   if (label === 'late-rows-read' && r === undefined) return { late_rows: [] };
   if (Array.isArray(r)) return r[Math.min(counts[label] - 1, r.length - 1)];
@@ -77,8 +77,17 @@ const agent = async (prompt, opts) => {
   return {};
 };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const run = new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', src);
-run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())), async () => ({}), () => {}, workflow)
+let sent = false;
+const host = async (op, params) => {
+  if (op === 'dispatch.ask_gate') return { ...cfg.replies.gate, run_id: 'run-1', sizing_path: 'state/sizings/x.yaml' };
+  if (op !== 'workflow.staged_late_rows') throw new Error(op);
+  if (!params.after_verify || sent || (cfg.replies.reopenAtClose && !params.close)) return { late_rows: [] };
+  sent = true;
+  return { late_rows: cfg.replies.reopen.items.map((i) => i.id) };
+};
+host.stagedLateRows = true;
+const run = new AsyncFunction('engineOp', 'args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', src);
+run(cfg.replies.reopen ? host : undefined, { runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())), async () => ({}), () => {}, workflow)
   .then((result) => console.log(JSON.stringify({ calls, result })))
   .catch((e) => { console.error(String((e && e.stack) || e)); process.exit(1); });
 """
@@ -595,3 +604,94 @@ def test_a_remnant_write_to_a_peer_held_path_is_not_blamed_as_unreported(monkeyp
     rec = _remnant_record(out)
     assert "undeclared_live_writes" not in rec and rec["status"] == "fixed"
     assert "remnant-reverify" in _labels(out)
+
+
+@pytest.mark.parametrize(
+    "owner, expected_fixes",
+    [
+        ({}, 1), ({"owed_by": None}, 1), ({"owed_by": ""}, 1), ({"owed_by": []}, 1),
+        ({"owed_by": ["C5"]}, 0), ({"owed_by": "C5"}, 0),
+        ({"owed_by": {"row": "C5"}}, 0), ({"owed_by": 0}, 0), ({"owed_by": False}, 0),
+    ],
+    ids=["absent", "null", "empty-string", "empty-list", "known-list", "string", "object", "number", "boolean"],
+)
+def test_recovery_candidates_exclude_nonempty_owners(monkeypatch, owner, expected_fixes):
+    disk = {**_DISK, "owed": [{"id": "C5", "reason": "em", "detail": "d"}]}
+    out = _run(
+        _script(monkeypatch, disk), items=[{**_NAMED, **owner}],
+        manifest=disk, replies={"ledger-fix:C1": _FIXED, LEDGER_REVERIFY_LABEL: {"items": [_MET]}},
+    )
+    assert _fix_labels(out) == ["ledger-fix:C1"] * expected_fixes
+    row = out["result"]["ledger"]["items"][0]
+    if expected_fixes:
+        assert row["status"] == "met"
+    else:
+        assert row["status"] == "not_met" and row["owed_by"] == owner["owed_by"]
+
+
+def _late_reopen_manifest():
+    return {
+        **_DISK,
+        "rows": [{**r, "register_rows": ["R1", "R2", "R3"]} for r in _ROWS],
+        "owed": [{"id": "C5", "reason": "em", "detail": "d"}],
+    }
+
+
+def _assert_recovery_survives_reopen(monkeypatch, *, initial, repaired, replies, recovery_label):
+    disk = _late_reopen_manifest()
+    script = _script(monkeypatch, disk)
+    reopened = {**_MET, "id": "R2", "evidence": "fresh late verification"}
+    before = _run(script, items=initial, manifest=disk, replies=replies)
+    after = _run(
+        script, items=initial, manifest=disk,
+        replies={**replies, "reopenAtClose": True, "reopen": {"items": [reopened], "late_rows": []}},
+    )
+    for out in (before, after):
+        assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
+        assert recovery_label in _labels(out)
+        if recovery_label == LEDGER_REVERIFY_LABEL:
+            assert "verify-acceptance" in _labels(out)
+    assert _labels(before).count("verify") == 1
+    assert _labels(after).count("verify") == 2
+    labels = _labels(after)
+    assert labels.index(recovery_label) < labels.index("verify", labels.index("verify") + 1)
+    before_rows = {i["id"]: i for i in before["result"]["ledger"]["items"]}
+    after_rows = {i["id"]: i for i in after["result"]["ledger"]["items"]}
+    for expected in repaired:
+        rid = expected["id"]
+        assert before_rows[rid] == expected
+        assert after_rows[rid] == before_rows[rid]
+    assert before_rows["R2"] != reopened
+    assert after_rows["R2"] == reopened
+
+
+def test_late_reopen_preserves_ledger_reverify_status_and_owner(monkeypatch):
+    owned = {**_unmet(["C5 operator owed"]), "owed_by": ["C5"]}
+    met = {**_MET, "id": "R3"}
+    monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [
+        {"row_id": "C1", "register_rows": ["R3"], "argv": ["pytest", "tests/test_a.py"],
+         "command": "pytest tests/test_a.py"},
+    ])
+    _assert_recovery_survives_reopen(
+        monkeypatch,
+        initial=[_NAMED, {**_MET, "id": "R2"}, _unmet(["C1: fix pkg/a.py"], rid="R3")],
+        repaired=[owned, met],
+        replies={
+            "verify-acceptance": {"results": [{"row_id": "C1", "exit": 0}]},
+            "ledger-fix:C1": _FIXED, LEDGER_REVERIFY_LABEL: {"items": [owned, met]},
+        },
+        recovery_label=LEDGER_REVERIFY_LABEL,
+    )
+
+
+def test_second_full_verify_before_ledger_is_a_fresh_verdict(monkeypatch):
+    disk = _late_reopen_manifest()
+    initial = {"items": [{**_NAMED, "owed_by": ["C5"]}], "late_rows": ["R2"]}
+    fresh = {"items": [_MET, {**_MET, "id": "R2"}], "late_rows": []}
+    out = _run(
+        _script(monkeypatch, disk), items=initial["items"], manifest=disk,
+        replies={"verify": [initial, fresh]},
+    )
+    assert _labels(out).count("verify") == 2
+    assert out["result"]["halted_by"] is None
+    assert out["result"]["ledger"]["items"] == fresh["items"]

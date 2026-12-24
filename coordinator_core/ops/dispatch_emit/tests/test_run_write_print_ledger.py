@@ -132,6 +132,7 @@ def test_a_unique_edit_logs_its_own_time_and_any_other_write_logs_null(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _live(monkeypatch)
+    rwp.bind_leg(tmp_path, RUN, "ag")
     (tmp_path / "a.txt").write_text("alpha\nbeta\n", encoding="utf-8")
     (tmp_path / "b.txt").write_text("gamma\n", encoding="utf-8")
     before = time.time()

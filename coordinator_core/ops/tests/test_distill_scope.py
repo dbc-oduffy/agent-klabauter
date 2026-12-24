@@ -544,9 +544,8 @@ def test_warp_runs_cohort_admits_only_terminal_unconsumed_unparked_runs(fixture_
     for kwargs in ({}, {"cohort_specs": list(PM_RULING_2026_08_06_COHORT_SPECS)}):
         result = compute_scope(fixture_repo, run_id="2026-07-23-01h00", **kwargs)
         assert result.manifest["cohorts"]["warp_runs"] == [
-            "state/warp/warp-halted/run-outcome.json",
-            "state/warp/warp-open/run-outcome.json",
-            "state/warp/warp-preserved/run-outcome.json",
+            "state/warp/warp-open/distill-record.md",
+            "state/warp/warp-preserved/distill-record.md",
         ]
         assert result.manifest["cohort_modes"]["warp_runs"] == "harvest"
 
@@ -559,8 +558,8 @@ def test_warp_runs_cohort_offers_an_abandoned_run_without_an_outcome_file(fixtur
 
     result = compute_scope(fixture_repo, run_id="2026-07-23-01h00")
     assert result.manifest["cohorts"]["warp_runs"] == [
-        "state/warp/warp-bare/run.json",
-        "state/warp/warp-halt-file/halted.json",
+        "state/warp/warp-bare/distill-record.md",
+        "state/warp/warp-halt-file/distill-record.md",
     ]
 
 
@@ -572,10 +571,101 @@ def test_warp_runs_cohort_offers_nothing_when_the_log_is_unreadable(fixture_repo
 
 def test_default_cohort_specs_carries_warp_runs_row() -> None:
     specs = {s.name: s for s in _default_cohort_specs("archive/handoffs", "cross-repo/archive")}
-    assert specs["warp_runs"].glob == "state/warp/*/run-outcome.json"
+    assert specs["warp_runs"].glob == "state/warp/*/distill-record.md"
     assert specs["warp_runs"].filter is None
     assert specs["warp_runs"].mode == "harvest"
     assert any(s.name == "warp_runs" for s in PM_RULING_2026_08_06_COHORT_SPECS)
+
+
+_OLD_A = "warp-2026-07-01-alpha-20260701T010000-aaaaaa"
+_OLD_B = "warp-2026-07-01-beta-20260701T020000-bbbbbb"
+_NEW = "ask-20260702T010000-cccccc"
+
+
+def _two_days(root: Path) -> None:
+    for name in (_OLD_A, _OLD_B, _NEW):
+        _warp_run(root, name)
+        _write(root / "state" / "warp" / name / "ask.md", "do the thing\n")
+
+
+def _record(root: Path, run_id: str) -> Path:
+    return root / "state" / "warp" / run_id / "distill-record.md"
+
+
+def _warp_rows(rows: list[dict[str, str]]) -> set[str]:
+    return {r["path"] for r in rows if r["cohort"] == "warp_runs"}
+
+
+def _batched(result) -> list[str]:
+    return [p for b in result.manifest["batches"] for p in b if p.startswith("state/warp/")]
+
+
+def _rel(run_id: str) -> str:
+    return f"state/warp/{run_id}/distill-record.md"
+
+
+def test_default_scope_offers_only_the_oldest_days_runs_as_written_records(fixture_repo) -> None:
+    _two_days(fixture_repo)
+    owed = scannable_count(fixture_repo)
+    assert not _record(fixture_repo, _OLD_A).exists()
+
+    out = _handler({"run_id": "2026-07-23-01h00"}, repo_root=fixture_repo / ".git")
+
+    manifest = json.loads((fixture_repo / out["input_json_path"]).read_text(encoding="utf-8"))
+    batched = {p for b in manifest["batches"] for p in b if p.startswith("state/warp/")}
+    assert batched == {_rel(_OLD_A), _rel(_OLD_B)}
+    assert _warp_rows(manifest["deferred"]) == {_rel(_NEW)}
+    assert "> do the thing" in _record(fixture_repo, _OLD_A).read_text(encoding="utf-8")
+    assert f"Same ask as run {_OLD_A}." in _record(fixture_repo, _OLD_B).read_text(encoding="utf-8")
+    assert not _record(fixture_repo, _NEW).exists()
+    assert out["counts"]["warp_runs_waiting"] == 3
+    assert out["counts"]["warp_days_waiting"] == 2
+    assert out["counts"]["scannable"] + out["counts"]["deferred"] == owed
+
+
+def test_warp_day_picks_the_day_and_a_bad_value_is_refused(fixture_repo) -> None:
+    _two_days(fixture_repo)
+    result = compute_scope(fixture_repo, run_id="r", admit=True, warp_day="2026-07-02")
+    assert _batched(result) == [_rel(_NEW)]
+    assert _warp_rows(result.manifest["deferred"]) == {_rel(_OLD_A), _rel(_OLD_B)}
+    with pytest.raises(ValueError, match="warp_day"):
+        _handler({"run_id": "r", "warp_day": "July"}, repo_root=fixture_repo / ".git")
+
+
+def test_an_unchanged_record_is_not_rewritten(fixture_repo) -> None:
+    _two_days(fixture_repo)
+    compute_scope(fixture_repo, run_id="r", admit=True)
+    record = _record(fixture_repo, _OLD_A)
+    os.utime(record, (1, 1))
+    compute_scope(fixture_repo, run_id="r", admit=True)
+    assert record.stat().st_mtime == 1
+    _write(record.parent / "ask.md", "another thing\n")
+    compute_scope(fixture_repo, run_id="r", admit=True)
+    assert "> another thing" in record.read_text(encoding="utf-8")
+
+
+def test_the_watermark_cursor_never_hides_or_moves_for_warp_records(fixture_repo, monkeypatch) -> None:
+    _two_days(fixture_repo)
+    wm = ds._run_watermark.Watermark(kind="distill", base_sha="a" * 40, cursor="9999 past-everything")
+    monkeypatch.setattr(ds, "_head_sha", lambda _root: "b" * 40)
+    monkeypatch.setattr(ds._run_watermark, "load", lambda *_a: wm)
+    monkeypatch.setattr(ds._run_watermark, "changed_since", lambda *_a, **_k: ds._run_watermark.ChangedSet())
+
+    result = compute_scope(fixture_repo, run_id="r", admit=True)
+
+    assert set(_batched(result)) == {_rel(_OLD_A), _rel(_OLD_B)}
+    assert "state/warp/" not in (result.watermark.cursor or "")
+    assert result.watermark.pass_complete is False
+    assert scannable_count(fixture_repo, owed_since_watermark=True) == 3
+
+
+def test_a_citation_of_the_record_file_name_captures_no_run(fixture_repo) -> None:
+    _two_days(fixture_repo)
+    _write(fixture_repo / "docs" / "wiki" / "runs.md", "See distill-record.md.\n")
+    _write(fixture_repo / "docs" / "decisions" / "DR-1.md", "See distill-record.md.\n")
+    result = compute_scope(fixture_repo, run_id="r", admit=True)
+    assert set(_batched(result)) == {_rel(_OLD_A), _rel(_OLD_B)}
+    assert result.counts["warp_runs_waiting"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1087,7 +1177,7 @@ def test_a_warp_run_leading_outside_is_refused_and_not_written(contained, linked
         _symlink(repo / "state" / "warp" / "linked", outside)
     else:
         _write(repo / "state" / "warp" / "linked" / "run.json", "{}")
-        _symlink(repo / "state" / "warp" / "linked" / "run-outcome.json", outside / "keep.md")
+        _symlink(repo / "state" / "warp" / "linked" / "distill-record.md", outside / "keep.md")
     before = _outside_bytes(outside)
     with pytest.raises(DistillPathError):
         _handler({"run_id": "r"}, repo_root=repo / ".git")

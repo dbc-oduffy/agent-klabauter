@@ -80,7 +80,7 @@ LIVE_INDEX_UNAVAILABLE = "live-run-index-unavailable"
 
 
 class LiveIndexUnavailable(RuntimeError):
-    """The live-run index could not be read (`STALLED`, or `MISSING` while token records exist): the sibling
+    """The live-run index could not be read (`STALLED`, or `MISSING` with an incomplete token scan): the sibling
     set is unknown, so a caller holds rather than treats it as empty."""
 
 
@@ -90,7 +90,7 @@ def live_unlanded_candidates(root: Path) -> list:
     the token TTL (an unstamped id is kept). Index reads, shared per release scope. Once the withheld index
     is built, the landing's shared record-dir view also names a halted run in neither index (read only when
     the scope already holds it, never listed here). Raises
-    `LiveIndexUnavailable` when the live index is `STALLED`, or `MISSING` while token records exist."""
+    `LiveIndexUnavailable` when the live index is `STALLED`, or `MISSING` and the token records cannot all be read."""
     found = _candidates(root)
     if found is None:
         raise LiveIndexUnavailable(LIVE_INDEX_UNAVAILABLE)
@@ -112,10 +112,8 @@ def _candidates_read(root: Path) -> Optional[list]:
         live = live_run_index.read(root, LIVE_INDEX_DEADLINE_MS)
         if live is STALLED:
             return None
-        if live is MISSING:
-            if run_token.held_records(root):
-                return None
-            live = {}
+        if live is MISSING:  # only a later mint writes it again, so the token records it is built from answer
+            live = {r["run_id"] for r in run_token.held_records(root, strict=True)}
         now = time.time()
         built = (halted_withheld_index._dir(root) / halted_withheld_index.SENTINEL).exists()
         unreadable: set = set()
@@ -152,12 +150,14 @@ def _unindexed_halted_ids(root: Path, now: float, known: set) -> set:
 
 
 def _stamped_candidates(root: Path) -> list:
-    """`[(run id, minted epoch or None)]` over `live_unlanded_candidates`; empty when the set is unknown
-    (the claim entry points hold on that, see `sibling_run_claims`)."""
+    """`[(run id, minted epoch or None)]` over `live_unlanded_candidates`. Raises `LiveIndexUnavailable` when the
+    set is unknown."""
     from coordinator_core.ops.dispatch_emit import landing_halted_view
 
     found = _candidates(root)
-    return [] if found is None else [(run_id, landing_halted_view.stamp(run_id)) for run_id in found]
+    if found is None:
+        raise LiveIndexUnavailable(LIVE_INDEX_UNAVAILABLE)
+    return [(run_id, landing_halted_view.stamp(run_id)) for run_id in found]
 
 
 def _warp_run_names(root: Path) -> list:
@@ -179,7 +179,7 @@ def _in_window_run_ids(root: Path, own_run_id: Optional[str]) -> list:
     unstamped id is excluded, as `_unlanded_run_ids` never lists a halted run without one) and whose `state/warp`
     dir holds a `halted.json`: the set `halted_hold_release.prefetch_kept_at_head` batches blobs for. A token-only
     run has no marker and nothing to prefetch (one existence check, no record-dir resolve or marker parse); a
-    halted run kept only under `scratch/warp` falls back to its own blob batch. Never raises."""
+    halted run kept only under `scratch/warp` falls back to its own blob batch. Raises `LiveIndexUnavailable` when the set is unknown."""
     from coordinator_core.ops.dispatch_emit import halted_run, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
@@ -360,8 +360,8 @@ def _unlanded_run_ids(
 ) -> list:
     """Run ids other than `own_run_id` that are halted and unresumed, or hold a fresh token
     (unclaimed or claimed) and are a live peer's (`warp_run_deliverable._live_peer_run`), sorted.
-    Candidates are `live_unlanded_candidates` (empty when the set is unknown; `sibling_run_claims` holds
-    on that); the token is a point read per run, never a token-store listing. A stamped run id older than
+    Candidates are `live_unlanded_candidates` (raises `LiveIndexUnavailable` when the set is unknown: the
+    caller holds); the token is a point read per run, never a token-store listing. A stamped run id older than
     the token TTL is never opened. A halted run
     `halted_hold_release.release_reason` frees (against `own_run_id`/`own_plan`), and a resumed run
     whose successor landed or whose sizing is superseded, is not listed. A listed halted run may
@@ -665,8 +665,12 @@ def _released_ask_ids(root: Path, own_run_id: Optional[str]) -> frozenset:
     from coordinator_core.ops.dispatch_emit import run_token
 
     now = time.time()
+    try:
+        candidates = _stamped_candidates(root)
+    except LiveIndexUnavailable:  # nothing is freed
+        return frozenset()
     return frozenset(
-        name for name, stamp in _stamped_candidates(root)
+        name for name, stamp in candidates
         if run_token.is_ask_run_id(name) and (stamp is None or now - stamp <= run_token.TTL_SECONDS)
         and released_ask_holder(root, name, own_run_id)
     )
@@ -787,6 +791,8 @@ def sibling_run_claims(
                                     "spine-only halted sibling %s: dirty declared path %s freed for landing run %s",
                                     run_id, path, own_run_id,
                                 )
+    except LiveIndexUnavailable:
+        return {p: LIVE_INDEX_UNAVAILABLE for p in sorted(wanted)}
     except Exception:  # noqa: BLE001 -- contest unknown: claim nothing further
         return claims
     return claims
@@ -827,6 +833,8 @@ def shared_dir_holds(
                     paths, _prefixes, _unreadable = warp_run_deliverable._manifest_declared(run_id, root)
                     declared = (*paths, *_extra_declared(root, run_id))
                 held_dirs.update(p.rpartition("/")[0] for p in declared if isinstance(p, str) and p)
+    except LiveIndexUnavailable:
+        return wanted
     except Exception:  # noqa: BLE001 -- contest unknown: hold nothing further
         return []
     shared = own_dirs & held_dirs

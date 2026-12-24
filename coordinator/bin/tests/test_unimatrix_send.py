@@ -488,6 +488,24 @@ def test_a_held_expired_restart_id_reads_as_lost_with_its_resend_route_not_as_wa
     assert "waiting for" not in out and "--resend id-3" in out
 
 
+def test_a_dormant_hold_prints_not_yet_read_and_its_expiry_instead_of_the_age_out(monkeypatch, capsys) -> None:
+    expires = 1_800_000_000.0
+    resp = {"ok": True, "held": True, "dormant": True, "pending": 1, "oldest_age_s": 0, "msg_id": "m1",
+            "deliver_by": expires - 5, "hold_expires_at": expires}
+    rc, _ = _run(monkeypatch, resp, ["--to", "cx", "hi"])
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires))
+    assert rc == 0 and capsys.readouterr().out.strip() == (
+        "held for cx: 1 pending, oldest 0s, not yet read; cx is dormant, delivered at its next turn; "
+        f"hold expires {stamp}; msg_id m1")
+
+
+def test_a_held_expired_dormant_id_reads_as_lost_not_as_waiting(monkeypatch, capsys) -> None:
+    outcomes = {"id-4": "held-expired-dormant"}
+    rc, _ = _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes}, ["--to", "cx", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "1 earlier not handed off (held-expired-dormant)" in out and "--resend id-4" in out
+
+
 def test_resend_sends_the_resend_op_and_prints_the_reply(monkeypatch, capsys):
     rc, fake = _run(monkeypatch, {"ok": True, "to": "cx", "held": True, "pending": 1, "oldest_age_s": 0}, ["--resend", "id-1"])
     [req] = fake.reqs
@@ -1643,3 +1661,18 @@ def test_box_pin_machine_a_target_still_waits_on_its_own_machine_a_mirror(monkey
 def test_box_pin_bare_target_still_takes_the_reached_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     resp = {"ok": True, "msg_id": "m", "written": True, "wire_digest": "d", "reached": "codex-x.machine-a"}
     assert _box_pin_send(monkeypatch, "codex-x", resp, []) == ["codex-x.machine-a"]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_send_to_a_far_dormant_mirror_says_held_not_taken(monkeypatch: pytest.MonkeyPatch,
+                                                          capsys: pytest.CaptureFixture[str], held) -> None:
+    row = {"ok": True, "queued": True, **({"held": True, "hold_expires_at": 1_800_000_000.0} if held else {})}
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1_800_000_000.0))
+    assert ("held for fe" in out and "not yet read" in out and f"hold expires {stamp}" in out) is held
+    assert ("live inbox took it" in out) is not held
+    assert "pending" not in out

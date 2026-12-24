@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import (
     CommitRequest,
     render_marker,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.foreign_repo]
@@ -68,7 +69,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def _stage_run(root: Path) -> None:
-    _write(root, PRODUCT, "a\n")
+    journaled_write(root, RUN, PRODUCT, "a\n")
     _write(root, PLAN, f"---\nsizing_object: {SIZING}\n---\nbody\n")
     _write(root, SIZING, f"status: routed\nbaton: {BATON}\nplan: {PLAN}\n")
     _write(root, BATON, "---\ncarried_items: []\n---\nbaton\n")
@@ -143,7 +144,7 @@ def test_a_second_run_adds_no_duplicate_exclude_lines(repo):
     _fire(repo)
     first = _exclude_lines(repo)
 
-    _write(repo, PRODUCT, "a2\n")
+    journaled_write(repo, RUN, PRODUCT, "a2\n")
     second = _fire(repo)
 
     assert second["committed"] is True, second

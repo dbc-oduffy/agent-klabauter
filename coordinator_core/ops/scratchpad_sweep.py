@@ -204,6 +204,7 @@ from typing import List, NamedTuple, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops import discover_working_repos as _discover_working_repos
+from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.session import core as _session_core
 from coordinator_core.session import liveness as _session_liveness
 from coordinator_core.warm.forkserver_health import live_pymp_dirs
@@ -442,6 +443,7 @@ def _apply_size_cut(
     large_file_bytes: int = _DEFAULT_SIZE_CUT_LARGE_FILE_BYTES,
     large_file_floor_days: float = _DEFAULT_SIZE_CUT_LARGE_FILE_FLOOR_DAYS,
     live_pymp: Optional[frozenset] = None,
+    journal: Optional[DeletionJournal] = None,
 ) -> dict:
     import math
 
@@ -537,12 +539,18 @@ def _apply_size_cut(
                     e["verdict"] = "kept-live-pymp"
                     e["action"] = "kept"
                     continue
+                if journal is not None:
+                    journal.before([(e["path"], e["bytes"])])
                 try:
                     shutil.rmtree(Path(e["path"]))
                 except OSError as exc:
+                    if journal is not None:
+                        journal.after(e["path"], error=exc)
                     e["verdict"] = "error"
                     e["error"] = f"rmtree failed (size cut): {exc}"
                     continue
+                if journal is not None:
+                    journal.after(e["path"])
                 e["verdict"] = "size-cut-reclaimed"
                 e["action"] = "deleted"
                 report["bytes_reclaimed"] += e["bytes"]
@@ -617,6 +625,7 @@ def sweep_scratchpads(
     size_cut_large_file_bytes: int = _DEFAULT_SIZE_CUT_LARGE_FILE_BYTES,
     size_cut_large_file_floor_days: float = _DEFAULT_SIZE_CUT_LARGE_FILE_FLOOR_DAYS,
     watchdog_ceiling_secs: Optional[float] = None,
+    journal: Optional[DeletionJournal] = None,
 ) -> dict:
     """Enumerate + (optionally) reclaim dead scratchpad directories.
 
@@ -704,6 +713,9 @@ def sweep_scratchpads(
         slug_to_root_map = _build_slug_to_root_map()
 
     live_pymp = live_pymp_dirs()
+    owns_journal = reclaim and journal is None
+    if owns_journal:
+        journal = DeletionJournal(None, "cruft_sweep")
     entries: List[dict] = []
     counts: dict = {}
     bytes_reclaimable = 0
@@ -843,15 +855,18 @@ def sweep_scratchpads(
 
                 _warn_if_archive_ttl_reclaim(sid, entry, previewing=False)
 
+                journal.before([(scratchpad_path, size_bytes)])
                 try:
                     shutil.rmtree(scratchpad_path)
                 except OSError as exc:
+                    journal.after(scratchpad_path, error=exc)
                     entry["verdict"] = "error"
                     entry["error"] = f"rmtree failed: {exc}"
                     entries.append(entry)
                     _bump("error")
                     continue
 
+                journal.after(scratchpad_path)
                 entry["verdict"] = "reclaimed"
                 entry["action"] = "deleted"
                 bytes_reclaimed += size_bytes
@@ -873,7 +888,11 @@ def sweep_scratchpads(
         large_file_bytes=size_cut_large_file_bytes,
         large_file_floor_days=size_cut_large_file_floor_days,
         live_pymp=live_pymp,
+        journal=journal,
     )
+    log_unwritable = journal.finish()["log_unwritable"] if owns_journal else []
+    if log_unwritable:
+        print(f"scratchpad_sweep: deletion log unwritable for: {', '.join(log_unwritable)}", file=sys.stderr)
     counts = {}
     for e in entries:
         counts[e["verdict"]] = counts.get(e["verdict"], 0) + 1
@@ -907,6 +926,7 @@ def sweep_scratchpads(
         "size_cut": size_cut_report,
         "archives_seen": archives_seen,
         "watchdog_bailed": watchdog_bailed,
+        **({"log_unwritable": log_unwritable} if log_unwritable else {}),
     }
 
 

@@ -15,13 +15,14 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.requirements_ledger import Item, Ledger, judge
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _compose
 from coordinator_core.win_portability import no_console_creationflags
 
 _RUN_TOKEN = "a" * 32
 
 _STUBS = r"""
-const _seen = { phases: [], labels: [] };
+const _seen = { phases: [], labels: [], logs: [] };
 const phase = (name) => { _seen.phases.push(name); };
 const parallel = (thunks) => Promise.all(thunks.map((t) => t()));
 const agent = async (_prompt, opts) => {
@@ -30,30 +31,35 @@ const agent = async (_prompt, opts) => {
     if (_VERIFY_STUB && _VERIFY_STUB.__throw) throw new Error('verify agent crashed');
     return _VERIFY_STUB;
   }
+  if (opts.label === 'verify-acceptance') return {results: %(acceptance_results)s};
+  if (opts.label === 'verify-tests') return %(test_result)s;
+  if (opts.label === 'overlay-verify') return {exit_code: 0};
   if (opts.label === 'commit') return { committed: true, sha: 'abc', close: null };
   throw new Error('unstubbed agent label ' + opts.label);
 };
 let _halted = null;
-let _manifest = { plan_id: 'p', rows: [], gated: %(gated)s, doc_writes: %(doc_writes)s, test_targets: [] };
+let _manifest = { plan_id: 'p', rows: [], gated: %(gated)s, owed: %(owed)s, doc_writes: %(doc_writes)s, test_targets: %(test_targets)s };
 let _docs = null, _commit = null, _nextAction = null;
 let _incompleteChunks = [], _notStarted = [], _blockedChunks = [], _heldBy = [], _unansweredBriefs = [];
 let _stoppedBy = [], _verifications = [], _planHeld = {};
 let _reviewIntegration = { fixes_applied: 0, sidecar_path: 'x' }, _reviewReverify = null, _reviewPrep = { slices: [1] };
 const _waveList = () => (Array.isArray(_reviewWave) ? _reviewWave : []);
-let _reviewWave = [], _deliveryVerdict = null, _deliveryNotRun = null, _waveNotRun = [], _testResult = null;
+let _reviewWave = [], _deliveryVerdict = null, _deliveryNotRun = null, _waveNotRun = [], _testResult = %(test_result)s;
 let _haltCommit = null; const _commitHaltRecord = async () => null; const _terminalCommitParamsLine = (p) => JSON.stringify(p);
 let _ledger = null, _falsifierResult = null, _falsifierSpec = null, _recoveryWithheld = [], _ledgerSc = null;
 const _refireNextAction = () => {}; const _haltNextActionText = () => '';
-const log = () => {};
+const log = (message) => { _seen.logs.push(String(message)); };
 let _memoCloseOnly = false;
 const _viaRoadmap = false, _RUN_TOKEN = '%(token)s', _sizingRel = 'state/sizings/x.yaml', _planRel = null, REPO_ROOT = '/r';
-const _gate = { arm: 'xs' }, _runId = 'run-1', _resumeLedger = null, _preHaltCredit = false, _resumeNoDelta = false;
+const _gate = { arm: 'xs', tshirt: 'S' }, _runId = 'run-1', _resumeLedger = null, _preHaltCredit = false, _resumeNoDelta = false;
 const _briefPrecedenceTail = '';
 let _splitExit = null;
 const _lateViaOp = true, _lateFold = { ids: null, ran: false }, _lateFoldTake = () => {}, _lateFoldText = () => '', _docsPrompt = () => '';
 let _lateIds = [], _verifyLateIds = [], _lateLeg = null, _lateUnplanned = [];
 let _ragDegraded = []; const _pmVerbatimIds = []; const _checkpointFixIds = []; const _JUDGE_SCHEMA = {};
 const _lateRead = async () => [];
+const _lateReadAfter = async () => ({ids: [], rework: []});
+const _terminalTestsWanted = false;
 let _reverifyJoined = false; const _joinReverify = async () => null; const _reviewReused = false;
 const _reviewBlockedHalt = () => {}; const _reviewInfraHalts = () => {};
 let _alreadyDelivered = null, _allLandedResume = false, _consumedReturns = {}, _footprintReviewed = false, _foreignReds = [];
@@ -61,6 +67,18 @@ const _verdictText = () => '';
 const _judgeRules = %(judge_rules)s;
 let _haltedByHold = false, _integrationNotRun = [], _ledgerExec = false, _xsTail = false;
 let _writes = [];
+const _noteNoChange = async () => {};
+let _noChangeRegs = null;
+const _testRelayHalt = () => {};
+const _relayRetryOnce = async (_label, call) => await call();
+const _testRelayRecord = () => {};
+const _testUnproven = () => '';
+const _routeCrossRepo = async () => {};
+let _recoveryRecordDoc = {};
+const _cancelCheck = async () => {};
+const _cancelled = null;
+const _recordHaltNoToken = async () => null;
+let _emFollowups = [];
 const _verdictReports = [];
 let %(owner_rows)s = [];
 %(agent_defs)s
@@ -82,14 +100,20 @@ def _node() -> str:
 def _segment(in_run_commit: bool = True, judged: bool = False) -> str:
     """The composed script from the parallel tail through the terminal return."""
     script = _compose(
-        prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=in_run_commit, **(_JUDGE_KW if judged else {})
+        prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=in_run_commit, xs_minimal=False,
+        **(_JUDGE_KW if judged else {})
     )
     start = script.index("  if (!_halted && _manifest && !_manifest.error) {\n    phase(", script.index("phase('Review wave')"))
     ret = script.index("  return { arm:", start)
     stop = script.index("};", script.index("get terminal_commit_cli", ret)) + 2
     hoisted = "".join(
-        m.group(0) + "\n" for m in re.finditer(r"^const (?:_posixRel|_targetedTests|_docPaths|_owedHandback|_refireCmd|_agentHead\d*|_RX\d+|_PF\d+|_BB\d+) = .*;$", script[:start], re.M)
+        m.group(0) + "\n" for m in re.finditer(r"^const (?:_posixRel|_targetedTests|_docPaths|_owedHandback|_refireCmd|_agentHead\d*|_RX\d+|_PF\d+|_BB\d+|_SJ\d+|_baselineClears|_batchTargets) = .*;$", script[:start], re.M)
     )
+    acceptance = script.find("  const _ACCEPT_ROWS = ", 0, start)
+    if acceptance >= 0:
+        demote = script.index("  const _demoteRed =", acceptance)
+        end = re.compile(r"^  \};", re.M).search(script, demote).end()
+        hoisted += script[acceptance:end] + "\n"
     return hoisted + "if (true) {\n" + script[start:stop]
 
 
@@ -100,6 +124,10 @@ def _run(
     doc_writes: tuple[str, ...] = (),
     doc_paths: tuple[str, ...] = (),
     judged: bool = False,
+    owed: tuple[dict, ...] = (),
+    test_result: dict | None = None,
+    test_targets: tuple[str, ...] = (),
+    acceptance_results: tuple[dict, ...] = (),
 ) -> list[dict]:
     """One result per verdict stub in `stubs`: halted_by, phases run, verify spawns, and the verdict handed to the commit.
 
@@ -109,6 +137,10 @@ def _run(
     prelude = _STUBS % {
         "gated": json.dumps([{"id": g, "owner_repo": "sibling", "closure_key": None} for g in gated]),
         "doc_writes": json.dumps(list(doc_writes)),
+        "owed": json.dumps(list(owed)),
+        "test_result": json.dumps(test_result),
+        "test_targets": json.dumps(list(test_targets)),
+        "acceptance_results": json.dumps(list(acceptance_results)),
         "token": _RUN_TOKEN,
         "owner_rows": ask_compose._OWNER_ROWS_JS,
         "agent_defs": ask_compose._AGENT_DEFS_HELPER_JS,
@@ -120,10 +152,10 @@ def _run(
     }
     body = _segment(in_run_commit, judged).replace(
         "  return { arm:",
-        "  return { phases: _seen.phases, verify_spawns: _seen.labels.filter((l) => l === 'verify').length, arm:",
+        "  return { logs: _seen.logs, phases: _seen.phases, verify_spawns: _seen.labels.filter((l) => l === 'verify').length, arm:",
         1,
     )
-    docs = {"doc_paths": list(doc_paths), "note_path": "n.md", "stale_docs": []}
+    docs = {"doc_paths": list(doc_paths), "note_path": "n.md", "stale_docs": [], "late_rows": []}
 
     def reply(stub: dict) -> dict:
         if stub.get("__throw"):
@@ -151,6 +183,7 @@ def _run(
 
 @pytest.fixture(autouse=True)
 def _xs_arm(monkeypatch):
+    literal_script_text(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
 
 
@@ -285,7 +318,8 @@ def test_the_composed_halt_matches_the_ledger_judge_whatever_the_checker_verdict
         for name in names
         for verdict in ("pass", "fail")
     ]
-    results = _run(cases)
+    # The composed script settles a gapless not_met row only under a green test leg; the ledger judge sees no leg.
+    results = _run(cases, test_result={"status": "pass"})
     mismatches = []
     for n, name in enumerate(names):
         failed = [f["id"] for f in judge(ledger, {"items": [_gate_normalised(_PARITY_ITEMS[name])]})["failures"]]
@@ -391,3 +425,103 @@ def test_a_judge_result_without_items_fails_closed_like_an_absent_ledger():
 def test_a_judged_run_applies_the_same_blocking_rule_to_the_folded_ledger():
     (out,) = _run([_judge_result([_item("R1", "drifted")], status="met", observed=["x"])], judged=True)
     assert out["halted_by"] and [i["id"] for i in out["halted_by"]["items"]] == ["R1"]
+
+
+def _project_terminal_verdict(items: list[dict]) -> dict:
+    """Execute the terminal ledger projection from the actual composed script."""
+    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=False)
+    prefix = "  if (_nextAction.params && _ledger) { _nextAction.params.ledger_verdict ="
+    lines = [line for line in script.splitlines() if line.startswith(prefix)]
+    assert len(lines) == 1
+    program = (
+        "const _ledger = JSON.parse(process.env.LEDGER);\n"
+        "const _nextAction = { params: {} }, _emFollowups = [];\n"
+        + lines[0] + "\nconsole.log(JSON.stringify(_nextAction.params));"
+    )
+    proc = subprocess.run(
+        [_node(), "-"], input=program, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        env={**os.environ, "LEDGER": json.dumps({"items": items, "conflicts": []})},
+        **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_terminal_verdict_relays_nonempty_ownership_unchanged():
+    cases = [
+        {}, {"owed_by": []}, {"owed_by": "C5"}, {"owed_by": {"id": "C5"}},
+        {"owed_by": ["C5"]}, {"owed_by": ["C9"]}, {"owed_by": None}, {"owed_by": ""},
+        {"owed_by": ["C5", None]}, {"owed_by": False}, {"owed_by": 0}, {"owed_by": "C9"},
+    ]
+    items = [
+        _item(f"R{n}", "not_met", withheld_by="C7", met_by="abc", post_commit_acts=["commit"], departure_reason="reason", **case)
+        for n, case in enumerate(cases)
+    ]
+    handed = _project_terminal_verdict(items)["ledger_verdict"]["items"]
+    assert len(handed) == len(cases)
+    for case, row in zip(cases, handed):
+        assert row["withheld_by"] == "C7"
+        assert row["evidence"] == "e" and row["met_by"] == "abc"
+        assert row["post_commit_acts"] == ["commit"] and row["departure_reason"] == "reason"
+        owner = case.get("owed_by")
+        if owner in (None, "", []):
+            assert "owed_by" not in row
+        else:
+            assert row["owed_by"] == owner
+
+
+@pytest.mark.parametrize("owner", ["C5", ["C9"], {"id": "C5"}, False, 0, ["C5"], None, "", []])
+def test_full_normalisation_derives_only_missing_ownership(owner):
+    item = _item("R1", "not_met", owed_by=owner, remaining=["C5: owed after publish"])
+    (out,) = _run([{"items": [item], "conflicts": []}], in_run_commit=False,
+                  owed=({"id": "C5", "reason": "em-performed"},))
+    row = out["ledger"]["items"][0]
+    assert row["owed_by"] == (["C5"] if owner in (None, "", []) else owner)
+    assert row["status"] == "not_met"
+
+
+@pytest.mark.parametrize("owner", [["C5"], ["C9"], "C5", None])
+@pytest.mark.parametrize("case", ["met", "stall", "docs", "green"])
+def test_full_normalisation_does_not_promote_explicit_ownership(owner, case):
+    item = _item("R1", "met" if case == "met" else "not_met", owed_by=owner, remaining=[])
+    if case == "stall":
+        item["stall_only"] = True
+    if case == "docs":
+        item["remaining"] = ["docs/a.md"]
+    (out,) = _run(
+        [{"items": [item], "conflicts": []}], in_run_commit=(case == "docs"),
+        owed=({"id": "C5", "reason": "em-performed"},),
+        doc_writes=("docs/a.md",), doc_paths=("docs/a.md",),
+        test_result={"status": "pass", "tests_run": 1, "sidecar_path": "tests.md"} if case == "green" else None,
+    )
+    row = out["ledger"]["items"][0]
+    if owner is not None:
+        assert row["status"] == "not_met" and row["owed_by"] == owner
+    else:
+        assert row["status"] == ("inconclusive" if case == "stall" else "met")
+
+
+@pytest.mark.parametrize("owner", [None, ["C5"], "C5", ["C9"]])
+def test_full_normalisation_preserves_ownership_during_test_infra_coercion(monkeypatch, owner):
+    monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [
+        {"row_id": "C1", "register_rows": ["R1"], "argv": ["pytest", "test_a.py"],
+         "command": "pytest test_a.py"}
+    ])
+    item = _item("R1", "met", owed_by=owner)
+    (out,) = _run(
+        [{"items": [item], "conflicts": []}], in_run_commit=False,
+        owed=({"id": "C5", "reason": "em-performed"},),
+        test_targets=("test_a.py",),
+        test_result={"status": "pass", "tests_run": 1, "sidecar_path": "tests.md"},
+        acceptance_results=({"row_id": "C1", "exit": 120},),
+    )
+    assert out["ledger"] is not None, out["logs"]
+    row = out["ledger"]["items"][0]
+    assert row["test_infra"] is True
+    assert row["status"] == ("met" if owner is None else "not_met")
+    if owner is None:
+        assert row["tests_from"] == "test-leg"
+    else:
+        assert row["owed_by"] == owner

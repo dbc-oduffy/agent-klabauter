@@ -1964,3 +1964,13 @@ def test_def_time_default_signal_fn_of_thaw_leftovers_is_the_real_one_and_trappe
     gov.signal_tree([gov.os.getpid()], False)
     assert real_signal_log
     real_signal_log.clear()
+
+
+def test_the_retention_run_is_spawned_with_the_governor_trigger(monkeypatch):
+    from coordinator_core.ops import retention_run
+
+    seen = []
+    monkeypatch.setattr(retention_run, "spawn_if_due", lambda root, **kw: seen.append(kw) or True)
+
+    assert gov.spawn_retention_if_due() is True
+    assert seen == [{"trigger": "memory-governor"}]

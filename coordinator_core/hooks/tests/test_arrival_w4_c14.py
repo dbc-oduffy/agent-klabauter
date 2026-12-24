@@ -163,6 +163,22 @@ def test_postuse_stop_family_dispatch_no_op_on_non_dict_payload() -> None:
     assert _run(_handler({"payload": None})) == {}
 
 
+def test_postuse_stop_family_dispatch_runs_write_legs_for_subagents(monkeypatch: pytest.MonkeyPatch) -> None:
+    import coordinator_core.hooks.postuse_stop_family_dispatch as mod
+
+    seen: list[tuple[str, dict]] = []
+
+    async def fake_call_leg(module_path: str, params: dict):
+        seen.append((module_path, params))
+        return f"ran:{module_path.rsplit('.', 1)[-1]}"
+
+    monkeypatch.setattr(mod, "_call_leg", fake_call_leg)
+    out = _run(mod._handler({"payload": {"agent_id": "subagent-42", "tool_name": "Write", "cwd": "/tmp"}}))
+    assert len(seen) == len(mod._LEG_MODULES)
+    assert all(p["payload"]["agent_id"] == "subagent-42" for _, p in seen)
+    assert "ran:derive_global_doctrine_live_copy" in out["hookSpecificOutput"]["additionalContext"]
+
+
 def test_sessionend_auto_commit_registers() -> None:
     from coordinator_core.ipc import _REGISTRY
     import coordinator_core.hooks.sessionend_auto_commit  # noqa: F401

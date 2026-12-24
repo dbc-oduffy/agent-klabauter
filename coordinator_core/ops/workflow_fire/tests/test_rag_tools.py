@@ -57,7 +57,7 @@ def _headless_argv(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_an_opted_out_repo_gets_no_rag_tool_on_either_route_and_another_repo_does(tmp_path, monkeypatch) -> None:
-    out, other = _settings(tmp_path / "out", "workflow_example_retrieval_repo: off"), _settings(tmp_path / "other", "a: b")
+    out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
     for argv in (fire.build_fire_command("s.mjs", "plugin", add_dir=str(out)), _headless_argv(out, monkeypatch)):
         assert not set(CLAUDE_WORKER_RAG_TOOLS) & set(argv)
         start = argv.index("--disallowedTools") + 1
@@ -68,18 +68,18 @@ def test_an_opted_out_repo_gets_no_rag_tool_on_either_route_and_another_repo_doe
 
 
 @pytest.mark.parametrize("line,out", [
-    ("workflow_example_retrieval_repo: off", True), ('workflow_example_retrieval_repo: "off"  # clean room', True),
-    ("workflow_example_retrieval_repo: flase", True), ("workflow_example_retrieval_repo:", True),
-    ("  workflow_example_retrieval_repo: off", True), ("workflow_example_retrieval_repo : off", True), ("Workflow_ExampleRetrievalRepo: off", True),
-    ('"workflow_example_retrieval_repo": off', True), ("workflow_example_retrieval_repo = off", True), ("workflow_example_retrieval_repo", True), ("workflow_example_retrieval_repo off", True), ("workflow_example_retrieval_repo_x: off", False),
-    ("workflow_example_retrieval_repo: on", False), ("# workflow_example_retrieval_repo: off", False), ("x_workflow_example_retrieval_repo: off", False),
+    ("workflow_project_rag: off", True), ('workflow_project_rag: "off"  # clean room', True),
+    ("workflow_project_rag: flase", True), ("workflow_project_rag:", True),
+    ("  workflow_project_rag: off", True), ("workflow_project_rag : off", True), ("Workflow_ExampleRetrievalRepo: off", True),
+    ('"workflow_project_rag": off', True), ("workflow_project_rag = off", True), ("workflow_project_rag", True), ("workflow_project_rag off", True), ("workflow_project_rag_x: off", False),
+    ("workflow_project_rag: on", False), ("# workflow_project_rag: off", False), ("x_workflow_project_rag: off", False),
 ])
 def test_the_setting_is_read_from_its_own_key_and_an_unknown_value_opts_out(tmp_path, line, out) -> None:
     assert repo_opts_out(_settings(tmp_path / "r", line)) is out
 
 
 @pytest.mark.parametrize("text", [
-    "\n---\nworkflow_example_retrieval_repo: off\n---\n", "workflow_example_retrieval_repo: off\n", "---\na: b\n---\n\nworkflow_example_retrieval_repo: off\n",
+    "\n---\nworkflow_project_rag: off\n---\n", "workflow_project_rag: off\n", "---\na: b\n---\n\nworkflow_project_rag: off\n",
 ])
 def test_the_setting_counts_when_the_frontmatter_is_broken_or_missing(tmp_path, text) -> None:
     (tmp_path / "coordinator.local.md").write_text(text, encoding="utf-8")
@@ -93,7 +93,7 @@ def test_no_settings_file_keeps_the_grant_and_an_unreadable_one_drops_it(tmp_pat
 
 
 def test_a_subfolder_follows_its_checkout_and_no_further(tmp_path) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     (repo / ".git").mkdir()
     (repo / "a" / "b").mkdir(parents=True)
     assert repo_opts_out(repo / "a" / "b") is True
@@ -106,7 +106,7 @@ def test_a_subfolder_follows_its_checkout_and_no_further(tmp_path) -> None:
 
 
 def test_a_repo_level_mcp_config_naming_example_retrieval_repo_refuses_codex_and_agy(tmp_path, monkeypatch) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     (repo / ".codex").mkdir()
     config = repo / ".codex" / "config.toml"
     config.write_text("[mcp_servers.other]\nurl = 'http://127.0.0.1:1/mcp'\n", encoding="utf-8")
@@ -119,7 +119,7 @@ def test_a_repo_level_mcp_config_naming_example_retrieval_repo_refuses_codex_and
 
 
 def test_a_linked_worktree_follows_its_main_checkout(tmp_path) -> None:
-    main = _settings(tmp_path / "main", "workflow_example_retrieval_repo: off")
+    main = _settings(tmp_path / "main", "workflow_project_rag: off")
     tree = tmp_path / "tree"
     tree.mkdir()
     (tree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'tree'}\n", encoding="utf-8")
@@ -150,7 +150,7 @@ def _codex_worker_config(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_a_codex_worker_s_config_loses_only_example_retrieval_repo_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
-    out, other = _settings(tmp_path / "out", "workflow_example_retrieval_repo: off"), _settings(tmp_path / "other", "a: b")
+    out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
     assert set(_codex_worker_config(tmp_path, other, monkeypatch, _CODEX_CONFIG)["mcp_servers"]) == {
         "project-rag", "context7"}
     config = _codex_worker_config(tmp_path, out, monkeypatch, _CODEX_CONFIG)
@@ -160,25 +160,25 @@ def test_a_codex_worker_s_config_loses_only_example_retrieval_repo_in_an_opted_o
 def test_opting_out_clears_a_codex_home_seeded_before_it(tmp_path, monkeypatch) -> None:
     repo = _settings(tmp_path / "r", "a: b")
     _codex_worker_config(tmp_path, repo, monkeypatch, _CODEX_CONFIG)
-    _settings(repo, "workflow_example_retrieval_repo: off")
+    _settings(repo, "workflow_project_rag: off")
     assert set(_codex_worker_config(tmp_path, repo, monkeypatch, _CODEX_CONFIG)["mcp_servers"]) == {"context7"}
 
 
 def test_a_codex_config_that_cannot_be_cleared_refuses_the_launch(tmp_path, monkeypatch) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds example-retrieval-repo"):
         _codex_worker_config(tmp_path, repo, monkeypatch, "[mcp_servers]\nexample_retrieval_repo.url = \"http://127.0.0.1:1/mcp\"\n")
 
 
 @pytest.mark.parametrize("backend", ["grok", "muse"])
 def test_a_backend_that_cannot_be_held_to_it_is_refused(tmp_path, backend) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     with pytest.raises(workflow.AgentFailed, match="withholds example-retrieval-repo"):
         workflow.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend=backend)
 
 
 def test_the_headless_route_refuses_muse_too(tmp_path) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     with pytest.raises(headless_agents.AgentFailed, match="withholds example-retrieval-repo"):
         headless_agents.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend="muse")
 
@@ -200,26 +200,28 @@ def _runner_launch(repo: Path, backend: str, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_the_runner_s_claude_and_mistral_workers_are_cut_off_only_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
-    out, other = _settings(tmp_path / "out", "workflow_example_retrieval_repo: off"), _settings(tmp_path / "other", "a: b")
+    out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
     argv = _runner_launch(out, "claude", monkeypatch)[0]
-    assert "mcp__example_retrieval_repo" in argv and "--strict-mcp-config" in argv
-    assert "mcp__example_retrieval_repo" not in _runner_launch(other, "claude", monkeypatch)[0]
+    assert "mcp__project-rag" in argv and "--strict-mcp-config" in argv
+    assert "mcp__project-rag" not in _runner_launch(other, "claude", monkeypatch)[0]
     assert _runner_launch(out, "mistral", monkeypatch)[1]["VIBE_ENABLE_MCP"] == "false"
     assert _runner_launch(other, "mistral", monkeypatch)[1].get("VIBE_ENABLE_MCP") != "false"
 
 
-def test_an_agy_worker_in_an_opted_out_repo_gets_no_mcp_config_or_is_refused(tmp_path, monkeypatch) -> None:
-    repo = _settings(tmp_path / "r", "workflow_example_retrieval_repo: off")
+@pytest.mark.parametrize("status", ["skipped", "shaped"])
+def test_an_agy_worker_in_an_opted_out_repo_gets_no_mcp_config_or_is_refused(tmp_path, monkeypatch, status) -> None:
+    repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     (repo / ".project-rag").mkdir()
     asked: list = []
 
     def shape(env, *, repo_root, profile, omit_mcp):
         asked.append(omit_mcp)
-        return workflow.AgyHomeContext(status="skipped", scratch_home=None, real_home=None, reason="no home",
+        return workflow.AgyHomeContext(status=status, scratch_home=None, real_home=None, reason="real ~/.gemini absent",
                                        omitted_mcp=False)
 
     monkeypatch.setattr(workflow, "shape_agy_child", shape)
     monkeypatch.setattr(workflow, "resolve_agy", lambda *_a, **_k: ["agy"])
+    monkeypatch.setattr(workflow, "_run_admitted", lambda *a, **kw: pytest.fail("provider reached"))
     with pytest.raises(workflow.AgentFailed, match="agy kept its MCP config"):
         workflow.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend="agy", parent_session_id="sid")
     assert asked == [True]

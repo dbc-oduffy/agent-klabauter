@@ -68,6 +68,7 @@ from coordinator_core.group_em import (
     atomic_record,
     box_registry,
     human_entry,
+    operator_start,
     remote_roster,
     session_registry,
 )
@@ -189,7 +190,7 @@ def is_live(record: dict) -> LivenessResult:
     if not session_id:
         return LivenessResult(False, "no_registry_record")
     live = session_live(session_id)
-    if live or _codex_host_live(session_id):
+    if live or _codex_host_live(session_id) or operator_start.is_live(session_id):
         return LivenessResult(True, "live")
     row = _liveness._cached_registry_lookup(session_id)
     if row is None:
@@ -261,7 +262,11 @@ def _home_start_evidence(
         or not human_entry.valid_session_id(session_id)
     ):
         raise NotHumanEnteredError(human_entry.REFUSAL_MESSAGE)
-    reason = human_entry.home_start_refusal(session_id)
+    reason = human_entry.home_start_refusal(session_id) or (
+        "session-ended"
+        if human_entry.operator_start_vouches(session_id) and not operator_start.is_live(session_id)
+        else None
+    )
     if reason:
         raise NotHumanEnteredError(f"{human_entry.HOME_START_REFUSAL_MESSAGE} ({reason})")
     stamp = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
@@ -269,11 +274,13 @@ def _home_start_evidence(
 
 
 def _session_is_real(session_id: str) -> bool:
-    """True when the harness knows `session_id`: a registry row or a transcript file."""
+    """True when the harness knows `session_id`: a registry row, a transcript file, or the start
+    record of the app that runs it."""
     return bool(
         session_registry.find_registry_row(session_id)
         or human_entry.transcript_paths(session_id)
         or human_entry.grok_session_paths(session_id)
+        or operator_start.read(session_id)
     )
 
 

@@ -10,7 +10,9 @@ import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import write_object
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, own_edit_journal, run_write_prints
+from coordinator_core.ops.dispatch_emit import (
+    co_tenant_owner, halt_pauses, kept_work, own_edit_journal, run_write_prints, shell_edit_window,
+)
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
@@ -19,7 +21,12 @@ from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
     SOURCE_KEPT,
     SOURCE_PRINT,
     SOURCE_WITHHELD,
+    Union,
+    UnionEntry,
+    _own_line_rewords,
+    credit_review_rewords,
     own_delta_union,
+    unclaimed_paths,
 )
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -244,3 +251,180 @@ def test_no_run_id_names_nothing(repo: Path) -> None:
     got = own_delta_union(repo, "")
 
     assert not got.paths and not got.refused and not got.unreadable
+
+
+def _lagging_journal(repo: Path) -> bytes:
+    """The journal holds line8 only; the run's withheld own blob and the worktree also reword line3."""
+    both = _text({3: "OWN reworded", 8: "OWN"})
+    _put(repo, SHARED, both)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "edit", "line8", "OWN")
+    _record(repo, RUN, WITHHELD_OWN_DELTA_FILE, {"paths": {SHARED: {"blob": _blob(repo, both)}}})
+    return both
+
+
+def test_a_withheld_own_blob_equal_to_the_worktree_outranks_a_lagging_journal(repo: Path) -> None:
+    both = _lagging_journal(repo)
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == both
+
+
+def _unjournaled_line(repo: Path) -> bytes:
+    """The journal holds line8 only; the worktree, the run's kept chunk and its measured record also reword line3."""
+    both = _text({3: "OWN unjournaled", 8: "OWN"})
+    _put(repo, SHARED, both)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "edit", "line8", "OWN")
+    _record(repo, RUN, "kept.json", {"chunks": {"C0": {"paths": {SHARED: _blob(repo, both)}}}})
+    _record(repo, RUN, "measured-rev.json", {"blobs": {SHARED: _blob(repo, both)}, "removed": []})
+    return both
+
+
+def _accept(repo: Path, content: bytes) -> None:
+    row = {"kind": "em-hand-edit", "path": SHARED, "blob": _blob(repo, content), "accepted": kept_work.blob_sha(content)}
+    _put(repo, f"{RECORD_DIR_ROOT}/{RUN}/hand-edits.jsonl", (json.dumps(row) + "\n").encode())
+
+
+def test_a_kept_chunk_the_measured_record_agrees_with_credits_no_line(repo: Path) -> None:
+    _unjournaled_line(repo)
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == _text({8: "OWN"})
+
+
+def test_accepted_bytes_are_the_image(repo: Path) -> None:
+    both = _unjournaled_line(repo)
+    _accept(repo, both)
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == both
+
+
+def test_a_line_added_after_acceptance_is_not_covered(repo: Path) -> None:
+    both = _unjournaled_line(repo)
+    _accept(repo, both)
+    _put(repo, SHARED, both + b"LATER\n")
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == _text({8: "OWN"})
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["claimed", "claim-unreadable"])
+def test_a_peer_claim_outranks_an_acceptance(repo: Path, monkeypatch, readable: bool) -> None:
+    _accept(repo, _unjournaled_line(repo))
+    own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line3", "OWN unjournaled")
+    if not readable:
+        _put(repo, f"{RECORD_DIR_ROOT}/{PEER}/write_prints.json", b"[not an object")
+    monkeypatch.setattr(
+        co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: tuple(r for r in (PEER,) if r != exclude_run_id)
+    )
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == _text({8: "OWN"})
+
+
+def test_a_peer_claim_keeps_the_withheld_blob_from_superseding_the_journal(repo: Path, monkeypatch) -> None:
+    _lagging_journal(repo)
+    own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line3", "OWN reworded")
+    monkeypatch.setattr(
+        co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: tuple(r for r in (PEER,) if r != exclude_run_id)
+    )
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == _text({8: "OWN"})
+
+
+def test_a_peer_claim_keeps_the_post_checkpoint_blob_from_superseding_the_journal(repo: Path, monkeypatch) -> None:
+    after = _text({2: "OTHER", 8: "OWN reworded"})
+    _put(repo, SHARED, after)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", _text({8: "OWN"}).decode())
+    _record(repo, RUN, "kept.json", {"chunks": {}, "post_checkpoint": {SHARED: _blob(repo, after)}})
+    own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line2", "OTHER")
+    monkeypatch.setattr(
+        co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: tuple(r for r in (PEER,) if r != exclude_run_id)
+    )
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == _text({8: "OWN"})
+
+
+def test_post_checkpoint_credits_no_reword_and_names_the_own_line_as_unheld(repo: Path) -> None:
+    after = _text({2: "OTHER", 8: "OWN reworded"})
+    _put(repo, SHARED, after)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", _text({8: "OWN"}).decode())
+    _record(repo, RUN, "kept.json", {"chunks": {}, "post_checkpoint": {SHARED: _blob(repo, after)}})
+
+    entry = own_delta_union(repo, RUN).paths[SHARED]
+
+    assert entry.image == _text({8: "OWN"})
+    assert entry.unheld == (b"OWN reworded\n",)
+
+
+def test_a_write_print_no_whole_file_write_holds_credits_no_line_and_names_the_own_line_as_unheld(repo: Path) -> None:
+    after = _text({2: "OTHER", 8: "OWN reworded"})
+    _put(repo, SHARED, after)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", _text({8: "OWN"}).decode())
+    _record(repo, RUN, "write_prints.json", {SHARED: _blob(repo, after)})
+
+    entry = own_delta_union(repo, RUN).paths[SHARED]
+
+    assert entry.image == _text({8: "OWN"})
+    assert entry.unheld == (b"OWN reworded\n",)
+
+
+def test_a_write_print_of_a_whole_file_write_images_the_written_file(repo: Path) -> None:
+    after = _text({2: "OTHER", 8: "OWN reworded"})
+    _put(repo, SHARED, after)
+    first, last = _text({8: "OWN"}).decode(), after.decode()
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", first)
+    for entry in shell_edit_window.step_entries(first, first, last):
+        own_edit_journal.append(record_dir(repo, RUN), SHARED, entry["kind"], entry["old"], entry["new"])
+    _record(repo, RUN, "write_prints.json", {SHARED: _blob(repo, after)})
+
+    assert own_delta_union(repo, RUN).paths[SHARED].image == after
+
+
+def test_a_later_whole_file_write_journaled_as_such_images_nothing(repo: Path) -> None:
+    after = _text({2: "OTHER", 8: "OWN reworded"})
+    _put(repo, SHARED, after)
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", _text({8: "OWN"}).decode())
+    own_edit_journal.append(record_dir(repo, RUN), SHARED, "write", "", after.decode())
+    _record(repo, RUN, "write_prints.json", {SHARED: _blob(repo, after)})
+
+    entry = own_delta_union(repo, RUN).paths.get(SHARED)
+    assert entry is None or entry.image is None
+
+
+def test_a_deletion_of_an_own_line_is_not_credited() -> None:
+    image = _text({8: "OWN"})
+
+    assert _own_line_rewords(_text(), image, image.replace(b"OWN\n", b"")) == (image, (), ())
+
+
+def test_a_path_that_cannot_be_judged_stays_gated(repo: Path) -> None:
+    assert unclaimed_paths(repo, RUN, ["src/absent.py", SHARED]) == ["src/absent.py", SHARED]
+
+
+def test_two_rewords_of_one_line_are_credited_together(repo: Path) -> None:
+    _put(repo, SHARED, _text({3: "OWN reworded"}))
+    rows = [
+        {"id": "finding-1", "file": SHARED, "before": "li", "after": "OWN re", "verified": True},
+        {"id": "finding-2", "file": SHARED, "before": "ne3", "after": "worded", "verified": True},
+    ]
+    sidecar = "review.md"
+    body = "---\nfindings_ledger: {rows: 2, applied: 2}\n---\n\n## Findings Ledger\n\n```json\n"
+    _put(repo, sidecar, (body + json.dumps(rows) + "\n```\n").encode("utf-8"))
+    union = Union(paths={SHARED: UnionEntry(SHARED, b"line3\n", None, SOURCE_JOURNAL, RUN)})
+
+    assert credit_review_rewords(repo, union, [sidecar]).paths[SHARED].image == b"OWN reworded\n"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"before": "x", "after": "z", "verified": True},
+        {"before": "y", "after": "z", "verified": False},
+        {"before": "y", "after": "z", "verified": True, "out_of_ask": True},
+    ],
+    ids=["ambiguous-before", "unverified", "out-of-ask"],
+)
+def test_a_ledger_row_that_proves_nothing_credits_no_reword(repo: Path, row: dict) -> None:
+    _put(repo, SHARED, b"z\ny\nz\n")
+    body = "---\nfindings_ledger: {rows: 1, applied: 1}\n---\n\n## Findings Ledger\n\n```json\n"
+    rows = [{"id": "finding-1", "file": SHARED, **row}]
+    _put(repo, "review.md", (body + json.dumps(rows) + "\n```\n").encode("utf-8"))
+    union = Union(paths={SHARED: UnionEntry(SHARED, b"x\ny\nx\n", None, SOURCE_JOURNAL, RUN)})
+
+    assert credit_review_rewords(repo, union, ["review.md"]).paths[SHARED].image == b"x\ny\nx\n"

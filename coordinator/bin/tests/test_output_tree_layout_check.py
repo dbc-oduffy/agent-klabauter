@@ -75,6 +75,10 @@ def test_an_entry_a_live_run_names_is_listed_and_not_counted(repo, capsys):
     rc, out = _run(repo, capsys)
     assert rc == 0
     assert out.out.splitlines() == ["held: docs/plans/2025-12-31-parked.md -- named by live run warp-2026-01-02-r"]
+    _write(repo, "docs/plans/2025-12-31-parked.evidence.yaml")
+    rc, out = _run(repo, capsys)
+    assert rc == 0 and ("held: docs/plans/2025-12-31-parked.evidence.yaml -- kept with docs/plans/2025-12-31-parked.md, "
+                        "named by live run warp-2026-01-02-r") in out.out
     _write(repo, "docs/plans/2025-12-31-stray.md")
     rc, out = _run(repo, capsys)
     assert rc == 1 and out.out.splitlines()[-1] == "docs/plans/2025-12-31-stray.md"

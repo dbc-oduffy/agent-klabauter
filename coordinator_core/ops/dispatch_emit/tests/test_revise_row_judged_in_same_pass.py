@@ -29,6 +29,14 @@ from coordinator_core.ops.dispatch_emit.tests.test_late_revise_row_judged_e2e im
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
+@pytest.fixture(autouse=True)
+def _literal_script(monkeypatch):
+    """These tests cut named pieces out of the composed text, so it is composed unminified."""
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
+
+
 def _assert_judged_clean(ledger, ids) -> None:
     judged = rl.judge(ledger, _verdict(ids))
     assert judged["failures"] == [], judged

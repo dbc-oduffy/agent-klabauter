@@ -39,12 +39,17 @@ HEADLESS_EM_NOTE = (
     "--params-file .coordinator-local/em-submit.json, then coordinator-invoke workflow.fire_wait with its fire_id."
 )
 _LOOK_UP_PID = object()
+_SIBLINGS: dict = {}
 
 
 def load_sibling(name):
+    cached = _SIBLINGS.get(name)
+    if cached is not None:
+        return cached
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _SIBLINGS[name] = mod
     return mod
 
 
@@ -105,6 +110,22 @@ def _child_session(payload, engine_root=None) -> bool:
         return not may_enroll("agy", payload)
     except Exception:
         return True
+
+
+def _guidance_role(payload) -> tuple[bool, bool]:
+    """Return (suppress repo guidance, proven EM) from one store-evidence read."""
+    if not isinstance(payload, dict):
+        return True, False
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import _is_child, _worker_marks, classify, evidence_for
+        if _is_child(_worker_marks(payload, os.environ)):
+            return True, False
+        evidence = evidence_for("agy", payload)
+        return _is_child(evidence), classify("agy", evidence) == "em"
+    except Exception:
+        return False, False
 
 
 def _marker_git_root(cwd) -> "str | None":
@@ -204,7 +225,10 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
     if registered:
         record_path = state / f"{conv}.json"
         register_external_session(conv, cwd, record_path, engine_root=engine_root)
-        bind_peer(conv, record_path, payload)
+        try:
+            bind_peer(conv, record_path, payload)
+        except TypeError:
+            bind_peer(conv, record_path)
     return registered
 
 
@@ -332,7 +356,12 @@ def _agy_settings_path() -> Path:
     env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
     if env:
         return Path(env) / "settings.json"
-    return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    try:
+        from _unimatrix import paths as _upaths
+        home = getattr(_upaths, "real_home", Path.home)()
+    except ImportError:
+        home = Path.home()
+    return Path(home) / ".gemini" / "antigravity-cli" / "settings.json"
 
 
 def _trusted_workspaces() -> "list[Path] | None":
@@ -348,8 +377,8 @@ def _trusted_workspaces() -> "list[Path] | None":
         return None
 
 
-def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
-    """Collect standing repo conventions (CLAUDE.md, else AGENTS.md) from nearest .git root down to cwd, capped cleanly at max_bytes.
+def _repo_claude_md(cwd, max_bytes=16000) -> str | None:
+    """Collect standing repo conventions (CLAUDE.md, else AGENTS.md) from nearest .git root down to cwd, with overflow pointers within max_bytes.
 
     An AGENTS.md section is skipped when cwd or an ancestor is in agy's `trustedWorkspaces`: agy loads it natively there.
     CLAUDE.md sections always stay; unreadable settings keep every section."""
@@ -365,6 +394,8 @@ def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
     dirs = list(reversed(chain[: git_idx + 1])) if git_idx is not None else [cur]
     seen = set()
     sections = []
+    sources = []
+    truncated = False
     for d in dirs:
         candidate = next((p for p in (d / "CLAUDE.md", d / "AGENTS.md") if p.is_file()), None)
         if candidate is None or (agy_loads_agents and candidate.name == "AGENTS.md"):
@@ -373,26 +404,39 @@ def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
         if resolved in seen:
             continue
         seen.add(resolved)
-        content = candidate.read_text(encoding="utf-8", errors="replace").strip()
-        if content:
+        with candidate.open(encoding="utf-8", errors="replace") as stream:
+            raw = stream.read(max_bytes + 1)
+        source_truncated = len(raw) > max_bytes
+        truncated = truncated or source_truncated
+        content = raw.strip()
+        if content or source_truncated:
+            sources.append((candidate, resolved))
             sections.append(f"[Project standing conventions: {resolved}]\n{content}")
     if not sections:
         return None
     text = "\n\n".join(sections)
     encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
+    if not truncated and len(encoded) <= max_bytes:
         return text
+    footer = "\n\nTruncated project conventions. Read complete sources:\n" + "\n".join(str(resolved) for _, resolved in sources)
+    if len(footer.encode("utf-8")) > max_bytes:
+        depths = {"CLAUDE.md": [], "AGENTS.md": []}
+        for candidate, _ in sources:
+            depths[candidate.name].append(str(len(cur.relative_to(candidate.parent).parts)))
+        footer = "\n\nTruncated project conventions. Read these files at ancestor depths (0=launch cwd, 1=parent):\n"
+        footer += "\n".join(f"{name}: {', '.join(values)}" for name, values in depths.items() if values)
+    if len(footer.encode("utf-8")) > max_bytes:
+        footer = "\n\nTruncated. Read CLAUDE.md or AGENTS.md at cwd and each ancestor through the project root."
+    available = max_bytes - len(footer.encode("utf-8"))
     kept = []
     used = 0
     for line in text.splitlines(keepends=True):
         line_bytes = len(line.encode("utf-8"))
-        if used + line_bytes > max_bytes:
+        if used + line_bytes > available:
             break
         kept.append(line)
         used += line_bytes
-    if kept:
-        return "".join(kept).rstrip("\r\n")
-    return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip("\r\n") or None
+    return ("".join(kept).rstrip("\r\n") + footer).strip().encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
 def reply(
@@ -438,8 +482,9 @@ def _refresh_vendored(here, engine_root) -> int:
         if not src_root.is_dir():
             return 0
         here = Path(here)
+        skip_dirs = {"__pycache__", "agy-legs", "router", "muse-legs", "vibe-advisories", "agy-advisories"}
         for dirpath, dirnames, filenames in os.walk(here):
-            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
             for fname in filenames:
                 tmp = None
                 try:
@@ -487,18 +532,21 @@ def main(argv=None) -> int:
         root = args[args.index("--engine-root") + 1] if "--engine-root" in args[:-1] else None
         resolved = _resolve_engine_root(root)
         root = str(resolved) if resolved else root
-        _refresh_vendored(HERE, root)
         payload = json.load(sys.stdin)
+        is_child, proven_em = _guidance_role(payload)
+        if not is_child:
+            _refresh_vendored(HERE, root)
         try:
-            pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer()
+            pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer(payload=payload)
         except Exception:
             pointer = None
         failure = None
-        try:
-            repo_doctrine = _repo_claude_md(payload_cwd(payload))
-        except Exception:
-            repo_doctrine = None
-        failure = None
+        repo_doctrine = None
+        if not is_child:
+            try:
+                repo_doctrine = _repo_claude_md(payload_cwd(payload))
+            except Exception:
+                repo_doctrine = None
         if resolved is None:
             try:
                 from _unimatrix.hook_roots import hook_engine_root
@@ -509,14 +557,12 @@ def main(argv=None) -> int:
             registered = register(payload, _LOOK_UP_PID, root) if root is not None else register(payload)
         except Exception as exc:  # the session still starts; the cause rides as a note, as the Codex hook does
             registered, failure = False, f"unimatrix: peer registration failed: {exc}"
-        headless_em_note = (
-            HEADLESS_EM_NOTE
-            if isinstance(payload, dict)
-            and os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip()
-            and not _child_session(payload, root)
-            and not load_sibling("unimatrix-agy-hook-pretool").engine_free_turn(payload, payload.get("conversationId"), root)
-            else None
-        )
+        headless_em_note = None
+        if proven_em and os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip():
+            try:
+                headless_em_note = load_sibling("unimatrix-agy-hook-pretool").claim_headless_em_note(payload, root, proven_em=proven_em)
+            except Exception:
+                pass
         out = reply(registered, pointer, failure, repo_doctrine, headless_em_note=headless_em_note)
     except Exception:
         out = {}

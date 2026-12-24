@@ -15,7 +15,9 @@ standby and nonpaged pool print `unavailable`, and a `Memory PSI` line gives the
 
 On macOS available is the kernel figure, commit limit is physical + swap capacity, nonpaged pool
 and cache fields print `unavailable`, and top consumers rank by `ri_phys_footprint` (resident +
-compressed + swapped), which can far exceed `ps` RSS. Prints Available, commit used vs limit, system cache working set, standby, nonpaged pool and the
+compressed + swapped), which can far exceed `ps` RSS. A macOS snapshot with no `--admit-peak`,
+`--command-key` or `--reservation` also reads fseventsd through `top` and, above 1 GB, prints an advisory
+saying that a person can restart it (`--json`: `fseventsd_advisory`); it restarts nothing. Prints Available, commit used vs limit, system cache working set, standby, nonpaged pool and the
 top N consumers by private commit. A counter that fails to read prints `unavailable` for that
 field alone. `--admit-peak GIB` adds one line, `ADMIT ...` (exit 0) or `HOLD ...` naming the
 failed clause (exit 4); the figure is net of `reserved=`, the sum over live START pids without an
@@ -283,6 +285,8 @@ def _render(snap: dict) -> str:
     psi = snap.get("memory_psi")
     if psi:
         lines.append("Memory PSI:       " + "  ".join(f"{k}={v}" for k, v in psi.items()))
+    if "fseventsd_advisory" in snap:
+        lines.append(snap["fseventsd_advisory"])
     lines.extend(_render_gpu(snap["gpu"]))
     if "note" in snap:
         lines.append(f"Note:             {snap['note']}")
@@ -531,6 +535,7 @@ def _main(
     fleet_fn: Optional[Callable] = None,
     owner_pid_fn: Optional[Callable] = None,
     parent_fn: Optional[Callable] = None,
+    fseventsd_fn: Optional[Callable] = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog=PROG, description="One-screen box memory snapshot.", allow_abbrev=False)
     parser.add_argument("--top", type=int, default=10, help="top N consumers (default 10)")
@@ -632,6 +637,13 @@ def _main(
     snap = build_snapshot(status, nonpaged_fn, cache_host_fn, consumers_fn, args.top, counts_fn, gpu_fn)
     if plat.startswith("linux"):
         snap["memory_psi"] = _try(host.read_psi_memory)
+    # Admission and reservation calls gate job launches, so they never pay for the `top` read.
+    if plat == "darwin" and args.admit_peak is None and not args.command_key and not args.reservation:
+        fseventsd_mb = _try(fseventsd_fn or host.fseventsd_mb_darwin)
+        if fseventsd_mb is not None and fseventsd_mb > 1024:
+            snap["fseventsd_advisory"] = (
+                f"Advisory: fseventsd holds {fseventsd_mb / 1024:.1f} GiB; a person can free it by restarting that service (administrator password)"
+            )
     code = 0
     admit_line = None
     reserved_kw = {

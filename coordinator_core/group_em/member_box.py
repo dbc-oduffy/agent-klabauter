@@ -123,6 +123,64 @@ def member_for_issuer(box_id: object, home=None, run=None) -> Optional[str]:
         return None
 
 
+def _own_relay_bodies() -> set:
+    """Public key bodies in ``~/.ssh`` whose private half lies beside them. A lone ``.pub`` is a peer's, not ours."""
+    bodies = set()
+    try:
+        found = sorted((Path.home() / ".ssh").glob("*.pub"))
+    except (OSError, RuntimeError):
+        return bodies
+    for pub in found:
+        try:
+            if pub.with_suffix("").is_file():
+                parts = pub.read_text(encoding="utf-8").split()
+                if len(parts) > 1 and parts[0] == "ssh-ed25519":
+                    bodies.add(parts[1])
+        except (OSError, ValueError):
+            continue
+    return bodies
+
+
+def own_member_name(home=None, run=None) -> Optional[str]:
+    """This box's own member name in the verified membership, proven by the relay keys it holds; else None.
+
+    The member with a relay key held here that no other member lists. Failing that, the member whose every relay
+    key is held here (two members can list the same keys). More than one candidate is None. Never the hostname."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        mem = _membership()
+        members = mem.verified_members(home_path, run=run or subprocess.run)
+        held = _own_relay_bodies() if members else set()
+        if not held:
+            return None
+        keys = {m["box"]: set(mem.member_key_bodies(m)) for m in members}
+    except Exception:  # noqa: BLE001 - an unverifiable membership names nothing
+        return None
+    sole = [b for b, own in keys.items() if (own & held) - set().union(*(k for o, k in keys.items() if o != b))]
+    named = sole or [b for b, own in keys.items() if own <= held]
+    return named[0] if len(named) == 1 else None
+
+
+def wire_name(home=None) -> str:
+    """The name this box puts on a signed envelope: its verified member name, else its ``local_box_id``."""
+    return own_member_name(home) or box_registry.local_box_id(home)
+
+
+def peer_member(peer: object, home=None, run=None) -> tuple[Optional[str], Optional[str]]:
+    """``(member box name, None)`` when ``peer`` is the name of a verified member, else ``(None, refusal reason)``.
+
+    By member name only: ``peer`` is what the relay proved from the caller's key, never a payload field."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        members = _membership().verified_members(home_path, run=run or subprocess.run)
+    except Exception as exc:  # noqa: BLE001 - an unverifiable membership proves no peer
+        return None, f"membership_unverified:{str(exc)[:120]}"
+    if not members:
+        return None, "membership_unverified:no_snapshot"
+    found = next((m["box"] for m in members if box_registry.same_box(m["box"], peer)), None)
+    return (found, None) if found else (None, "not_member")
+
+
 def issuer_pin_name(box_id: object, home=None, run=None) -> str:
     """The name ``box_key`` looks the issuer's pin up under: the resolved member name when a key is pinned
     there, else the raw ``box_id`` (an unresolved id, or a key pinned under the opaque id)."""

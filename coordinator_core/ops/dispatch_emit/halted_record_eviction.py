@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, Optional
 
-from coordinator_core.ops.dispatch_emit import review_edits
+from coordinator_core.ops.dispatch_emit import land_deadline, review_edits
 
 
 def _live_run_ids(repo_root: Path) -> list:
@@ -56,18 +56,28 @@ def _own_measured(worktree_root: Path, run_id: str, paths: list, live_run_ids: O
     return [p for p in paths if p in own or run_write_prints._run_holds(worktree_root, run_id, p)]
 
 
+#: Allowance for filesystem timestamp granularity when a touch file's mtime is compared with a run start.
+_STAMP_SLACK_SECS = 5.0
+
+
 def _write_touch_paths(raw: bytes, since: float) -> set:
     """Worktree-relative paths of every complete line in ``raw`` that ``touch_record.decode_line`` accepts
     as a non-read touch at or after ``since``, in-worktree and outside ``scratch/``. The lines parse in one
     ``json.loads`` call with the ``decode_line`` field checks inline; any line that breaks that batch (bad
     utf-8, bad json, a line that is not exactly one value) sends the whole file down the per-line decoder."""
     import json
+    import re
 
     from coordinator_core.session import touch_record
 
     valid_verbs, valid_kinds = touch_record._VALID_VERBS, touch_record._VALID_KINDS
     touch, read = touch_record.VERB_TOUCH, touch_record.KIND_READ
-    complete = raw[: raw.rfind(b"\n") + 1]
+    stamp = re.compile(rb'"ts": ?(\d+(?:\.\d+)?)[,}]').search
+    kept_lines = [
+        ln for ln in raw[: raw.rfind(b"\n") + 1].split(b"\n")[:-1]
+        if (found_ts := stamp(ln)) is None or float(found_ts[1]) >= since
+    ]
+    complete = b"".join(ln + b"\n" for ln in kept_lines)
     records = None
     try:
         records = json.loads("[" + complete[:-1].replace(b"\n", b",").decode("utf-8") + "]") if complete else []
@@ -156,6 +166,9 @@ def _run_written(
         for sink in dict.fromkeys(sinks):
             for member in touch_record.discover_family(touch_record.sink_path(sink)):
                 try:
+                    # a line is stamped before it is appended: a file last written before the run holds none of it
+                    if member.stat().st_mtime < since - _STAMP_SLACK_SECS:
+                        continue
                     raw = member.read_bytes()
                 except FileNotFoundError:
                     continue
@@ -179,21 +192,23 @@ def _withhold_run_dirt(withheld: dict, written: list, changed: set, landed: set)
 WITHHELD_WITH_PRODUCT = "withheld-with-product"
 
 
-def _reached_withheld(root: Path, rel: str, held: set) -> Optional[str]:
+def _reached_withheld(root: Path, rel: str, held: set, texts: dict, deps: dict) -> Optional[str]:
     """The first withheld path the test `rel` imports (directly or through repo-local modules, up to
     ``HELPER_IMPORT_HOPS`` hops) or names by path in its text; None when it reaches none. A test that cannot be analysed is refused (fails closed):
-    the reason names the test itself. A test absent from the tree reaches nothing."""
+    the reason names the test itself. A test absent from the tree reaches nothing. `texts` and `deps` hold
+    each file's text and imports across the tests of one commit."""
     from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 
     try:
-        texts: dict = {}
         frontier, seen = [rel], {rel}
         for _ in range(ohc.HELPER_IMPORT_HOPS + 1):
             nxt: list = []
             for cur in frontier:
                 if cur not in texts:
                     texts[cur] = (root / cur).read_text(encoding="utf-8", errors="replace")
-                for dep in ohc._imported_files(root, cur, texts[cur]):
+                if cur not in deps:
+                    deps[cur] = ohc._imported_files(root, cur, texts[cur])
+                for dep in deps[cur]:
                     if dep in held:
                         return dep
                     if dep not in seen:
@@ -217,11 +232,13 @@ def withhold_tests_of_withheld_product(root: Path, paths: list, withheld: dict) 
     held = {_norm(p) for p in withheld}
     if not held:
         return
+    texts: dict = {}
+    deps: dict = {}
     for p in list(paths):
         rel = _norm(p)
         if rel in held or not rel.endswith(".py") or not is_test_module(root, rel):
             continue
-        product = _reached_withheld(root, rel, held)
+        product = _reached_withheld(root, rel, held, texts, deps)
         if product is not None:
             withheld[p] = f"{WITHHELD_WITH_PRODUCT}: {product}"
             paths.remove(p)
@@ -453,6 +470,7 @@ def plan_tree_eviction(
     eviction = _plan_tree_eviction(
         root, record_dir_rel, run_written, changed, write_set, withheld, paths, credited, halt_kind=halt_kind,
     )
+    land_deadline.mark("halted_record_eviction.withhold_tests")
     withhold_tests_of_withheld_product(root, paths, withheld)
     return eviction
 
@@ -498,12 +516,14 @@ def _plan_tree_eviction(
         return None
     checked_py = [p for p in prints if p.endswith(".py")]
     broken = halt_tree_check.broken_paths(root, checked_py, write_set) if checked_py else {}
+    land_deadline.mark("halted_record_eviction.recorded_blobs")
     recorded = recorded_blobs(root, record_dir_rel)
     landable = [p for p, sha in prints.items() if recorded.get(p) == sha and p not in broken]
     parked = [p for p in prints if p not in landable]
     if landable and parked:
         from coordinator_core.ops.dispatch_emit import own_hunk_candidate
 
+        land_deadline.mark("halted_record_eviction.close_over")
         pulled = own_hunk_candidate.close_over(root, landable, parked, own_sources=list(prints))
         landable = [p for p in landable if p not in pulled]
     for p in landable:

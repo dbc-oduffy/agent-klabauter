@@ -33,6 +33,11 @@ def test_one_real_process_survey_for_fifty_held_threads(tmp_path, monkeypatch):
         pytest.skip("fixture uses the supported Codex Node launcher shape")
     script = tmp_path / "codex.js"
     script.write_text("process.stdout.write('ready\\n'); process.stdin.resume();")
+    # The daemon is a native `codex` image, not a second node: a test file may start node once.
+    daemon = tmp_path / "codex"
+    daemon.symlink_to(sys.executable)
+    daemon_code = "import sys; print('ready', flush=True); sys.stdin.read()"
+    holders = [(range(49), [binary, str(script), "tui"]), ([49], [str(daemon), "-c", daemon_code, "app-server"])]
     rows = {str(i): {"vendor": "codex", "target": str(i)} for i in range(52)}
     survey_name = "_mac_lock_holders" if sys.platform == "darwin" else "_linux_lock_holders"
     survey = getattr(proc, survey_name)
@@ -44,13 +49,13 @@ def test_one_real_process_survey_for_fifty_held_threads(tmp_path, monkeypatch):
 
     monkeypatch.setattr(proc, survey_name, counted)
     with contextlib.ExitStack() as cleanup:
-        for targets, kind in [(range(49), "tui"), ([49], "app-server")]:
+        for targets, argv in holders:
             files = []
             for target in targets:
                 f = (lock_dir / f"{target}.lock").open("wb")
                 fcntl.flock(f, fcntl.LOCK_EX)
                 files.append(f)
-            child = subprocess.Popen([binary, str(script), kind], stdin=subprocess.PIPE,
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, pass_fds=tuple(f.fileno() for f in files))
             for f in files:
                 f.close()

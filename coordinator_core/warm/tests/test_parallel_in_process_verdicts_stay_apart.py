@@ -32,8 +32,7 @@ def _question(shape: str, command: str, cwd: str) -> dict:
 
 
 def _answer(msg: dict) -> dict:
-    here = getattr(server._ServerContext, "_answer_question_here", None)
-    return here(None, msg, None, None) if here is not None else server._run_dispatch(msg)
+    return object.__new__(server._ServerContext)._answer_question_here(msg, None, None)
 
 
 @pytest.mark.spawns_process

@@ -18,6 +18,7 @@ file needs neither `spawns_process` nor `cadence` (see
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from coordinator_core.ops import cruft_sweep
@@ -161,6 +162,55 @@ def test_exhausted_watchdog_skips_the_spawn_but_still_reports_every_target(
 
     assert results == {str(a): False, str(b): True}
     assert a.exists()
+
+
+def _journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    return cruft_sweep.DeletionJournal(None, "cruft_sweep")
+
+
+def _events(tmp_path: Path) -> list:
+    log = tmp_path / "settings" / "logs" / "deletions.jsonl"
+    if not log.exists():
+        return []
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return [(Path(r["path"]).name, r["event"]) for r in rows]
+
+
+def test_each_chunk_is_logged_before_its_rm_and_a_survivor_gets_a_failed_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b, c = (tmp_path / n for n in ("a.txt", "b.txt", "c.txt"))
+    for p in (a, b, c):
+        _touch(p)
+    seen: list = []
+
+    def _fake_run(argv, **kwargs) -> _FakeCompleted:
+        seen.append(_events(tmp_path))
+        for name in argv[2:]:
+            if name != str(b):
+                Path(name).unlink()
+        return _FakeCompleted(0)
+
+    monkeypatch.setattr(cruft_sweep, "_DELETE_BATCH_CHUNK_SIZE", 2)
+    monkeypatch.setattr(cruft_sweep.subprocess, "run", _fake_run)
+
+    cruft_sweep._delete_paths_batch([a, b, c], journal=_journal(tmp_path, monkeypatch))
+
+    first = [("a.txt", "deleting"), ("b.txt", "deleting")]
+    assert seen == [first, [*first, ("b.txt", "failed"), ("c.txt", "deleting")]]
+
+
+def test_a_chunk_the_watchdog_skips_is_not_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = (tmp_path / n for n in ("a.txt", "b.txt"))
+    _touch(a)
+    _touch(b)
+
+    cruft_sweep._delete_paths_batch(
+        [a, b], watchdog=cruft_sweep._Watchdog(ceiling_secs=0.0), journal=_journal(tmp_path, monkeypatch)
+    )
+
+    assert _events(tmp_path) == []
 
 
 def test_watchdog_env_knob_may_lower_the_ceiling_but_never_raise_it(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -21,6 +21,27 @@ PAYLOAD = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _isolated_worker_markers(monkeypatch):
+    for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.mark.parametrize("flag,expected", [("0", ""), ("false", ""), ("Yes", PAYLOAD["conversationId"]),
+                                          ("TRUE", PAYLOAD["conversationId"]), ("1", PAYLOAD["conversationId"])])
+def test_worker_flag_selects_adapter_identity(monkeypatch, flag, expected):
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", flag)
+    event = AgyAdapter().adapt_event(PAYLOAD)
+    assert event.metadata.get("agent_id", "") == expected
+
+
+@pytest.mark.parametrize("key", ["agentId", "agent_id"])
+def test_payload_identity_wins_over_false_worker_flag(monkeypatch, key):
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "false")
+    event = AgyAdapter().adapt_event({**PAYLOAD, key: "child"})
+    assert event.metadata["agent_id"] == "child"
+
+
 def test_conforms_to_adapter_protocol() -> None:
     assert isinstance(AgyAdapter(), Adapter)
 
@@ -377,3 +398,13 @@ def test_a_shell_advisory_from_the_policy_route_is_an_allow_carrying_context_nev
     out = adapter.render(adapter.adapt_event(PAYLOAD), {"additionalContext": "route through the engine"})
     assert out == _visible("route through the engine") and out["decision"] != "deny"
     assert _stashed() == ["route through the engine"]
+
+
+def test_worker_env_marks_subagent_and_skips_advisory_disk_stash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "worker")
+    adapter = AgyAdapter()
+    ev = adapter.adapt_event(PAYLOAD)
+    assert ev.metadata.get("agent_id") == PAYLOAD["conversationId"]
+    out = adapter.render(ev, {"additionalContext": "worker advisory"})
+    assert out == {"decision": "allow", "reason": "worker advisory"}
+    assert _stashed() == []

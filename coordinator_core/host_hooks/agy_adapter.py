@@ -16,7 +16,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.host_hooks.codex_adapter import ASK_DECISIONS, ask_denies, verdict_parts
-from coordinator_core.host_hooks.contract import HOST_AGY, HostEvent, Verdict, neutral_fallback
+from coordinator_core.host_hooks.contract import HOST_AGY, HostEvent, Verdict, neutral_fallback, worker_env_agent_id
 
 #: Pinned equal to `warm.hook_http.SERVED_EVENTS` by test; not imported (hook_http is not cold-start cheap).
 SERVED_EVENTS = frozenset({"PreToolUse"})
@@ -171,6 +171,8 @@ class AgyAdapter:
             cwd = payload["cwd"]
         agent_id = next((payload[k] for k in _AGENT_ID_KEYS if isinstance(payload.get(k), str) and payload[k]), "")
         conversation = str(payload.get("conversationId") or "")
+        if not agent_id:
+            agent_id = worker_env_agent_id(conversation, os.environ)
         if not agent_id and call and is_subagent_conversation(conversation):
             agent_id = conversation
         return HostEvent(
@@ -207,10 +209,18 @@ class AgyAdapter:
         if decision in ASK_DECISIONS:
             if ask_denies(verdict):
                 return {"decision": "deny", "reason": reason or "denied by coordinator guard"}
-            return _model_visible(host_event.session_id, reason or "coordinator: confirm")
+            return _model_visible(
+                host_event.session_id,
+                reason or "coordinator: confirm",
+                agent_id=str(host_event.metadata.get("agent_id") or ""),
+            )
         advisory = _advisory_text(verdict)
         if advisory:
-            return _model_visible(host_event.session_id, advisory)
+            return _model_visible(
+                host_event.session_id,
+                advisory,
+                agent_id=str(host_event.metadata.get("agent_id") or ""),
+            )
         return {"decision": "allow"}
 
 
@@ -239,14 +249,14 @@ def stash_advisory(conversation: str, text: str) -> bool:
     return True
 
 
-def _model_visible(conversation: str, text: str) -> Dict[str, Any]:
-    """An explicit allow whose advisory reaches the model at the next PreInvocation.
+def _model_visible(conversation: str, text: str, *, agent_id: str = "") -> Dict[str, Any]:
+    """An explicit allow whose advisory reaches the model at the next PreInvocation for top-level sessions.
 
-    agy documents no `injectSteps` on a PreToolUse answer (hooks.md section 1), and renders `ask` as a
-    prompt that `-p` auto-approves, so the text is stashed and a PreInvocation hook injects it. `reason`
-    repeats the text so the shim's delivery stamp (`mark_if_delivered`, which walks mappings only) sees the nag.
+    Subagent conversations (`agent_id` non-empty) never run a parent PreInvocation drain, so stashing to disk
+    is skipped for them to avoid leaking undrained advisory files.
     """
-    stash_advisory(conversation, text)
+    if not agent_id:
+        stash_advisory(conversation, text)
     return {"decision": "allow", "reason": text}
 
 

@@ -81,6 +81,7 @@ def _params(f, **extra) -> dict:
 
 def test_dry_run_classifies_every_entry_and_deletes_nothing(fx):
     before = _snapshot(fx.scratch, fx.temp_root, fx.outside)
+    _eager_import_all()
     start = time.process_time()
     result = _call(_params(fx))
     cost = time.process_time() - start

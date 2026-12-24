@@ -181,6 +181,21 @@ def test_derived_harvest_sha_finds_a_shard_only_commit(tmp_path: Path) -> None:
     assert _run(_derive_harvest_sha(tmp_path)) == _git("rev-parse", "HEAD", cwd=tmp_path)
 
 
+def test_scratch_step_sends_its_own_trigger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import distill_bookkeeping
+    from coordinator_core.ops.fleet import scratch_hygiene
+
+    sent: list = []
+
+    def fake(params: dict) -> dict:
+        sent.append(params)
+        return {"exit_code": 0, "records": [{}]}
+
+    monkeypatch.setattr(scratch_hygiene, "run_hygiene", fake)
+    distill_bookkeeping._scratch_step(tmp_path, None)
+    assert [p["trigger"] for p in sent] == ["distill.bookkeeping"]
+
+
 def test_run_id_and_repo_root_are_required(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="run_id"):
         _run(_handler({}, repo_root=tmp_path / ".git"))

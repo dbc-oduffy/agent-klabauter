@@ -93,7 +93,7 @@ from coordinator_core.ops.dispatch_emit import (
 from coordinator_core.ops.dispatch_emit import (
     agent_route, credit_gate, edit_guarded, requirements_ledger, run_artifacts, run_token, upstream_behind,
 )
-from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
+from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX, PREFIX_CLAIM_LABEL
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 from coordinator_core.ops import ceremony as _ceremony  # noqa: F401 -- loaded at engine load, not mid-land
@@ -212,6 +212,7 @@ def _run_post_land_pytest(root: Path, tests: Sequence[str]) -> tuple:
     import subprocess
     import sys
 
+    from coordinator_core.testing.nested_session_guard import guarded_child_env
     from coordinator_core.win_portability import no_console_creationflags
 
     try:
@@ -225,6 +226,7 @@ def _run_post_land_pytest(root: Path, tests: Sequence[str]) -> tuple:
     try:
         proc = subprocess.run(
             argv, cwd=str(root), capture_output=True, text=True, timeout=POST_LAND_TEST_TIMEOUT_S,
+            env=guarded_child_env(os.environ, root),
             **no_console_creationflags(),
         )
     except subprocess.TimeoutExpired:
@@ -630,7 +632,9 @@ def _reviewed_overrun_flaggable(mode: str, params: dict, exc: land_deadline.Land
     )
 
 
-_RECORD_COMMIT_SKIPPED_CODES = frozenset({"queued", "gate-parked", "halted-run", "mode-ambiguous", "run-id-unsafe"})
+_RECORD_COMMIT_SKIPPED_CODES = frozenset({
+    "queued", "gate-parked", "halted-run", "mode-ambiguous", "run-id-unsafe", "no-record-of-a-run-write",
+})
 
 
 def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object) -> None:
@@ -1270,6 +1274,14 @@ def _claim_adopted(identity: Optional[dict], claim: tuple) -> bool:
 
     root, run_id, token, script_path = claim
     return not run_token.holds_claim(root, run_id, token, script_path, identity)
+
+
+class _UnrecordedWrites(Exception):
+    """The final commit set holds ``paths`` no record shows the run wrote."""
+
+    def __init__(self, paths: set) -> None:
+        super().__init__(", ".join(sorted(paths)))
+        self.paths = paths
 
 
 class _ClaimAdopted(Exception):
@@ -2659,6 +2671,8 @@ def _withheld_pending(root: Path, declared: Sequence[str], withheld: dict) -> bo
 
 
 UNREADABLE_HALT_RECORD = "unreadable-halt-record"
+HOLDERS_UNKNOWN = "holder list unavailable, repeat"
+HOLD_REASON = "hold-reason"  # `holders_out` key of the refusal text behind an `UNREADABLE_HALT_RECORD` hold
 
 
 def _read_markers_strict(root: Path, exclude_run: Optional[str], skip: frozenset = frozenset()) -> None:
@@ -2684,17 +2698,28 @@ def _read_markers_strict(root: Path, exclude_run: Optional[str], skip: frozenset
 _NO_SENIOR_TOKEN_RUN = (float("-inf"), "")
 
 
+def _hold_unknown(wanted: Sequence[str], reason: str, holders_out: Optional[dict]) -> dict:
+    """Every wanted path held by an unknown holder; `reason` tells the operator the way out."""
+    import logging
+
+    logging.getLogger(__name__).warning("%s: %s", reason, ", ".join(sorted(wanted)))
+    if holders_out is not None:
+        holders_out[HOLD_REASON] = reason
+    return {p: UNREADABLE_HALT_RECORD for p in wanted}
+
+
 def foreign_halted_withheld(
     root: Path, run_id: Optional[str], plan_rel: Optional[str], paths: Sequence[str],
     holders_out: Optional[dict] = None,
 ) -> dict:
     """`{path: holding run id}` for each of `paths` another still-held halted run withholds.
-    `holders_out`, when given, receives `{path: [every holding run id]}` for the returned paths.
+    `holders_out`, when given, receives `{path: [every holding run id]}` for the returned paths,
+    or `{HOLD_REASON: text}` when the holders are unknown.
 
     A landing run's own declaration never overrides this: the other run's hunks sit in the path. A halted
     run the landing releases (`halted_hold_release`) holds nothing; `_unlanded_run_ids` already drops it.
     A corrupt or unreadable `halted.json` (absent is not) in any unlanded run's record dir holds every
-    wanted path (`UNREADABLE_HALT_RECORD`), as does an OSError or ValueError reading them; any other
+    wanted path (`UNREADABLE_HALT_RECORD`), as does an unknown run list and an OSError or ValueError; any other
     exception propagates.
     """
     wanted = [p for p in paths if p]
@@ -2706,13 +2731,16 @@ def foreign_halted_withheld(
 
         from coordinator_core.ops.dispatch_emit import halted_hold_release
 
-        _read_markers_strict(root, run_id, sibling_claims.index_clear_runs(root, wanted))
         # One batched cat-file for the kept blobs of halted runs withholding a wanted path: unscoped, release_reason spawns git per run.
         with halted_hold_release.blob_scope(root):
+            _read_markers_strict(root, run_id, sibling_claims.index_clear_runs(root, wanted))
             halted_hold_release.prefetch_kept_blobs(root, sibling_claims.halted_records(root, run_id, wanted))
-            unlanded = list(sibling_claims._unlanded_run_ids(
-                root, run_id, plan_rel, minted_before=_NO_SENIOR_TOKEN_RUN, covering=wanted,
-            ))
+            try:
+                unlanded = list(sibling_claims._unlanded_run_ids(
+                    root, run_id, plan_rel, minted_before=_NO_SENIOR_TOKEN_RUN, covering=wanted,
+                ))
+            except sibling_claims.LiveIndexUnavailable:  # unknown is not "nobody holds"
+                return _hold_unknown(wanted, HOLDERS_UNKNOWN, holders_out)
             # held_paths frees a withheld path whose kept hunks are already at HEAD (hand-committed).
             live = {
                 rid: run_ownership.LiveRun(withheld=halted_hold_release.held_paths(root, rid, run_id, plan_rel))
@@ -2740,8 +2768,8 @@ def foreign_halted_withheld(
         if holders_out is not None:
             holders_out.update({p: every[p] for p in out})
         return out
-    except (OSError, ValueError):  # a hold that cannot be computed holds
-        return {p: UNREADABLE_HALT_RECORD for p in wanted}
+    except (OSError, ValueError) as exc:  # a hold that cannot be computed holds
+        return _hold_unknown(wanted, f"{UNREADABLE_HALT_RECORD} ({exc}): repair or restore it, then repeat", holders_out)
 
 
 def _measured_released_holds(
@@ -3671,7 +3699,9 @@ def _ledger_gate(
         if fence is not None:
             fence.update(fenced)
     if resume_ledger is not None:
+        from coordinator_core.ops.dispatch_emit.halt_landing import blocking_rows_downgraded
         from coordinator_core.ops.dispatch_emit.pre_halt_credit import with_notes
+        from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _credit_evidence_discharges
 
         resume_ledger = with_notes(resume_ledger, requirements_ledger.read_notes(run_dir))
         fenced = _footprint_fence(root, run_dir, resume_ledger, manifest_abs, plan_rel)
@@ -3685,6 +3715,8 @@ def _ledger_gate(
         stale = [*stale, *_unclosed_halt_gaps(
             resume_ledger, verdict, _halt_gap_lines(root, resume_ledger), inline_review.get("reverify"),
         )]
+        downgraded = {"failures": blocking_rows_downgraded(resume_ledger, result)}
+        stale = [*stale, *_credit_evidence_discharges(root, plan_rel, downgraded)["failures"]]
         if stale:
             result = {**result, "pass": False, "failures": [*result["failures"], *stale]}
     if fenced.get("breach"):
@@ -5668,6 +5700,29 @@ def _measured_own_blobs(record: Mapping, commit_set: Collection[str]) -> dict:
 
 
 REFIRE_UNION_REFUSED = "refire-own-delta-refused"
+from coordinator_core.ops.dispatch_emit.write_proof import NO_RECORD_OF_A_WRITE  # noqa: E402 -- beside its reply keys
+
+
+def _unproven_left(unproven: Collection[str], withhold_reason: Mapping) -> list:
+    return sorted(p for p in unproven if withhold_reason.get(p) == NO_RECORD_OF_A_WRITE)
+
+
+def _unproven_keys(
+    root: Path, run_id: Optional[str], unproven: Collection[str], withhold_reason: Mapping, refuse: bool = False,
+    union=None,
+) -> dict:
+    """Reply keys naming the paths withheld as `NO_RECORD_OF_A_WRITE` and how to accept them; empty when none.
+    *refuse* marks a landing with nothing else to commit as refused, so no close leg commits for it."""
+    from coordinator_core.ops.dispatch_emit import write_proof
+
+    left = _unproven_left(unproven, withhold_reason)
+    if not left:
+        return {}
+    remedy = write_proof.remedy(root, run_id, left, union)
+    out = {"unlanded_paths": left, "unlanded_remedy": remedy}
+    if refuse:
+        out.update(refused=NO_RECORD_OF_A_WRITE, error=f"landing refused: {remedy}")
+    return out
 
 
 def _refire_union(root: Path, run_id: Optional[str]) -> "Union":
@@ -5682,6 +5737,25 @@ def _union_refused_reasons(union: "Union") -> dict:
     """`{path: "refire-own-delta-refused: <reason>"}` for each path the union could not image: named in the land
     reply's withheld list, never committed whole."""
     return {p: f"{REFIRE_UNION_REFUSED}: {e.reason}" for p, e in sorted(union.refused.items())}
+
+
+def _standing_journal_images(root: Path, union: "Union", commit_set: Collection[str]) -> set:
+    """The *commit_set* paths whose journal image still stands whole in the worktree: every line it adds over HEAD
+    is there and every line it removes is gone. An own line rewritten since is not standing. Never raises."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.ops.dispatch_emit.own_delta_live import _recorded_blocks_held
+
+    wanted = [p for p, e in union.paths.items() if p in commit_set and e.source == "journal" and e.image is not None]
+    try:
+        head = HeadView(root, wanted)
+        out = set()
+        for p in wanted:
+            tip = (head.head_bytes(p) or b"").replace(b"\r\n", b"\n") if head.entry(p) is not None else b""
+            if _recorded_blocks_held(tip, union.paths[p].image, (root / p).read_bytes().replace(b"\r\n", b"\n")):
+                out.add(p)
+        return out
+    except Exception:  # noqa: BLE001 -- an unreadable side keeps the baseline split
+        return set()
 
 
 def _union_split_blobs(root: Path, union: "Union", commit_set: Collection[str], settled: Mapping) -> dict:
@@ -6503,6 +6577,17 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     owner: dict = {}  # path -> credited chunk ids declaring it
     for chunk in credited_chunks:
         files = _own_prefix_files(root, chunk, cache)
+        if chunk.prefixes and sibling_run_id and safe_id(sibling_run_id):
+            from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+            unclaimed = [
+                p for p in hand_edit_record.new_in_folders(root, sibling_run_id, chunk.prefixes) if p not in (files or ())
+            ]
+            if unclaimed:
+                cache[chunk.report] = (cache.get(chunk.report) or "") + "".join(
+                    f"\n{PREFIX_CLAIM_LABEL} {p}" for p in unclaimed
+                ) + "\n"
+                files = _own_prefix_files(root, chunk, cache)
         if files is None and chunk in done:
             return _error(
                 f"chunk {chunk.id!r} declares prefixes {list(chunk.prefixes)} but its report {chunk.report!r} "
@@ -6592,6 +6677,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     reverted = _reverted_paths(params, inline_review)
     withhold_reason: dict = {}  # declared path -> reason it stays out
     em_withheld = _withhold_reasons(root, artifacts, record_dir_rel)
+    # trap: an unfinished chunk's files own no credited row, so the run's own write record would add them back to the commit.
+    for chunk in request.chunks:
+        if chunk.id in incomplete:
+            for p in [*chunk.paths, *(_own_prefix_files(root, chunk, cache) or [])]:
+                if p not in owner:
+                    em_withheld.setdefault(p, withheld_by_gate.get(chunk.id) or f"row {chunk.id} did not finish")
+    for p, why in recovery_paths.items():
+        if p not in owner:
+            em_withheld.setdefault(p, why)
     try:
         em_withheld.update(param_withholds(params))
         em_withheld.update(unexecuted_withholds(
@@ -6637,9 +6731,32 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     def _own_inherited(p: str) -> bool:
         return p in inherited and p not in foreign_held
 
+    engine_written = {
+        *_run_record_paths(root, ask_run_dir, anchor_only),
+        *(p for p in (artifacts.paths() if artifacts is not None else ()) if artifacts.class_of(p) != "docs-stage"),
+    }
+    created_in_folder: list = []
+    by_claim: set = set()
+    from coordinator_core.ops.dispatch_emit import write_proof
+
+    # invariant: the run the proof reads is the run every acceptance call names; params.run_id may be another one.
+    proof_run = measured_run if manifest is not None else sibling_run_id
+    proof_union = refire_union if manifest is not None else None
+
+    def _unproven_of(targets: Sequence[str], created: Optional[list] = None) -> set:
+        # trap: with no manifest no union image is staged, so the file would land whole.
+        return write_proof.unproven(
+            root, proof_run, targets, proof_union, whole=manifest is None,
+            own_bytes=_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review),
+            session_id=session_id, created_in_folder=created,
+        ) if not anchor_only else set()
+
+    unproven = _unproven_of([p for p in declared_changed if p not in engine_written], created_in_folder)
     for p in declared_changed:
         if is_never_commit(p):
             withhold_reason[p] = "never-commit"
+        elif p in unproven and p not in foreign_held and p not in carried_paths:
+            withhold_reason[p] = NO_RECORD_OF_A_WRITE
         elif sibling_write(p, root) is not None:
             withhold_reason[p] = "sibling-repo"
         elif p in em_withheld and em_withheld[p] not in SELF_APPLIED_WITHHOLDS and not (
@@ -6652,11 +6769,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 else "withheld"
             )
         elif p in foreign_held:
-            withhold_reason[p] = f"withheld by {foreign_held[p]}"
+            withhold_reason[p] = f"withheld by {foreign_holders.get(HOLD_REASON) or foreign_held[p]}"
         elif p in footprint_breach and not _own_inherited(p) and p not in measured_carries:
             withhold_reason[p] = OUTSIDE_ROW_FOOTPRINT
             if measured is not None:
                 unmeasured.append(p)
+        elif p in unproven:
+            withhold_reason[p] = NO_RECORD_OF_A_WRITE
     recorded_reason: dict = {}  # recorded (chunk-less) path -> reason it stays out
     recorded_changed = [
         p for p in recorded if p in changed and p not in ignored and (root / p).exists()
@@ -6683,6 +6802,17 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             else None,
         ):
             recorded_reason[p] = CHANGED_AFTER_REVIEW
+    def _undeclared_unproven(targets: Sequence[str]) -> set:
+        """The undeclared, not engine-written ``targets`` that no record shows this run wrote."""
+        from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
+
+        return _unproven_of([
+            p for p in targets if p not in declared and p not in engine_written and not is_record_path(p)
+        ])
+
+    for p in _undeclared_unproven([p for p in recorded_changed if p not in recorded_reason or p in union_refused]):
+        recorded_reason[p] = withhold_reason[p] = NO_RECORD_OF_A_WRITE
+        unproven.add(p)
     candidates = [p for p in declared_changed if p not in withhold_reason]
     candidates += [p for p in recorded_changed if p not in recorded_reason and p not in candidates]
     widened_dirty = [
@@ -6707,7 +6837,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             ),
         }
     candidates += [p for p in widened_dirty if p not in candidates and p not in widened_unattributed]
-    art_present = [p for p in (art_landable.present if art_landable else ()) if p not in candidates]
+    art_present = [
+        p for p in (art_landable.present if art_landable else ()) if p not in candidates and p not in unproven
+    ]
+    for p in _undeclared_unproven([p for p in art_present if p not in engine_written]):
+        withhold_reason[p] = NO_RECORD_OF_A_WRITE
+        unproven.add(p)
+        art_present.remove(p)
     art_deleted = list(art_landable.deleted) if art_landable else []
     art_dropped: dict = {}
     for p in [*art_present, *art_deleted]:
@@ -6864,6 +7000,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             "stranded": {c: sorted(ps) for c, ps in stranded.items()},
             **_peer_held_left(peer_held),
             **recovery_reply,
+            **_unproven_keys(root, proof_run, unproven, withhold_reason, refuse=True, union=refire_union),
         }
 
     # ---- credit gate and Row-Unlanded
@@ -6922,6 +7059,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             f"Credit one: workflow.revise run_id={sibling_run_id} credit_chunks=[{{chunk, evidence}}], "
             "then re-fire; or finish or land the stranded chunks, then re-fire",
             refused="no-credited-chunk-landed", **recovery_reply,
+            **_unproven_keys(root, proof_run, unproven, withhold_reason, union=refire_union),
         )
     for row, p, _reason in unlanded:
         stranded.setdefault(row, [])
@@ -7000,7 +7138,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             _exclude_withheld()
             return {
                 "committed": False, "nothing_to_commit": True, "holds": None,
-                **({ALREADY_LANDED_KEY: True} if declared else {}),
+                **({ALREADY_LANDED_KEY: True} if declared and not unproven else {}),
+                **_unproven_keys(root, proof_run, unproven, withhold_reason, refuse=True, union=refire_union),
                 "run_artifacts": {"landed": [], "withheld": {**art_withheld, **art_dropped}},
                 "stranded": {c: sorted(ps) for c, ps in stranded.items()},
                 **_peer_held_left(peer_held),
@@ -7065,7 +7204,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 | {h for hs in measured_released.values() for h in hs}
             ),
             settled=settled_stage,
-            landing_blobs=_measured_own_blobs(measured, set(paths)) if measured is not None else None,
+            landing_blobs={
+                **_union_split_blobs(root, refire_union, [p for p in paths if p in refire_union.paths], {}),
+                **(_measured_own_blobs(measured, set(paths)) if measured is not None else {}),
+            },
         )
     except land_deadline.LandDeadlineExceeded:
         _remove(root, receipt_paths)
@@ -7157,11 +7299,20 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     from coordinator_core.ops.dispatch_emit import landing_integrity as _li_claims
 
     findings, claim_provenance = _li_claims.split_claim_provenance(findings)
+
+    def _unproven_target(targets: Sequence[str]) -> set:
+        found = _undeclared_unproven(targets) | {p for p in targets if p in unproven}
+        for p in found:
+            withhold_reason[p] = NO_RECORD_OF_A_WRITE
+        unproven.update(found)
+        return found
+
     carried_targets, tests_without_source = _carry_withheld_symbol_targets(
         root, claim_provenance, paths, deleted,
         barred={*held_paths, *em_withheld, *withhold_reason, *art_withheld, *art_dropped, *recorded_reason},
         session_id=session_id, rid=rid, script_path=script_path, plan_rel=request.plan_path,
         run_base=run_base, minted_before=own_seniority, own_run_ids=(rid, sibling_run_id),
+        unproven=_unproven_target,
     )
     paths.extend(carried_targets)
     # A run-edited file a landing file reads a changed name from rides the commit, or the landing refuses:
@@ -7186,16 +7337,22 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         },
         session_id=session_id, rid=rid, script_path=script_path, plan_rel=request.plan_path,
         run_base=run_base, minted_before=own_seniority, own_run_ids=(rid, sibling_run_id),
+        unproven=_unproven_target,
     )
     for p in needed_carried:
         withhold_reason.pop(p, None)
     if needed_refusal:
         _remove(root, receipt_paths)
         first = needed_refusal[0]
+        unrecorded = sorted(
+            r["path"] for r in needed_refusal
+            if withhold_reason.get(r["path"]) == NO_RECORD_OF_A_WRITE
+        )
         return _error(
             f"landing refused {NEEDED_PATH_OMITTED}: {first['path']} is changed by this run and read by "
             f"{first['needed_by'][0]['importer']} ({first['needed_by'][0]['name']}), but is kept out: {_holders_text(first)}; "
-            "land after that holder or release the path, then re-fire",
+            "land after that holder or release the path, then re-fire"
+            + (f". {write_proof.remedy(root, proof_run, unrecorded, refire_union)}" if unrecorded else ""),
             refused=NEEDED_PATH_OMITTED, paths=[r["path"] for r in needed_refusal], needed_by=needed_refusal,
         )
     paths.extend(needed_carried)
@@ -7552,6 +7709,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         if excluded_unmeasured:
             commit_set = [p for p in commit_set if p not in excluded_unmeasured]
 
+    unrecorded_writes = sorted(p for p in unproven if withhold_reason.get(p) == NO_RECORD_OF_A_WRITE)
+    if unrecorded_writes and not set(declared) & {*commit_set, *commit_deleted}:
+        _remove(root, receipt_paths)
+        _reap_measured_export(root, measured_run)
+        return _error(
+            "landing refused: " + write_proof.remedy(root, proof_run, unrecorded_writes, refire_union),
+            refused=NO_RECORD_OF_A_WRITE, unlanded_paths=unrecorded_writes,
+        )
+
     settled_blobs: dict = {}
     if settled_stage and merge_plan is not None:
         _remove(root, receipt_paths)
@@ -7578,9 +7744,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             _remove(root, receipt_paths)
             return _error(f"own-hunk staging refused: {exc}", refused="own-hunk-stage-refused")
 
+    # invariant: the baseline split keeps every hunk typed since the stage, a peer's too; a journaled path stages its union image.
+    journal_imaged = _standing_journal_images(root, refire_union, commit_set) if merge_plan is None else set()
     unclaimed_base = {
         p: b for p, b in (manifest.write_baseline if manifest is not None else {}).items()
-        if b is not None and p in commit_set and p not in settled_blobs and (root / p).is_file()
+        if b is not None and p in commit_set and p not in settled_blobs and p not in journal_imaged and (root / p).is_file()
     }
     if unclaimed_base:
         from coordinator_core.ops.dispatch_emit import own_hunk_stage, unclaimed_dirt_stage
@@ -7626,7 +7794,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
         touched = [
             p for p in _mr.touched_paths(root, measured_run)
-            if p in commit_set and p not in settled_blobs and (root / p).is_file()
+            if p in commit_set and p not in settled_blobs and p not in journal_imaged and (root / p).is_file()
         ]
         for p, e in (_uds.touched_own_split(root, measured_run, touched) if touched else {}).items():
             settled_blobs[p] = e["blob"]
@@ -7655,8 +7823,32 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 )
             settled_blobs[p] = b
 
+    union_staged: list = []
     if merge_plan is None and refire_union.paths:
-        settled_blobs = {**settled_blobs, **_union_split_blobs(root, refire_union, commit_set, settled_blobs)}
+        from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
+            credit_review_rewords,
+            review_sidecar_paths,
+            unheld_additions,
+            unrecorded_listing,
+        )
+
+        refire_union = credit_review_rewords(root, refire_union, review_sidecar_paths(root, measured_run, params))
+        unheld = unheld_additions(root, refire_union, commit_set)
+        if unheld:
+            _remove(root, receipt_paths)
+            _reap_measured_export(root, measured_run)
+            return _error(
+                "landing refused: the commit set is not the run's recorded hunks: " + "; ".join(
+                    f"{p}: no record of this run holds added line {lines} (kept.json post_checkpoint alone does not "
+                    "show it as the run's)" for p, lines in unheld.items()
+                ) + ". Remedy: land the recorded hunks of these paths only (declare each under writes), "
+                "then re-land; a peer's hunk never rides this commit"
+                + unrecorded_listing(root, refire_union, measured_run, unheld),
+                refused=COMMIT_SET_NOT_RECORDED_HUNKS, paths=sorted(unheld),
+            )
+        staged_images = _union_split_blobs(root, refire_union, commit_set, settled_blobs)
+        union_staged = list(staged_images)
+        settled_blobs = {**settled_blobs, **staged_images}
 
     if merge_plan is None:
         settled_blobs = {
@@ -7697,6 +7889,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 run_base if isinstance(run_base, str) else None, own_seniority,
                 _firing_sessions(root, rid, session_id),
             )
+            from coordinator_core.ops.dispatch_emit.refire_own_delta_union import unrecorded_listing
+
+            listed = unrecorded_listing(root, refire_union, measured_run, set(differing) & set(union_staged))
             return _error(
                 "landing refused: the product changes this commit would introduce differ from the measured-rev "
                 "record: " + " | ".join(
@@ -7708,7 +7903,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                         )
                     )
                     for d in differing
-                ),
+                ) + listed,
                 refused=LANDING_TREE_DIFFERS, paths=differing,
                 refused_paths=[
                     {"path": d, "measured": mblobs.get(d), "landing": settled_blobs.get(d) or _worktree_blob(root, d)}
@@ -7840,18 +8035,37 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             *art_present, *receipt_paths, bookkeeping_path, *art_withheld, *art_dropped,
             *recorded_reason, *withhold_reason, *named_out,
         }
-        accounted |= set(_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review)(judged))
+        owned_bytes = set(_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review)(judged))
+        if union_staged:
+            # A union image that drops unclaimed content earns the worktree bytes no own-bytes skip of the hunk gate.
+            from coordinator_core.ops.dispatch_emit.refire_own_delta_union import unclaimed_paths
+
+            owned_bytes -= set(unclaimed_paths(root, measured_run, union_staged))
+        accounted |= owned_bytes
         unrecorded = _unrecorded_hunk_lines(
             root, set(commit_set), set(commit_deleted), settled_blobs, manifest.write_baseline, measured, accounted,
         )
         if unrecorded:
             _remove(root, receipt_paths)
             _reap_measured_export(root, measured_run)
+            refused_on = sorted({u.partition(":")[0] for u in unrecorded})
+            union_unrecorded = sorted(set(refused_on) & set(union_staged))
+            if union_unrecorded:
+                unrecorded.append(
+                    f"{', '.join(union_unrecorded)}: no record of this run holds the current wording (read: own-edits.jsonl, "
+                    "own-delta-index.jsonl prints, verified review ledger rows, withheld-own-delta.json, "
+                    "kept.json post_checkpoint)"
+                )
+            listing = ""
+            if union_unrecorded:
+                from coordinator_core.ops.dispatch_emit.refire_own_delta_union import unrecorded_listing
+
+                listing = unrecorded_listing(root, refire_union, measured_run, union_unrecorded)
             return _error(
                 "landing refused: the commit set is not the run's recorded hunks: " + "; ".join(unrecorded)
                 + ". Remedy: land the recorded hunks of these paths only (declare each under writes), "
-                "then re-land; a peer's hunk never rides this commit",
-                refused=COMMIT_SET_NOT_RECORDED_HUNKS, paths=sorted({u.partition(":")[0] for u in unrecorded}),
+                "then re-land; a peer's hunk never rides this commit" + listing,
+                refused=COMMIT_SET_NOT_RECORDED_HUNKS, paths=refused_on,
             )
 
     review_run_id = sibling_run_id or art_run_id
@@ -7898,7 +8112,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 },
             }
         return _error(verdict_pin_refusal(stale_verdict), refused=VERDICT_PIN_STALE, paths=stale_verdict)
-    from coordinator_core.ops.ceremony.commit_gates import abs_path_citation_gate
+    from coordinator_core.ops.ceremony.commit_gates import abs_path_citation_gate, scratch_input_advisory_gate
 
     def _worktree_bytes(rel: str) -> Optional[bytes]:
         try:
@@ -7908,6 +8122,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
     abs_outcome = abs_path_citation_gate(root, list(commit_set), _worktree_bytes)
     abs_path_advisory: list = [] if abs_outcome.passed else list(abs_outcome.diagnostics[:5])
+    scratch_input_advisory = scratch_input_advisory_gate(root, sorted(commit_set), _worktree_bytes).diagnostics
 
     new_red_gate: dict = {}
     dependent_hunks_landed: list = []
@@ -7968,10 +8183,46 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         _reap_measured_export(root, measured_run)
         return registry_refusal
 
+    def _staged_bytes() -> dict:
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_objects import read_object
+
+        got = {p: read_object(resolve_git_common_dir(root), sha) for p, sha in settled_blobs.items()}
+        # invariant: an unreadable staged blob reads as empty, so it never passes as the run's image.
+        return {p: g[1] if g is not None and g[0] == "blob" else b"" for p, g in got.items()}
+
+    def _final_unproven() -> set:
+        """The proof over the commit's final paths, whichever route added them: a blob staged for a path may change
+        nothing the run's own image does not, a path taken from the worktree must equal that image."""
+        from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
+
+        if anchor_only:
+            return set()
+        # invariant: a merge's own changes are proven by its other parent, so only what the run adds is judged.
+        merged = {*commit_set, *commit_deleted} - {*paths, *deleted} if merge_plan is not None else set()
+        skip = {*engine_written, *receipt_paths, bookkeeping_path, *merged}
+        final = [
+            p for p in (*commit_set, *commit_deleted) if p not in skip and (p in declared or not is_record_path(p))
+        ]
+        own_bytes = _own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review)
+        union = refire_union if manifest is not None else None
+        staged = [p for p in final if p in settled_blobs]
+        found = write_proof.unproven(
+            root, proof_run, staged, union, whole=False, landing=_staged_bytes(), own_bytes=own_bytes,
+            session_id=session_id, by_claim=by_claim,
+        ) if staged else set()
+        return found | write_proof.unproven(
+            root, proof_run, [p for p in final if p not in settled_blobs], union, whole=merge_plan is None,
+            own_bytes=own_bytes, session_id=session_id, by_claim=by_claim,
+        )
+
     def _attempt() -> object:
         # Trap: checked once before the commit; an adopter arriving after it is not stopped here.
         if token_state.get("claim") and _claim_adopted(token_state.get("identity"), token_state["claim"]):
             raise _ClaimAdopted()
+        late = _final_unproven()
+        if late:
+            raise _UnrecordedWrites(late)
         from coordinator_core.ops.workflow_fire.finalizer import authorize_product
         authorize_product(root, commit_set, commit_deleted, reviewed_bytes,
                           host_metadata={'owned-landable-artifacts': art_present,
@@ -8023,6 +8274,18 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     return _error(f"{outcome} {_OVERLAP_REMEDY}", refused=overlap)
                 raise outcome
             break
+        except _UnrecordedWrites as exc:
+            from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+            _remove(root, receipt_paths)
+            _reap_measured_export(root, measured_run)
+            staged = {p: data for p, data in _staged_bytes().items() if p in exc.paths}
+            if staged:
+                hand_edit_record.offer_blobs(record_dir(root, proof_run), {p: settled_blobs[p] for p in staged})
+            return _error(
+                "landing refused: " + write_proof.remedy(root, proof_run, exc.paths, refire_union, landing=staged),
+                refused=NO_RECORD_OF_A_WRITE, unlanded_paths=sorted(exc.paths),
+            )
         except _ClaimAdopted:
             return _error(
                 "the run token claim was adopted by a later call past this call's op budget; "
@@ -8279,6 +8542,30 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             **(reply.get("withheld") or {}), **foreign_named, **tests_without_source, **declared_left,
         }
     reply[contract.REPLY_CREDITED_CHUNKS] = sorted(set(credited_ids) & (set(regraded) | {c.id for c in credited_absent}))
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    unproven_left = _unproven_left(unproven, withhold_reason)
+    if unproven_left:
+        # invariant: named before the remedy is built, so a failing remedy never reads as a complete landing.
+        reply["unlanded_paths"] = unproven_left
+    hand_edit_record.add_note(
+        reply, None, lambda: _unproven_keys(root, proof_run, unproven, withhold_reason, union=refire_union),
+    )
+    hand_edit_record.add_note(
+        reply, "shell_overlaps", lambda: hand_edit_record.overlap_notes(root, proof_run, paths),
+    )
+    if any(p in landed_now_set for p in created_in_folder):
+        reply["created_in_folder"] = sorted(p for p in created_in_folder if p in landed_now_set)
+    if by_claim & landed_now_set:
+        reply["landed_by_claim"] = sorted(by_claim & landed_now_set)
+    split = [p for p in settled_blobs if p in refire_union.paths]
+    if split:
+        from coordinator_core.ops.dispatch_emit.refire_own_delta_union import unrecorded_listing
+
+        hand_edit_record.add_note(
+            reply, "unlanded_lines",
+            lambda: unrecorded_listing(root, refire_union, measured_run, split, limit=20).strip(),
+        )
     if union_refused:
         reply["withheld"] = {**(reply.get("withheld") or {}), **{p: r for p, r in union_refused.items() if p not in set(paths)}}
     if recorded_changed:
@@ -8351,6 +8638,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["halted_hold_advisory"] = halted_hold_advisory
     if abs_path_advisory:
         reply["abs_path_advisory"] = abs_path_advisory
+    if scratch_input_advisory:
+        reply["scratch_input_advisory"] = scratch_input_advisory
     if dependent_hunks_landed:
         reply["dependent_hunks_landed"] = dependent_hunks_landed
     if excluded_unmeasured:
@@ -8987,10 +9276,11 @@ def _land_merge_artifacts(root: Path, artifacts: dict, message: str, merge_sha: 
 def _split_free_targets(
     root: Path, targets: Collection[str], *, barred: Collection, session_id, rid, script_path, plan_rel, run_base,
     minted_before, own_run_ids: Sequence, halted_advisory: Optional[dict] = None,
+    unproven: Optional[Callable[[Sequence[str]], set]] = None,
 ) -> tuple:
     """``(free, holders)``: ``free`` the sorted targets no run withholds, peer holds or declares (safe to widen
     into the landing); ``holders`` maps every other target to what keeps it out (a run id, session ids, or
-    ``barred`` for this run's own withhold). ``halted_advisory`` (out-param), when given, makes a halted
+    ``barred`` for this run's own withhold, `NO_RECORD_OF_A_WRITE` for a target ``unproven`` names). ``halted_advisory`` (out-param), when given, makes a halted
     run's withhold advisory: such a target is not kept out and is recorded there as ``{path: halted run id}``."""
     from coordinator_core.ops.dispatch_emit import (
         halted_hold_release, halted_withheld_index, peer_hunk_gate, run_hunk_claims,
@@ -9030,8 +9320,11 @@ def _split_free_targets(
     for t in free:
         if held.get(t):
             holders[t] = ", ".join(sorted(held[t]))
-        elif t in declared_by_peer:
+        elif t in declared_by_peer and str(declared_by_peer[t]) != (halted_advisory or {}).get(t):
             holders[t] = str(declared_by_peer[t])
+    left = [t for t in free if t not in holders]
+    if unproven is not None and left:
+        holders.update(dict.fromkeys(unproven(left), NO_RECORD_OF_A_WRITE))
     return [t for t in free if t not in holders], holders
 
 
@@ -9137,6 +9430,7 @@ def _holders_text(entry: Mapping) -> str:
 def _carry_withheld_symbol_targets(
     root: Path, provenance: Sequence, paths: Sequence[str], deleted: Sequence[str], *, barred: Collection,
     session_id, rid, script_path, plan_rel, run_base, minted_before, own_run_ids: Sequence,
+    unproven: Optional[Callable[[Sequence[str]], set]] = None,
 ) -> tuple:
     """``(carry, dropped)``. ``carry``: each uncommitted ``.py`` a landed file reads a name from (the
     withheld-symbol pair), so the commit never leaves HEAD calling a name only the worktree defines.
@@ -9162,6 +9456,7 @@ def _carry_withheld_symbol_targets(
     carry, holders = _split_free_targets(
         root, out_of_landing, barred=barred, session_id=session_id, rid=rid, script_path=script_path,
         plan_rel=plan_rel, run_base=run_base, minted_before=minted_before, own_run_ids=own_run_ids,
+        unproven=unproven,
     )
     stays_out = set(holders)
     dropped = {

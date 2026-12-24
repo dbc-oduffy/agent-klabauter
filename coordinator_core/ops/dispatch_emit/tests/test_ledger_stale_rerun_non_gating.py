@@ -7,6 +7,7 @@ import json
 from coordinator_core.ops import test_leg_run
 from coordinator_core.ops.dispatch_emit import landing_integrity, ledger_stale_rerun
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_RERUN_RECORD_NAME
 
 RUN = "run-abc123"
 MARKED = "pkg/test_marked.py::test_red_by_design"
@@ -40,7 +41,7 @@ def _rerun(tmp_path, monkeypatch, failing):
 
 
 def _leg(tmp_path):
-    return measured_rev_record_path(tmp_path, RUN).parent / landing_integrity.TEST_LEG_RECORD
+    return measured_rev_record_path(tmp_path, RUN).parent / STALE_RERUN_RECORD_NAME
 
 
 def test_only_designed_red_failing_is_green_and_stamps_the_leg(tmp_path, monkeypatch):
@@ -49,6 +50,7 @@ def test_only_designed_red_failing_is_green_and_stamps_the_leg(tmp_path, monkeyp
     assert out["designed_red"] == [MARKED]
     record = json.loads(_leg(tmp_path).read_text(encoding="utf-8"))
     assert record["failing"] == [] and record["failing_detail"] == []
+    assert not _leg(tmp_path).with_name(landing_integrity.TEST_LEG_RECORD).exists()
 
 
 def test_unmarked_red_alongside_designed_red_is_not_green(tmp_path, monkeypatch):

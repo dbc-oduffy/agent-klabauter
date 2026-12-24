@@ -187,6 +187,36 @@ def test_a_non_exit_failure_registering_one_name_is_reported_and_the_process_liv
     t.join(5)
 
 
+def test_a_handover_keeps_each_socket_open_and_the_restored_mux_removes_them(host) -> None:
+    sess, socks = host
+    r, w = os.pipe()
+    handover = type("H", (), {"due": lambda self: len(list(sess.glob("*.json"))) == 2})()
+    states = []
+    t = threading.Thread(target=lambda: states.append(relay.serve_mux(r, Out(), handover=handover)), daemon=True)
+    t.start()
+    for n in ("face-0", "face-1"):
+        send(w, op="add", name=n, entry={}, key="K")
+    assert wait(lambda: len(list(sess.glob("*.json"))) == 2)
+    os.write(w, relay.PING_LINE)
+    t.join(5)
+    assert states and states[0]["armed"] is False
+    assert len(list(sess.glob("*.json"))) == 2 and len(list(socks.glob("*.sock"))) == 2
+
+    queued = socket.socket(socket.AF_UNIX)
+    queued.connect(str(socks / "unimatrix-face-1.sock"))
+    queued.sendall(b'{"type":"msg","text":"queued"}\n')
+    queued.close()
+    out = Out()
+    t = threading.Thread(target=relay.serve_mux, args=(r, out),
+                         kwargs={"state": json.loads(json.dumps(states[0]))}, daemon=True)
+    t.start()
+    assert wait(lambda: out.lines)
+    assert out.lines == [{"name": "face-1", "frame": {"type": "msg", "text": "queued"}}]
+    os.close(w)
+    t.join(5)
+    assert not list(sess.iterdir()) and not list(socks.iterdir())
+
+
 def test_mux_entries_are_visible_to_entries_with_their_own_key(host, monkeypatch: pytest.MonkeyPatch) -> None:
     sess, _ = host
     monkeypatch.setattr(relay, "_liveness", lambda: type("L", (), {

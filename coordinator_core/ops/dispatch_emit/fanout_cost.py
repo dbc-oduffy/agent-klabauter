@@ -226,12 +226,12 @@ GROUP_MEMBER_RESULT_JS = """\
 function _memberResult(text, id) {
   const lines = String(text == null ? '' : text).split(/\\r?\\n/);
   const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
-  const re = new RegExp('(?:^|[^\\\\w.\\\\-/])[*_`]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(DONE|PARTIAL|BLOCKED)(?![\\\\w-])[*_`]*(.*)$', 'i');
+  const re = new RegExp('(?:^|[^\\\\w.\\\\-/])[*_`]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?![\\\\w-])[*_`]*(.*)$', 'i');
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = re.exec(lines[i]);
-    if (m) return (m[1].toUpperCase() + ': ' + m[2].trim()).trim();
+    if (m) return (m[1].toUpperCase() + ': ' + m[2].replace(/^[:\\s]+/, '').trim()).trim();
   }
-  const st = /^[\\s>*_`-]*(DONE|PARTIAL|BLOCKED)(?:_WITH_CONCERNS)?[*_`]*\\s*:[*_`\\s]*(.*)$/i;
+  const st = /^[\\s>*_`-]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?:_WITH_CONCERNS)?[*_`]*\\s*:[*_`\\s]*(.*)$/i;
   const named = new RegExp('(?:^|[^\\\\w-])' + esc + '(?![\\\\w-])', 'i');
   const found = [];
   for (const line of lines) {
@@ -239,7 +239,8 @@ function _memberResult(text, id) {
     if (m) found.push([m[1].toUpperCase() + ': ' + m[2].trim(), named.test(m[2])]);
   }
   for (let i = found.length - 1; i >= 0; i--) if (found[i][1]) return found[i][0].trim();
-  return found.length === 1 ? found[0][0].trim() : null;
+  // trap: a lone checkpoint names one member's path; another member must never continue from it.
+  return found.length === 1 && !found[0][0].startsWith('CHECKPOINT') ? found[0][0].trim() : null;
 }
 """
 
@@ -249,6 +250,15 @@ GROUP_HEADER_TAIL = (
     ". Do each one fully and separately, as if it were your only task. End your reply with exactly one "
     "line per assignment, in the form `<ID>: <STATUS> <one line>` (STATUS is DONE, PARTIAL or BLOCKED), "
     "after all the work.\n\n"
+)
+
+
+#: Follows the header where a member can be continued: the ask composer's rows. The ceiling message asks for one bare
+#: `CHECKPOINT: <path>`, which speaks for one member only.
+GROUP_CHECKPOINT_CLAUSE = (
+    "If you are told that you are past the context ceiling, stop the work: for each assignment not finished, one you "
+    "have not started included, write the checkpoint file its brief names and give its line as "
+    "`<ID>: CHECKPOINT <that path>`. A new executor continues each one.\n\n"
 )
 
 

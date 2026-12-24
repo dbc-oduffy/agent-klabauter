@@ -318,3 +318,22 @@ def test_a_running_plan_in_another_month_than_its_date_keeps_its_script(env):
     files = emit(plans, "2026-01-02-p")
     assert reasons(run(root, dry=False), "retained")[files[0].name] == "plan-executing"
     assert all(f.exists() for f in files)
+
+
+def test_rows_are_logged_before_the_first_unlink_and_a_dry_run_logs_none(env, monkeypatch):
+    plans, _, root = env
+    emit(plans, "gone")
+    log = root / ".coordinator-local" / "deletions.jsonl"
+    run(root)
+    assert not log.exists()
+
+    real, seen = Path.unlink, []
+
+    def spy(self, *a, **k):
+        if self.parent == plans:
+            seen.append(log.read_text(encoding="utf-8").count('"deleter":"prune_emitted"'))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", spy)
+    assert len(run(root, dry=False)["pruned"]) == 2
+    assert seen[0] == 2

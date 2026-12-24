@@ -193,7 +193,7 @@ def _reap_staged_twins(worktree_root: Path, run_id: str, *, own: bool) -> None:
 #: improvises a hand stage, so the reply names the one allowed move.
 HALT_REFUSAL_ALTERNATIVE = (
     "Instead: return this reply unchanged and stage nothing by hand; the engine lands only the run's "
-    "named paths, on the next `dispatch.land_run` call."
+    "named paths, on the next `dispatch.land_halted_run` call."
 )
 
 
@@ -434,18 +434,22 @@ def _unowned_staged(
 ) -> dict:
     """`{path: reason}` of the `staged` paths no halt commit may carry: one the EM ruled out through
     ``workflow.revise withhold_paths`` (`em_withheld`; an existing `withheld` reason is kept), or one dirty
-    before the run staged (``stage-dirt.json``) whose bytes the run left unchanged. Run-record paths are exempt."""
-    from coordinator_core.ops.dispatch_emit import kept_work
+    before the run staged (``stage-dirt.json``) whose bytes the run left unchanged, unless its own chain recorded
+    them. Run-record paths are exempt."""
+    from coordinator_core.ops.dispatch_emit import kept_work, write_baseline
 
     pre = stage_dirt_snapshot.pre_stage_blobs(worktree_root / record_dir_rel)
     nested = record_dir_rel + "/"
+    chain = write_baseline.chain_recorded(
+        worktree_root, worktree_root / record_dir_rel, {p: pre[p] for p in staged if p in pre},
+    )
     out: dict = {}
     for p in staged:
         if p.startswith(nested):
             continue
         if p in em_withheld:
             out[p] = withheld.get(p) or f"withhold_paths: {em_withheld[p]}"
-        elif p in pre and kept_work.fingerprint(worktree_root, p) == pre[p]:
+        elif p in pre and p not in chain and kept_work.fingerprint(worktree_root, p) == pre[p]:
             out[p] = PRE_EXISTING_DIRT
     return out
 
@@ -489,7 +493,7 @@ def _name_unrecorded(withheld: dict, site: str) -> None:
             withheld[p] = f"unrecorded: {site}"
 
 
-def _withheld_reply(withheld: dict) -> dict:
+def _withheld_reply(withheld: dict, run_id: object = None) -> dict:
     """`reason` (what was withheld and why) and `next_action` (what clears it) for a halt that withholds paths.
 
     `next_action` is the registry remedy of `HALT_PRODUCT_CODE` for a product path, else the generic landing step.
@@ -498,6 +502,7 @@ def _withheld_reply(withheld: dict) -> dict:
         return {}
     from coordinator_core.ops.dispatch_emit import halt_remedy_class
     from coordinator_core.ops.dispatch_emit.ask_contract import withheld_cause_text
+    from coordinator_core.ops.dispatch_emit.halted_run_route import LAND_OP
 
     product = [p for p, why in withheld.items() if isinstance(why, str) and why.startswith(HALT_PRODUCT_CODE)]
     remedy = halt_remedy_class.HALT_REMEDY.get(HALT_PRODUCT_CODE, (None, None))[1] if product else None
@@ -505,7 +510,8 @@ def _withheld_reply(withheld: dict) -> dict:
     return {
         "reason": withheld_cause_text(withheld),
         "next_action": (
-            f"{remedy}: land the withheld paths through the landing commit (dispatch.land_run) or hand-land "
+            f"{remedy}: land the withheld paths with coordinator-invoke {LAND_OP} "
+            f"'{json.dumps({'run_id': run_id or '<run_id>'})}' or hand-land "
             f"them from the recorded own delta: {paths}"
             if remedy else
             f"land or release the withheld paths, then refire the halted run: {paths}"
@@ -1163,15 +1169,40 @@ def _own_recorded_cleared(worktree_root: Path, run_id: str, unproduced: list) ->
     return kept, ({"foreign_hunks": named} if named else {}), supplied
 
 
+def seed_head_entries(worktree_root: Path, entries: dict) -> None:
+    """Hand `_candidate_for` the `{path: (mode, sha)}` HEAD entries its caller already read, for this
+    `call_io_scope` and this HEAD, so no path walks the tree spine again; a no-op outside a scope."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.git.git_state import head_sha
+
+    if not entries or not call_io_scope.scope_open():
+        return
+    head = head_sha(worktree_root)
+    for path, entry in entries.items():
+        call_io_scope.memo("halt-head-entry", f"{worktree_root}\0{head}\0{path}", lambda: entry)
+
+
+def _head_entry(worktree_root: Path, path: str) -> Optional[tuple]:
+    """`path`'s HEAD `(mode, sha)`, None when HEAD does not hold it; once per scope and HEAD."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.git.git_state import head_blobs, head_sha
+
+    if not call_io_scope.scope_open():
+        return head_blobs(worktree_root, [path]).get(path)
+    return call_io_scope.memo(
+        "halt-head-entry", f"{worktree_root}\0{head_sha(worktree_root)}\0{path}",
+        lambda: head_blobs(worktree_root, [path]).get(path),
+    )
+
+
 def _candidate_for(worktree_root: Path, run_id: str, path: str, *, declared: Optional[bool]) -> dict:
     """`own_hunk_candidate.candidate` of `path`'s worktree bytes against its HEAD blob; `{}` when unreadable."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
-    from coordinator_core.git.git_state import head_blobs
     from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate
 
     try:
-        entry = head_blobs(worktree_root, [path]).get(path)
+        entry = _head_entry(worktree_root, path)
         stored = read_object(resolve_git_common_dir(worktree_root), entry[1]) if entry else None
         tree = kept_work.checkin_form(worktree_root, path, (worktree_root / path).read_bytes())
         if tree is None or (entry and stored is None):
@@ -1997,7 +2028,7 @@ def _land(
                 write_error=noop_write_error, committed=False,
             ),
             **({"withheld": withheld} if withheld else {}),
-            **_withheld_reply(withheld),
+            **_withheld_reply(withheld, run_id),
             **({"withheld_causes": {p: c for p, c in withheld_causes.items() if p in withheld}}
                if any(p in withheld for p in withheld_causes) else {}),
             **peer_held_by, **code_writes,
@@ -2227,7 +2258,7 @@ def _land(
     if withheld:
         _name_unrecorded(withheld, "halted_record_commit.reply")
         extra["withheld"] = withheld
-        extra.update({k: v for k, v in _withheld_reply(withheld).items() if not reply.get(k)})
+        extra.update({k: v for k, v in _withheld_reply(withheld, run_id).items() if not reply.get(k)})
     live_causes = {p: c for p, c in withheld_causes.items() if p in withheld}
     if live_causes:
         extra["withheld_causes"] = live_causes

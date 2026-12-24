@@ -2,7 +2,7 @@
 temp dirs under `<tempdir>/claude/<project>/<session>`.
 
 Run detached (`spawn_detached`) by the SessionStart async dispatcher; also runnable
-as `python prune_claude_temp.py [session_id] [repo_root] [--drain]`. A session dir is
+as `python prune_claude_temp.py [session_id] [repo_root] [--drain] [--trigger NAME]`. A session dir is
 deleted only when nothing inside it (nor the dir itself) was modified within
 `RETENTION_DAYS`. A stamp file throttles real runs (machine-local `temp_prune.throttle_hours`,
 default 15min); the coordinator Temp roots use idle age `temp_prune.coordinator_idle_hours` (default
@@ -17,6 +17,10 @@ age, plus a top-level pass over the system Temp dir for legacy coordinator names
 empty `.tmpXXXXXX` dirs. All passes share a process-time budget; a pass that stops on
 it leaves its stamp unwritten and records a `.prune-cursor` the next run resumes after.
 `--drain` ignores budget and throttle.
+
+Every removal is recorded through `DeletionJournal` first: the repo's log for paths under the
+repo, the settings-home log otherwise. `<repo>/scratch/codex-home` and `codex-tmp` are kept while
+a Codex worker runs in the repo. The journal may spawn one `git grep` for deletions under scratch.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence
 
 from coordinator_core.temp_layout import (
     FLEET_DIRNAME,
@@ -37,6 +41,9 @@ from coordinator_core.temp_layout import (
     fleet_temp_root,
     is_legacy_top_level,
 )
+
+if TYPE_CHECKING:
+    from coordinator_core.ops.deletion_journal import DeletionJournal
 
 GENERATES = []
 
@@ -277,7 +284,53 @@ def _rmtree_tolerant(path: str) -> None:
     _rmtree_clearing_readonly(Path(_long(_scan_path(path))))
 
 
-def _reap_tombstones(path: str, budget: "_Budget") -> int:
+class _Journals:
+    """The repo journal for paths under `repo_root`, the settings-home journal for every other path."""
+
+    def __init__(self, repo_root: str = "") -> None:
+        from coordinator_core.ops.deletion_journal import DeletionJournal
+
+        self._repo_root = repo_root
+        self._repo = (
+            DeletionJournal(repo_root, "prune_claude_temp", roots=REPO_SPACES) if repo_root else None
+        )
+        self.outside = DeletionJournal(None, "prune_claude_temp")
+
+    def _for(self, path: str) -> "DeletionJournal":
+        if self._repo is not None and _is_under(Path(path), self._repo_root):
+            return self._repo
+        return self.outside
+
+    def before(self, path: str, size: "Optional[int]" = None) -> None:
+        self._for(path).before([(path, size)])
+
+    def after(self, path: str, error: "Optional[BaseException]" = None) -> None:
+        self._for(path).after(path, error=error)
+
+    def finish(self) -> None:
+        if self._repo is not None:
+            self._repo.finish()
+        self.outside.finish()
+
+
+def _delete(path: str, is_dir: bool, journals: "Optional[_Journals]", size: "Optional[int]" = None) -> None:
+    """Record `path`, then remove it; a failure is recorded and re-raised."""
+    if journals is not None:
+        journals.before(path, size)
+    try:
+        if is_dir:
+            _rmtree_tolerant(path)
+        else:
+            os.unlink(_long(path))
+    except OSError as exc:
+        if journals is not None:
+            journals.after(path, exc)
+        raise
+    if journals is not None:
+        journals.after(path)
+
+
+def _reap_tombstones(path: str, budget: "_Budget", journals: "Optional[_Journals]" = None) -> int:
     """Remove every child of a scratch tombstone dir whatever its age; links are unlinked, never followed."""
     removed = 0
     if _is_link(path):
@@ -290,10 +343,8 @@ def _reap_tombstones(path: str, budget: "_Budget") -> int:
         if budget.stopped:
             break
         try:
-            if _is_link(child.path) or not child.is_dir(follow_symlinks=False):
-                os.unlink(child.path)
-            else:
-                _rmtree_tolerant(child.path)
+            is_dir = not _is_link(child.path) and child.is_dir(follow_symlinks=False)
+            _delete(child.path, is_dir, journals)
             removed += 1
         except OSError:
             continue
@@ -359,6 +410,7 @@ def _prune_level(
     session_units: bool = True,
     legacy_cutoff: float = 0.0,
     resume: "Optional[_Resume]" = None,
+    journals: "Optional[_Journals]" = None,
 ) -> int:
     """Delete stale units at `depth` below the root; rmdir emptied intermediates.
 
@@ -401,7 +453,7 @@ def _prune_level(
                 removed += _prune_level(
                     child.path, level + 1, depth, cutoff, session_id, tracked, budget,
                     leaf_keep=leaf_keep, share_repo=share_repo, session_units=session_units,
-                    legacy_cutoff=legacy_cutoff,
+                    legacy_cutoff=legacy_cutoff, journals=journals,
                 )
                 incomplete = budget is not None and budget.stopped
                 if not share_repo:
@@ -432,10 +484,7 @@ def _prune_level(
                     _tombstone_sidecars(share_repo, child.name, child.path)
             elif share_repo and _has_fresh_entry(child.path, legacy_cutoff):
                 continue
-            if is_dir:
-                _rmtree_tolerant(child.path)
-            else:
-                os.unlink(_long(child.path))
+            _delete(child.path, is_dir, journals)
             removed += 1
         except OSError:
             continue
@@ -452,7 +501,9 @@ def _prune_level(
 _LIVE_CHILD_SPACES = ("scratchpad", "tasks")
 
 
-def _prune_live_children(root: Path, live: "frozenset[str]", cutoff: float, budget: "_Budget") -> int:
+def _prune_live_children(
+    root: Path, live: "frozenset[str]", cutoff: float, budget: "_Budget", journals: "Optional[_Journals]" = None
+) -> int:
     """Live session dirs are never removed, but stale entries in their `scratchpad`/`tasks` children are."""
     removed = 0
     if not live:
@@ -470,7 +521,7 @@ def _prune_live_children(root: Path, live: "frozenset[str]", cutoff: float, budg
             for space in _LIVE_CHILD_SPACES:
                 sub = os.path.join(proj.path, sid, space)
                 if os.path.isdir(sub) and not _is_link(sub):
-                    removed += _prune_level(sub, 0, 1, cutoff, "", None, budget)
+                    removed += _prune_level(sub, 0, 1, cutoff, "", None, budget, journals=journals)
     return removed
 
 
@@ -561,7 +612,9 @@ def over_budget_sessions(
     return {s: n for s, n in sizes.items() if n > limit}
 
 
-def _enforce_scratch_budget(root: Path, limit: int, now: float, budget: "_Budget") -> int:
+def _enforce_scratch_budget(
+    root: Path, limit: int, now: float, budget: "_Budget", journals: "Optional[_Journals]" = None
+) -> int:
     """Delete the oldest idle scratchpad/tasks children of each over-budget session until it fits.
 
     A child written within `BUDGET_MIN_IDLE_SECONDS` is never taken, so a session's
@@ -582,10 +635,7 @@ def _enforce_scratch_budget(root: Path, limit: int, now: float, budget: "_Budget
             if now - newest < BUDGET_MIN_IDLE_SECONDS:
                 break
             try:
-                if os.path.isdir(child):
-                    _rmtree_tolerant(child)
-                else:
-                    os.unlink(_long(child))
+                _delete(child, os.path.isdir(child), journals, size)
             except OSError:
                 continue
             total -= size
@@ -640,6 +690,7 @@ def _prune_top_level(
     cutoff: float,
     budget: "Optional[_Budget]" = None,
     keep: "frozenset[str]" = frozenset(),
+    journals: "Optional[_Journals]" = None,
 ) -> int:
     """One scandir of system Temp: stale legacy-named entries and stale empty `.tmpXXXXXX` dirs.
 
@@ -665,15 +716,24 @@ def _prune_top_level(
             if legacy:
                 if _has_fresh_entry(entry.path, cutoff):
                     continue
-                if entry.is_dir(follow_symlinks=False):
-                    _rmtree_tolerant(entry.path)
-                else:
-                    os.unlink(entry.path)
+                _delete(entry.path, entry.is_dir(follow_symlinks=False), journals)
                 removed += 1
             elif entry.is_dir(follow_symlinks=False):
                 if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
                     continue
-                os.rmdir(entry.path)  # fails unless empty
+                with os.scandir(entry.path) as inside:
+                    if next(inside, None) is not None:
+                        continue
+                if journals is not None:
+                    journals.before(entry.path)
+                try:
+                    os.rmdir(entry.path)  # fails unless empty
+                except OSError as exc:
+                    if journals is not None:
+                        journals.after(entry.path, exc)
+                    raise
+                if journals is not None:
+                    journals.after(entry.path)
                 removed += 1
         except OSError:
             continue
@@ -717,7 +777,9 @@ def _pytest_backlog(roots: "Optional[Sequence[Path]]" = None, now: Optional[floa
     return pytest_backlog(roots=_pytest_leg_roots() if roots is None else roots, now=now, since=since, retain=True)
 
 
-def _run_pytest_leg(budget: "_Budget", roots: "Optional[Sequence[Path]]", now: float) -> int:
+def _run_pytest_leg(
+    budget: "_Budget", roots: "Optional[Sequence[Path]]", now: float, journal=None
+) -> int:
     """Tombstone dead runs under half of `budget`, then drain `.reap` at least as many entries as moved in.
 
     Counting the moved entries is itself budget-capped, so the floor is at most one unlink per entry
@@ -733,7 +795,7 @@ def _run_pytest_leg(budget: "_Budget", roots: "Optional[Sequence[Path]]", now: f
     if tomb_budget.stopped:
         budget.stopped = True
     entries = getattr(moved, "entries", int(moved))
-    drained = sweep.drain_tombstones(roots=leg_roots, check=budget.check, min_entries=entries)
+    drained = sweep.drain_tombstones(roots=leg_roots, check=budget.check, min_entries=entries, journal=journal)
     return int(moved) + (drained or 0)
 
 
@@ -786,6 +848,50 @@ def prune(
     any `live_session_ids` session. The claude temp root deletes a session dir only
     when idle past `_claude_retention_days()` and not live; `live_session_ids=None`
     (liveness unresolvable) keeps that whole root."""
+    journals = _Journals(repo_root)
+    try:
+        return _prune_all(
+            journals, session_id, roots=roots, now=now, repo_root=repo_root, drain=drain,
+            budget_seconds=budget_seconds, live_session_ids=live_session_ids, pytest_roots=pytest_roots,
+        )
+    finally:
+        journals.finish()
+
+
+def _manifest_keep(root: Path, repo_root: str) -> "Optional[frozenset[str]]":
+    """The names under `root` that `state/scratch-keep.yaml` keeps; None when it cannot be read."""
+    from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
+
+    kept = kept_scratch_paths(Path(repo_root))
+    if not kept:
+        return kept
+    return frozenset(
+        name for name in os.listdir(root) if any(manifest_covers(k, f"scratch/{name}") for k in kept)
+    )
+
+
+def _codex_keep(root: Path, repo_root: str) -> "frozenset[str]":
+    """The Codex scratch names under `root` to keep because a worker is live in the repo."""
+    present = frozenset(n for n in ("codex-home", "codex-tmp") if os.path.lexists(root / n))
+    if not present:
+        return present
+    from coordinator_core.ops.deletion_journal import codex_scratch_in_use
+
+    return present if codex_scratch_in_use(repo_root) else frozenset()
+
+
+def _prune_all(
+    journals: "_Journals",
+    session_id: str,
+    *,
+    roots: "Optional[list[tuple[Path, int, float]]]",
+    now: Optional[float],
+    repo_root: str,
+    drain: bool,
+    budget_seconds: "Optional[float]",
+    live_session_ids: "Optional[frozenset[str]]",
+    pytest_roots: "Optional[Sequence[Path]]",
+) -> int:
     now = time.time() if now is None else now
     budget = _Budget(None if drain else budget_seconds)
     liveness_unknown = live_session_ids is None
@@ -801,13 +907,13 @@ def prune(
         try:
             from coordinator_core.percolate import test_transform_parity as _parity
 
-            removed += _parity.reap_orphan_work_dirs(_parity.work_dir_parent())
+            removed += _parity.reap_orphan_work_dirs(_parity.work_dir_parent(), journal=journals.outside)
         except Exception:  # noqa: BLE001 -- housekeeping never fails loud
             pass
         # Own slice: a full drain must not latch the age-pass budget or skip its stamp.
         pytest_budget = _Budget(None if drain else budget_seconds)
         leg_roots = _pytest_leg_roots() if pytest_roots is None else pytest_roots
-        removed += _run_pytest_leg(pytest_budget, leg_roots, now)
+        removed += _run_pytest_leg(pytest_budget, leg_roots, now, journals.outside)
         pytest_pending = _pytest_backlog(leg_roots, now)
         # Own slice again: the leg's budget is spent by now, so sharing it would sum nothing.
         over_slice = (
@@ -849,8 +955,11 @@ def prune(
         elif repo_root and root == Path(repo_root, "scratch"):
             from coordinator_core.ops.scratch_delete import TOMBSTONE_DIRNAME
 
-            keep = frozenset({TOMBSTONE_DIRNAME})
-            removed += _reap_tombstones(str(root / TOMBSTONE_DIRNAME), budget)
+            manifest_keep = _manifest_keep(root, repo_root)
+            if manifest_keep is None:
+                continue
+            keep = frozenset({TOMBSTONE_DIRNAME}) | _codex_keep(root, repo_root) | manifest_keep
+            removed += _reap_tombstones(str(root / TOMBSTONE_DIRNAME), budget, journals)
         owner_space = next(
             (s for s in OWNER_SPACES if repo_root and root == Path(repo_root, *s.split("/"))), ""
         )
@@ -862,12 +971,12 @@ def prune(
             session_id, tracked, budget, keep, leaf_keep,
             repo_root if owner_space else "",
             OWNER_SPACES.get(owner_space, True), legacy_cutoff,
-            resume,
+            resume, journals,
         )
         if leaf_keep:
-            removed += _prune_live_children(root, leaf_keep, now - retention_days * 86400, budget)
+            removed += _prune_live_children(root, leaf_keep, now - retention_days * 86400, budget, journals)
         if root == claude_temp_root() and not budget.stopped:
-            removed += _enforce_scratch_budget(root, scratch_budget_bytes(), now, budget)
+            removed += _enforce_scratch_budget(root, scratch_budget_bytes(), now, budget, journals)
         if not budget.stopped:
             _clear_cursor(root)
             try:
@@ -892,7 +1001,7 @@ def prune(
             top_budget = _Budget(
                 None if drain else min(_TOP_LEVEL_BUDGET_SECONDS, budget_seconds if budget_seconds is not None else _TOP_LEVEL_BUDGET_SECONDS)
             )
-            removed += _prune_top_level(now - RETENTION_DAYS * 86400, top_budget, keep_live)
+            removed += _prune_top_level(now - RETENTION_DAYS * 86400, top_budget, keep_live, journals)
             if not top_budget.stopped:
                 try:
                     stamp_root.mkdir(parents=True, exist_ok=True)
@@ -904,6 +1013,11 @@ def prune(
 
 def main(argv: "list[str]") -> int:
     args = [a for a in argv[1:] if a != "--drain"]
+    trigger = ""
+    if "--trigger" in args:
+        at = args.index("--trigger")
+        trigger = "".join(args[at + 1 : at + 2])
+        del args[at : at + 2]
     try:
         repo_root = args[1] if len(args) > 1 else ""
         try:
@@ -913,12 +1027,15 @@ def main(argv: "list[str]") -> int:
             live: "Optional[frozenset[str]]" = box_live_session_ids()
         except Exception:  # noqa: BLE001 -- unresolvable liveness keeps the claude root whole
             live = None
-        prune(
-            args[0] if args else "",
-            repo_root=repo_root,
-            drain="--drain" in argv[1:],
-            live_session_ids=live,
-        )
+        from coordinator_core.ops.deletion_journal import trigger_scope
+
+        with trigger_scope(trigger):
+            prune(
+                args[0] if args else "",
+                repo_root=repo_root,
+                drain="--drain" in argv[1:],
+                live_session_ids=live,
+            )
     except Exception:  # noqa: BLE001 -- housekeeping child never fails loud
         pass
     return 0

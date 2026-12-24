@@ -35,7 +35,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from coordinator_core.ops import claude_home_census as census
-from coordinator_core.ops.cruft_sweep import _delete_file
+from coordinator_core.ops.cruft_sweep import _delete_file, _finish
+from coordinator_core.ops.deletion_journal import DeletionJournal
 
 GENERATES = []
 
@@ -129,10 +130,17 @@ def cap_root(root: Path, max_bytes: Optional[int], max_age_seconds: Optional[flo
             doomed.append(item)
             remaining -= item[1]
     deleted = freed = 0
+    journal = None
+    if apply and doomed:
+        journal = DeletionJournal(None, "cache_caps")
+        journal.before([(path, size) for _, size, path in doomed])
     for _, size, path in doomed:
         if not apply or _delete_file(Path(path)):
             deleted += 1
             freed += size
+        if journal is not None:
+            journal.after(path, error="still on disk after delete" if os.path.lexists(path) else None)
+    _finish(journal)
     return {"root": str(root), "bytes_before": total, "files_deleted": deleted,
             "bytes_freed": freed, "applied": apply}
 

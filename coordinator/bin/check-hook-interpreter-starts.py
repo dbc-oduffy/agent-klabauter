@@ -4,7 +4,8 @@
 Usage: check-hook-interpreter-starts.py [--home <claude config dir>] [--project <project root>]
 
 Reads the user, project and managed settings and every enabled plugin's hooks. Judges
-PreToolUse, PostToolUse and PostToolUseFailure. Exit 0: every source read and none found. Exit 1:
+PreToolUse, PostToolUse and PostToolUseFailure for interpreter starts, and every event for a row
+with `onFailure: block` that names several scripts. Exit 0: every source read and none found. Exit 1:
 findings. Exit 2: a source could not be read (findings from the others still print).
 """
 
@@ -15,14 +16,19 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+_ENGINE_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_ENGINE_ROOT))
 
 from coordinator_core._settings_home import claude_config_dir, settings_home  # noqa: E402
 from coordinator_core.hook_registrations import (  # noqa: E402
+    GUARD_LANE,
     InterpreterCall,
+    Registration,
     SourceError,
+    _route_commands,
     interpreter_call,
     iter_registrations,
+    route_lane,
 )
 
 _PER_TOOL_CALL = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
@@ -56,13 +62,21 @@ def _replacement(call: InterpreterCall) -> str:
     return " ".join([route, "--", _word(call.head), f'"{script}"', *map(_word, call.args)])
 
 
-def _undeclared_route(item) -> bool:
-    """True for a `hooks.foreign_hook` line with no `--advisory` among the door's own arguments."""
+def _undeclared_route(item: Registration) -> bool:
+    """True for a `hooks.foreign_hook` line with neither `--advisory` among the door's own arguments
+    nor a `--repeatable` that the door counts."""
     words = " ".join((item.command, *(item.args or ()))).split()
     for index, word in enumerate(words):
         if word.strip("\"'") == "hooks.foreign_hook":
-            return "--advisory" not in words[:index]
+            return "--advisory" not in words[:index] and route_lane(item) != GUARD_LANE
     return False
+
+
+def _print_row(item: Registration) -> None:
+    command = item.command if item.args is None else " ".join((item.command, *item.args))
+    print(f"{item.source}")
+    print(f"  event: {item.event}  matcher: {item.matcher or '*'}")
+    print(f"  command: {command}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,29 +89,35 @@ def main(argv: list[str] | None = None) -> int:
 
     findings = 0
     unread = 0
+    unblockable = 0
     for item in iter_registrations(home, project):
         if isinstance(item, SourceError):
             unread += 1
             print(f"unreadable: {item.source}: {item.message}", file=sys.stderr)
             continue
+        if item.on_failure == "block" and len(scripts := _route_commands(item)) > 1:
+            unblockable += 1
+            _print_row(item)
+            print(f"  onFailure: block names {len(scripts)} scripts; a failed one is hidden, so name exactly one")
         if item.event not in _PER_TOOL_CALL:
             continue
         call = interpreter_call(item)
-        if call is None and _undeclared_route(item):
-            print(f"info: {item.source}: {item.event} {item.matcher or '*'}: not declared --advisory, starts directly")
         if call is None:
+            if _undeclared_route(item):
+                print(
+                    f"info: {item.source}: {item.event} {item.matcher or '*'}: "
+                    "no --advisory and no trailing --repeatable, starts directly"
+                )
             continue
         findings += 1
-        command = item.command if item.args is None else " ".join((item.command, *item.args))
-        print(f"{item.source}")
-        print(f"  event: {item.event}  matcher: {item.matcher or '*'}")
-        print(f"  command: {command}")
+        _print_row(item)
         print(f"  replacement: {_replacement(call)}")
 
-    print(f"check-hook-interpreter-starts: {findings} interpreter-starting hook(s), {unread} unreadable source(s)")
+    several = f", {unblockable} onFailure: block row(s) with several scripts" if unblockable else ""
+    print(f"check-hook-interpreter-starts: {findings} interpreter-starting hook(s){several}, {unread} unreadable source(s)")
     if unread:
         return 2
-    return 1 if findings else 0
+    return 1 if findings or unblockable else 0
 
 
 if __name__ == "__main__":

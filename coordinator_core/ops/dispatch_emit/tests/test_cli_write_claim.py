@@ -122,7 +122,7 @@ def test_the_claim_records_the_bytes_sha_with_one_hashed_event_and_no_spawn(repo
         (DECLARED, want, touch_record.KIND_WRITE, AGENT, SELF)
     ]
     held = json.loads((repo / "scratch" / "warp" / RUN / "cli_writes.json").read_text(encoding="utf-8"))
-    assert held == [{"row": ROW, "path": DECLARED, "cli": "make-out", "sha256": want}]
+    assert held == [{"row": ROW, "path": DECLARED, "cli": "make-out", "sha256": want, "session": SELF, "agent": AGENT}]
 
 
 def _set_manifest(root: Path, row: dict) -> None:

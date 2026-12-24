@@ -8,8 +8,10 @@ beyond the stdlib it needs only `coordinator_core.git.run`, so a by-file-path
 loader must put the checkout root on sys.path first.
 
 Invariants:
-- The index is the GIT_INDEX_FILE environment variable's path when set, else `<git_dir>/index`. A pathspec
-  commit hands every hook a temporary index; never assume `.git/index`.
+- The index is the caller's `index_file` when given, else the GIT_INDEX_FILE environment variable's path
+  when set, else `<git_dir>/index`. A pathspec commit hands every hook a temporary index; never assume
+  `.git/index`. A hook served by the warm engine does not inherit git's environment, so it passes the
+  index git handed its wrapper as `index_file`.
 - The cache key carries the index's realpath, mtime_ns, size, inode, trailing
   20-byte checksum and the HEAD oid (read with no spawn). A restaging hook or a
   moved branch changes the key, so a stale read is impossible. An unresolvable
@@ -25,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from typing import NamedTuple, Optional
 
 from coordinator_core.git.run import run_git
@@ -53,8 +56,14 @@ class RawRecord(NamedTuple):
     orig_path: Optional[str]
 
 
-def _run_git(args: "list[str]", timeout: Optional[float]) -> bytes:
-    res = run_git(["--no-optional-locks", *args], timeout=timeout, binary=True)
+def _run_git(
+    args: "list[str]",
+    timeout: Optional[float],
+    index_file: Optional[str] = None,
+    cwd: Optional[str] = None,
+) -> bytes:
+    env = dict(os.environ, GIT_INDEX_FILE=index_file) if index_file else None
+    res = run_git(["--no-optional-locks", *args], timeout=timeout, binary=True, env=env, cwd=cwd)
     if res.timed_out:
         raise ResolutionError(f"git {args[0]}: timed out")
     if res.returncode != 0:
@@ -62,9 +71,13 @@ def _run_git(args: "list[str]", timeout: Optional[float]) -> bytes:
     return res.stdout_bytes
 
 
-def _index_path(git_dir: str) -> str:
-    env = os.environ.get("GIT_INDEX_FILE", "").strip()
-    return os.path.realpath(env if env else os.path.join(git_dir, "index"))
+def _index_path(
+    git_dir: str, index_file: Optional[str] = None, cwd: Optional[str] = None
+) -> str:
+    named = (index_file or os.environ.get("GIT_INDEX_FILE", "")).strip()
+    return os.path.realpath(
+        os.path.join(cwd or "", named if named else os.path.join(git_dir, "index"))
+    )
 
 
 def _common_dir(git_dir: str) -> str:
@@ -111,9 +124,11 @@ def _head_oid(git_dir: str) -> Optional[str]:
     return None
 
 
-def _cache_key(git_dir: str) -> "Optional[tuple[list, str]]":
+def _cache_key(
+    git_dir: str, index_file: Optional[str] = None, cwd: Optional[str] = None
+) -> "Optional[tuple[list, str]]":
     """`(key, index_realpath)` for the current commit state, or None on a miss."""
-    index = _index_path(git_dir)
+    index = _index_path(git_dir, index_file, cwd)
     try:
         st = os.stat(index)
         with open(index, "rb") as fh:
@@ -213,14 +228,25 @@ def _parse(raw: str) -> "list[RawRecord]":
     return records
 
 
-def raw_text(git_dir: str, timeout: Optional[float] = None) -> str:
+def raw_text(
+    git_dir: str,
+    timeout: Optional[float] = None,
+    index_file: Optional[str] = None,
+    *,
+    cwd: Optional[str] = None,
+    save_until: Optional[float] = None,
+) -> str:
     """The `git diff-index --cached --raw -z -M HEAD` stdout for this commit,
     spawning at most once per (index identity, HEAD). Index-vs-tree only: the
     plumbing never stats the worktree (porcelain `diff --cached` preloads the
     index, a stat per tracked file), so cost follows the staged set, not dirty
     worktree files. An unborn HEAD diffs against the empty tree. Raises
-    `ResolutionError` if the live spawn fails."""
-    keyed = _cache_key(git_dir)
+    `ResolutionError` if the live spawn fails.
+
+    invariant: a caller that may outlive its request (the warm engine restores its own
+    working directory once the request ends) passes the repo as `cwd` and the
+    `time.monotonic()` instant its budget ends as `save_until`; past it nothing is saved."""
+    keyed = _cache_key(git_dir, index_file, cwd)
     if keyed is not None:
         key, index = keyed
         path = _cache_path(git_dir, index)
@@ -228,25 +254,43 @@ def raw_text(git_dir: str, timeout: Optional[float] = None) -> str:
         if isinstance(cached, str):
             return cached
     tree = "HEAD" if _head_oid(git_dir) else _EMPTY_TREE
-    out = _run_git(["diff-index", "--cached", "--raw", "-z", "-M", tree], timeout)
+    args = ["diff-index", "--cached", "--raw", "-z", "-M", tree]
+    if index_file:
+        out = _run_git(args, timeout, _index_path(git_dir, index_file, cwd), cwd)
+    else:
+        out = _run_git(args, timeout, None, cwd)
     text = out.decode("utf-8", errors="surrogateescape")
-    if keyed is not None:
+    if keyed is not None and (save_until is None or time.monotonic() < save_until):
         entry = _load(path, key)
         entry["raw"] = text
         _save(git_dir, path, key, index, entry)
     return text
 
 
-def staged_raw(git_dir: str, timeout: Optional[float] = None) -> "list[RawRecord]":
+def staged_raw(
+    git_dir: str,
+    timeout: Optional[float] = None,
+    index_file: Optional[str] = None,
+    *,
+    cwd: Optional[str] = None,
+    save_until: Optional[float] = None,
+) -> "list[RawRecord]":
     """The staged set as parsed raw records (rename detection on)."""
-    return _parse(raw_text(git_dir, timeout))
+    return _parse(raw_text(git_dir, timeout, index_file, cwd=cwd, save_until=save_until))
 
 
-def name_status(git_dir: str, timeout: Optional[float] = None) -> "list[tuple[str, str]]":
+def name_status(
+    git_dir: str,
+    timeout: Optional[float] = None,
+    index_file: Optional[str] = None,
+    *,
+    cwd: Optional[str] = None,
+    save_until: Optional[float] = None,
+) -> "list[tuple[str, str]]":
     """Rename-expanded `(status_letter, path)` rows: an `R` yields `D` for the
     old path and `A` for the new one, a `C` yields `A` for the copy."""
     rows: "list[tuple[str, str]]" = []
-    for rec in staged_raw(git_dir, timeout):
+    for rec in staged_raw(git_dir, timeout, index_file, cwd=cwd, save_until=save_until):
         letter = rec.status[:1]
         if letter == "R" and rec.orig_path is not None:
             rows.append(("D", rec.orig_path))
@@ -258,10 +302,17 @@ def name_status(git_dir: str, timeout: Optional[float] = None) -> "list[tuple[st
     return rows
 
 
-def names(git_dir: str, timeout: Optional[float] = None) -> "list[str]":
+def names(
+    git_dir: str,
+    timeout: Optional[float] = None,
+    index_file: Optional[str] = None,
+    *,
+    cwd: Optional[str] = None,
+    save_until: Optional[float] = None,
+) -> "list[str]":
     """Every staged path (an `R` contributes both its paths), in `-M` raw-record
     order, an `R` as old path then new path."""
-    return [path for _status, path in name_status(git_dir, timeout)]
+    return [path for _status, path in name_status(git_dir, timeout, index_file, cwd=cwd, save_until=save_until)]
 
 
 def names_filtered(

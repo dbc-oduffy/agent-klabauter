@@ -476,8 +476,11 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         return 0 if advisory else 2
 
+    if args[0] == _STATUS_LINE_OP:
+        return _status_line()
+
     if args[0] == _FOREIGN_HOOK_OP:
-        return _run_foreign(args[1:])
+        return _run_foreign(args[1:], advisory)
 
     if args[0] in _RETIRED_HOOK_OPS:
         # No op answers a retired name, so a submission carried by one is told here, and a protected
@@ -502,6 +505,51 @@ def main(argv: "list[str] | None" = None) -> int:
 
 
 _FOREIGN_HOOK_OP = "hooks.foreign_hook"
+_STATUS_LINE_OP = "hooks.status_line"
+
+
+def _status_line() -> int:
+    """The status line for a hooks module: the `statusline` entrypoint's own render of this stdin,
+    loaded the way `invoke.from_argv` loads it for `statusline.exe`, so the engine holds one copy and
+    the module needs no process per refresh. Exit 1, printing nothing, when the operator has a command
+    of their own in `statusline-inner.json`: that one needs its own process. `columns` in the payload
+    stands for the COLUMNS a status-line command is started with.
+
+    invariant: sys.stdin and os.environ are changed for one render. A warm caller is a pool worker,
+    which holds one request at a time (`invoke_from_argv._ENTRYPOINT_CWD_LOCK`), and is already
+    inside `_run_entrypoint` -- calling that again would deadlock on the same lock."""
+    # A cold run is the launcher's fallback with no engine answering: it has already cost a Python
+    # start, so it says nothing and the module waits before asking again.
+    if os.environ.get("COORDINATOR_SERVED_ENTRYPOINT") != "hook-run":
+        return 1
+    import io
+
+    import lib  # noqa: F401 -- puts bin/lib on sys.path
+    from cc_invoke import require_dispatch_engine_on_path
+
+    require_dispatch_engine_on_path()
+    from coordinator_core.ops import invoke_from_argv as served
+
+    main_fn = served._load_entrypoint_main(served._resolve_entrypoint_script("statusline"), "statusline")
+    if main_fn.__globals__["_inner_command"]() is not None:
+        return 1
+    raw = _read_stdin_bytes()
+    try:
+        columns = json.loads(raw).get("columns")
+    except (ValueError, AttributeError):
+        columns = None
+    prior_stdin, prior_columns = sys.stdin, os.environ.get("COLUMNS")
+    sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+    if isinstance(columns, int):
+        os.environ["COLUMNS"] = str(columns)
+    try:
+        return main_fn(["claude"])
+    finally:
+        sys.stdin = prior_stdin
+        if prior_columns is None:
+            os.environ.pop("COLUMNS", None)
+        else:
+            os.environ["COLUMNS"] = prior_columns
 
 
 def _which_on_path(name: str) -> "str | None":
@@ -545,12 +593,289 @@ def _write_bytes(stream, data: bytes) -> None:
     buffer.flush()
 
 
-def _run_foreign(words: "list[str]") -> int:
+_REPEATABLE_WORD = "--repeatable"
+# After a refusal the rest get until this long after the launcher started, or LAST, if later.
+_GUARD_ALL_SECS = 2.0
+_GUARD_LAST_SECS = 0.1
+_MERGE_DEPTH_MAX = 200
+_CONTEXT_EVENTS = frozenset({"UserPromptSubmit", "SessionStart"})
+
+
+class _Raw(str):
+    pass
+
+
+def _merge_object(out: bytes) -> "dict | None":
+    try:
+        text = out.decode("utf-8")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        answer = json.loads(text, parse_int=_Raw, parse_float=_Raw, parse_constant=_Raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(answer, dict):
+        return None
+    pending = [(answer, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if depth > _MERGE_DEPTH_MAX:
+            return None
+        if isinstance(value, (dict, list)):
+            pending.extend((item, depth + 1) for item in (value.values() if isinstance(value, dict) else value))
+    return answer
+
+
+def _merge_text(text: str) -> str:
+    # trap: a lone surrogate is three U+FFFD, as the native launchers write its three bytes.
+    import re
+
+    return json.dumps(re.sub("[\ud800-\udfff]", "\ufffd" * 3, text), ensure_ascii=False)
+
+
+def _merge_write(value: object) -> str:
+    # invariant: byte for byte what the native launchers' merge writes; numbers keep their text.
+    if isinstance(value, _Raw):
+        return str(value)
+    if isinstance(value, str):
+        return _merge_text(value)
+    if isinstance(value, dict):
+        return "{%s}" % ",".join("%s:%s" % (_merge_text(k), _merge_write(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return "[%s]" % ",".join(map(_merge_write, value))
+    return json.dumps(value)
+
+
+def _merge_line(buffer: bytearray, data: bytes) -> None:
+    if not data:
+        return
+    if buffer and not buffer.endswith(b"\n"):
+        buffer += b"\n"
+    buffer += data
+
+
+def _merge_field(buffer: bytearray, value) -> None:
+    if isinstance(value, str) and not isinstance(value, _Raw):
+        _merge_line(buffer, value.encode("utf-8", "surrogatepass"))
+
+
+def _merge_piece(buffer: bytearray, data: bytes) -> None:
+    _merge_line(buffer, data.rstrip(b"\r\n"))
+
+
+def _member(value: object, key: str) -> object:
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _merge_blocks(answer: dict) -> bool:
+    specific = answer.get("hookSpecificOutput")
+    return (
+        answer.get("decision") == "block"
+        or answer.get("continue") is False
+        or _member(specific, "permissionDecision") == "deny"
+        or _member(_member(specific, "decision"), "behavior") == "deny"
+    )
+
+
+def _merge_answer_pieces(answer: dict, context: bytearray, message: bytearray) -> None:
+    for buffer, value in (
+        (context, _member(answer.get("hookSpecificOutput"), "additionalContext")),
+        (message, answer.get("systemMessage")),
+    ):
+        if isinstance(value, str) and not isinstance(value, _Raw):
+            _merge_piece(buffer, value.encode("utf-8", "surrogatepass"))
+
+
+def _merge_reasons(err: bytearray, answer: dict) -> None:
+    specific = answer.get("hookSpecificOutput")
+    decision = _member(specific, "decision")
+    if _member(specific, "permissionDecision") == "deny":
+        _merge_field(err, _member(specific, "permissionDecisionReason"))
+    if answer.get("decision") == "block":
+        _merge_field(err, answer.get("reason"))
+    if answer.get("continue") is False:
+        _merge_field(err, answer.get("stopReason"))
+    if _member(decision, "behavior") == "deny":
+        _merge_field(err, _member(decision, "message"))
+
+
+def _merge_specific(base: dict, other: dict) -> None:
+    decides = "permissionDecision" in other
+    wins = decides and (
+        "permissionDecision" not in base
+        or (other["permissionDecision"] == "ask" and base["permissionDecision"] == "allow")
+    )
+    if wins:
+        base.pop("permissionDecisionReason", None)
+    for key, value in other.items():
+        if decides and key in ("permissionDecision", "permissionDecisionReason"):
+            take = wins
+        else:
+            take = key == "updatedInput" or key not in base
+        if take:
+            base[key] = value
+
+
+def _merge_answers(base: dict, other: dict) -> None:
+    for key, value in other.items():
+        if key not in base:
+            base[key] = value
+        elif key == "hookSpecificOutput" and isinstance(base[key], dict) and isinstance(value, dict):
+            _merge_specific(base[key], value)
+
+
+def _merge_parts(event: str, parts: "list[tuple[int, bytes, bytes]]") -> "tuple[int, bytes, bytes]":
+    # invariant: same bytes as the native launchers' `door_hook_merge` for the same parts.
+    if len(parts) == 1:
+        return parts[0]
+    answers = [_merge_object(out) if code == 0 else None for code, out, _ in parts]
+    winner = next(
+        (
+            i
+            for i, ((code, _, _), answer) in enumerate(zip(parts, answers))
+            if code == 2 or (answer is not None and _merge_blocks(answer))
+        ),
+        None,
+    )
+    out, err = bytearray(), bytearray()
+    if winner is not None and parts[winner][0] == 2:
+        _merge_line(err, parts[winner][2])
+        for i, ((_, said, complaint), answer) in enumerate(zip(parts, answers)):
+            if i == winner:
+                continue
+            if answer is None:
+                _merge_line(err, said)
+            else:
+                _merge_field(err, _member(answer.get("hookSpecificOutput"), "additionalContext"))
+                _merge_field(err, answer.get("systemMessage"))
+                _merge_reasons(err, answer)
+            _merge_line(err, complaint)
+        return 2, bytes(out), bytes(err)
+
+    first = winner if winner is not None else next((i for i, a in enumerate(answers) if a is not None), None)
+    base = None if first is None else answers[first]
+    code = parts[winner or 0][0]
+    if winner is None and any(part[0] == 0 for part in parts):
+        code = 0
+    context, message = bytearray(), bytearray()
+    if winner is not None:
+        _merge_answer_pieces(base, context, message)
+        _merge_line(err, parts[winner][2])
+    for i, ((part_code, said, complaint), answer) in enumerate(zip(parts, answers)):
+        if i == winner:
+            continue
+        if answer is not None:
+            _merge_answer_pieces(answer, context, message)
+        elif part_code != 0 or (base is not None and event not in _CONTEXT_EVENTS):
+            _merge_line(err, said)
+        elif base is not None:
+            _merge_piece(context, said)
+        else:
+            _merge_line(out, said)
+        _merge_line(err, complaint)
+    if base is None:
+        return code, bytes(out), bytes(err)
+
+    if winner is None:
+        for i, answer in enumerate(answers):
+            if i != first and answer is not None:
+                _merge_answers(base, answer)
+    if context:
+        specific = base.get("hookSpecificOutput")
+        if not isinstance(specific, dict):
+            specific = base["hookSpecificOutput"] = {"hookEventName": event}
+        specific["additionalContext"] = context.decode("utf-8", "surrogatepass")
+    if message:
+        base["systemMessage"] = message.decode("utf-8", "surrogatepass")
+    out += _merge_write(base).encode("utf-8") + b"\n"
+    return code, bytes(out), bytes(err)
+
+
+def _refuses(part: "tuple[int, bytes, bytes]") -> bool:
+    code, out, _ = part
+    answer = _merge_object(out) if code == 0 else None
+    return code == 2 or (answer is not None and _merge_blocks(answer))
+
+
+def _run_several(scripts: "list[str]") -> int:
+    # invariant: a script that cannot be started makes the call exit 1 unless a sibling refuses, never 0.
+    import subprocess
+    import tempfile
+    import time
+
+    launched = time.monotonic()
+    raw = _read_stdin_bytes()
+    interpreter = _default_interpreter()
+    parts: "list" = [None] * len(scripts)
+    running: dict = {}
+    failed = False
+
+    def note(script: str, what: str) -> "tuple[int, bytes, bytes]":
+        return 1, b"", ("hook-run: hook %s %s\n" % (script, what)).encode("utf-8", "replace")
+
+    for i, script in enumerate(scripts):
+        try:
+            out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+            with tempfile.TemporaryFile() as stdin:
+                stdin.write(raw)
+                stdin.seek(0)
+                child = subprocess.Popen(
+                    [interpreter, script],
+                    stdin=stdin,
+                    stdout=out,
+                    stderr=err,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            running[i] = child, out, err
+        except OSError as exc:
+            failed = True
+            parts[i] = note(script, "could not be started: %s" % type(exc).__name__)
+
+    deadline = None
+    while running:
+        for i, (child, out, err) in list(running.items()):
+            code = child.poll()
+            if code is None:
+                continue
+            out.seek(0)
+            err.seek(0)
+            parts[i] = code, out.read(), err.read()
+            del running[i]
+        if deadline is None and any(part is not None and _refuses(part) for part in parts):
+            deadline = max(launched + _GUARD_ALL_SECS, time.monotonic() + _GUARD_LAST_SECS)
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if running:
+            time.sleep(0.01)
+    for i, (child, _, _) in running.items():
+        child.kill()
+        child.wait()
+        parts[i] = note(scripts[i], "was cut short after a refusal")
+
+    try:
+        event = json.loads(raw).get("hook_event_name")
+    except (ValueError, AttributeError, RecursionError):
+        event = None
+    code, out, err = _merge_parts(event if isinstance(event, str) else "", parts)
+    if failed and not any(map(_refuses, parts)):
+        code = 1
+    _write_bytes(sys.stdout, out)
+    _write_bytes(sys.stderr, err)
+    return code
+
+
+def _run_foreign(words: "list[str]", advisory: bool = False) -> int:
     """`hooks.foreign_hook <script>` or `-- <interpreter> <script> [args]`: starts the command under
-    this process's environment and returns its stdout, stderr and exit code. No engine is used and no
-    time limit is set: the harness stops the hook at its registration's timeout."""
+    this process's environment and returns its stdout, stderr and exit code. `<a.py> <b.py> ...
+    --repeatable`, without --advisory, runs every script and merges their answers (`_merge_parts`);
+    otherwise only the first path runs. No engine is used and no time limit is set: the harness stops
+    the hook at its registration's timeout."""
     import shutil
     import subprocess
+
+    if not advisory and len(words) > 2 and words[-1] == _REPEATABLE_WORD:
+        scripts = words[:-1]
+        if all(w.lower().endswith(".py") and not w.startswith("-") for w in scripts):
+            return _run_several(scripts)
 
     if words and words[0] == "--":
         if len(words) < 2:
@@ -690,8 +1015,14 @@ def _serve(op_name: str, advisory: bool) -> int:
         )
         sys.stdout.write("\n")
         return 0
-    sys.stdout.write(json.dumps(result))
-    sys.stdout.write("\n")
+    # trap: imported here, not with the engine imports above: an engine older than this launcher has no
+    # `render_stdout`, and a miss up there would skip every guard.
+    try:
+        from coordinator_core._hook_envelope import render_stdout
+    except ImportError:
+        sys.stdout.write(json.dumps(result) + "\n")
+    else:
+        sys.stdout.write(render_stdout(result, event_name))
     sys.stdout.flush()
     _ask_for_the_engine_back()
     return 0

@@ -1865,11 +1865,47 @@ def _archive_long_ended() -> int:
     return sum(len(names) for names in moved.values())
 
 
+def _muse_startup_response(payload: dict, record: dict | None) -> dict:
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        claim_muse_startup_card, muse_native_session_id, muse_worker_context)
+    import psutil
+
+    if (payload.get("source") != "startup" or payload.get("hook_event_name") != "SessionStart"
+            or not record or record.get("ended_at") or muse_worker_context(os.environ)
+            or (payload.get("registration_generation") is not None
+                and payload["registration_generation"] != record.get("registration_generation"))):
+        return {}
+    try:
+        host = psutil.Process(record["pid"])
+        birth = host.create_time()
+        if (int(birth) != record["start_epoch"]
+                or not _is_muse_host(host)
+                or muse_native_session_id(host.cmdline()) != record["session_id"]):
+            return {}
+        # Muse sanitizes the hook environment; authenticate against the observed native child.
+        env = host.environ()
+    except (psutil.Error, OSError, ValueError, KeyError, TypeError):
+        return {}
+
+    def changed_pid():
+        from coordinator_core.hooks.support.friction_log import record_friction
+
+        record_friction("muse-launch-grant", "Muse startup skipped the card because the launcher and host PIDs differ",
+                        "SessionStart", record.get("cwd"))
+
+    if not claim_muse_startup_card(env, record["session_id"], host_pid=host.pid, host_start_time=birth,
+                                   on_pid_mismatch=changed_pid):
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                   "additionalContext": "Granted headless EM; submit PM asks first;"}}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", choices=("SessionStart", "SessionEnd"), required=True)
     parser.add_argument("--provider", choices=("codex", "claude", "grok", "mistral", "muse"), default="codex")
     args = parser.parse_args(argv)
+    response = {}
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
@@ -1878,12 +1914,15 @@ def main(argv=None) -> int:
             payload = {**payload, "provider": args.provider}
         claude = args.provider == "claude"
         if args.event == "SessionStart":
-            (register_claude_current if claude else register_current)(payload)
+            record = (register_claude_current if claude else register_current)(payload)
+            if args.provider == "muse":
+                response = _muse_startup_response(payload, record)
         else:
             (unregister_claude if claude else unregister)(payload.get("session_id"), payload=payload)
     except Exception as exc:
-        print(f"host-session: {type(exc).__name__}: {exc}", file=sys.stderr)
-    print("{}")
+        if args.provider != "muse" or args.event != "SessionStart":
+            print(f"host-session: {type(exc).__name__}: {exc}", file=sys.stderr)
+    print(json.dumps(response))
     return 0
 
 

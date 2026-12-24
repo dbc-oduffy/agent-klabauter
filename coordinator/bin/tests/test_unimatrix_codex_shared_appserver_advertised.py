@@ -244,6 +244,10 @@ def _listen(path):
     return srv, got
 
 
+needs_unix_socket = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="binds a Unix socket")
+
+
+@needs_unix_socket
 @pytest.mark.parametrize("bound", [True, False], ids=["as_target", "raw_as"])
 def test_transport_frame_from_a_holderless_codex_reaches_the_session_socket(tmp_path, monkeypatch, bound):
     fx = Fixture(tmp_path, monkeypatch)
@@ -276,6 +280,7 @@ def test_transport_frame_from_a_holderless_codex_reaches_the_session_socket(tmp_
         srv.close()
 
 
+@needs_unix_socket
 def test_transport_frame_through_a_real_transport_face_reaches_the_session_socket(tmp_path, monkeypatch):
     """No `_spawn_face`/`_deliver_as_peer` stub: the lazily bound transport face itself writes to group-em-5a."""
     fx = Fixture(tmp_path, monkeypatch)

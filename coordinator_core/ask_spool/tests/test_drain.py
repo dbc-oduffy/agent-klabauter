@@ -1023,6 +1023,15 @@ def test_all_closed_spine_with_a_rulable_register_row_or_halt_pointer_still_resu
     assert drain.run(str(tmp_path), evaluate=engine)["withdrawn"] == 0
 
 
+def test_a_run_whose_scratch_dir_was_cleared_is_not_gone_while_its_record_stands(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    run_id = "ask-20261104T150000-eeeeee"
+    assert drain._stale_reason(tmp_path, f"run:{run_id}") == f"run {run_id} is gone"
+    (tmp_path / RECORD_DIR_ROOT / run_id).mkdir(parents=True)
+    assert drain._stale_reason(tmp_path, f"run:{run_id}") is None
+
+
 def test_run_key_entry_for_a_gone_run_withdraws(tmp_path):
     payload = json.dumps(
         {

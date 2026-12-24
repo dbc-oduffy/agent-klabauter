@@ -13,6 +13,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import claim_index, liveness
 from coordinator_core.session import core as session_core
@@ -44,10 +45,10 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _record(root: Path, rel: str) -> None:
-    sink = touch_record.sink_path(session_dir_for(root / ".git", SELF))
+def _record(root: Path, rel: str, session: str = SELF) -> None:
+    sink = touch_record.sink_path(session_dir_for(root / ".git", session))
     touch_record.append_event(
-        sink, session_id=SELF, agent_id=None, verb="T", path=rel,
+        sink, session_id=session, agent_id=None, verb="T", path=rel,
         content_hash=touch_record.compute_content_hash(root / rel), kind="w",
     )
 
@@ -93,7 +94,7 @@ def _scenario(
     _git(["add", "peer.txt"], root)
     _git(["commit", "-q", "-m", "peer commit"], root)
     for rel in (P, Q):
-        _write(root, rel, f"{Path(rel).stem} = 2\n")
+        journaled_write(root, RUN_A, rel, f"{Path(rel).stem} = 2\n")
         session_scope.touch(SELF, rel, cwd=str(root))
         _record(root, rel)
     _write(root, "state/warp/run-b/manifest.json", json.dumps({"rows": [{"id": "C9", "writes": list(declared_by_senior)}]}))
@@ -197,15 +198,10 @@ def test_without_a_checkpoint_the_same_declaration_holds_the_path(repo):
 
 def test_another_live_sessions_write_claim_still_holds_an_own_checkpointed_path(repo, monkeypatch):
     base, _ = _scenario(repo, checkpointed=(P,), declared_by_senior=())
-    real = claim_index.lookup
-
-    def fake(paths, sessions_dir=None, cwd=None):
-        found = real(paths, sessions_dir=sessions_dir, cwd=cwd)
-        found[P] = [*found.get(P, []), OTHER]
-        found.recorded_kind = {**(found.recorded_kind or {}), P: {OTHER: "w"}}
-        return found
-
-    monkeypatch.setattr(claim_index, "lookup", fake)
+    session_core.init(OTHER, cwd=str(repo))
+    _record(repo, P, OTHER)
+    assert P in claim_index.lookup([P], cwd=str(repo)).held_by.get(OTHER, ())
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd: (True, "pid"))
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd: True)
     monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd: False)
 

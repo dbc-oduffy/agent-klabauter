@@ -82,7 +82,7 @@ def test_delete_tracked_and_append_log_releases_claim_on_reaped_path(repo, monke
             tracked_paths=[tracked],
             log_path=repo / "state" / "distillation-log.md",
             log_rows=[],
-            subject="test: dispose gone.md",
+            subject="test: remove gone.md",
         )
     )
 

@@ -454,7 +454,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         return {**probe, 'backend_family': backend}
     registry, identifier, record_path, record = fire.reserve_fire(
         script, repo, digest, expected=expected, concurrency_cap=concurrency_cap, notify_to=notify_to,
-        refire=refire,
+        refire=refire, run_id=run_id,
     )
     if record.get('already_fired'):
         if bound is not None:
@@ -466,6 +466,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         elif record.get('issued_deadline') is not None:
             raise DeadlineRefused('binding-mismatch')
         return record
+    run_id = run_id or record.get('run_id')
     artifacts = registry / 'headless' / identifier
     record.update(engine_root=str(worker_root))
     content_root = _fire_content_root(repo)

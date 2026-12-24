@@ -52,10 +52,17 @@ def past_deadline(now=None) -> bool:
     return (time.monotonic() if now is None else now) - STARTED > OPTIONAL_STEP_DEADLINE_S
 
 
+_SIBLINGS: dict = {}
+
+
 def load_sibling(name) -> "ModuleType":
+    cached = _SIBLINGS.get(name)
+    if cached is not None:
+        return cached
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _SIBLINGS[name] = mod
     return mod
 
 

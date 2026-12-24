@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     LEG_FOOTPRINT_FILE,
     OUTSIDE_ROW_FOOTPRINT,
@@ -67,8 +68,10 @@ def _stage_refire(root, *, change_in: bool, change_out: bool) -> str:
     _write(root, f"{RUN_DIR_ROOT}/{RUN2}/manifest.json", json.dumps(manifest))
     if change_in:
         _write(root, "a.py", "a = 2\n")
+        own_edit_journal.append(record_dir(root, RUN2), "a.py", "write", "", "a = 2\n")
     if change_out:
         _write(root, B, "b = 2\n")
+        own_edit_journal.append(record_dir(root, RUN2), B, "write", "", "b = 2\n")
     return token
 
 

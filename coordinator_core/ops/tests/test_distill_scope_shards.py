@@ -53,7 +53,7 @@ def test_shard_only_harvest_is_absent_from_a_cold_scope(repo: Path) -> None:
 def test_warm_cache_sees_a_shard_added_after_it_was_saved(repo: Path) -> None:
     before = _cohorts(repo, "2020-03-01-00h00")
     assert "docs/plans/2020-01-01-done.md" in before["plans"]
-    assert before["warp_runs"] == ["state/warp/warp-open/run-outcome.json"]
+    assert before["warp_runs"] == ["state/warp/warp-open/distill-record.md"]
 
     _write(repo, f"{SHARD_DIR_RELPATH}/2020-02.md", _log("docs/plans/2020-01-01-done.md", "state/warp/warp-open/"))
     after = _cohorts(repo, "2020-03-01-01h00")

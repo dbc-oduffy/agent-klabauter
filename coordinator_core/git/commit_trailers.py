@@ -81,6 +81,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from typing import List, Optional, Sequence, Union
@@ -111,54 +112,13 @@ def _resolve_git_dir(cwd: Union[str, Path]) -> str:
 
 
 def _resolve_session_id(git_dir: str) -> str:
-    """Delegates to ``coordinator_core.session.core.resolve_session_id``
-    (KS-6, 2026-08-07): the ``SESSION_ENV_PRECEDENCE`` ladder
-    (``COORDINATOR_SESSION_ID``, ``CODEX_THREAD_ID``, ``CLAUDE_SESSION_ID``,
-    ``CLAUDE_CODE_SESSION_ID``), widened from the prior 2-tier (legacy env
-    -> platform env) chain to match the canonical reference -- see
-    ``SESSION_ENV_PRECEDENCE``'s own docstring for the prior break-class
-    defect two disagreeing copies of this ladder caused.
+    """The committing session's id, or `""` when the caller carried none.
 
-    Tier 3->4 (the `<hub>/.current-session-id`
-    sentinel file, plus its liveness gate `_sentinel_session_live`) was
-    REMOVED here, not merely gated -- KS-1. Two independent reasons: (1) it
-    is unsound by construction under this fleet's concurrency, documented
-    as last-writer-wins in `coordinator_core/bash_guards
-    /guard_inprocess_search.py` ~L84 -- ~18 concurrent sessions on one
-    shared worktree means even a freshly-written sentinel hands session A
-    the id of whichever session wrote last, so a liveness gate only makes
-    it confidently wrong rather than obviously wrong; (2) its writer,
-    `session-init.py` (coordinator-content-repo SessionStart hook), was deleted by PM
-    directive 2026-07-15 ("full-kill-keep-fast-orientation") -- no
-    production writer survives anywhere. `git_dir` is accepted (and
-    resolved by callers) purely for the Deliverable-Id lookups below, which
-    still need it. `_sentinel_session_live` (added by dd6ffcbcc to gate
-    this now-deleted tier) was removed alongside it -- do not restore
-    either without a new writer for the sentinel file.
-
-    Mirrored by hand in `coordinator/bin/coordinator-prepare-commit-msg`'s
-    own `_resolve_session_id` (that script cannot cheaply import
-    `coordinator_core` on its hot commit-hook path) -- this function,
-    delegating to `core.resolve_session_id`, is that mirror's source of
-    truth; a change here must be mirrored there too. The warm-served branch
-    below needs NO mirror: that hook script runs in the committing session's
-    own cold process and is never served by the warm server, so
-    `in_warm_served_request()` is False there by construction.
-
-    WARM-SERVED CALLS DO NOT REACH THE ENVIRONMENT TIERS. Inside a warm
-    dispatch this process's `os.environ` belongs to whoever spawned the
-    server, not to the session being served, so degrading to it stamps a
-    stranger's id into another session's commit -- measured across three
-    repos on 2026-08-29 (`state/bug-backlog/2026-08-29-the-warm-door-s-exe-
-    route-stamps-the-ser-47373b19c77e.yaml`). Warm therefore resolves from
-    tier 0 alone and returns EMPTY when the caller carried nothing, which
-    `compute_missing_trailer_args` turns into an omitted trailer. An absent
-    Session-Id is recoverable and honest; a confidently wrong one is neither,
-    and is what made the 2026-08-29 window unusable as an attribution key.
-    Cold is untouched: `os.environ` there IS the caller's own."""
-    # Routed through the one
-    # shared accessor (session.core.attributable_session_id) rather than
-    # re-deriving the warm/cold branch here.
+    invariant: inside a warm dispatch the environment belongs to whoever spawned the server,
+    so only the caller's own id is read there; an absent Session-Id is recoverable, a
+    stranger's is not. `coordinator-prepare-commit-msg` is served warm too and reaches this
+    through `compute_missing_trailer_args`.
+    """
     return _session_core.attributable_session_id()
 
 
@@ -656,8 +616,7 @@ def _resolve_deliverable_id_from_claimed_plan(cwd: Union[str, Path]) -> str:
         return ""
 
     try:
-        with open(Path(cwd) / plan_path, encoding="utf-8") as fh:
-            text = fh.read()
+        text = _read_frontmatter_head(Path(cwd) / plan_path)
     except Exception:
         return ""
 
@@ -670,6 +629,22 @@ def _resolve_deliverable_id_from_claimed_plan(cwd: Union[str, Path]) -> str:
         if cleaned and cleaned.lower() not in ("none", "null", "~"):
             return cleaned
     return ""
+
+
+# invariant: a frontmatter field is read from the head of its file, never the whole file.
+_FRONTMATTER_HEAD_BYTES = 64 * 1024
+# invariant: the artifacts that carry `deliverable_id` (handoffs, plans, memos) are Markdown;
+# tier 0 opens nothing else a commit names.
+_ARTIFACT_SUFFIXES = (".md",)
+# invariant: past this many candidate artifacts tier 0 omits; a subset could hide a divergence.
+_TIER0_MAX_ARTIFACTS = 32
+# invariant: under the prepare-commit-msg hook's own budget, whose bar is 500 ms for the whole hook.
+_DELIVERABLE_ID_BUDGET_SECS = 0.25
+
+
+def _read_frontmatter_head(full_path: Union[str, Path]) -> str:
+    with open(full_path, "rb") as fh:
+        return fh.read(_FRONTMATTER_HEAD_BYTES).decode("utf-8", errors="replace")
 
 
 def _read_deliverable_id_from_frontmatter(full_path: Union[str, Path]) -> str:
@@ -692,8 +667,7 @@ def _read_deliverable_id_from_frontmatter(full_path: Union[str, Path]) -> str:
     )
 
     try:
-        with open(full_path, encoding="utf-8") as fh:
-            text = fh.read()
+        text = _read_frontmatter_head(full_path)
     except Exception:
         return ""
 
@@ -754,8 +728,12 @@ def _resolve_deliverable_id_from_paths(
     pre-gate behaviour); omitting `session_id` skips the gate. `git_dir` is
     forwarded as `resolve_claim_state`'s `common_dir`; empty means the lookup
     resolves it itself.
+
+    Only Markdown paths are opened, and only their head is read. More than
+    `_TIER0_MAX_ARTIFACTS` of them is the divergent case: omit.
     """
-    if not paths:
+    paths = [p for p in paths or () if str(p).lower().endswith(_ARTIFACT_SUFFIXES)]
+    if not paths or len(paths) > _TIER0_MAX_ARTIFACTS:
         return ""
 
     resolve_claim_state = None
@@ -815,6 +793,42 @@ def resolve_deliverable_id_from_live_run(
         return live_run_deliverable_id(Path(cwd), session_id, paths)
     except Exception:
         return ""
+
+
+def _deliverable_id_within_budget(
+    git_dir: str,
+    session_id: str,
+    cwd: Union[str, Path],
+    paths: Optional[Sequence[str]] = None,
+) -> str:
+    """`_resolve_deliverable_id` under a wall-clock budget. An overrun omits the
+    trailer and says so; while that overrun is still running, later calls for
+    the same repo omit at once instead of queueing behind it."""
+    import contextvars
+
+    from coordinator_core import dispatch_abandon
+    from coordinator_core.bounded_io import run_bounded
+
+    budget = _DELIVERABLE_ID_BUDGET_SECS
+    left = dispatch_abandon.remaining()
+    if left is not None:
+        budget = min(budget, left - dispatch_abandon.REPLY_MARGIN_SECS)
+    context = contextvars.copy_context()
+    resolved = None
+    if budget > 0:
+        resolved = run_bounded(
+            f"deliverable-id:{git_dir or cwd}",
+            lambda: context.run(_resolve_deliverable_id, git_dir, session_id, cwd, paths),
+            deadline=budget,
+            default=None,
+        )
+    if resolved is None:
+        sys.stderr.write(
+            "coordinator: Deliverable-Id resolution did not finish in time; the commit "
+            "proceeds without a Deliverable-Id trailer. Add one by hand to set it.\n"
+        )
+        return ""
+    return resolved
 
 
 def _resolve_deliverable_id(
@@ -1391,7 +1405,7 @@ def compute_missing_trailer_args(
         if need_session_id:
             trailer_args += ["--trailer", f"Session-Id: {session_id}"]
         if need_deliverable_id:
-            deliverable_id = _resolve_deliverable_id(git_dir, session_id, cwd, paths)
+            deliverable_id = _deliverable_id_within_budget(git_dir, session_id, cwd, paths)
             if deliverable_id:
                 trailer_args += ["--trailer", f"Deliverable-Id: {deliverable_id}"]
 

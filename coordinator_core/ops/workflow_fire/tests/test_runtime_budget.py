@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.grind_compose import total_tokens
 from coordinator_core.ops.dispatch_emit.pipeline_compose import _FIRE_BACKEND_DECL
+from coordinator_core.testing.node_host import host
 
 NODE = shutil.which("node")
 RUNTIME = Path(__file__).parents[1] / "runtime.mjs"
@@ -41,7 +42,7 @@ def run(tmp_path: Path, body: str, replies=(), budget: dict | None = None, flags
     if budget is not None:
         command += ["--budget", json.dumps(budget)]
     queue = [] if callable(replies) else list(replies)
-    child = subprocess.Popen(
+    child = host().open(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -221,7 +222,7 @@ def test_golden_grind_script_reaches_its_first_agent_request(tmp_path) -> None:
     args = tmp_path / "args.json"
     args.write_text(json.dumps({"run_stamp": "20261222T000000Z", "script_path": "grind.mjs",
                                 "profile_dir": "profile", "repo_root": "."}), encoding="utf-8")
-    child = subprocess.Popen(
+    child = host().open(
         [NODE, str(RUNTIME), str(GOLDEN), str(args), "--budget", json.dumps(snapshot())],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

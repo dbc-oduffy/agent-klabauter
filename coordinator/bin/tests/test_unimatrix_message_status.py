@@ -1,9 +1,12 @@
 """Behavior pins for message_status.lookup: one test per route and per DoE acceptance rule."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +18,7 @@ if str(BIN) not in sys.path:
 
 from _unimatrix import message_status as ms  # noqa: E402
 from _unimatrix import observed_state  # noqa: E402
+from _unimatrix.adapters import vibe  # noqa: E402
 from _unimatrix.adapters.vibe import drain, spool_append  # noqa: E402
 
 SID = "1f0e6d2e-8a41-4c66-9b2e-000000000004"
@@ -59,6 +63,63 @@ def test_vibe_queued_and_drained_are_both_queued_until_a_seen_receipt_exists(hom
     seen = ms.lookup(mid)
     assert (seen["state"], seen["route"]) == ("seen", "vibe")
     assert "seen.jsonl" in seen["evidence"]
+
+
+def test_vibe_watermark_preserves_native_identity_and_resumes(home, monkeypatch):
+    hi = 1 << 63
+    journal = vibe.journal_path(SID, home)
+    first = {"id": "first", "text": "synthetic", "drained_at": "first-stamp"}
+    later = {"id": "later", "text": "synthetic", "drained_at": "later-stamp"}
+    _write(journal, [first])
+    _write(vibe.spool_path(SID, home), [first, later])
+
+    def poll(entry, dev, ino, generation, storage_types):
+        stat = SimpleNamespace(st_dev=dev, st_ino=ino, st_size=journal.stat().st_size)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(vibe.os, "fstat", lambda fd: stat)
+            assert vibe.message_status(entry["id"], home) == {
+                "state": "drained", "session": SID, "drained_at": entry["drained_at"],
+            }
+        with closing(sqlite3.connect(journal.parent / "drained-receipts.sqlite")) as conn:
+            mark = vibe._read_marks(conn)[SID]
+            assert (*mark[:3], mark[4]) == (dev, ino, stat.st_size, generation)
+            assert conn.execute("SELECT typeof(dev), typeof(ino) FROM watermark").fetchone() == storage_types
+
+    identities = [
+        (7, 11, ("integer", "integer")),
+        (hi + 7, 11, ("text", "integer")),  # Only the device changes, with matching low bits.
+        (hi + 7, (1 << 127) + 11, ("text", "text")),  # Only the inode changes, with matching low bits.
+        (hi - 1, -hi, ("integer", "integer")),
+        (hi, hi, ("text", "text")),
+        ((1 << 64) - 1, (1 << 128) - 1, ("text", "text")),
+    ]
+    for generation, (dev, ino, storage_types) in enumerate(identities, 1):
+        poll(first, dev, ino, generation, storage_types)
+        poll(first, dev, ino, generation, storage_types)
+
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(later) + "\n")
+    poll(later, dev, ino, generation, storage_types)
+    poll(later, dev, ino, generation, storage_types)
+
+
+def test_vibe_watermark_resumes_from_legacy_integer_row(home, monkeypatch):
+    journal = vibe.journal_path(SID, home)
+    _write(journal, [{"id": "first", "text": "already indexed"}])
+    prefix = journal.read_bytes()
+    with closing(vibe._receipt_conn(home)) as conn:
+        conn.execute("INSERT INTO watermark VALUES (?, ?, ?, ?, ?, ?)",
+                     (SID, 7, 11, len(prefix), prefix[-64:], 9))
+        conn.execute("INSERT INTO receipts VALUES (?, ?, ?)", ("first", SID, None))
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"id": "later", "text": "new receipt"}) + "\n")
+    size = journal.stat().st_size
+    monkeypatch.setattr(vibe.os, "fstat", lambda fd: SimpleNamespace(st_dev=7, st_ino=11, st_size=size))
+
+    assert vibe.message_status("later", home)["state"] == "drained"
+    assert vibe.message_status("first", home)["state"] == "drained"
+    with closing(sqlite3.connect(journal.parent / "drained-receipts.sqlite")) as conn:
+        assert conn.execute("SELECT dev, ino, off, gen FROM watermark").fetchone() == (7, 11, size, 9)
 
 
 def test_seen_only_from_a_receiver_written_row_for_that_id(home):
@@ -579,3 +640,22 @@ def test_unimatrix_send_status_prints_not_shown_for_an_over_bound_grok_message(h
                           capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("waiting: no turn has carried it")
+
+
+def test_agy_spooled_queue_reports_queued_not_seen_and_receipt_reports_seen(home):
+    state_dir = home / "unimatrix" / "agy-legs"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    mid = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    (state_dir / "conv-1.queue.jsonl").write_text(
+        json.dumps({"id": mid, "text": "hello", "from": "peer"}) + "\n", encoding="utf-8"
+    )
+    queued = ms.lookup(mid, home)
+    assert (queued["state"], queued["route"]) == ("queued", "agy")
+    assert ms.describe(queued) == "queued, not seen"
+
+    (state_dir / "conv-1.receipts.jsonl").write_text(
+        json.dumps({"id": mid, "read_at": "2026-12-23T18:00:00Z"}) + "\n", encoding="utf-8"
+    )
+    seen = ms.lookup(mid, home)
+    assert (seen["state"], seen["route"]) == ("seen", "agy")
+    assert ms.describe(seen) == "seen at hook"

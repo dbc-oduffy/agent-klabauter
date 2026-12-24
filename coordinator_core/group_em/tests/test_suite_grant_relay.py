@@ -137,11 +137,11 @@ def test_unsigned_and_forged_envelopes_are_rejected_by_the_op_and_write_nothing(
     wrong_key = box_key.sign({k: v for k, v in envelope.items() if k != "sig"}, two_boxes["home_b"])
 
     for bad in (unsigned, tampered, wrong_key):
-        reply = op._groupem_suite_grant_receive({"envelope": bad})
+        reply = suite_grant.receive_relayed_grant(bad)
         assert reply["ok"] is False and reply["reason"].startswith("bad_signature")
         assert not _relayed_file(two_boxes).exists()
 
-    assert op._groupem_suite_grant_receive({"envelope": envelope}) == {"ok": True, "reason": "received"}
+    assert suite_grant.receive_relayed_grant(envelope) == {"ok": True, "reason": "received"}
     assert _relayed_file(two_boxes).is_file()
 
 
@@ -196,7 +196,7 @@ def test_receive_refuses_each_guard_reason_and_writes_nothing(two_boxes, case):
         "msys_root_on_posix": _NOT_ABSOLUTE,
     }.get(case, case)
     _as_box(two_boxes, "b", PEER)
-    reply = op._groupem_suite_grant_receive({"envelope": envelope})
+    reply = suite_grant.receive_relayed_grant(envelope)
     assert reply == {"ok": False, "reason": expected}
     assert not _relayed_file(two_boxes).exists()
     if expected == _NOT_ABSOLUTE:
@@ -208,7 +208,7 @@ def test_receive_refuses_a_relative_root_under_the_windows_flavour(two_boxes):
     two_boxes["mp"].setattr(suite_grant, "_path_flavour", lambda: suite_grant.PureWindowsPath)
     envelope = _signed(two_boxes, scope_root="repo\\sub")
     _as_box(two_boxes, "b", PEER)
-    assert op._groupem_suite_grant_receive({"envelope": envelope}) == {"ok": False, "reason": _NOT_ABSOLUTE}
+    assert suite_grant.receive_relayed_grant(envelope) == {"ok": False, "reason": _NOT_ABSOLUTE}
     assert not _relayed_file(two_boxes).exists()
 
 
@@ -217,7 +217,7 @@ def test_receive_accepts_a_drive_root_under_the_windows_flavour(two_boxes):
     two_boxes["mp"].setattr(suite_grant, "_path_flavour", lambda: suite_grant.PureWindowsPath)
     envelope = _signed(two_boxes, scope_root=_MSYS)
     _as_box(two_boxes, "b", PEER)
-    assert op._groupem_suite_grant_receive({"envelope": envelope})["ok"] is True
+    assert suite_grant.receive_relayed_grant(envelope)["ok"] is True
 
 
 def test_relayed_grant_outside_its_scope_root_reads_ungranted(two_boxes, capsys):
@@ -242,8 +242,8 @@ def test_far_box_audits_an_accepted_and_a_refused_arrival(two_boxes):
     assert _pin_a_on_b(two_boxes)["pinned"] is True
     envelope = _valid_envelope(two_boxes)
     _as_box(two_boxes, "b", PEER)
-    assert op._groupem_suite_grant_receive({"envelope": {**envelope, "note": "tampered"}})["ok"] is False
-    assert op._groupem_suite_grant_receive({"envelope": envelope})["ok"] is True
+    assert suite_grant.receive_relayed_grant({**envelope, "note": "tampered"})["ok"] is False
+    assert suite_grant.receive_relayed_grant(envelope)["ok"] is True
     refused, accepted = _audit_lines(two_boxes)
     assert refused["outcome"] == "refused"
     assert refused["reason"].startswith("bad_signature:tag_mismatch:")
@@ -260,7 +260,7 @@ def test_refused_arrival_audit_is_bounded_and_carries_no_basis(two_boxes):
     envelope = _valid_envelope(two_boxes)
     _as_box(two_boxes, "b", PEER)
     forged = {**envelope, "issuer_session_id": "x" * 5000, "note": {"nested": 1}}
-    assert op._groupem_suite_grant_receive({"envelope": forged})["ok"] is False
+    assert suite_grant.receive_relayed_grant(forged)["ok"] is False
     (refused,) = _audit_lines(two_boxes)
     assert refused["outcome"] == "refused"
     assert len(refused["issuer_session_id"]) == suite_grant.AUDIT_FIELD_MAX
@@ -327,7 +327,7 @@ def relay_route(two_boxes):
     box_transport._reset_limits()
     for var in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
         two_boxes["mp"].delenv(var, raising=False)
-    calls = []
+    calls, members = [], []
 
     def runner(argv, timeout, stdin_text):
         calls.append(argv)
@@ -344,14 +344,16 @@ def relay_route(two_boxes):
         reply = relay.grant(
             parsed[1],
             stdin_text,
-            receive=lambda env: suite_grant.receive_relayed_grant(env, home=two_boxes["home_b"]),
+            receive=lambda env, member: members.append(member)
+            or suite_grant.receive_relayed_grant(env, home=two_boxes["home_b"]),
+            peer=two_boxes["ida"],
         )
         return subprocess.CompletedProcess(
             argv, 0 if reply.get("ok") is True else 1, json.dumps(reply) + "\n", ""
         )
 
     two_boxes["mp"].setattr(node_transport.SshTransport, "__init__", lambda self, r=None, directory=None: setattr(self, "runner", runner))
-    return {**two_boxes, "dir_a": dir_a, "calls": calls, "runner": runner}
+    return {**two_boxes, "dir_a": dir_a, "calls": calls, "runner": runner, "members": members}
 
 
 def test_holder_grant_reaches_b_through_the_relay_grant_mode_and_b_audits_it(relay_route):
@@ -363,6 +365,7 @@ def test_holder_grant_reaches_b_through_the_relay_grant_mode_and_b_audits_it(rel
     (argv,) = relay_route["calls"]
     assert argv[:3] == ["ssh", "-i", "/keys/unimatrix"] and argv[-2] == "far-box"
     assert argv[-1].startswith(f"grant {target} ruling 120 ")
+    assert relay_route["members"] == [relay_route["ida"]]
     assert _relayed_file(relay_route).is_file()
     (line,) = _audit_lines(relay_route)
     assert (line["outcome"], line["issuer_session_id"], line["basis"]) == ("accepted", HOLDER, "box-key-hmac")
@@ -513,7 +516,7 @@ def test_tampered_envelope_under_the_matching_key_reads_tag_mismatch(two_boxes):
     assert _pin_a_on_b(two_boxes)["pinned"] is True
     envelope = {**_valid_envelope(two_boxes), "note": "edited"}
     _as_box(two_boxes, "b", PEER)
-    reason = op._groupem_suite_grant_receive({"envelope": envelope})["reason"]
+    reason = suite_grant.receive_relayed_grant(envelope)["reason"]
     fp = box_key.own_fingerprint(two_boxes["home_a"])
     assert reason.startswith(f"bad_signature:tag_mismatch:expected={fp}:got={fp}:")
 
@@ -656,7 +659,7 @@ def test_receive_and_check_accept_an_opaque_issuer_id_over_a_name_keyed_pin(two_
     assert envelope["issuer_box_id"] == two_boxes["ida"]
 
     _as_box(two_boxes, "b", PEER)
-    assert op._groupem_suite_grant_receive({"envelope": envelope})["ok"] is True
+    assert suite_grant.receive_relayed_grant(envelope)["ok"] is True
     assert _relayed_file(two_boxes).is_file()
     assert _load_cli().main(["check"]) == 0
     assert "basis: group-em-grant" in capsys.readouterr().out
@@ -666,7 +669,7 @@ def test_receive_refuses_an_opaque_issuer_id_bound_to_no_member_and_not_pinned(t
     _bind_opaque_issuer(two_boxes)
     envelope = _signed(two_boxes, issuer_box_id="box-deadbeef")
     _as_box(two_boxes, "b", PEER)
-    reply = op._groupem_suite_grant_receive({"envelope": envelope})
+    reply = suite_grant.receive_relayed_grant(envelope)
     assert reply["ok"] is False and reply["reason"].startswith("bad_signature")
     assert not _relayed_file(two_boxes).exists()
 
@@ -700,7 +703,7 @@ def test_receive_refuses_a_self_issued_envelope_and_check_denies_a_planted_one(t
     assert _pin_a_on_b(two_boxes)["pinned"] is True
     envelope = _signed(two_boxes, issuer_session_id=PEER)
     _as_box(two_boxes, "b", PEER)
-    reply = op._groupem_suite_grant_receive({"envelope": envelope})
+    reply = suite_grant.receive_relayed_grant(envelope)
     assert reply == {"ok": False, "reason": suite_grant.SELF_ISSUED}
     assert not _relayed_file(two_boxes).exists()
     _plant(two_boxes, envelope)
@@ -729,3 +732,33 @@ def test_not_group_em_with_a_local_fleet_holder_stays_bare(two_boxes):
     _as_box(two_boxes, "a", PEER)
     refused = suite_grant.issue_suite_grant(f"{two_boxes['idb']}:{PEER}", "ruling", directory=dir_a)
     assert refused.reason == suite_grant.NOT_GROUP_EM
+
+
+@pytest.mark.parametrize(
+    ("transport", "relayed"), [({"kind": "fs"}, False), ({"kind": "ssh", "host": "h"}, False), ({"kind": "ssh", "host": "h", "relay_key": "/k"}, True)]
+)
+def test_only_a_relay_box_is_told_the_member_name(monkeypatch, tmp_path, transport, relayed):
+    monkeypatch.setattr(suite_grant.member_box, "own_member_name", lambda home=None: "machine-a")
+    monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-00000001")
+    assert suite_grant._issuer_name({"transport": transport}, tmp_path) == ("machine-a" if relayed else "box-00000001")
+
+
+@pytest.mark.parametrize(
+    ("first", "sent", "ok"),
+    [("issuer_mismatch", ["machine-a", "box-00000001"], True), ("stale_revoke", ["machine-a"], False), (None, ["machine-a"], True)],
+)
+def test_a_revoke_is_repeated_under_the_box_id_only_after_issuer_mismatch(monkeypatch, tmp_path, first, sent, ok):
+    seen = []
+
+    class Far:
+        def deliver_revoke(self, box, envelope):
+            seen.append(envelope["issuer_box_id"])
+            return {"ok": False, "reason": first} if first and len(seen) == 1 else {"ok": True}
+
+    monkeypatch.setattr(suite_grant.member_box, "own_member_name", lambda home=None: "machine-a")
+    monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-00000001")
+    row = {"box_id": "gipsy", "transport": {"kind": "ssh", "host": "h", "relay_key": "/k"}}
+    monkeypatch.setattr(suite_grant, "_far_box", lambda *a: (row, ""))
+    monkeypatch.setattr(node_transport, "select", lambda box, directory=None: Far())
+    out = suite_grant._revoke_remote(HOLDER, f"gipsy:{PEER}", None, tmp_path, None)
+    assert (out.ok, seen) == (ok, sent)

@@ -301,7 +301,9 @@ def test_hook_deadline_stops_before_the_first_leg(indexed_repo, monkeypatch: pyt
     called = []
     monkeypatch.setattr(m, "_prefire_deny", lambda p: called.append(1))
     token = op_row_fields.begin()
-    assert m._handler(_payload(indexed_repo, pattern="some text")) == {}
+    out = m._handler(_payload(indexed_repo, pattern="some text"))
+    assert "guards did not finish; allowed, not evaluated." in out["systemMessage"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
     fields = op_row_fields.drain(token)
     assert fields["deadline_stop"] == "grep_tool_scope"
     assert not called

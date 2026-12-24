@@ -291,6 +291,7 @@ def _settled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_settled_listing_is_kept_and_an_add_or_remove_drops_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _settled(monkeypatch)
+    (tmp_path / "state" / "warp").mkdir(parents=True)  # only a finished rebuild's listing is kept
     idx.rebuild(tmp_path)
     idx.add_run(tmp_path, "run-a", ["a.py"])
     assert list(idx.entries(tmp_path)) == ["run-a"]

@@ -21,6 +21,15 @@ def test_ping_contract_matches_quad():
     assert c.summary
 
 
+def test_contract_of_a_declared_mutating_op_lists_the_accepted_keys():
+    schema = build_contract("hooks.agent_stop_reaper").params_schema
+    assert schema == {
+        "type": "object",
+        "properties": {"payload": {}},
+        "additionalProperties": False,
+    }
+
+
 def test_to_dict_sorted_keys_and_json_safe():
     d = build_contract("ping").to_dict()
     assert list(d) == sorted(d)

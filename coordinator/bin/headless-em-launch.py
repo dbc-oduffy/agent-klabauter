@@ -42,6 +42,8 @@ options, and a notice on stderr says when those do not give the session its id o
 --prepare-only prints {argv, session_id, environment, exit_check[, seed_argv]} as JSON (the environment holds the token, and for
 codex on Windows a shaped PATH: real pwsh dir first, Store alias dirs dropped) and execs nothing;
 Windows non-prepare launches are refused because exec must not sit under python.exe.
+The Muse startup card requires the supervised native child's process generation; preparation alone
+mints the ordinary grant and cannot attest a later native spawn.
 """
 from __future__ import annotations
 
@@ -796,11 +798,14 @@ def _run_admitted(admission, cmd, env, *, capture=False, cwd=None):
 
 def _spawn_muse_events(cmd, env) -> int:
     """Run muse streaming: forward its JSONL and retain the first failed submit or fire."""
+    from coordinator_core.ops.workflow_fire.headless_em_grant import start_muse_granted_child
+
     admission, held = _admit_launch("headless-em-launch-muse")
     if held:
         return 1
-    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
+    with start_muse_granted_child(env, lambda: subprocess.Popen(
+            cmd, env=env, stdout=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))) as child:
         _register_launch(admission, child)
         failure = 0
         try:
@@ -1037,7 +1042,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     returned, except 0 becomes EXIT_OPEN_RUNS while a run the session fired is non-terminal.
     """
     from coordinator_core.ops.workflow_fire.headless_em_grant import (
-        HEADLESS_EM_TOKEN_ENV, HeadlessEmGrantError, headless_em_grant_matches, write_headless_em_grant)
+        HEADLESS_EM_TOKEN_ENV, HeadlessEmGrantError, headless_em_grant_matches, muse_native_session_id, write_headless_em_grant)
 
     environ = os.environ if environ is None else environ
     platform = sys.platform if platform is None else platform
@@ -1152,9 +1157,13 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
                   f"not carry {missing}; `claude rm {_saved_job(sid, environ)[0]}` (the conversation is kept), "
                   "then resume, to set it",
                   file=sys.stderr)
+    muse_args = _muse_launch_args(extra, environ, cwd=cwd, session_id=sid) if family == "muse" else []
     if token is None:
         try:
-            token = write_headless_em_grant(sid, family)
+            if family == "muse":
+                token = write_headless_em_grant(sid, family, muse_session_id=muse_native_session_id(muse_args))
+            else:
+                token = write_headless_em_grant(sid, family)
         except HeadlessEmGrantError as exc:
             print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
             return REFUSED
@@ -1197,7 +1206,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     elif family == "mistral":
         cmd = [cli, *_mistral_launch_args(extra, child), *extra]
     elif family == "muse":
-        cmd = [cli, *_muse_launch_args(extra, environ, cwd=cwd, session_id=sid)]
+        cmd = [cli, *muse_args]
     else:
         cmd = [cli, *extra]
     if family == "codex":
@@ -1240,18 +1249,25 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         bg_env = {k: v for k, v in environ.items() if k.upper() not in (*_CLAUDE_INHERITED, "PATH")}
         return _run_bg(cmd, cwd=cwd, env={**bg_env, **child}, runner=runner, name=name, seed=seed)
     if family == "agy" and any(a == "-p" or a.startswith("--print") for a in cmd):
-        from coordinator_core.codex_runner.agy_spawn_env import cleanup_agy_child, shape_agy_child
+        from coordinator_core.codex_runner.agy_spawn_env import cleanup_agy_child, safe_shape_reason, shape_agy_child
 
         agy_env = {**environ, **child}
-        agy_ctx = shape_agy_child(
-            agy_env,
-            repo_root=Path(cwd or os.getcwd()),
-            profile="code",
-            keep_em_doctrine=True,
-            environ=environ,
-            platform=platform,
-        )
         try:
+            agy_ctx = shape_agy_child(
+                agy_env,
+                repo_root=Path(cwd or os.getcwd()),
+                profile="code",
+                keep_em_doctrine=True,
+                environ=environ,
+                platform=platform,
+            )
+        except OSError:
+            print(json.dumps({"refused": "agy_home_shape", "reason": safe_shape_reason(None)}), file=sys.stderr)
+            return REFUSED
+        try:
+            if agy_ctx.status == "skipped":
+                print(json.dumps({"refused": "agy_home_shape", "reason": safe_shape_reason(agy_ctx.reason)}), file=sys.stderr)
+                return REFUSED
             code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured, cwd=cwd, spawn=spawn)
         finally:
             cleanup_agy_child(agy_ctx)

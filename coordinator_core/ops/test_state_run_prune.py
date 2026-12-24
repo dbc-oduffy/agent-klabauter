@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.distill.run_shell import SHELL_MARK
+from coordinator_core.distill.warp_consumed import removal_targets, source_digest_line
 from coordinator_core.ops import state_run_prune
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES, STATE_RUN_RETENTION_SECONDS
@@ -39,13 +41,20 @@ def _harvest_log(root: Path, run: str, disposition: str = "DISTILLED") -> None:
     log = root / "state" / "distillation-log.md"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(f"## Run d1\n- state/warp/{run}/run-outcome.json -> {disposition}, harvested (run: d1)\n")
+        fh.write(f"## Run d1\n- state/warp/{run}/ -> {disposition}, docs/wiki/p.md (run: d1)\n")
+    page = root / "docs" / "wiki" / "p.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("page\n", encoding="utf-8")
+    _git(root, "add", "--", "state/distillation-log.md", "docs/wiki/p.md")
+    _git(root, "commit", "-q", "-m", "harvest", "--", "state/distillation-log.md", "docs/wiki/p.md")
 
 
 def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n", read: bool = True) -> Path:
     """Write a run file; `read` also records the run as distill-read."""
     if read:
         _harvest_log(root, run)
+    if rel == "requirements.md":
+        text = SHELL_MARK + "\n"  # an unshelled one with no record holds the run
     path = root / RECORD_DIR_ROOT / run / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -316,8 +325,9 @@ def test_a_run_ended_without_an_outcome_is_kept_until_distill_reads_it(repo, dis
 
     _harvest_log(repo, RUN)
 
-    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
-    assert not target.exists()
+    pruned = disposition != "PRESERVE"
+    assert state_run_prune.prune(repo, now=NOW) == {"files": int(pruned), "runs": int(pruned)}
+    assert target.exists() is not pruned
 
 
 def test_a_read_run_with_no_ending_record_keeps_its_prompts(repo) -> None:
@@ -489,7 +499,7 @@ def test_a_settled_run_does_not_spend_the_dir_cap(repo, monkeypatch) -> None:
         _put(repo, run, "run-outcome.json", THIN_AGE, "{}")
     (repo / "state").mkdir(exist_ok=True)
     (repo / "state" / "distillation-log.md").write_text(
-        "".join(f"## Run d{i}\n- state/warp/{r}/run-outcome.json -> DISTILLED, harvested (run: d{i})\n"
+        "".join(f"## Run d{i}\n- state/warp/{r}/ -> DISTILLED, docs/wiki/p.md (run: d{i})\n"
                 for i, r in enumerate((settled, RUN))),
         encoding="utf-8",
     )
@@ -552,3 +562,46 @@ def test_time_budget_bounds_one_pass(repo, monkeypatch) -> None:
 
     assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
     assert target.exists()
+
+
+def test_a_run_folder_is_logged_before_its_first_unlink_and_a_dry_run_logs_none(repo, monkeypatch) -> None:
+    _ended(repo, RUN)
+    target = _put(repo, RUN, "prompts/p.md", OLD)
+    log = repo / ".coordinator-local" / "deletions.jsonl"
+    state_run_prune.prune(repo, now=NOW, apply=False)
+    assert not log.exists()
+
+    real, seen = os.unlink, []
+
+    def spy(path, *a, **k):
+        if Path(path) == target:
+            seen.extend(json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines())
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", spy)
+    state_run_prune.prune(repo, now=NOW)
+    assert [(r["path"], r["deleter"], r["event"]) for r in seen] == [
+        (f"{RECORD_DIR_ROOT}/{RUN}", "state_run_prune", "deleting")
+    ]
+    assert seen[0]["bytes"] == 2
+
+
+def test_the_record_outlives_pruning_until_requirements_is_shelled(repo) -> None:
+    _ended(repo, RUN)
+    run_dir = repo / RECORD_DIR_ROOT / RUN
+    record = _put(repo, RUN, "distill-record.md", OLD)
+    requirements = run_dir / "requirements.md"
+    requirements.write_text("## R1 (pm)\n> words\n", encoding="utf-8")
+    os.utime(requirements, (OLD, OLD))
+    digest = source_digest_line(run_dir)
+    record.write_text(digest + "\n", encoding="utf-8")
+    os.utime(record, (OLD, OLD))
+    scratch = _put(repo, RUN, "prompts/p.md", OLD)
+
+    assert record not in removal_targets(run_dir)
+    state_run_prune.prune(repo, now=NOW)
+    assert not scratch.exists()
+    assert record.exists()
+
+    requirements.write_text(SHELL_MARK + "\n", encoding="utf-8")
+    assert record in removal_targets(run_dir)

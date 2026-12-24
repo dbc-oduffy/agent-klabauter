@@ -29,12 +29,14 @@ from typing import Any, Callable
 
 import jsonschema
 
-from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env, profile_for,
-                                                       reduction, reduction_env)
+from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env,
+                                                       muse_isolation, profile_for, reduction, reduction_env,
+                                                       vibe_omits_mcp)
+from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 from coordinator_core.codex_runner import transcript_record
 from coordinator_core.session import worker_pointers
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
-from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_agy_child, shape_agy_child
+from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_agy_child, safe_shape_reason, shape_agy_child
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
 from coordinator_core.codex_runner.usage_index import IndexNeedsPreparation, open_usage_index
@@ -833,6 +835,16 @@ def _provider_stream(env, backend, repo, stderr, fire_id, request_id, attempt, o
                 evidence.write((json.dumps(dict(identity, type="worker.capture_end", collector_exit=collector.returncode)) + "\n").encode())
 
 
+def _strip_persona_frontmatter(text: str) -> str:
+    if text.startswith("---"):
+        lines = text.splitlines(keepends=True)
+        if lines and lines[0].strip() == "---":
+            for idx in range(1, len(lines)):
+                if lines[idx].strip() == "---":
+                    return "".join(lines[idx + 1:]).lstrip("\r\n")
+    return text
+
+
 def _persona(agent_type: str | None) -> str:
     if not agent_type or agent_type == "general-purpose":
         return ""
@@ -844,14 +856,14 @@ def _persona(agent_type: str | None) -> str:
 
         _, found = plugin_agent_model(agent_type)
         if found is not None and found.is_file():
-            return found.read_text(encoding="utf-8")
+            return _strip_persona_frontmatter(found.read_text(encoding="utf-8"))
         raise AgentFailed(f"agent definition missing: {agent_type}")
     path, root_value = coordinator_agent_definition(agent_type)
     if not root_value:
         raise AgentFailed(f"content root unresolved for {agent_type}")
     if path is None:
         raise AgentFailed(f"agent definition missing: {agent_type}")
-    return path.read_text(encoding="utf-8")
+    return _strip_persona_frontmatter(path.read_text(encoding="utf-8"))
 
 
 def coordinator_agent_definition(agent_type: str) -> tuple[Path | None, str]:
@@ -1265,7 +1277,7 @@ def _observe_provenance(
         kind = event.get("type")
         if kind == "thread.started":
             identity = event.get("thread_id")
-        elif backend == "claude":
+        elif backend in ("claude",):
             identity = event.get("session_id")
         elif backend == "grok":
             identity = event.get("sessionId") or event.get("session_id")
@@ -1973,26 +1985,35 @@ def _muse_effort(options: dict) -> str | None:
     return effort
 
 
+_ZAI_EFFORT_ALIASES: dict[str, str] = {
+    "off": "low", "none": "low", "minimal": "low", "medium": "high", "xhigh": "max",
+}
+
+
 def _mistral_effort(options: dict, model: str) -> str:
     """Keep supported Vibe thinking overrides and use the stage role's level otherwise."""
     effort = options.get("effort")
     if effort is not None:
         if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
             raise AgentFailed("effort must be a non-empty native thinking level name")
-        if not model.startswith("zai-glm-") or effort in ZAI_GLM_REASONING_LEVELS:
+        if not model.startswith("zai-glm-"):
             return effort
+        mapped = _ZAI_EFFORT_ALIASES.get(effort, effort)
+        if mapped in ZAI_GLM_REASONING_LEVELS:
+            return mapped
 
     agent_type = options.get("agentType") or ""
     role = agent_type.rpartition(":")[2]
     if agent_type == _SIZING_SCOUT_AGENT_TYPE:
         role = "scout"
     elif role not in MISTRAL_ROLE_EFFORTS:
-        role = "reviewer" if profile_for(agent_type) == "read" else "executor"
+        role = "reviewer" if profile_for(agent_type) in ("read",) else "executor"
     return effort_for_role("mistral", role)
 
 
 def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None,
-                 model: str | None = None, effort: str | None = None, tier: int | None = None) -> list[str]:
+                 model: str | None = None, effort: str | None = None, tier: int | None = None,
+                 *, no_session_log: bool = False) -> list[str]:
     """Write-capable argv for a grok/agy/muse/mistral stage (prompt via file for grok, muse and vibe; stdin for agy).
 
     muse and vibe run in the child's cwd (the repo root); vibe carries --auto-approve, muse keeps its own approval and sandbox; a backend
@@ -2045,7 +2066,9 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             return argv
         if backend == "muse":
             argv = [*_resolve_family_cli("muse"), "exec", "--json", "--contributor-mode", "off",
-                    "--prompt-file", str(artifact_dir / "prompt.txt"), *reduction("muse", profile_for(agent_type))]
+                    "--prompt-file", str(artifact_dir / "prompt.txt"),
+                    *reduction("muse", profile_for(agent_type)),
+                    *muse_isolation(enabled=no_session_log)]
             if model:
                 argv += ["--model", model]
                 from coordinator_core.agent_pipe.model_tiers import compaction_flags
@@ -2866,7 +2889,7 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        argv = [executable, "-p", *_CLAUDE_STREAM]
+        argv = [executable, "-p", "--disable-slash-commands", *_CLAUDE_STREAM]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         claude_model = _resolve_launch("claude", options)[1]
@@ -2876,6 +2899,10 @@ def run_agent(
         argv += _operation_allow(options, prompt)
         argv += _sidecar_write_allow(options, prompt, repo_root)
         argv += _read_only_tools(options)
+        if options.get("workerScope"):
+            scope = resolve_worker_scope()
+            argv += scope.argv
+            env.update(scope.env)
         argv += _permission_mode_argv(options, env)
         if withheld:
             # Strict mode with no config loads no MCP server, so no other server name can carry it.
@@ -2895,14 +2922,15 @@ def run_agent(
         else:
             family_effort = {"agy": _agy_effort, "grok": _grok_effort, "muse": _muse_effort}[backend](options)
         argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort,
-                            family_tier)
-        env.update(reduction_env(backend, profile_for(options.get("agentType"))))
-        if withheld and backend == "mistral":
+                            family_tier, no_session_log=bool(options.get("noSessionLog")))
+        stage_profile = profile_for(options.get("agentType"))
+        env.update(reduction_env(backend, stage_profile))
+        if backend == "mistral" and vibe_omits_mcp(stage_profile, withheld=withheld):
             env["VIBE_ENABLE_MCP"] = "false"
         if backend == "mistral":
             # invariant: the depth is selected once, from the same tier resolution that picked the
             # model, so every turn of the run resends a byte-identical trimmed start context.
-            env.update(depth_reduction_env("mistral", profile_for(options.get("agentType")), family_tier))
+            env.update(depth_reduction_env("mistral", stage_profile, family_tier))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     env[transcript_record.INDEX_ENV] = str(transcript_record.index_path(artifact_dir))
@@ -2923,6 +2951,7 @@ def run_agent(
             raise AgentFailed(f"stallWindowS must be a number: {exc}") from exc
     started = time.monotonic()
     agy_home_ctx: AgyHomeContext | None = None
+    agy_home_ready = False
     try:
         if backend == "agy":
             agy_profile = profile_for(options.get("agentType"))
@@ -2932,9 +2961,12 @@ def run_agent(
                 profile=agy_profile,
                 omit_mcp=withheld or agy_omits_mcp(agy_profile, has_example_retrieval_repo=(repo_root / ".project-rag").exists()),
             )
-            if withheld and not agy_home_ctx.omitted_mcp:
-                raise AgentFailed("this repo withholds example-retrieval-repo from workers; agy kept its MCP config: "
-                                  f"{agy_home_ctx.reason}")
+            if agy_home_ctx.status != "shaped" or (withheld and not agy_home_ctx.omitted_mcp):
+                reason = safe_shape_reason(agy_home_ctx.reason)
+                if withheld and not agy_home_ctx.omitted_mcp:
+                    raise AgentFailed(f"this repo withholds example-retrieval-repo from workers; agy kept its MCP config: {reason}")
+                raise AgentFailed(f"agy worker HOME isolation skipped: {reason}")
+            agy_home_ready = True
         _record_execution(usage_owner_session_id or parent_session_id or os.environ.get('COORDINATOR_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                           fire_id, request_id, 'started')
         attempt = -1
@@ -2973,9 +3005,15 @@ def run_agent(
     except subprocess.TimeoutExpired as exc:
         raise AgentFailed(f"{backend} agent timed out after {timeout_s}s") from exc
     except OSError as exc:
+        if backend == "agy" and not agy_home_ready:
+            reason = "home shape unavailable"
+            if withheld:
+                raise AgentFailed(f"this repo withholds example-retrieval-repo from workers; agy kept its MCP config: {reason}") from None
+            raise AgentFailed(f"agy worker HOME isolation skipped: {reason}") from None
         raise AgentFailed(f"{backend} spawn failed: {exc}") from exc
     finally:
-        provenance = _record_leg_transcript(artifact_dir, backend, options)
+        provenance = (_record_leg_transcript(artifact_dir, backend, options)
+                      if backend != "agy" or agy_home_ready else None)
         if backend == "codex":
             writeback_codex_auth(env)
         if agy_home_ctx is not None:

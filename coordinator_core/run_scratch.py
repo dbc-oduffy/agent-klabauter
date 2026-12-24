@@ -534,12 +534,23 @@ def kind_dir_for(repo: str, kind: str, root: str = SCRATCH) -> Path:
     return _root_for(root) / _segment(repo, "repo") / _segment(kind, "kind")
 
 
+def _own_journal():
+    """A settings-home deletion journal, or None where the engine is not importable."""
+    try:
+        from coordinator_core.ops.deletion_journal import DeletionJournal
+    except ImportError:
+        return None
+    return DeletionJournal(None, "run_scratch")
+
+
 def sweep_kind(
     kind_dir, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None,
     record: Callable[[dict], None] | None = None,
+    journal=None,
 ) -> list[str]:
     """`sweep` of one ``<root>/<repo>/<kind>/`` dir; an entry ``keep_if`` holds is live and never counts against ``keep``.
-    ``record`` receives an `identity("sweep", path)` for each removed entry."""
+    ``record`` receives an `identity("sweep", path)` for each removed entry; ``journal`` is a `DeletionJournal`,
+    one of its own when not given."""
     kind_dir = Path(kind_dir)
     try:
         entries = [e for e in os.scandir(kind_dir) if _NAME_RE.match(e.name) and e.is_dir(follow_symlinks=False)]
@@ -567,15 +578,25 @@ def sweep_kind(
             doomed.append(path)
     complete.sort(reverse=True)
     doomed.extend(p for _, _, p in complete[max(keep, 0):])
+    owned = None
+    if doomed and journal is None:
+        journal = owned = _own_journal()
     removed: list[str] = []
     for path in doomed[: cap if cap is not None else len(doomed)]:
         fresh = read_mark(path)
         if fresh is not None and _is_claim_mark(fresh) and fresh.get("complete") is not True and owner_verdict(fresh) != "dead":
             continue
-        if _remove(path):
+        if journal is not None:
+            journal.before([(path, None)])
+        gone = _remove(path)
+        if journal is not None:
+            journal.after(path, error=None if gone else "still on disk after delete")
+        if gone:
             removed.append(str(path))
             if record is not None:
                 record(identity("sweep", path, site="sweep_kind"))
+    if owned is not None:
+        owned.finish()
     return removed
 
 
@@ -583,7 +604,8 @@ _sweep_kind = sweep_kind
 
 
 def sweep(
-    root, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None
+    root, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None,
+    journal=None,
 ) -> list[str]:
     """Delete dead, excess and stale-markless claims under ``<root>/<repo>/<kind>/``; return removed paths (spec doc)."""
     removed: list[str] = []
@@ -597,17 +619,23 @@ def sweep(
                 left = None if cap is None else cap - len(removed)
                 if left is not None and left <= 0:
                     return removed
-                removed += sweep_kind(kind.path, keep, left, keep_if)
+                removed += sweep_kind(kind.path, keep, left, keep_if, journal=journal)
     except OSError:
         pass
     return removed
 
 
-def sweep_boxes(keep: int = KEEP_DEFAULT) -> list[str]:
-    """`sweep` over the scratch and build roots (one pass when they coincide); returns removed paths."""
+def sweep_boxes(keep: int = KEEP_DEFAULT, journal=None) -> list[str]:
+    """`sweep` over the scratch and build roots (one pass when they coincide); returns removed paths.
+    With no ``journal`` given, removals go to the settings-home deletion log where the engine is importable."""
+    owned = None
+    if journal is None:
+        journal = owned = _own_journal()
     removed: list[str] = []
     for root in sorted({str(scratch_root()), str(build_root())}):
-        removed += sweep(root, keep=keep)
+        removed += sweep(root, keep=keep, journal=journal)
+    if owned is not None:
+        owned.finish()
     return removed
 
 

@@ -28,7 +28,7 @@ def test_outage_basis_cache_is_not_reused_when_lane_is_healthy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, where: str
 ) -> None:
     repo = _repo(tmp_path)
-    found = {"findings": [], "thin_corpus": [{"why_insufficient": "example-retrieval-repo unreachable; no band searched"}]}
+    found = {"findings": [], "thin_corpus": [{"why_insufficient": "project-rag unreachable; no band searched"}]}
     run_dir = _run_dir(repo, found if where == "found" else None)
     if where != "found":
         basis = run_dir if where == "basis" else run_dir / "pre-planning" / "p1"
@@ -41,7 +41,7 @@ def test_outage_basis_cache_is_not_reused_when_lane_is_healthy(
 def test_outage_basis_cache_is_reused_while_lane_still_unhealthy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     run_dir = _run_dir(repo)
-    (run_dir / "corpus-basis.md").write_text("example-retrieval-repo unreachable", encoding="utf-8")
+    (run_dir / "corpus-basis.md").write_text("project-rag unreachable", encoding="utf-8")
     monkeypatch.setattr(rag_health, "repo_verdict", lambda *_a, **_k: _UNHEALTHY)
     assert emit._found_material_present(repo, "run-9") is True
 

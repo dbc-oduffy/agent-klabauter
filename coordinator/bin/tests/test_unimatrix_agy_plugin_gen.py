@@ -1303,3 +1303,51 @@ def test_no_projected_file_keeps_an_unexpanded_plugin_root_token(plugin, tmp_pat
              if p.is_file() and b"CLAUDE_PLUGIN_ROOT" in p.read_bytes()]
     assert leaks == []
     assert b"${PLUGIN_ROOT}/x" in (out / "skills" / "tok" / "SKILL.md").read_bytes()
+
+
+def test_zero_mcp_agy_agent_gets_inherit_mcp_false_and_mcp_agent_omits_it(plugin, tmp_path: Path) -> None:
+    (plugin / "agents").mkdir(exist_ok=True)
+    (plugin / "agents" / "lean.md").write_text(
+        "---\nname: lean\ndescription: L\nmodel: haiku\ntools: [Read, Bash]\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (plugin / "agents" / "rag.md").write_text(
+        "---\nname: rag\ndescription: R\nmodel: sonnet\ntools: [Read, mcp__project-rag__project_symbol]\n---\nBody\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out-mcp"
+    gen.generate(plugin, out, "agy")
+    lean_text = (out / "agents" / "lean.md").read_text(encoding="utf-8")
+    rag_text = (out / "agents" / "rag.md").read_text(encoding="utf-8")
+    assert "inheritMcp: false" in lean_text
+    assert "inheritMcp: false" not in rag_text
+
+
+def test_native_hook_run_command_entries_translate_to_agy_shim(plugin, tmp_path: Path, monkeypatch) -> None:
+    hooks = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash|Edit",
+                    "hooks": [
+                        {"type": "command", "command": "hook-run", "args": ["--stdin-hook", "--advisory", "hooks.flag_em_poll_in_flight"]},
+                        {"type": "command", "command": "hook-run", "args": ["--stdin-hook", "--when-applies=g1", "--", "python3", "-c", "pass"]},
+                    ],
+                }
+            ]
+        }
+    }
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    out = tmp_path / "out-hr"
+    report = gen.generate(plugin, out, "agy")
+    assert [u for u in report["unmapped"] if u["kind"] == "hook-command"] == []
+    generated = json.loads((out / "hooks.json").read_text(encoding="utf-8"))
+    cmds = [h["command"] for g in generated["pre-tool-use"]["PreToolUse"] for h in g["hooks"]]
+    assert len(cmds) == 2
+    assert any("hooks.flag_em_poll_in_flight" in c for c in cmds)
+    assert any(f"-- --when-applies=g1 -- {gen._agy_python()} -c pass" in c for c in cmds)
+
+    monkeypatch.setattr(gen.os, "name", "nt")
+    win_handler = {"type": "command", "command": "hook-run", "args": ["--stdin-hook", "--when-applies=g1", "--", "python3", "-c", "pass"]}
+    assert "-- --when-applies=g1 -- python -c pass" in gen._agy_hook_run_command(win_handler, out, "PreToolUse")
+    assert "-- --when-applies=g1 -- python -c pass" in gen._vibe_hook_run_command(win_handler, out)

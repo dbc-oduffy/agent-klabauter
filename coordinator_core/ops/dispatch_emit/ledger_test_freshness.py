@@ -140,7 +140,74 @@ def leg_source_run(repo_root: Path, run_id: Optional[str]) -> Optional[str]:
     return run_id
 
 
+#: invariant: not in `_LEG_RECORD_NAMES`, so it credits no `tested_blobs` or `tested_targets`.
+STALE_RERUN_RECORD_NAME = "stale-rerun-leg.json"
+
+
+def _record_is_red(record: Mapping) -> bool:
+    return bool(record.get("failing")) or record.get("status_after", record.get("status")) in _RED_STATUSES
+
+
+def wider_red_note(repo_root: Path, run_id: Optional[str]) -> Optional[str]:
+    """Why the narrow stale rerun cannot vouch for `run_id`: its wider `test-leg.json` (own or resume
+    ancestor's) is red. None when there is no such record or its red is not gating: every failure pre-existing
+    at base (`leg_credit`), or every failure non-gating in a complete `fail` run that ran tests, or only
+    managed-temp leaks."""
+    from coordinator_core.ops.dispatch_emit import landing_integrity
+    from coordinator_core.ops.dispatch_emit.landing_targeted_tests import managed_temp_leaks
+    from coordinator_core.ops.review_test_blocker import non_gating_ids
+
+    record = landing_integrity.test_leg_record(Path(repo_root), leg_source_run(repo_root, run_id))
+    if not record or not _record_is_red(record) or leg_credit(record) or managed_temp_leaks(record):
+        return None
+    failing = _node_ids(record.get("failing")) or set()
+    complete = (
+        record.get("status_after", record.get("status")) == "fail"
+        and record.get("tests_run")
+        and not record.get("over_budget")
+        and not record.get("incomplete_evidence")
+    )
+    if failing and complete and failing <= set(non_gating_ids(failing, str(repo_root))):
+        return None
+    named = ", ".join(sorted(failing)) or "none named"
+    return (
+        f"the run's wider test record is red (failing: {named}); a narrow rerun does not override it, "
+        "measure the wider test leg again"
+    )
+
+
+def _narrow_records(repo_root: Path, run_id: Optional[str]) -> Iterator[Mapping]:
+    """The stale rerun's records of `run_id` and its leg ancestor; none while the wider leg is red."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path, safe_id
+
+    if wider_red_note(repo_root, run_id) is not None:
+        return
+    for rid in dict.fromkeys((run_id, leg_source_run(repo_root, run_id))):
+        if not (isinstance(rid, str) and safe_id(rid)):
+            continue
+        try:
+            path = measured_rev_record_path(Path(repo_root), rid).parent / STALE_RERUN_RECORD_NAME
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, Mapping):
+            yield record
+
+
 def _leg_measured_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
+    """Newest `measured_at` (UTC) over the wider leg (`_wider_leg_at`) and the stale rerun's own records
+    (`_narrow_records`) that are not themselves red; None when neither vouches."""
+    from coordinator_core.ops.dispatch_emit import test_leg_freshness
+
+    stamps = [_wider_leg_at(repo_root, run_id)]
+    stamps.extend(
+        _parse_aware(test_leg_freshness.leg_stamp(dict(r))["measured_at"])
+        for r in _narrow_records(repo_root, run_id) if not _record_is_red(r)
+    )
+    return max((s for s in stamps if s is not None), default=None)
+
+
+def _wider_leg_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
     """The run's own test-leg `measured_at` (UTC), None when the run has no leg record, no usable stamp, or a leg
     that recorded itself red: the leg writer stamps every leg, so a stamp alone never vouches for a failing run.
     A resumed run reads the leg of the nearest `resumed_from` ancestor that ran one (`leg_source_run`)."""
@@ -148,7 +215,7 @@ def _leg_measured_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetim
 
     run_id = leg_source_run(repo_root, run_id)
     record = landing_integrity.test_leg_record(Path(repo_root), run_id)
-    if record and (record.get("failing") or record.get("status_after", record.get("status")) in _RED_STATUSES):
+    if record and _record_is_red(record):
         from coordinator_core.ops.dispatch_emit.landing_targeted_tests import managed_temp_leaks
 
         if not managed_temp_leaks(record):
@@ -353,7 +420,7 @@ def _recorded_run_at(
     `leg_source_run` ancestor, under both its record dir and `scratch/warp/<run>`. A green record counts as
     stamped; one red only on `pre_existing` nodes (`leg_credit`) counts when it carries `tests_ran_at` and its
     `covered_writes` names `newest_write`. A red-beyond-`pre_existing`, errored, zero-run, over-budget or
-    unreadable record counts for nothing."""
+    unreadable record counts for nothing. A green stale-rerun record (`_narrow_records`) counts the same way."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir, safe_id
 
     stamps: list = []
@@ -379,6 +446,11 @@ def _recorded_run_at(
                     continue
                 if stamp is not None:
                     stamps.append(stamp)
+    for record in _narrow_records(root, run_id):
+        if _green_record(record):
+            stamp = _parse_aware(record.get(TESTS_RAN_AT_KEY)) or _parse_aware(record.get("measured_at"))
+            if stamp is not None:
+                stamps.append(stamp)
     return max(stamps, default=None)
 
 
@@ -496,6 +568,8 @@ def stale_tests_refusal(
     test-leg `measured_at` exists (a peer's touch is not an edit); content that differs, or that no credited
     record names, is refused. A missing hash is never a match. None also when no
     write exists or every write's bytes equal HEAD (a no-net restore). A naive stamp is refused, never assumed UTC.
+    The stale rerun's `stale-rerun-leg.json` counts only while the wider leg is not red; a refusal under a red
+    wider leg appends `wider_red_note`.
     """
     writes = _without_generated(writes)
     if _nothing_testable(writes):
@@ -512,12 +586,14 @@ def stale_tests_refusal(
     recorded_at = _recorded_run_at(repo_root, run_id, newest[1])
     inline_at = _inline_tests_at(inline_review)
     stamp = max((s for s in (ran, leg_at, reverify_at, recorded_at, inline_at) if s is not None), default=None)
+
+    def refused(detail: str) -> str:
+        red = wider_red_note(repo_root, run_id)
+        return f"{STALE_TESTS_REASON}: {detail}" + (f"; {red}" if red else "")
+
     if stamp is None:
         shown = "absent" if raw in (None, "") else f"unusable ({raw!r})"
-        return (
-            f"{STALE_TESTS_REASON}: {TESTS_RAN_AT_KEY} {shown}; "
-            f"newest write {newest[1]} edited {edited.isoformat()}"
-        )
+        return refused(f"{TESTS_RAN_AT_KEY} {shown}; newest write {newest[1]} edited {edited.isoformat()}")
     if stamp >= edited:
         return None
     newer = _files_newer(repo_root, writes, stamp.timestamp())
@@ -525,14 +601,13 @@ def stale_tests_refusal(
     if newer and not untested:
         return None
     if leg_at is None:
-        return (
-            f"{STALE_TESTS_REASON}: newest write {newest[1]} edited {edited.isoformat()}, "
-            f"{TESTS_RAN_AT_KEY} {stamp.isoformat()}"
+        return refused(
+            f"newest write {newest[1]} edited {edited.isoformat()}, {TESTS_RAN_AT_KEY} {stamp.isoformat()}"
         )
     changed = _changed_since_leg(repo_root, leg_run, leg_at, untested) if untested else None
     if changed is None:
         return None
-    return (
-        f"{STALE_TESTS_REASON}: {changed} changed after the test leg measured it; "
+    return refused(
+        f"{changed} changed after the test leg measured it; "
         f"newest write {newest[1]} edited {edited.isoformat()}, test leg {leg_at.isoformat()}"
     )

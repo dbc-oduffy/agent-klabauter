@@ -91,7 +91,7 @@ SPOOLED = "ask-20261210T110000-382b0a"
 def _hold_refire_behind_waiter(monkeypatch, behind: str) -> None:
     from coordinator_core.ask_spool import held
 
-    monkeypatch.setattr(held, "waiting_runs", lambda root: {SPOOLED: (behind,)})
+    monkeypatch.setattr(held, "waiting_on", lambda root, run_id: (behind,) if run_id == SPOOLED else ())
 
 
 def _park_on_spooled(root: Path) -> None:

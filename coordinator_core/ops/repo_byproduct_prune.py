@@ -3,7 +3,8 @@
 Fired detached from the SessionStart async dispatcher (`spawn_if_due`), also runnable as
 `python repo_byproduct_prune.py [--force] [--dry-run]` from inside a repo. One run walks
 `repo_byproduct_policy.CATEGORIES` and deletes the units `select_victims` names, bounded by
-`BUDGET_SECONDS` of process time. Spawn-free: os.scandir/lstat only.
+`BUDGET_SECONDS` of process time, by os.scandir/lstat. Each deletion is journaled first, which
+may spawn one git grep when something under `scratch/` goes.
 
 A stamp in `.coordinator-local` debounces runs and is written only when a run finished; a run
 that exhausts its budget leaves it unwritten and resumes at the next session start. A unit
@@ -14,6 +15,7 @@ young. Never raises.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -40,6 +42,8 @@ _DAY = 86400.0
 _MAX_GLOB_DEPTH = 2
 _CHECK_EVERY = 64
 _OLD, _FRESH = "old", "fresh"
+_CODEX_HELD = ("codex-home", "codex-tmp")
+_SESSION_START_TRIGGER = "session-start:startup"
 
 # Process-time source; tests substitute a deterministic clock.
 _clock = time.process_time
@@ -92,6 +96,7 @@ class _U:
     is_dir: bool
     fresh: bool = False
     blocked: Optional[bool] = None
+    size: Optional[int] = None
 
 
 @dataclass
@@ -106,6 +111,8 @@ class _Ctx:
     deleted: dict
     skipped: dict
     prefix_hit: dict
+    journal: object = None
+    codex: Optional[bool] = None
 
 
 def _local_path(repo_root: str, name: str) -> str:
@@ -254,9 +261,10 @@ def _size(u: _U, limit: int, budget: _Budget, on_timeout: int) -> int:
     rss = _deps()[2]
     if not u.is_dir:
         try:
-            return 0 if rss._is_link(os.lstat(u.abs)) else os.lstat(u.abs).st_size
+            u.size = 0 if rss._is_link(os.lstat(u.abs)) else os.lstat(u.abs).st_size
         except OSError:
             return 0
+        return u.size
     stop, roomy = budget.step()
     total, n = 0, 0
     stack = [_deps()[0]._long(u.abs)]
@@ -289,6 +297,7 @@ def _size(u: _U, limit: int, budget: _Budget, on_timeout: int) -> int:
                 total += est.st_size
                 if total >= limit:
                     return total
+    u.size = total
     return total
 
 
@@ -383,8 +392,18 @@ def _blocked(ctx: _Ctx, cat, u: _U) -> bool:
             len(parts) == 3 and parts[1] == "warp" and parts[0] in ("state", "scratch")
             and not _deps()[2]._run_is_terminal(ctx.repo_root, parts[2])
         )
-        u.blocked = live or _tracked(ctx, cat, u)
+        u.blocked = live or _codex_held(ctx, parts) or _tracked(ctx, cat, u)
     return u.blocked
+
+
+def _codex_held(ctx: _Ctx, parts: "list[str]") -> bool:
+    if len(parts) < 2 or parts[0] != "scratch" or parts[1] not in _CODEX_HELD:
+        return False
+    if ctx.codex is None:
+        from coordinator_core.ops.deletion_journal import codex_scratch_in_use
+
+        ctx.codex = codex_scratch_in_use(ctx.repo_root)
+    return ctx.codex
 
 
 def _tracked(ctx: _Ctx, cat, u: _U) -> bool:
@@ -405,8 +424,12 @@ def _delete(ctx: _Ctx, cat, u: _U) -> None:
         return
     key = (cat.name, u.rel)
     ctx.inflight[key] = True
+    if ctx.journal is not None:
+        ctx.journal.before([(u.abs, u.size)])
     if not _remove(u.abs, ctx.budget):
         raise _Exhausted
+    if ctx.journal is not None:
+        ctx.journal.after(u.abs, error="still on disk after delete" if os.path.lexists(u.abs) else None)
     ctx.inflight.pop(key, None)
     ctx.deleted[cat.name] = ctx.deleted.get(cat.name, 0) + 1
 
@@ -546,6 +569,7 @@ def run_prune(
         lock = _local_path(root, LOCK_NAME)
         if apply and not _acquire(lock, now):
             return result
+        journal = None
         try:
             prune_claude_temp, policy, _ = _deps()
             clock_start = _clock()
@@ -559,6 +583,12 @@ def run_prune(
                 ignore_lines=frozenset(ln.strip() for ln in lines),
                 inflight=_load_inflight(root), deleted={}, skipped={}, prefix_hit={},
             )
+            if apply:
+                from coordinator_core.ops.deletion_journal import DeletionJournal
+
+                journal = ctx.journal = DeletionJournal(
+                    root, "repo_byproduct_prune", roots=[c.relpath for c in policy.CATEGORIES]
+                )
             try:
                 for cat in policy.CATEGORIES:
                     _prune_category(ctx, cat)
@@ -576,6 +606,8 @@ def run_prune(
                 process_ms=round((_clock() - clock_start) * 1000, 1),
             )
         finally:
+            if journal is not None:
+                result.update({k: v for k, v in journal.finish().items() if v})
             if apply:
                 try:
                     os.unlink(lock)
@@ -593,7 +625,7 @@ def spawn_if_due(repo_root: str, spawn: "Optional[Callable[..., bool]]" = None) 
             return False
         if spawn is None:
             from coordinator_core.ops.ceremony.detached_spawn import spawn_detached as spawn
-        return bool(spawn(str(repo_root), _SCRIPT, []))
+        return bool(spawn(str(repo_root), _SCRIPT, ["--trigger", _SESSION_START_TRIGGER]))
     except Exception:  # noqa: BLE001
         return False
 
@@ -602,7 +634,11 @@ def main(argv: "list[str]") -> int:
     try:
         root = _deps()[0].find_repo_root(os.getcwd())
         if root:
-            result = run_prune(root, force="--force" in argv[1:], apply="--dry-run" not in argv[1:])
+            from coordinator_core.ops.deletion_journal import trigger_scope
+
+            trigger = next((value for flag, value in zip(argv[1:], argv[2:]) if flag == "--trigger"), None)
+            with trigger_scope(trigger) if trigger else contextlib.nullcontext():
+                result = run_prune(root, force="--force" in argv[1:], apply="--dry-run" not in argv[1:])
             if "--dry-run" in argv[1:]:
                 print(json.dumps(result, default=str))
     except Exception:  # noqa: BLE001

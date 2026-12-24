@@ -608,6 +608,7 @@ def test_handler_prints_a_subagent_write_for_its_live_run(tmp_path, monkeypatch)
     from coordinator_core.ops.dispatch_emit import kept_work, run_write_prints
 
     _live_run(monkeypatch, "runW", SESSION)
+    assert run_write_prints.bind_leg(tmp_path, "runW", "a" * 16)
     target = tmp_path / "f.txt"
     target.write_bytes(b"run bytes\n")
 
@@ -619,6 +620,23 @@ def test_handler_prints_a_subagent_write_for_its_live_run(tmp_path, monkeypatch)
     )
 
     assert run_write_prints.read(tmp_path, "runW") == {"f.txt": kept_work.blob_sha(b"run bytes\n")}
+
+
+def test_handler_does_not_print_a_subagent_write_with_no_evidence_for_the_live_run(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    _live_run(monkeypatch, "runW", SESSION)
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"stray bytes\n")
+
+    asyncio.run(
+        pad._handler(
+            {"session_id": SESSION, "agent_id": "b" * 16, "tool_name": "Edit", "file_path": str(target)},
+            repo_root=tmp_path,
+        )
+    )
+
+    assert run_write_prints.read(tmp_path, "runW") is None
 
 
 def test_handler_does_not_print_the_ems_own_write_or_a_non_write_tool(tmp_path, monkeypatch):

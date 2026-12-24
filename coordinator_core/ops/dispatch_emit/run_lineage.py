@@ -10,6 +10,8 @@ Negative-spec:
 
 from __future__ import annotations
 
+import bisect
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
@@ -49,11 +51,10 @@ def chain_kin(
     except (OSError, ValueError, KeyError, TypeError):
         tokens = {}
 
-    # trap: only another run's record is held for the call; `run_id`'s own can be rebound within it.
+    # trap: `run_id`'s own record can be rebound within the call; `read_run_once` keys on its (mtime_ns, size).
     def sizings_of(rid: str) -> set[str]:
         try:
-            rd = record_dir(root, rid)
-            rec = rl.read_run(rd) if rid == run_id else call_io_scope.memo("chain-kin-run", str(rd), lambda: rl.read_run(rd))
+            rec = read_run_once(record_dir(root, rid)) or {}
         except ValueError:
             rec = None
         rec = rec or {}
@@ -66,7 +67,7 @@ def chain_kin(
     cur = run_id
     for _ in range(rl.CARRIED_HOP_CAP):
         try:
-            prev = (rl.read_run(record_dir(root, cur)) or {}).get(rl.RESUMED_FROM_FIELD)
+            prev = (read_run_once(record_dir(root, cur)) or {}).get(rl.RESUMED_FROM_FIELD)
         except ValueError:
             break
         if not (isinstance(prev, str) and prev and prev not in chain and prev != run_id):
@@ -87,6 +88,49 @@ def chain_kin(
 
 def _stamp(run_id: str) -> str:
     return (re.findall(r"\d{8}T\d{6}", run_id) or [""])[-1]
+
+
+def read_run_once(dir_: Path) -> Optional[dict]:
+    """`requirements_ledger.read_run(dir_)`, read and parsed once per `call_io_scope` while run.json's
+    (mtime_ns, size) is unchanged. Callers never mutate the result."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    if not call_io_scope.scope_open():
+        return rl.read_run(dir_)
+    target = os.path.join(dir_, rl.RUN_FILE)
+    try:
+        st = os.stat(target)
+    except OSError:
+        return None
+    return call_io_scope.memo("run-json", f"{target}\0{st.st_mtime_ns}\0{st.st_size}", lambda: rl.read_run(dir_))
+
+
+def _record_root_index(base: Path) -> tuple[list, dict]:
+    """(sorted entry names, `{token: names}` filled by `_named_for` as tokens are asked) from the scope's one
+    scan of `base`, built once per `call_io_scope`. Raises OSError/ValueError as the scan does."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import stranded_sibling
+
+    return call_io_scope.memo("record-root-index", str(base), lambda: (stranded_sibling.root_names(base), {}))
+
+
+def _named_for(index: tuple[list, dict], stems: set, tokens: set) -> list:
+    """The sorted safe index names that start `warp-<stem>-` for a stem or carry a 6-character token as a dash part."""
+    names, by_part = index
+    found: set = set()
+    for token in tokens:
+        if token not in by_part:
+            holding = [n for n in names if token in n] if len(token) == 6 else []
+            by_part[token] = [n for n in holding if token in n.split("-")]
+        found.update(by_part[token])
+    for stem in stems:
+        prefix = f"warp-{stem}-"
+        for at in range(bisect.bisect_left(names, prefix), len(names)):
+            if not names[at].startswith(prefix):
+                break
+            found.add(names[at])
+    return sorted(n for n in found if safe_id(n))
 
 
 def _halt_status(rd: Path) -> tuple[Optional[str], Optional[str]]:
@@ -245,7 +289,7 @@ def run_lineage_ids(root: Path, run_id: str) -> frozenset:
 
     def record(rid: str) -> dict:
         try:
-            return rl.read_run(record_dir(Path(root), rid)) or {}
+            return read_run_once(record_dir(Path(root), rid)) or {}
         except (OSError, ValueError):
             return {}
 
@@ -259,7 +303,7 @@ def run_lineage_ids(root: Path, run_id: str) -> frozenset:
             members.append(prev)
             cur = prev
         try:
-            names = [p.name for p in record_dir(Path(root), run_id).parent.iterdir()]
+            index = _record_root_index(record_dir(Path(root), run_id).parent)
         except (OSError, ValueError):
             return frozenset(members)
         sizings = set().union(*(_recorded_sizings(record(m)) for m in members))
@@ -269,9 +313,8 @@ def run_lineage_ids(root: Path, run_id: str) -> frozenset:
         }
         later = min((_stamp(m) for m in members if _stamp(m)), default="")
         pending = [
-            n for n in sorted(names)
-            if n not in members and safe_id(n) and (not _stamp(n) or _stamp(n) > later)
-            and (any(n.startswith(f"warp-{s}-") for s in stems) or tokens & set(n.split("-")))
+            n for n in _named_for(index, stems, tokens)
+            if n not in members and (not _stamp(n) or _stamp(n) > later)
         ]
         for _ in range(rl.CARRIED_HOP_CAP):
             grew = [

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from coordinator_core.group_em import session_registry
+from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.ops.fleet.scratch_hygiene_plan import _is_link
 from coordinator_core.temp_layout import (
     FLEET_DIRNAME,
@@ -266,6 +267,7 @@ def _drain_tree(
     already: int = 0,
     floor: int = 0,
     state: Optional[_DrainState] = None,
+    journal=None,
 ) -> int:
     """Unlink or rmdir one entry at a time, children before parents.
 
@@ -283,12 +285,23 @@ def _drain_tree(
             return True
         return False
 
+    def failed(path: str, exc: OSError) -> None:
+        state.fail()
+        if journal is not None and os.path.normpath(path) != os.path.normpath(root):
+            top = os.path.relpath(path, root).split(os.sep, 1)[0]
+            if top not in noted:
+                noted.add(top)
+                journal.after(os.path.join(root, top), error=exc)
+
+    noted: set[str] = set()
     stack: list[tuple[str, bool]] = [(root, False)]
     while stack:
         if stop():
             break
         cur, seen = stack.pop()
         is_root = os.path.normpath(cur) == os.path.normpath(root)
+        if journal is not None and not seen and os.path.dirname(cur) == root:
+            journal.before([(cur, None)])
         if not is_root and (_is_link(cur) or not os.path.isdir(cur)):
             try:
                 size = os.lstat(cur).st_size if not _is_link(cur) else 0
@@ -298,16 +311,16 @@ def _drain_tree(
                 os.unlink(cur)
                 removed += 1
                 state.ok(size)
-            except OSError:
-                state.fail()
+            except OSError as exc:
+                failed(cur, exc)
             if stop():
                 break
             continue
         if not seen:
             try:
                 kids = [entry.path for entry in os.scandir(cur)]
-            except OSError:
-                state.fail()
+            except OSError as exc:
+                failed(cur, exc)
                 continue
             stack.append((cur, True))
             for kid in reversed(kids):
@@ -319,8 +332,8 @@ def _drain_tree(
             os.rmdir(cur)
             removed += 1
             state.ok()
-        except OSError:
-            state.fail()
+        except OSError as exc:
+            failed(cur, exc)
         if stop():
             break
     return removed
@@ -334,6 +347,7 @@ def drain_tombstones(
     budget_seconds: Optional[float] = DEFAULT_DRAIN_BUDGET_S,
     max_entries: Optional[int] = DEFAULT_DRAIN_MAX_ENTRIES,
     fail_limit: Optional[int] = DEFAULT_DRAIN_FAIL_LIMIT,
+    journal=None,
 ) -> DrainReport:
     """Delete ``.reap`` contents one entry at a time, bounded; returns a ``DrainReport``.
 
@@ -341,6 +355,8 @@ def drain_tombstones(
     removed: a floor set to the tombstoned entry count makes a pass delete at least what it moved in.
     ``budget_seconds`` (wall and process CPU), ``max_entries`` and ``fail_limit`` (consecutive failed
     removals with nothing yet removed) always bound the pass, floor included; each defaults finite.
+    ``journal`` (a ``DeletionJournal``) gets one row per direct ``.reap`` child before its first removal;
+    a child drained over several passes gets a row in each.
     """
     check = check or (lambda: False)
     state = _DrainState(budget_seconds, max_entries, fail_limit)
@@ -354,7 +370,9 @@ def drain_tombstones(
         reap = pytest_dir / REAP_DIRNAME
         if _is_link(reap) or not reap.is_dir():
             continue
-        removed += _drain_tree(str(reap), check, keep_root=True, already=removed, floor=min_entries, state=state)
+        removed += _drain_tree(
+            str(reap), check, keep_root=True, already=removed, floor=min_entries, state=state, journal=journal
+        )
     report = DrainReport(removed)
     report.bytes_freed = state.bytes_freed
     report.failed = state.failed
@@ -584,7 +602,9 @@ def sweep_dead_runs(
         for run_dir in retain_recent(pytest_dir, now, apply=apply):
             records.append({"repo": pytest_dir.parent.name, "path": str(run_dir), "action": "would-delete"})
     if apply:
-        records.drain = drain_tombstones(budget_seconds=budget_seconds)
+        journal = DeletionJournal(None, "pytest_basetemp_sweep")
+        records.drain = drain_tombstones(budget_seconds=budget_seconds, journal=journal)
+        journal.finish()
         for rec in records:
             rec["action"] = "deleted" if not Path(rec["path"]).exists() else "delete-failed"
     return records

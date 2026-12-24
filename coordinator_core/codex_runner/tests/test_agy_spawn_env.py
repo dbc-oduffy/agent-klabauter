@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,127 @@ def test_transcript_write_through_lands_in_real_brain(tmp_path: Path) -> None:
     assert real_transcript.read_text(encoding="utf-8") == '{"turn": 1}\n'
 
 
+def test_parent_conversations_sqlite_dir_is_not_linked_into_worker_home(tmp_path: Path) -> None:
+    real_home = _seed_real_home(tmp_path)
+    conv_dir = real_home / ".gemini" / "antigravity-cli" / "conversations"
+    conv_dir.mkdir(parents=True, exist_ok=True)
+    (conv_dir / "em-live.db").write_bytes(b"sqlite")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    env: dict[str, str] = {"HOME": str(real_home)}
+    ctx = ase.shape_agy_child(env, repo_root=repo, profile="code", environ={}, platform="linux")
+    assert ctx.status == "shaped" and ctx.scratch_home is not None
+    assert not (ctx.scratch_home / ".gemini" / "antigravity-cli").is_symlink()
+    assert not os.path.lexists(ctx.scratch_home / ".gemini" / "antigravity-cli" / "conversations")
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("initial", ["existing", "missing-dirs", "missing-app"])
+def test_em_conversations_and_presence_survive_worker_home_cleanup(tmp_path, monkeypatch, platform, initial):
+    real_home = tmp_path / "real-home"
+    gemini = real_home / ".gemini"
+    gemini.mkdir(parents=True)
+    app = gemini / "antigravity-cli"
+    names = ("conversations", "presence")
+    if initial != "missing-app":
+        app.mkdir()
+    if initial == "existing":
+        for name in names:
+            (app / name).mkdir()
+            (app / name / "prior").write_text(name, encoding="utf-8")
+
+    junctions = []
+    native_junction = ase._make_junction
+
+    def junction(src, dst):
+        junctions.append((Path(src), Path(dst)))
+        if os.name == "nt":
+            native_junction(src, dst)
+        else:
+            os.symlink(src, dst, target_is_directory=True)
+
+    monkeypatch.setattr(ase, "_make_junction", junction)
+
+    def shape(keep):
+        env = {"HOME": str(real_home), "USERPROFILE": str(real_home)}
+        ctx = ase.shape_agy_child(env, repo_root=tmp_path, profile="code", keep_em_doctrine=keep,
+                                  environ={}, platform=platform)
+        assert ctx.status == "shaped" and ctx.scratch_home == Path(env["HOME"])
+        if platform == "win32":
+            assert Path(env["USERPROFILE"]) == ctx.scratch_home
+        return ctx
+
+    worker = shape(False)
+    worker_app = worker.scratch_home / ".gemini" / "antigravity-cli"
+    for name in names:
+        assert not os.path.lexists(worker_app / name)
+        (worker_app / name).mkdir(parents=True)
+        (worker_app / name / "worker").write_text(name, encoding="utf-8")
+        assert not (app / name / "worker").exists()
+    if initial != "existing":
+        assert all(not (app / name).exists() for name in names)
+
+    em = shape(True)
+    em_app = em.scratch_home / ".gemini" / "antigravity-cli"
+    assert em.scratch_home != worker.scratch_home
+    for name in names:
+        assert (em_app / name).is_dir()
+        assert os.path.samefile(em_app / name, app / name)
+        if initial == "existing":
+            assert (em_app / name / "prior").read_text(encoding="utf-8") == name
+        (em_app / name / "em").write_text(name, encoding="utf-8")
+        assert (app / name / "em").read_text(encoding="utf-8") == name
+        assert not (worker_app / name / "em").exists()
+        if platform == "win32":
+            assert (app / name, em_app / name) in junctions
+
+    assert ase.cleanup_agy_child(worker)
+    assert ase.cleanup_agy_child(em)
+    assert not worker.scratch_home.exists() and not em.scratch_home.exists()
+    resumed = shape(True)
+    resumed_app = resumed.scratch_home / ".gemini" / "antigravity-cli"
+    for name in names:
+        assert (app / name / "em").read_text(encoding="utf-8") == name
+        assert (resumed_app / name / "em").read_text(encoding="utf-8") == name
+        assert not (app / name / "worker").exists()
+        if initial == "existing":
+            assert (app / name / "prior").read_text(encoding="utf-8") == name
+    assert ase.cleanup_agy_child(resumed)
+
+
+def test_new_em_home_does_not_reuse_live_pre_persistence_generation(tmp_path):
+    real_home = tmp_path / "real-home"
+    real_app = real_home / ".gemini" / "antigravity-cli"
+    real_app.mkdir(parents=True)
+    root = ase._worker_root(tmp_path, real_home.resolve(), {}, {}, windows=False)
+    old_id = ase._worker_identity(real_home.resolve(), "code", True, True, "linux")
+    identity = root / f"v2-{old_id}"
+    with ase._identity_lock(identity, create=True):
+        generation = ase._new_generation(identity)
+        old_app = generation / "home" / ".gemini" / "antigravity-cli"
+        (old_app / "conversations").mkdir(parents=True)
+        (old_app / "conversations" / "active").write_text("old EM", encoding="utf-8")
+        lifetime = ase._lease_generation(identity, generation)
+        ase._publish(generation)
+
+    try:
+        env = {"HOME": str(real_home)}
+        ctx = ase.shape_agy_child(env, repo_root=tmp_path, profile="code", keep_em_doctrine=True,
+                                  omit_mcp=True, environ={}, platform="linux")
+        try:
+            assert ctx.status == "shaped"
+            assert ctx.scratch_home != generation / "home"
+            new_app = ctx.scratch_home / ".gemini" / "antigravity-cli"
+            for name in ("conversations", "presence"):
+                assert os.path.samefile(new_app / name, real_app / name)
+            assert (old_app / "conversations" / "active").read_text(encoding="utf-8") == "old EM"
+        finally:
+            ase.cleanup_agy_child(ctx)
+    finally:
+        assert ase._release_lifetime(lifetime)
+
+
 def test_pretool_and_posttool_hooks_fire_and_resolve_real_settings_home(tmp_path: Path) -> None:
     real_home = _seed_real_home(tmp_path)
     real_settings = real_home / ".agent-coordinator-settings"
@@ -305,7 +427,7 @@ def test_darwin_links_keychains_and_linux_omits_keychains(tmp_path: Path) -> Non
 
 
 def test_windows_uses_junctions_and_hardlink_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _isolated_scratch_root: Path
 ) -> None:
     real_home = _seed_real_home(tmp_path, with_keychains=False)
     repo = tmp_path / "repo"
@@ -325,21 +447,38 @@ def test_windows_uses_junctions_and_hardlink_fallback(
 
     monkeypatch.setattr(ase, "_make_junction", fake_junction)
     monkeypatch.setattr(os, "symlink", failing_file_symlink)
+    foreign = tmp_path / "foreign-localappdata"
+    foreign.mkdir()
+    def volume(path):
+        return "C:" if path == real_home or real_home in path.parents else "D:"
+
+    real_link = os.link
+    def same_volume_link(src, dst):
+        if volume(Path(src)) != volume(Path(dst)):
+            raise OSError(errno.EXDEV, "cross-volume link")
+        real_link(src, dst)
+
+    monkeypatch.setattr(ase, "_volume", volume)
+    monkeypatch.setattr(os, "link", same_volume_link)
 
     env = {"USERPROFILE": str(real_home), "HOME": str(real_home)}
-    ctx = ase.shape_agy_child(env, repo_root=repo, profile="read", environ={}, platform="win32")
+    ctx = ase.shape_agy_child(env, repo_root=repo, profile="read", environ={"localappdata": str(foreign)}, platform="win32")
 
     assert ctx.status == "shaped"
     assert ctx.scratch_home is not None
     assert env["USERPROFILE"] == str(ctx.scratch_home)
     assert env["HOME"] == str(ctx.scratch_home)
     junction_names = {Path(dst).name for _, dst in junctions}
-    assert {"antigravity-cli", "hooks", "bin", "scripts"}.issubset(junction_names)
+    assert {"brain", "hooks", "bin", "scripts"}.issubset(junction_names)
 
     linked_oauth = ctx.scratch_home / ".gemini" / "oauth_creds.json"
     assert linked_oauth.is_file()
     assert not linked_oauth.is_symlink()
     assert os.path.samefile(linked_oauth, real_home / ".gemini" / "oauth_creds.json")
+    assert real_home in ctx.scratch_home.parents
+    assert _isolated_scratch_root not in ctx.scratch_home.parents
+    assert ctx.omitted_mcp
+    assert ase.cleanup_agy_child(ctx)
 
 
 def test_windows_link_failure_cleans_up_and_returns_skipped(
@@ -373,9 +512,262 @@ def test_windows_link_failure_cleans_up_and_returns_skipped(
     assert env["USERPROFILE"] == str(real_home)
     assert env["HOME"] == str(real_home)
 
-    worker_root = _isolated_scratch_root / "agy-worker-home"
-    if worker_root.exists():
-        assert list(worker_root.iterdir()) == []
+    assert "cross-device" not in ctx.reason
+    assert str(real_home) not in ctx.reason
+    assert not list(real_home.glob(".agy-worker-home/**/home"))
+
+
+def _shape(home: Path, repo: Path, *, platform: str = "linux", environ=None):
+    return ase.shape_agy_child(
+        {"HOME": str(home)}, repo_root=repo, profile="read", platform=platform,
+        environ={} if environ is None else environ,
+    )
+
+
+def test_locked_leftover_and_stale_cleanup(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    monkeypatch.setattr(ase, "_make_junction", lambda src, dst: os.symlink(src, dst, target_is_directory=True))
+    first = _shape(home, tmp_path, platform="win32")
+    assert first.scratch_home is not None
+    updater = first.scratch_home / ".gemini/antigravity-cli/updater/update.lock"
+    updater.parent.mkdir()
+    updater.write_text("held")
+    unlink = os.unlink
+    rename = os.rename
+
+    def locked_unlink(path, *args, **kwargs):
+        if Path(path) == updater:
+            raise PermissionError("updater held")
+        return unlink(path, *args, **kwargs)
+
+    def locked_rename(src, dst, *args, **kwargs):
+        if Path(src) == first.scratch_home.parent:
+            raise PermissionError("updater held")
+        return rename(src, dst, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", locked_unlink)
+        patch.setattr(os, "rename", locked_rename)
+        assert not ase.cleanup_agy_child(first)
+        assert updater.exists()
+        second = _shape(home, tmp_path, platform="win32")
+        third = _shape(home, tmp_path, platform="win32")
+        assert second.scratch_home == third.scratch_home != first.scratch_home
+        assert second.scratch_home is not None
+        assert (second.scratch_home / ".gemini/oauth_creds.json").read_text() == "content:oauth_creds.json"
+        assert not ase.cleanup_agy_child(first)
+        assert ase.cleanup_agy_child(second)
+        assert third.scratch_home.exists()
+    assert ase.cleanup_agy_child(third)
+    assert not first.scratch_home.exists()
+    assert (home / ".gemini/oauth_creds.json").exists()
+
+
+def test_interrupted_cleanup_cannot_republish_partial_home(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    first = _shape(home, tmp_path)
+    assert first.scratch_home is not None
+    pointer = first.scratch_home.parent.parent / "current"
+
+    def interrupted(path):
+        assert path == first.scratch_home
+        assert not pointer.exists()
+        (path / ".gemini/oauth_creds.json").unlink()
+        raise SystemExit(7)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ase, "fast_rmtree", interrupted)
+        with pytest.raises(SystemExit):
+            ase.cleanup_agy_child(first)
+    assert not pointer.exists()
+    assert first.scratch_home.exists()
+    second = _shape(home, tmp_path)
+    assert second.scratch_home is not None
+    assert second.scratch_home == first.scratch_home
+    assert (second.scratch_home / ".gemini/oauth_creds.json").read_text() == "content:oauth_creds.json"
+    assert ase.cleanup_agy_child(second)
+    assert (home / ".gemini/oauth_creds.json").exists()
+
+
+def test_same_volume_localappdata(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    local = tmp_path / "localappdata"
+    local.mkdir()
+    monkeypatch.setattr(ase, "_make_junction", lambda src, dst: os.symlink(src, dst, target_is_directory=True))
+    context = _shape(home, tmp_path, platform="win32", environ={"localAppData": str(local)})
+    assert context.scratch_home is not None
+    assert local in context.scratch_home.parents
+    assert ase.cleanup_agy_child(context)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="synthetic parent substitution needs rename of an open directory")
+def test_substituted_parent(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    local = tmp_path / "localappdata"
+    local.mkdir()
+    monkeypatch.setattr(ase, "_make_junction", lambda src, dst: os.symlink(src, dst, target_is_directory=True))
+    context = _shape(home, tmp_path, platform="win32", environ={"localAppData": str(local)})
+    assert context.scratch_home is not None
+    identity = context.scratch_home.parent.parent
+    moved = identity.with_name("moved-identity")
+    identity.rename(moved)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    sentinel = unrelated / "sentinel"
+    sentinel.write_text("untouched")
+    os.symlink(unrelated, identity, target_is_directory=True)
+    assert not ase.cleanup_agy_child(context)
+    assert sentinel.read_text() == "untouched"
+    refused = _shape(home, tmp_path, platform="win32", environ={"localAppData": str(local)})
+    assert refused.status == "skipped"
+    assert refused.reason == "unsafe home metadata"
+
+
+def test_unknown_lease_error_does_not_retire_live_generation(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    original = _shape(home, tmp_path)
+    assert original.scratch_home is not None
+    open_metadata = ase._open_metadata
+
+    def fail_lease_open(path, **kwargs):
+        if path.name.startswith("lease-"):
+            raise OSError(errno.EIO, "private error")
+        return open_metadata(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ase, "_open_metadata", fail_lease_open)
+        refused = _shape(home, tmp_path)
+        assert refused.status == "skipped"
+        assert refused.reason == "home shape unavailable"
+        assert (original.scratch_home / ".gemini/oauth_creds.json").exists()
+    assert ase.cleanup_agy_child(original)
+
+
+def test_identity_lock_contention_and_untrusted_pointer(tmp_path):
+    home = _seed_real_home(tmp_path)
+    original = _shape(home, tmp_path)
+    assert original.scratch_home is not None
+    identity = original.scratch_home.parent.parent
+    env = {"HOME": str(home)}
+    with ase._identity_lock(identity):
+        refused = ase.shape_agy_child(env, repo_root=tmp_path, profile="read", environ={}, platform="linux")
+    assert refused.status == "skipped"
+    assert refused.reason == "home identity busy"
+    assert env["HOME"] == str(home)
+    assert (original.scratch_home / ".gemini/oauth_creds.json").exists()
+
+    pointer = identity / "current"
+    current = pointer.read_text(encoding="ascii")
+    outside = tmp_path / "generation-default"
+    outside.mkdir()
+    sentinel = outside / "sentinel"
+    sentinel.write_text("untouched")
+    pointer.write_text(str(outside), encoding="ascii")
+    refused = _shape(home, tmp_path)
+    assert refused.status == "skipped"
+    assert refused.reason == "unsafe home metadata"
+    assert sentinel.read_text() == "untouched"
+    pointer.write_text(current, encoding="ascii")
+    assert ase.cleanup_agy_child(original)
+
+
+def test_readonly_link_left_untouched(tmp_path, monkeypatch):
+    home = _seed_real_home(tmp_path)
+    target = home / ".gemini/oauth_creds.json"
+    target.chmod(0o400)
+    symlink = os.symlink
+    monkeypatch.setattr(ase, "_make_junction", lambda src, dst: symlink(src, dst, target_is_directory=True))
+    monkeypatch.setattr(os, "symlink", lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EACCES, "denied")))
+    context = _shape(home, tmp_path, platform="win32")
+    assert context.scratch_home is not None
+    linked = context.scratch_home / ".gemini/oauth_creds.json"
+    assert os.path.samefile(target, linked)
+    unlink = os.unlink
+
+    def blocked(path, *args, **kwargs):
+        if Path(path) == linked:
+            raise PermissionError("read only")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", blocked)
+    assert not ase.cleanup_agy_child(context)
+    assert stat.S_IMODE(target.stat().st_mode) & stat.S_IWUSR == 0
+    assert target.read_text() == "content:oauth_creds.json"
+
+
+@pytest.mark.parametrize("last_action", ["cleanup", "crash"])
+def test_independent_holders_and_crash_recovery(tmp_path, _isolated_scratch_root, last_action):
+    home = _seed_real_home(tmp_path)
+    module = REPO_ROOT / "coordinator_core" / "codex_runner" / "agy_spawn_env.py"
+    assert Path(ase.__file__).resolve() == module
+    script = """
+import os
+import sys
+import json
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from coordinator_core.codex_runner import agy_spawn_env as ase
+module, home, repo, scratch = map(Path, sys.argv[2:])
+assert Path(ase.__file__).resolve() == module, ase.__file__
+ase.temp_layout.scratch_root = lambda _: scratch
+input()
+ctx = ase.shape_agy_child({'HOME': str(home)}, repo_root=repo, profile='read', environ={}, platform='linux')
+assert ctx.status == 'shaped', ctx.reason
+for name in ('oauth_creds.json', 'google_accounts.json', 'settings.json', 'state.json', 'installation_id',
+             'antigravity-cli/brain', 'config/hooks.json', 'config/config.json',
+             'config/plugins/coordinator/hooks', 'config/plugins/coordinator/bin', 'config/plugins/coordinator/scripts'):
+    assert (ctx.scratch_home / '.gemini' / name).exists()
+print(json.dumps({'module': str(Path(ase.__file__).resolve()), 'home': str(ctx.scratch_home)}), flush=True)
+assert (ctx.scratch_home / '.gemini/oauth_creds.json').read_text() == 'content:oauth_creds.json'
+action = input()
+assert (ctx.scratch_home / '.gemini/oauth_creds.json').read_text() == 'content:oauth_creds.json'
+if action == 'cleanup':
+    assert ase.cleanup_agy_child(ctx)
+else:
+    os._exit(0)
+"""
+    children = [subprocess.Popen(
+        [sys.executable, "-P", "-c", script, str(REPO_ROOT), str(module), str(home), str(tmp_path), str(_isolated_scratch_root)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ) for _ in range(2)]
+    reader = ThreadPoolExecutor(max_workers=2)
+    try:
+        for child in children:
+            child.stdin.write("start\n")
+            child.stdin.flush()
+        pending = [reader.submit(child.stdout.readline) for child in children]
+        published = [result.result(timeout=10).strip() for result in pending]
+        assert all(published), "a holder exited before publishing its HOME"
+        receipts = [json.loads(line) for line in published]
+        assert all(Path(receipt["module"]) == module for receipt in receipts)
+        paths = [Path(receipt["home"]) for receipt in receipts]
+        assert all(path.parent.name.startswith("generation-") for path in paths)
+        print(f"holder provenance ({last_action}): {json.dumps(receipts)}")
+        assert paths[0] == paths[1]
+        assert (paths[0] / ".gemini/oauth_creds.json").exists()
+        children[0].communicate("cleanup\n", timeout=10)
+        assert children[0].returncode == 0
+        assert (paths[1] / ".gemini/oauth_creds.json").exists()
+        children[1].communicate(last_action + "\n", timeout=10)
+        assert children[1].returncode == 0
+        if last_action == "cleanup":
+            assert not paths[1].exists()
+        recovered = _shape(home, tmp_path)
+        assert recovered.scratch_home is not None
+        assert recovered.scratch_home == paths[1]
+        assert (recovered.scratch_home / ".gemini/oauth_creds.json").exists()
+        assert ase.cleanup_agy_child(recovered)
+        assert not recovered.scratch_home.exists()
+        assert (home / ".gemini/oauth_creds.json").exists()
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+        reader.shutdown(wait=True)
 
 
 def test_cleanup_deletes_scratch_home_and_preserves_real_home(tmp_path: Path) -> None:

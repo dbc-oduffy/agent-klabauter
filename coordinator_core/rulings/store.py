@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from coordinator_core.rulings.citations import full_text_pointers, read_full_text
 from coordinator_core.rulings.contract import (
     REGISTER_DIR,
     STATUS_ACCEPTED,
@@ -22,6 +23,7 @@ from coordinator_core.rulings.contract import (
     Ruling,
 )
 from coordinator_core.session import record_homes
+from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.output_tree_layout import is_month_dir
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
@@ -103,13 +105,15 @@ def note_failure() -> None:
 
 def state_signature(worktree_root: Path | str) -> tuple:
     """Name, mtime_ns and size of every file in the sources `scan` reads: `state/pm-rulings`
-    (`*.yaml` and the verbatim feed), `docs/decisions`, `coordinator/docs/decisions` and
-    `state/apm-rulings` with its month folders (`*.md`). One listing per directory; equal signatures mean `scan` reads the same bytes."""
+    (`*.yaml` and the old verbatim feed), its `_verbatims/` month files, `docs/decisions`,
+    `coordinator/docs/decisions` and `state/apm-rulings` with its month folders (`*.md`). One
+    listing per directory; equal signatures mean `scan` reads the same bytes."""
     base = Path(worktree_root)
     out = []
     apm_months = (f"{APM_DIR}/{m.name}" for m in _month_folders(base / APM_DIR))
     for rel, wanted in (
         (REGISTER_DIR, lambda n: n.endswith(".yaml") or n == "_verbatims.jsonl"),
+        (VERBATIM_DIR, lambda n: n.endswith(".jsonl")),
         *((r, lambda n: n.endswith(".md")) for r in (*DECISION_DIRS, APM_DIR, *apm_months)),
     ):
         entries: list[tuple] = []
@@ -480,7 +484,9 @@ def plan_clearances(worktree_root: Path | str) -> set[tuple[str, str]]:
     return _scan_clearances(worktree_root)[1]
 
 
-def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
+def scan(
+    worktree_root: Path | str, *, verbatim_months: int | None = None,
+) -> tuple[list[Ruling], list[Refusal]]:
     """Read the register and its feeds; return (rulings sorted by id, per-file problems).
 
     Sources, first id wins: `state/pm-rulings/*.yaml`; PM-accepted decision records under
@@ -488,13 +494,16 @@ def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
     `## PM verbatim` heading, `authority: PM...`, or a `deciders:` entry ending `(PM)`; a non-PM
     record is skipped); `state/apm-rulings/*.md` carrying `relays_pm_turn:` front matter.
     A malformed file is reported in the second element (id = file stem), never raised
-    and never silently dropped. In-process, no subprocess. The compact feed
-    `state/pm-rulings/_verbatims.jsonl` (see `upsert_verbatim`) adds its records after the yaml
-    register; its malformed lines are reported with id `_verbatims.jsonl:<line>`.
+    and never silently dropped. In-process, no subprocess. The compact feed (see
+    `upsert_verbatim`) adds its records after the yaml register: the month files under
+    `state/pm-rulings/_verbatims/`, then the old `_verbatims.jsonl` while one exists. A malformed
+    line is reported with id `<file name>:<line>`. `verbatim_months` keeps only that many newest
+    feed months (old-file records count by their own `recorded` month; undated ones are always
+    read); None reads all.
     """
     rulings, problems = _register_scan(worktree_root)
     taken = {r.id for r in rulings}
-    _verbatim_feed_scan(worktree_root, taken, rulings, problems)
+    _verbatim_feed_scan(worktree_root, taken, rulings, problems, verbatim_months)
     for rel_dir in DECISION_DIRS:
         _feed_scan(worktree_root, rel_dir, "decision", _decision_ruling, taken, rulings, problems)
     _feed_scan(worktree_root, APM_DIR, "relays_pm_turn:", _apm_ruling, taken, rulings, problems)
@@ -502,12 +511,16 @@ def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
     return rulings, problems
 
 
-def load(worktree_root: Path | str) -> list[Ruling]:
-    """Every readable ruling in the register, sorted by id."""
-    return scan(worktree_root)[0]
+def load(worktree_root: Path | str, *, verbatim_months: int | None = None) -> list[Ruling]:
+    """Every readable ruling in the register, sorted by id; `verbatim_months` as in `scan`."""
+    return scan(worktree_root, verbatim_months=verbatim_months)[0]
 
 
 VERBATIM_FEED = f"{REGISTER_DIR}/_verbatims.jsonl"
+VERBATIM_DIR = f"{REGISTER_DIR}/_verbatims"
+SUPERSEDED_FILE = f"{VERBATIM_DIR}/superseded.jsonl"
+_UNDATED = "undated"
+_MONTH_RE = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
 _VERBATIM_MAX_BYTES = 8 * 1024 * 1024
 _SOURCE_MAX_BYTES = 2 * 1024 * 1024
 _BATON_HOPS = 8
@@ -522,8 +535,11 @@ def _parse_verbatim_feed(path: Path) -> tuple[list[Ruling], list[Refusal]]:
     rulings: list[Ruling] = []
     problems: list[Refusal] = []
     with open(path, "rb") as fh:
-        raw = fh.read(_VERBATIM_MAX_BYTES).decode("utf-8", errors="replace")
-    for n, line in enumerate(raw.splitlines(), 1):
+        data = fh.read(_VERBATIM_MAX_BYTES + 1)
+    if len(data) > _VERBATIM_MAX_BYTES:
+        return [], [{"id": path.name, "reason": f"unreadable: larger than {_VERBATIM_MAX_BYTES} bytes"}]
+    # split on "\n" only: a record's text may hold U+2028, which str.splitlines would break on
+    for n, line in enumerate(data.decode("utf-8", errors="replace").split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -537,16 +553,16 @@ def _parse_verbatim_feed(path: Path) -> tuple[list[Ruling], list[Refusal]]:
     return rulings, problems
 
 
-def _verbatim_feed_scan(
-    worktree_root: Path | str, taken: set[str], rulings: list[Ruling], problems: list[Refusal],
-) -> None:
-    """Add the feed's records whose id is not already `taken`; a stat-signature cache means an
-    unchanged feed is never re-parsed."""
-    path = Path(worktree_root) / VERBATIM_FEED
+def _verbatim_file(path: Path, problems: list[Refusal]) -> list[Ruling]:
+    """One feed file's records; a stat-signature cache means an unchanged file is never re-parsed."""
     try:
         st = path.stat()
-    except OSError:
-        return
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        note_failure()
+        problems.append({"id": path.name, "reason": f"unreadable: {exc}"})
+        return []
     sig = (st.st_mtime_ns, st.st_size)
     hit = _VERBATIM_CACHE.get(str(path))
     if hit is not None and hit[0] == sig:
@@ -557,61 +573,228 @@ def _verbatim_feed_scan(
         except OSError as exc:
             note_failure()
             problems.append({"id": path.name, "reason": f"unreadable: {exc}"})
-            return
+            return []
         _VERBATIM_CACHE[str(path)] = (sig, feed, bad)
     problems.extend(bad)
-    for r in feed:
+    return feed
+
+
+def _month_of(recorded: object) -> str:
+    m = _MONTH_RE.match(recorded) if isinstance(recorded, str) else None
+    return m.group(0) if m else _UNDATED
+
+
+def _month_files(worktree_root: Path | str) -> dict[str, Path]:
+    """{month or "undated": path} of the files under `_verbatims/`."""
+    try:
+        paths = list((Path(worktree_root) / VERBATIM_DIR).iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    return {
+        p.stem: p for p in paths
+        if p.suffix == ".jsonl" and (p.stem == _UNDATED or _MONTH_RE.fullmatch(p.stem))
+    }
+
+
+def _verbatim_feed_scan(
+    worktree_root: Path | str, taken: set[str], rulings: list[Ruling], problems: list[Refusal],
+    months: int | None,
+) -> None:
+    """Add the feed's records whose id is not already `taken`: month files first, newest month
+    first, then the old single file."""
+    # old file before the listing: a concurrent split writes month files, then deletes it
+    old_rows = _verbatim_file(Path(worktree_root) / VERBATIM_FEED, problems)
+    latest = {r.id: r for r in old_rows}
+    try:
+        files = _month_files(worktree_root)
+    except OSError as exc:
+        note_failure()
+        problems.append({"id": "_verbatims", "reason": f"unreadable: {exc}"})
+        files = {}
+    in_months: dict[str, Ruling] = {}
+    for month in sorted(files, reverse=True):
+        for r in _verbatim_file(files[month], problems):
+            in_months.setdefault(r.id, r)
+    for rid, r in latest.items():
+        if rid not in in_months or not _newer(in_months[rid].recorded, r.recorded):
+            in_months[rid] = r
+    feed = list(in_months.values())
+    if months is not None:
+        dated = (set(files) | {_month_of(r.recorded) for r in latest.values()}) - {_UNDATED}
+        keep = set(sorted(dated, reverse=True)[: max(months, 0)]) | {_UNDATED}
+        feed = [r for r in feed if _month_of(r.recorded) in keep]
+    for r in sorted(feed, key=lambda r: _month_of(r.recorded), reverse=True):
         if r.id not in taken:
             taken.add(r.id)
             rulings.append(r)
+
+
+def _newer(month_recorded: object, old_recorded: object) -> bool:
+    """A month-file row beats the old-file row only when its `recorded` is strictly later."""
+    return str(month_recorded or "") > str(old_recorded or "")
+
+
+def _record_of(line: bytes) -> object:
+    try:
+        return json.loads(line.decode("utf-8"))
+    except ValueError:
+        return line
+
+
+def _line_record(line: bytes) -> tuple[str | None, str]:
+    """(id, month or "undated") of one raw feed line; (None, "undated") when it does not parse."""
+    try:
+        rec = json.loads(line.decode("utf-8"))
+        rid, month = rec.get("id"), _month_of(rec.get("recorded"))
+    except (ValueError, AttributeError):
+        return None, _UNDATED
+    return (rid if isinstance(rid, str) else None), month
+
+
+def _feed_lines(path: Path) -> list[bytes]:
+    """The non-blank lines of one feed file as bytes; [] when absent. Any other OSError raises, so
+    a writer never overwrites a file it could not read."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    return [ln for ln in data.split(b"\n") if ln.strip()]
+
+
+def _write_lines(path: Path, lines: list[bytes]) -> None:
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    if lines:
+        atomic_write_bytes(path, b"".join(ln + b"\n" for ln in lines))
+    else:
+        path.unlink(missing_ok=True)
+    declare_write(path)
+
+
+def _move_lines(root: Path, lines: list[bytes]) -> None:
+    """Copy old-feed `lines` into their month files. Of two differing rows with one id the month-file
+    row stays only when `_newer`; else the later old-file line wins. A losing row is appended to
+    `SUPERSEDED_FILE`, which no reader loads."""
+    held = {month: _feed_lines(p) for month, p in _month_files(root).items()}
+    where: dict[str, tuple[str, bytes]] = {}
+    for month, rows in held.items():
+        for row in rows:
+            rid = _line_record(row)[0]
+            if rid is not None:
+                where.setdefault(rid, (month, row))
+    latest: dict[object, bytes] = {}
+    losers: list[bytes] = []
+    changed: set[str] = set()
+    for line in lines:
+        rid = _line_record(line)[0]
+        if rid is None:
+            latest[line] = line
+            continue
+        if rid in latest and _record_of(latest[rid]) != _record_of(line):
+            losers.append(latest[rid])
+        latest[rid] = line
+    for rid, line in latest.items():
+        month = _line_record(line)[1]
+        if rid is line:
+            rows = held.setdefault(month, [])
+            if line not in rows:
+                rows.append(line)
+                changed.add(month)
+            continue
+        if rid in where:
+            at, row = where[rid]
+            was, new = _record_of(row), _record_of(line)
+            if was == new:
+                continue
+            if _newer(was.get("recorded"), new.get("recorded")):
+                losers.append(line)
+                continue
+            losers.append(row)
+            held[at].remove(row)
+            changed.add(at)
+        held.setdefault(month, []).append(line)
+        changed.add(month)
+    if losers:
+        path = root / SUPERSEDED_FILE
+        kept = _feed_lines(path)
+        _write_lines(path, kept + [ln for ln in dict.fromkeys(losers) if ln not in kept])
+    # Additions first, so a crash between two writes never leaves a row in no file.
+    for month in sorted(changed, key=lambda m: not any(ln in held[m] for ln in latest.values())):
+        _write_lines(root / VERBATIM_DIR / f"{month}.jsonl", held[month])
+
+
+def _split_old_feed(root: Path) -> None:
+    """Move the old single feed into month files, then delete it. Month files are written first, so
+    a crash leaves duplicates (which readers ignore), never a lost record."""
+    old = root / VERBATIM_FEED
+    if not old.exists():
+        return
+    lines = _feed_lines(old)
+    while True:
+        _move_lines(root, lines)
+        again = _feed_lines(old)
+        if again == lines:
+            break
+        lines = again
+    old.unlink(missing_ok=True)
+    declare_write(old)
+
+
+def _put_record(root: Path, rid: str, month: str, line: bytes) -> None:
+    """Replace `rid` in the month file that already holds it, else append it to `month`'s file;
+    any further copy of `rid` is dropped."""
+    held = {m: _feed_lines(p) for m, p in _month_files(root).items()}
+    holders = [m for m in sorted(held) if any(_line_record(r)[0] == rid for r in held[m])]
+    target = month if month in holders or not holders else holders[-1]
+    for m in sorted({target, *holders}):
+        rows = held.get(m, [])
+        out: list[bytes] = []
+        placed = False
+        for row in rows:
+            if _line_record(row)[0] != rid:
+                out.append(row)
+            elif m == target and not placed:
+                out.append(line)
+                placed = True
+        if m == target and not placed:
+            out.append(line)
+        if out != rows:
+            _write_lines(root / VERBATIM_DIR / f"{m}.jsonl", out)
 
 
 def upsert_verbatim(
     root: Path | str, *, verbatim_id: str, pm_turn: str, text: str, recorded: str,
     scope: Sequence[str] | None = None,
 ) -> None:
-    """Record one PM verbatim in the compact feed `state/pm-rulings/_verbatims.jsonl`.
+    """Record one PM verbatim in `state/pm-rulings/_verbatims/<YYYY-MM>.jsonl`, the month of
+    `recorded` (`undated.jsonl` when it has none), first splitting the old single feed
+    `_verbatims.jsonl` into month files if it exists.
 
-    Idempotent: a record with the same `verbatim_id` is replaced in place and an identical feed
-    is not rewritten; the write is an atomic replace. Raises ValueError on a path-unsafe id or an
-    empty `pm_turn` / `text`. `scope` lists the tokens that tie the verbatim to a stage's text;
-    left empty it binds by id citation and by the citation checks' wording overlap only.
+    Idempotent: a record with the same `verbatim_id` is replaced in whichever month file holds it,
+    and an identical file is not rewritten; each write is an atomic replace, all under one
+    cross-process lock. Raises ValueError on a path-unsafe id or an empty `pm_turn` / `text`,
+    OSError when a feed file cannot be read or written or the lock is not acquired.
+    `scope` lists the tokens that tie the verbatim to a stage's text; left empty it binds by id
+    citation and by the citation checks' wording overlap only.
     """
     if not isinstance(verbatim_id, str) or not _ID_RE.fullmatch(verbatim_id):
         raise ValueError("verbatim_id must match [A-Za-z0-9][A-Za-z0-9._-]*")
     if not pm_turn.strip() or not text.strip():
         raise ValueError("pm_turn and text are required")
-    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.locked_write import LockTimeout, held_lock
 
     record = {
         "id": verbatim_id, "pm_turn": pm_turn.strip(), "scope": [s for s in (scope or ()) if s.strip()],
         "text": text, "status": STATUS_ACCEPTED, "recorded": str(recorded),
     }
-    path = Path(root) / VERBATIM_FEED
-    with _verbatim_lock:
-        lines: list[str] = []
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            pass
-        new_line = json.dumps(record, ensure_ascii=False, sort_keys=True)
-        out, replaced = [], False
-        for line in lines:
-            try:
-                same = json.loads(line).get("id") == verbatim_id
-            except (ValueError, AttributeError):
-                same = False
-            if same:
-                if not replaced:
-                    out.append(new_line)
-                replaced = True
-            else:
-                out.append(line)
-        if not replaced:
-            out.append(new_line)
-        if out == lines:
-            return
-        atomic_write_bytes(path, ("\n".join(out) + "\n").encode("utf-8"))
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    base = Path(root)
+    try:
+        with _verbatim_lock, held_lock(base / VERBATIM_FEED, holder_label="rulings.upsert_verbatim"):
+            _split_old_feed(base)
+            _put_record(base, verbatim_id, _month_of(record["recorded"]), line)
+    except LockTimeout as exc:
+        raise TimeoutError(str(exc)) from exc
 
 
 def _read_small(path: Path) -> str | None:
@@ -731,7 +914,11 @@ def _run_verbatims(root: Path, run_dir: Path) -> list[Ruling]:
         nxt = re.search(r"^##[ \t]", body, re.MULTILINE)
         body = body[: nxt.start()] if nxt else body
         quoted = "\n".join(ln.lstrip()[1:].lstrip() for ln in body.splitlines() if ln.lstrip().startswith(">"))
-        r = _verbatim_ruling(f"{run_dir.name}#{m.group(1)}", f"{rel}/requirements.md {m.group(1)}", quoted, recorded)
+        cut = next((rel_path for rel_path, ids in full_text_pointers(body) if m.group(1) in ids), None)
+        if cut is not None:
+            note_path(root / cut)
+            quoted = read_full_text(root, cut, m.group(1)) or ""
+        r =_verbatim_ruling(f"{run_dir.name}#{m.group(1)}", f"{rel}/requirements.md {m.group(1)}", quoted, recorded)
         if r is not None:
             out.append(r)
     return out

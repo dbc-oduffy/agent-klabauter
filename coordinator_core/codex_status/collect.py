@@ -223,6 +223,13 @@ def rollout_for(sid: str) -> Path | None:
     return None
 
 
+def _binding_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def registered_paths(directory: Path, root: str, state: dict | None = None) -> tuple[list[Path], bool]:
     """Read engine-owned host bindings, including retired threads, without liveness filtering."""
     rows = []
@@ -230,7 +237,8 @@ def registered_paths(directory: Path, root: str, state: dict | None = None) -> t
     complete = True
     bindings = {}
     try:
-        for index, file in enumerate(directory.glob("*.json")):
+        candidates = sorted(directory.glob("*.json"), key=_binding_mtime, reverse=True)
+        for index, file in enumerate(candidates):
             if index >= 512:
                 complete = False
                 break

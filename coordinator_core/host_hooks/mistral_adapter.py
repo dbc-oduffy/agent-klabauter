@@ -16,7 +16,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.host_hooks.codex_adapter import ASK_DECISIONS, ask_denies, verdict_parts
-from coordinator_core.host_hooks.contract import HOST_MISTRAL, HostEvent, Verdict, neutral_fallback
+from coordinator_core.host_hooks.contract import HOST_MISTRAL, HostEvent, Verdict, neutral_fallback, worker_env_agent_id
 from coordinator_core.host_hooks.grok_adapter import _advisory_text
 
 #: invariant: equals `warm.hook_http.SERVED_EVENTS` (test-pinned); hook_http is not cold-start cheap to import.
@@ -79,7 +79,8 @@ class MistralAdapter:
         resolved = event or str(payload.get("hook_event_name") or "")
         session_id = str(payload.get("session_id") or "")
         parent = payload.get("parent_session_id")
-        metadata = {"agent_id": session_id} if isinstance(parent, str) and parent and session_id else {}
+        agent_id = session_id if isinstance(parent, str) and parent and session_id else worker_env_agent_id(session_id, os.environ)
+        metadata = {"agent_id": agent_id} if agent_id else {}
         return HostEvent(
             host=HOST_MISTRAL,
             event=_EVENT_NAMES.get(resolved, resolved),
@@ -118,5 +119,6 @@ class MistralAdapter:
         text = text.strip()
         if not text:
             return neutral_fallback(HOST_MISTRAL)
-        stash_advisory(host_event.session_id, text)
+        if not host_event.metadata.get("agent_id"):
+            stash_advisory(host_event.session_id, text)
         return {"decision": "allow", "reason": text}

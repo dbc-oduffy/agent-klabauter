@@ -247,3 +247,18 @@ def test_reverify_adds_nothing_without_a_result_and_refuses_an_unreadable_one(re
     (record_dir(root, RUN) / soc.RESULT_NAME).write_text("{", encoding="utf-8")
     with pytest.raises(reverify_delivery.ReverifyRefused):
         reverify_delivery._source_only_work(root, {"run_id": RUN})
+
+
+def test_only_the_source_only_image_is_proof_that_the_run_wrote_a_path(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import write_proof
+
+    root, _base = repo
+    _drain(root, {SHARED: ENTRY}, {SHARED: POST})
+    image = COMMITTED + b"row-line\n"
+
+    def left(data: bytes) -> set:
+        return write_proof.unproven(root, RUN, [SHARED], whole=True, landing={SHARED: data})
+
+    assert left(image) == set()
+    assert left(POST) == {SHARED}
+    assert left(image + b"typed-later\n") == {SHARED}

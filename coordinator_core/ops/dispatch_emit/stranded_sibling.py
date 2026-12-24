@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from operator import attrgetter, itemgetter, methodcaller
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Mapping, Optional
 
@@ -71,17 +72,44 @@ def kind_of(path: str) -> str:
     return "module"
 
 
+def _scan_root(base: Path) -> list:
+    """`os.DirEntry` of everything under `base`, scanned once per `call_io_scope`; raises as the scan does."""
+    from coordinator_core.git import call_io_scope
+
+    def scan() -> list:
+        with os.scandir(base) as it:
+            return list(it)
+
+    return call_io_scope.memo("record-root-scan", str(base), scan)
+
+
+def root_names(base: Path) -> list:
+    """Sorted names of everything under `base`, from the scope's one scan; raises OSError/ValueError as it does."""
+    return sorted(map(attrgetter("name"), _scan_root(base)))
+
+
+def _dirs_newest_first(base: Path) -> list:
+    """`[(mtime, DirEntry)]` of the directories under `base` (symlinks not followed), newest first and ties in
+    scan order; `[]` on OSError."""
+    # trap: map() over C callables, so a profiled landing pays no per-entry event for ~12k run dirs.
+    try:
+        dirs = list(filter(methodcaller("is_dir", follow_symlinks=False), _scan_root(base)))
+        mtimes = map(attrgetter("st_mtime"), map(os.DirEntry.stat, dirs))
+        return sorted(zip(mtimes, dirs), key=itemgetter(0), reverse=True)
+    except OSError:
+        return []
+
+
 def recent_run_dirs(base: Path, exclude: str = "", cap: int = OWNERLESS_SCAN_CAP) -> list:
     """`[(name, dir)]` of the `cap` most recently modified run dirs under `base`, `exclude` left out; `[]` on
     OSError. The record root holds thousands of run dirs, and reading each one's records per path breaks the
-    process-time bar, so a peer older than the cap is not consulted."""
-    try:
-        with os.scandir(base) as it:
-            dirs = [e for e in it if e.name != exclude and e.is_dir(follow_symlinks=False)]
-        dirs.sort(key=lambda e: e.stat().st_mtime, reverse=True)
-    except OSError:
-        return []
-    return sorted((e.name, Path(e.path)) for e in dirs[:cap])
+    process-time bar, so a peer older than the cap is not consulted. One scan and one mtime read per dir
+    serve every `cap` and `exclude` of a `call_io_scope`."""
+    from coordinator_core.git import call_io_scope
+
+    ordered = call_io_scope.memo("record-root-by-mtime", str(base), lambda: _dirs_newest_first(base))
+    kept = [e for _mtime, e in ordered if e.name != exclude]
+    return sorted((e.name, Path(e.path)) for e in kept[:cap])
 
 
 def read_records(record_dir: Path) -> list:

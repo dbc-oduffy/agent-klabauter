@@ -49,10 +49,12 @@ Modes, read from SSH_ORIGINAL_COMMAND:
   grant <grantee> <note> <ttl> <repo>
                     read the issuer's signed grant envelope (one JSON line on stdin) and hand
                     it to suite_grant.receive_relayed_grant; prints its JSON reply, exit 0 only
-                    when accepted. Argv must restate the envelope or the grant is refused.
+                    when accepted. Argv must restate the envelope or the grant is refused; refused
+                    `no_peer` without the forced command's `--peer`.
   revoke <box>:<session>
                     read the issuer's signed suite-grant-revoke envelope (one JSON line on stdin) and
-                    hand it to relayed_grant_peer.receive_relayed_revoke; exit 0 only when revoked.
+                    hand it to relayed_grant_peer.receive_relayed_revoke; exit 0 only when revoked; refused
+                    `no_peer` without `--peer`.
   keypin <box_id>   read {"box_id", "key_b64"} (one JSON line on stdin) and pin that key through
                     relayed_grant_peer.receive_key_pin; refused `no_peer` without the forced command's
                     `--peer`, `issuer_not_peer` unless box_id is that peer or the opaque id its member row binds.
@@ -770,8 +772,11 @@ def _daemon_entries(physical):
             targets.add(sid)
         seen_names.add(name)
         seen_targets.add(sid)
-        rows.append({"vendor": "codex", "name": name, "target": sid, "box": box, "pid": pid, "sessionId": sid,
-                     "messagingSocketPath": _daemon_endpoint(sid), "codexHolder": "live", "canReceive": True})
+        row = {"vendor": "codex", "name": name, "target": sid, "box": box, "pid": pid, "sessionId": sid,
+               "messagingSocketPath": _daemon_endpoint(sid), "codexHolder": "live", "canReceive": True}
+        if peer.get("dormant") is True:
+            row.update(codexHolder="unknown", canReceive=False, receiveReason="session_gone")
+        rows.append(row)
     return [r for r in rows if r["name"] not in names and r["target"] not in targets]
 
 
@@ -1299,6 +1304,8 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                         raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
                                           if isinstance(ack, dict) else "native queue receipt missing")
                     reply = {"ok": True, "written": True, "queued": True, "injected": False, "msg_id": ack["msg_id"]}
+                    if ack.get("held") is True:
+                        reply["held"], reply["hold_expires_at"] = True, ack.get("hold_expires_at")
             else:
                 require_framed(line)
                 if expected_session_id and is_gate_probe(line):
@@ -1363,31 +1370,242 @@ class _PipeReadDeadline:
         self.thread.join()
 
 
-def send_mux(stdin, stdout):
-    if os.name == "nt":
-        watchdog = _PipeReadDeadline(os._exit)
+HANDOVER_DIR = "relay-handover"  # external-constraint: lib/unimatrix_relay_sessions.MARKER_DIR, under <settings home>/unimatrix
+HANDOVER_STATE_ENV = "UNIMATRIX_RELAY_STATE"
+HANDOVER_SUPERVISED_ENV = "UNIMATRIX_RELAY_SUPERVISED"
+HANDOVER_EXIT = 75
+HANDOVER_RETRY_S = 60
+PREFLIGHT_TIMEOUT_S = 15
+
+
+class Handover:
+    """One long-lived relay's move to a replaced copy of its own file, between two requests.
+
+    Call `due()` once per request before executing it, and `hand_over(state)` when it is true, with no
+    alarm or watchdog armed and no read outstanding on stdin. `state` is a JSON object; the new code
+    gets it from `take_state()`. POSIX replaces the process image (same pid and descriptors). Windows
+    cannot, so the first relay supervises one child at a time on its own stdin and stdout.
+    """
+
+    def __init__(self, path=None, clock=None) -> None:
+        from time import monotonic
+        self.path = os.path.abspath(path or __file__)
+        self.clock = clock or monotonic
+        self.dir = settings_home() / "unimatrix" / HANDOVER_DIR
+        self.state_file = os.environ.pop(HANDOVER_STATE_ENV, None)
+        self.supervised = os.environ.pop(HANDOVER_SUPERVISED_ENV, None) == "1"
+        self.seen = self._stat()
+        self.digest = self._digest()
+        self.failed = None
+
+    def _stat(self) -> "tuple | None":
         try:
-            return _serve_send_mux(stdin, stdout, watchdog.arm)
-        finally:
-            watchdog.close()
-    return _serve_send_mux(stdin, stdout, signal.alarm)
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def _digest(self) -> "str | None":
+        try:
+            with open(self.path, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            return None
+
+    def mark(self) -> None:
+        """Tell the installer's reap this pid picks up replaced code itself."""
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            (self.dir / str(os.getpid())).touch()
+        except OSError as exc:
+            print(f"unimatrix-relay: no handover marker: {exc}", file=sys.stderr, flush=True)
+
+    def unmark(self) -> None:
+        try:
+            (self.dir / str(os.getpid())).unlink()
+        except OSError:
+            pass
+
+    def take_state(self) -> dict:
+        """The state the previous code passed on ({} at a first start); its file is deleted."""
+        return self._read_state(self.state_file) if self.state_file else {}
+
+    @staticmethod
+    def _read_state(path) -> dict:
+        try:
+            with open(path, "rb") as fh:
+                state = json.loads(fh.read())
+        except (OSError, ValueError):
+            return {}
+        try:
+            os.unlink(path)
+        except OSError:
+            try:
+                os.truncate(path, 0)  # invariant: state still on disk means nobody has taken it
+            except OSError:
+                pass
+        return state if isinstance(state, dict) else {}
+
+    def due(self) -> bool:
+        """True when the file holds new code that passed its preflight. One stat when unchanged."""
+        stat_now = self._stat()
+        if self.digest is None or stat_now is None or stat_now == self.seen:
+            return False
+        waiting = self.failed is not None and self.clock() - self.failed[2] < HANDOVER_RETRY_S
+        if waiting and stat_now == self.failed[0]:
+            return False
+        digest = self._digest()
+        if digest is None:
+            return False
+        if digest == self.digest:
+            self.seen = stat_now
+            return False
+        if waiting and digest == self.failed[1]:
+            return False
+        reason = self._preflight()
+        if reason:
+            self._refuse(reason, stat_now, digest)
+            return False
+        return True
+
+    def _refuse(self, reason, stat_now=None, digest=None) -> None:
+        self.failed = (stat_now or self._stat(), digest or self._digest(), self.clock())
+        print(f"unimatrix-relay: keeping the running code: {reason}", file=sys.stderr, flush=True)
+
+    def _argv(self) -> list:
+        return [sys.executable, self.path, *sys.argv[1:]]
+
+    def _preflight(self) -> "str | None":
+        env = dict(os.environ, SSH_ORIGINAL_COMMAND="capabilities")
+        try:
+            done = subprocess.run(self._argv(), env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=PREFLIGHT_TIMEOUT_S,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"new file preflight failed: {type(exc).__name__}"
+        if done.returncode != 0:
+            return f"new file preflight exited {done.returncode}"
+        try:
+            reply = json.loads(done.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return "new file preflight gave no reply"
+        if not isinstance(reply, dict) or reply.get("handover") != 1:
+            return "new file cannot take a handover"
+        return None
+
+    def hand_over(self, state: dict) -> dict:
+        """Give `state` to the new code; does not return when that works (the supervisor exits with its
+        last child's code). A return means this code keeps serving, from the returned state."""
+        path = self.state_file if self.supervised else str(self.dir / f"state-{os.getpid()}.json")
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            if self.supervised:
+                sys.exit(HANDOVER_EXIT)
+            if os.name == "nt":
+                return self._supervise(path, state)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os.environ[HANDOVER_STATE_ENV] = path
+            os.execv(sys.executable, self._argv())
+        except OSError as exc:
+            os.environ.pop(HANDOVER_STATE_ENV, None)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            self._refuse(f"handover failed: {exc}")
+        return state
+
+    def _supervise(self, path, state) -> dict:
+        env = dict(os.environ)
+        env.update({HANDOVER_STATE_ENV: path, HANDOVER_SUPERVISED_ENV: "1"})
+        while True:
+            try:
+                child = subprocess.Popen(self._argv(), env=env, stdin=0, stdout=1, stderr=2,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError as exc:
+                self._refuse(f"cannot start the new relay: {exc}")
+                return self._read_state(path) or state
+            rc = child.wait()
+            if rc == HANDOVER_EXIT and os.path.exists(path):
+                continue
+            untaken = self._read_state(path)
+            if not untaken:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                sys.exit(rc)
+            self._refuse(f"the new relay exited {rc} before it took over")
+            return untaken
+
+
+class _LineReader:
+    """`readline` over a buffer this process owns, so bytes read ahead can be handed to new code."""
+
+    def __init__(self, stream, pending=b"") -> None:
+        self.read = getattr(stream, "read1", stream.read)
+        self.buffer = bytearray(pending)
+
+    def readline(self, limit) -> bytes:
+        while True:
+            end = self.buffer.find(b"\n", 0, limit)
+            if end >= 0:
+                cut = end + 1
+                break
+            if len(self.buffer) >= limit:
+                cut = limit
+                break
+            chunk = self.read(65536)
+            if not chunk:
+                cut = len(self.buffer)
+                break
+            self.buffer += chunk
+        line = bytes(self.buffer[:cut])
+        del self.buffer[:cut]
+        return line
+
+
+def send_mux(stdin, stdout) -> None:
+    handover = Handover()
+    pending = base64.b64decode(handover.take_state().get("pending", ""))
+    handover.mark()
+    try:
+        if os.name == "nt":
+            watchdog = _PipeReadDeadline(os._exit)
+            try:
+                return _serve_send_mux(stdin, stdout, watchdog.arm, handover, pending)
+            finally:
+                watchdog.close()
+        return _serve_send_mux(stdin, stdout, signal.alarm, handover, pending)
+    finally:
+        handover.unmark()
 
 
 SEND_MUX_IDLE_WATCHDOG_SECONDS = 120
 
 
-def _serve_send_mux(stdin, stdout, arm):
+def _serve_send_mux(stdin, stdout, arm, handover=None, pending=b"") -> None:
     """One SSH forced command, with the normal named send checks on every request."""
     from _unimatrix.off_switch import is_off
 
+    reader = _LineReader(stdin, pending)
     while True:
         arm(SEND_MUX_IDLE_WATCHDOG_SECONDS)
         try:
-            line = stdin.readline(512 * 1024 + 1)
+            line = reader.readline(512 * 1024 + 1)
         finally:
             arm(0)
         if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or is_off():
             return
+        if handover is not None and handover.due():
+            unread = base64.b64encode(line + bytes(reader.buffer)).decode()
+            state = handover.hand_over({"pending": unread})
+            reader.buffer = bytearray(base64.b64decode(state.get("pending", unread)))
+            continue
         request_id = None
         try:
             req = json.loads(line)
@@ -1747,29 +1965,38 @@ def _raw_emit(out, name) -> "callable":
     return emit
 
 
-def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None, mirror=None, wall=None) -> None:
+def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None, mirror=None, wall=None,
+          handover=None, state=None) -> "dict | None":
     """Forward each message delivered to `srv` to `out`; return when stdin hits EOF or the lease lapses.
 
-    Each heartbeat re-stamps far-liveness on `mirror` (`wall` is epoch seconds)."""
+    Each heartbeat re-stamps far-liveness on `mirror` (`wall` is epoch seconds). When `handover` is
+    due at a stdin chunk, returns the state for the new code; `state` is such a return."""
     import time
     clock = clock or time.monotonic
     wall = wall or time.time
-    last = None
+    state = state or {}
+    restored = base64.b64decode(state.get("pending", ""))
+    last = clock() if state.get("armed") else None
     emit = _raw_emit(out, name)
     while True:
-        ready, _, _ = select.select([srv, stdin_fd], [], [], _lease_timeout(last, lease, clock))
-        if not ready:
-            return
-        if stdin_fd in ready:
+        if restored:
+            chunk, restored = restored, b""
+        else:
+            ready, _, _ = select.select([srv, stdin_fd], [], [], _lease_timeout(last, lease, clock))
+            if not ready:
+                return None
+            if stdin_fd not in ready:
+                forward_one(srv, emit)
+                continue
             chunk = os.read(stdin_fd, 4096)
             if not chunk:
-                return
-            beat = _heartbeat_seen(chunk, last, clock)
-            last = beat or last
-            if beat is not None and mirror is not None:
-                mirror.refresh_far_liveness(wall())
-            continue
-        forward_one(srv, emit)
+                return None
+            if handover is not None and handover.due():
+                return _inbox_state(chunk, last, [])
+        beat = _heartbeat_seen(chunk, last, clock)
+        last = beat or last
+        if beat is not None and mirror is not None:
+            mirror.refresh_far_liveness(wall())
 
 
 def forward_one(srv, emit):
@@ -1963,7 +2190,61 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, 
             except OSError:
                 pass
         raise
-    return Mirror(srv, path, our_ino, entry_path, key_path, entry, key_payload, helpers.write_peer_key)
+    m = Mirror(srv, path, our_ino, entry_path, key_path, entry, key_payload, helpers.write_peer_key)
+    m.frame = {"name": name, "entry": raw, "key": key_body}
+    return m
+
+
+def _host_with_handover(serve_once) -> None:
+    """Run `serve_once(handover, state)` until it returns None, handing each returned state to the new code."""
+    handover = Handover()
+    state = handover.take_state()
+    handover.mark()
+    try:
+        while True:
+            state = serve_once(handover, state)
+            if state is None:
+                return
+            state = handover.hand_over(state)
+    finally:
+        handover.unmark()
+
+
+def _inbox_state(pending, last, mirrors) -> dict:
+    return {"pending": base64.b64encode(pending).decode(), "armed": last is not None, "mirrors": mirrors}
+
+
+def _mirror_state(name, m) -> dict:
+    """A socket mirror as JSON; its listening socket is detached and left open across an exec."""
+    fd = m.srv.detach()
+    os.set_inheritable(fd, True)
+    return {"name": name, "fd": fd, "path": m.path, "ino": m.our_ino, "entry_path": m.entry_path,
+            "key_path": m.key_path, "entry": m.entry, "key": m.key_payload}
+
+
+def _restore_mirror(saved) -> "Mirror":
+    """The `Mirror` around the same socket, entry file and key file; nothing is registered again."""
+    srv = socket.socket(fileno=saved["fd"])
+    srv.set_inheritable(False)
+    return Mirror(srv, saved["path"], saved["ino"], saved["entry_path"], saved["key_path"], saved["entry"],
+                  saved["key"], load_roster().write_peer_key)
+
+
+HANDOVER_SETTLE_S = 0.05
+HANDOVER_DRAIN_S = 5
+
+
+async def _retire_for_handover(mirrors) -> None:
+    """Retire pipe mirrors, waiting for the deliveries they already accepted."""
+    import asyncio
+    for m in mirrors:
+        m.release()
+    await asyncio.sleep(HANDOVER_SETTLE_S)  # trap: a just-completed accept has no task until the loop runs it
+    for m in mirrors:
+        m.srv.close()
+    accepted = asyncio.all_tasks() - {asyncio.current_task()}
+    if accepted:
+        await asyncio.wait(accepted, timeout=HANDOVER_DRAIN_S)
 
 
 def inbox(name, export_reply=False):
@@ -1971,27 +2252,49 @@ def inbox(name, export_reply=False):
         sys.exit("inbox: name must use 1-64 ASCII letters, digits, '_', '-', or interior single dots")
     check_inbox_host("inbox")
     release_on_sigterm()
-    raw = json.loads(sys.stdin.readline())
-    key_body = sys.stdin.readline().rstrip("\n")
+    out = sys.stdout.buffer
+
+    def header(state) -> tuple:
+        if state.get("mirrors"):
+            return None, None
+        raw = json.loads(sys.stdin.readline())
+        return raw, sys.stdin.readline().rstrip("\n")
+
     if endpoint_kind() == "pipe":
         import asyncio
-        asyncio.run(serve_inbox_pipe(name, raw, key_body, sys.stdin.fileno(), sys.stdout.buffer, export_reply))
+        _host_with_handover(lambda handover, state: asyncio.run(serve_inbox_pipe(
+            name, *header(state), sys.stdin.fileno(), out, export_reply, handover=handover, state=state)))
         return
-    m = register_name(name, raw, key_body, export_reply=export_reply)
-    try:
-        serve(m.srv, sys.stdin.fileno(), sys.stdout.buffer, name=name, mirror=m)
-    finally:
-        m.release()
+
+    def once(handover, state) -> "dict | None":
+        raw, key_body = header(state)
+        m = (_restore_mirror(state["mirrors"][0]) if state.get("mirrors")
+             else register_name(name, raw, key_body, export_reply=export_reply))
+        try:
+            after = serve(m.srv, sys.stdin.fileno(), out, name=name, mirror=m, handover=handover, state=state)
+            if after is not None:
+                after["mirrors"] = [_mirror_state(name, m)]
+                m = None
+            return after
+        finally:
+            if m is not None:
+                m.release()
+
+    _host_with_handover(once)
 
 
-def _stdin_queue(stdin_fd, read=os.read) -> "asyncio.Queue":
-    """Queue fed by a daemon thread reading `stdin_fd` (select cannot wait on a Windows pipe); b"" is EOF."""
+def _stdin_queue(stdin_fd, read=os.read):
+    """Chunks of `stdin_fd` from a daemon thread (select cannot wait on a Windows pipe); b"" is EOF.
+
+    The thread reads only while a `get()` is pending, so no read is outstanding at a handover."""
     import asyncio
     import threading
     loop, queue = asyncio.get_running_loop(), asyncio.Queue()
+    asked = threading.Semaphore(0)
 
     def pump() -> None:
         while True:
+            asked.acquire()
             try:
                 chunk = read(stdin_fd, 65536)
             except OSError:
@@ -2000,7 +2303,18 @@ def _stdin_queue(stdin_fd, read=os.read) -> "asyncio.Queue":
             if not chunk:
                 return
     threading.Thread(target=pump, daemon=True).start()
-    return queue
+
+    class Feed:
+        outstanding = False
+
+        async def get(self) -> bytes:
+            if not self.outstanding:
+                self.outstanding = True
+                asked.release()
+            chunk = await queue.get()
+            self.outstanding = False
+            return chunk
+    return Feed()
 
 
 async def _next_chunk(queue, timeout) -> "bytes | None":
@@ -2013,18 +2327,32 @@ async def _next_chunk(queue, timeout) -> "bytes | None":
 
 
 async def serve_inbox_pipe(name, raw, key_body, stdin_fd, out, export_reply=False, lease=LEASE_SECONDS,
-                           clock=None, read=os.read) -> None:
-    """`inbox` on a pipe endpoint: host one name until stdin EOF or the lease lapses."""
+                           clock=None, read=os.read, handover=None, state=None) -> "dict | None":
+    """`inbox` on a pipe endpoint: host one name until stdin EOF or the lease lapses.
+
+    A handover retires the name once its accepted deliveries finish and returns the add frame the new
+    code registers again (`raw` and `key_body` are then unused). A sender connecting in that gap gets a
+    connect error, never a false success."""
     import time
     clock = clock or time.monotonic
     queue = _stdin_queue(stdin_fd, read)
+    state = state or {}
+    if state.get("mirrors"):
+        raw, key_body = state["mirrors"][0]["entry"], state["mirrors"][0]["key"]
     m = register_name(name, raw, key_body, export_reply=export_reply, emit=_raw_emit(out, name))
-    last = None
+    restored = base64.b64decode(state.get("pending", ""))
+    last = clock() if state.get("armed") else None
     try:
         while True:
-            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
-            if not chunk:
-                return
+            if restored:
+                chunk, restored = restored, b""
+            else:
+                chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+                if not chunk:
+                    return None
+                if handover is not None and handover.due():
+                    await _retire_for_handover([m])
+                    return _inbox_state(chunk, last, [m.frame])
             beat = _heartbeat_seen(chunk, last, clock)
             last = beat or last
             if beat is not None:
@@ -2077,61 +2405,91 @@ def _wrap_line(name, out):
     return emit
 
 
-def serve_mux(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None):
+def serve_mux(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None, handover=None,
+              state=None) -> "dict | None":
     """Serve every registered name's socket and the add/drop frame stream; return at stdin EOF or lease lapse.
 
     Each heartbeat re-stamps far-liveness on every held mirror (`wall` is epoch seconds).
-    Single-threaded: a sender that holds a connection open stalls every name and the frame stream."""
+    Single-threaded: a sender that holds a connection open stalls every name and the frame stream.
+    When `handover` is due at a stdin chunk, returns the state for the new code with every listening
+    socket left open; `state` is such a return, and its chunk is applied before anything is read."""
     import time
     clock = clock or time.monotonic
     wall = wall or time.time
-    mirrors, pending, last = {}, b"", None
+    state = state or {}
+    mirrors = {s["name"]: _restore_mirror(s) for s in state.get("mirrors", [])}
+    restored = base64.b64decode(state.get("pending", ""))
+    pending, last = b"", clock() if state.get("armed") else None
     try:
         while True:
             socks = {m.srv: n for n, m in mirrors.items()}
-            ready, _, _ = select.select([*socks, stdin_fd], [], [], _lease_timeout(last, lease, clock))
-            if not ready:
-                return
-            if stdin_fd in ready:
+            if restored:
+                chunk, restored = restored, b""
+            else:
+                ready, _, _ = select.select([*socks, stdin_fd], [], [], _lease_timeout(last, lease, clock))
+                if not ready:
+                    return None
+                if stdin_fd not in ready:
+                    for srv in ready:
+                        if srv in socks:
+                            forward_one(srv, _wrap_line(socks[srv], out))
+                    continue
                 chunk = os.read(stdin_fd, 65536)
                 if not chunk:
-                    return
-                beat = _heartbeat_seen(chunk, last, clock)
-                last = beat or last
-                pending += chunk
-                *lines, pending = pending.split(b"\n")
-                for line in lines:
-                    try:
-                        _mux_apply(json.loads(line), mirrors, out, now=wall())
-                    except ValueError:
-                        continue
-                if beat is not None:
-                    now = wall()
-                    for m in mirrors.values():
-                        m.refresh_far_liveness(now)
-                continue
-            for srv in ready:
-                if srv in socks:
-                    forward_one(srv, _wrap_line(socks[srv], out))
+                    return None
+                if handover is not None and handover.due():
+                    held = [_mirror_state(n, m) for n, m in mirrors.items()]
+                    mirrors.clear()
+                    return _inbox_state(pending + chunk, last, held)
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                try:
+                    _mux_apply(json.loads(line), mirrors, out, now=wall())
+                except ValueError:
+                    continue
+            if beat is not None:
+                now = wall()
+                for m in mirrors.values():
+                    m.refresh_far_liveness(now)
     finally:
         for m in mirrors.values():
             m.retire()
 
 
-async def serve_mux_pipe(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None, read=os.read) -> None:
+async def serve_mux_pipe(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None, read=os.read,
+                         handover=None, state=None) -> "dict | None":
     """`serve_mux` on a pipe endpoint: add/drop frames and pipe deliveries share one asyncio loop.
+
+    A named pipe cannot move to another process and the pid in each entry changes, so a handover lets
+    accepted deliveries finish, retires every name and returns the add frames for the new code to
+    register again. A sender connecting in that gap gets a connect error, never a false success.
 
     trap: select cannot wait on a Windows pipe or stdin, so stdin is read on a thread and applied on the loop."""
     import time
     clock = clock or time.monotonic
     wall = wall or time.time
     queue = _stdin_queue(stdin_fd, read)
-    mirrors, pending, last = {}, b"", None
+    state = state or {}
+    restored = base64.b64decode(state.get("pending", ""))
+    mirrors, pending, last = {}, b"", clock() if state.get("armed") else None
     try:
+        for frame in state.get("mirrors", []):
+            _mux_apply({"op": "add", **frame}, mirrors, out, now=wall())
         while True:
-            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
-            if not chunk:
-                return
+            if restored:
+                chunk, restored = restored, b""
+            else:
+                chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+                if not chunk:
+                    return None
+                if handover is not None and handover.due():
+                    held = [m.frame for m in mirrors.values()]
+                    await _retire_for_handover(list(mirrors.values()))
+                    mirrors.clear()
+                    return _inbox_state(pending + chunk, last, held)
             beat = _heartbeat_seen(chunk, last, clock)
             last = beat or last
             pending += chunk
@@ -2155,9 +2513,11 @@ def inbox_mux() -> None:
     release_on_sigterm()
     if endpoint_kind() == "pipe":
         import asyncio
-        asyncio.run(serve_mux_pipe(sys.stdin.fileno(), sys.stdout.buffer))
+        _host_with_handover(lambda handover, state: asyncio.run(serve_mux_pipe(
+            sys.stdin.fileno(), sys.stdout.buffer, handover=handover, state=state)))
         return
-    serve_mux(sys.stdin.fileno(), sys.stdout.buffer)
+    _host_with_handover(lambda handover, state: serve_mux(
+        sys.stdin.fileno(), sys.stdout.buffer, handover=handover, state=state))
 
 
 def receive_grant():
@@ -2165,8 +2525,8 @@ def receive_grant():
     try:
         from coordinator_core.group_em import suite_grant
     except ImportError:
-        return _receive_via_door
-    return suite_grant.receive_relayed_grant
+        return lambda env, peer: _receive_via_door({"envelope": env, "peer": peer}, wrap=False)
+    return lambda env, peer: suite_grant.receive_relayed_grant(env, peer=peer)
 
 
 def admission_spool(offset, read=None) -> dict:
@@ -2284,8 +2644,9 @@ def receive_revoke():
     try:
         from coordinator_core.group_em import relayed_grant_peer
     except ImportError:
-        return lambda env: _receive_via_door(env, "groupem.suite_grant_revoke_receive")
-    return lambda env: relayed_grant_peer.receive_relayed_revoke(env)
+        return lambda env, peer: _receive_via_door(
+            {"envelope": env, "peer": peer}, "groupem.suite_grant_revoke_receive", wrap=False)
+    return lambda env, peer: relayed_grant_peer.receive_relayed_revoke(env, peer=peer)
 
 
 def receive_keypin():
@@ -2390,17 +2751,20 @@ def _read_envelope(line):
 def revoke(args, line, receive=None, peer=None):
     """Hand the signed revoke envelope on `line` to the arrival check; return its reply dict.
 
-    Refused before the engine sees it when the argv grantee or, with a pinned `peer`, the issuer
+    Refused before the engine sees it without a `peer` (`no_peer`), or when the argv grantee or the issuer
     box disagrees with the envelope."""
+    if peer is None:
+        return {"ok": False, "reason": "no_peer"}
     env = _read_envelope(line)
     if env is None:
         return {"ok": False, "reason": "bad_envelope"}
-    if peer is not None and not peer_accepts(peer, env.get("issuer_box_id")):
+    member = resolve_peer(peer, env.get("issuer_box_id"))
+    if member is None:
         return {"ok": False, "reason": "issuer_not_peer"}
     sid = str(env.get("grantee_session_id", ""))
     if args["grantee"] not in (sid, f'{env.get("grantee_box_id")}:{sid}'):
         return {"ok": False, "reason": "argv_mismatch:grantee"}
-    return (receive or receive_revoke())(env)
+    return (receive or receive_revoke())(env, member)
 
 
 def keypin(args, line, peer=None, receive=None) -> dict:
@@ -2454,16 +2818,20 @@ def grant(args, line, receive=None, peer=None):
     """Hand the signed envelope on `line` to the arrival check; return its reply dict.
 
     The argv fields only restate the envelope: any disagreement is refused before the
-    engine sees it, so argv can never widen what the issuer signed. With a pinned `peer`
-    the envelope's issuer box must be that peer.
+    engine sees it, so argv can never widen what the issuer signed. The envelope's issuer box must be
+    the forced command's `peer`; without one the grant is refused `no_peer`: the signature alone cannot
+    tell two members apart.
     """
+    if peer is None:
+        return {"ok": False, "reason": "no_peer"}
     try:
         env = json.loads(line)
     except ValueError:
         env = None
     if not isinstance(env, dict):
         return {"ok": False, "reason": "bad_envelope"}
-    if peer is not None and not peer_accepts(peer, env.get("issuer_box_id")):
+    member = resolve_peer(peer, env.get("issuer_box_id"))
+    if member is None:
         return {"ok": False, "reason": "issuer_not_peer"}
     sid = str(env.get("grantee_session_id", ""))
     if args["grantee"] not in (sid, f'{env.get("grantee_box_id")}:{sid}'):
@@ -2479,7 +2847,7 @@ def grant(args, line, receive=None, peer=None):
             return {"ok": False, "reason": "argv_mismatch:ttl"}
     except (KeyError, ValueError, TypeError):
         return {"ok": False, "reason": "bad_ttl"}
-    return (receive or receive_grant())(env)
+    return (receive or receive_grant())(env, member)
 
 
 def settings_home() -> Path:
@@ -3234,14 +3602,28 @@ def _place_engine() -> None:
     ensure_engine_on_path(__file__)
 
 
-def _read_engine_sample() -> dict | None:
-    """The engine's whole local row; None on a box without the engine."""
+def _read_engine_sample() -> dict:
+    """trap: raises (ImportError on a box without the engine) so the caller can report the cause."""
     _place_engine()
-    try:
-        from coordinator_core.group_em import fleet_live
-    except ImportError:
-        return None
+    from coordinator_core.group_em import fleet_live
     return fleet_live.sample_local()
+
+
+_SAMPLE_ERROR_MAX = 200
+
+
+def _engine_sample_error(row: dict, exc: "Exception | None") -> "str | None":
+    if exc is not None:
+        lines = (_safe(lambda: str(exc)) or "").splitlines()
+        message = f"{type(exc).__name__}: {lines[0] if lines else ''}"
+    else:
+        missing = [name for name in ("ability", "growth") if row.get(name) is None]
+        if not missing:
+            return None
+        message = f"engine sample lacks {', '.join(missing)}"
+    sha = _safe(lambda: engine_fields()["engine_sha"])
+    engine = f" (engine {sha[:12]})" if sha else ""
+    return message[:_SAMPLE_ERROR_MAX - len(engine)] + engine
 
 
 def probe_specs(platform=None) -> dict:
@@ -3250,7 +3632,12 @@ def probe_specs(platform=None) -> dict:
     platform = platform or sys.platform
     ram = {"win32": _ram_windows, "darwin": _ram_darwin}.get(platform, _ram_linux)
     gpu = {"win32": _gpu_windows, "darwin": _gpu_darwin}.get(platform, _gpu_linux)
-    row = _safe(_read_engine_sample) or {}
+    failure = None
+    try:
+        row = _read_engine_sample()
+    except Exception as exc:  # noqa: BLE001 - the cause is reported, the rest of the reply stands
+        row, failure = None, exc
+    row = row if isinstance(row, dict) else {}
     if row.get("ram_total_mb") and row.get("ram_free_mb") is not None:
         total, available = row["ram_total_mb"] * GIB / 1024, row["ram_free_mb"] * GIB / 1024
     else:
@@ -3269,6 +3656,7 @@ def probe_specs(platform=None) -> dict:
         "gpus": row.get("gpus"),
         "growth": row.get("growth"),
         "ability": row.get("ability"),
+        "engine_sample_error": _engine_sample_error(row, failure),
         "sampled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 
@@ -3345,7 +3733,7 @@ def main() -> None:
     elif mode == "send-mux-v1":
         send_mux(sys.stdin.buffer, sys.stdout.buffer)
     elif mode == "capabilities":
-        print(json.dumps({"ok": True, "capabilities": CAPABILITIES, "relay_sha": relay_sha()}))
+        print(json.dumps({"ok": True, "capabilities": CAPABILITIES, "relay_sha": relay_sha(), "handover": 1}))
     elif mode == "roster":
         roster(mirrors=arg == "mirrors")
     elif mode == "specs":

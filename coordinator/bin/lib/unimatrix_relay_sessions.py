@@ -14,6 +14,7 @@ from typing import NamedTuple
 RELAY_SCRIPTS = ("unimatrix-relay.py", "unimatrix-file-relay.py")
 PS_ARGV = ["ps", "-axo", "pid,ppid,lstart,command"]
 PS_ENV_OVERRIDE = {"LC_ALL": "C"}
+MARKER_DIR = "relay-handover"  # external-constraint: unimatrix-relay.py HANDOVER_DIR
 
 STALE = "stale"
 MISMATCHED = "mismatched"
@@ -98,6 +99,16 @@ def classify_relay_sessions(sessions, relay_script_mtime, parent_alive, key=None
         else:
             out[LIVE].append(s)
     return out
+
+
+def hands_over(session: RelaySession, install_dir) -> bool:
+    """True when `session` wrote a handover marker in `install_dir`, so it takes up replaced code itself.
+    A marker older than the process belongs to an earlier holder of a recycled pid."""
+    try:
+        written = os.stat(os.path.join(install_dir, MARKER_DIR, str(session.pid))).st_mtime
+    except OSError:
+        return False
+    return written >= session.started
 
 
 def reap(sessions, kill=None, release=None) -> tuple[list[int], list[int]]:

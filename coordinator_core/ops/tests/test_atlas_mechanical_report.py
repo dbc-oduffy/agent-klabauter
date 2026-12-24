@@ -18,10 +18,11 @@ def _stub_structure(monkeypatch, structure) -> None:
     """Replace the live rag fetch and the repo-resident citation checker with clean fixtures."""
     monkeypatch.setattr(mr, "_fetch_structure", lambda root, run_dir: structure)
     clean = SimpleNamespace(run=lambda root, atlas: SimpleNamespace(findings=[]))
-    monkeypatch.setattr(mr, "load_checker", lambda root: clean)
+    monkeypatch.setattr(mr, "load_checker", lambda: clean)
 
 
 def test_default_call_writes_report_and_returns_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
     structure = _atlas(tmp_path, ROWS, EDGES)
     _stub_structure(monkeypatch, structure)
     reply = asyncio.run(mod._handler({"repo_root": str(tmp_path)}))
@@ -35,6 +36,7 @@ def test_default_call_writes_report_and_returns_counts(tmp_path: Path, monkeypat
 
 
 def test_out_param_redirects_the_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
     _stub_structure(monkeypatch, _atlas(tmp_path, ROWS, EDGES))
     target = tmp_path / "elsewhere" / "r.json"
     reply = mod._run({"repo_root": str(tmp_path), "out": str(target)})

@@ -250,7 +250,8 @@ def _only_stale_unmet(verdict: object) -> bool:
 
 def _stale_tests_note(worktree_root: Path, run_id: str, missing: Sequence[str]) -> Optional[str]:
     """None when the run's scoped tests are fresh or re-run green for `missing` (the writes may land);
-    else why they are not. A test record newer than the writes already on record counts as the fresh one."""
+    else why they are not. A test record newer than the writes already on record counts as the fresh one.
+    A green re-run does not override a red wider test record (`wider_red_note`)."""
     from coordinator_core.ops.dispatch_emit import ledger_stale_rerun, ledger_test_freshness
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -259,10 +260,10 @@ def _stale_tests_note(worktree_root: Path, run_id: str, missing: Sequence[str]) 
             return None
         with land_deadline.excepted():
             rerun = ledger_stale_rerun.rerun_stale_tests(worktree_root, record_dir(worktree_root, run_id), run_id, list(missing))
+        if rerun.get("green"):
+            return ledger_test_freshness.wider_red_note(worktree_root, run_id)
     except Exception as exc:  # noqa: BLE001 -- tests that cannot be measured are not green
         return f"the scoped tests could not be re-run: {type(exc).__name__}: {exc}"
-    if rerun.get("green"):
-        return None
     failing = ", ".join(rerun.get("failing") or []) or "none named"
     return f"the scoped tests re-run was not green: {rerun.get('detail')}; failing: {failing}"
 
@@ -760,12 +761,13 @@ def _unfinished_changed(
 
 def _close_whole_rows(
     root: Path, landing: set, removed: Sequence[str], own: set, withheld: Mapping[str, str],
-    rows: Mapping[str, Sequence[str]], changed: set, unfinished: Mapping[str, str],
+    rows: Mapping[str, Sequence[str]], changed: set, unfinished: Mapping[str, str], prior: Optional[tuple] = None,
 ) -> tuple:
     """``(landing, reasons)``: ``landing`` closed so each row lands all of its changed code files or none
     (``close_rows``), alternating with ``close_landing`` until neither moves it. ``reasons`` is ``withheld``
     plus the reason each path that left was given, and ``row <id> did not finish`` for an unfinished row's
-    changed file that had none."""
+    changed file that had none. ``prior`` is ``(landing in, withheld in, landing out, withheld out)`` of the
+    caller's last ``close_landing`` call, reused while its inputs come round again."""
     from coordinator_core.ops.dispatch_emit.halt_commit_contents import close_rows
     from coordinator_core.ops.dispatch_emit.halt_landed_closure import close_landing
 
@@ -774,7 +776,12 @@ def _close_whole_rows(
     for _ in range(_ROW_CLOSURE_PASSES):
         before = set(kept)
         kept, view = close_rows(rows, kept, changed, view)
-        kept, _pulled, view = close_landing(root, kept, removed, own, view)
+        if prior is not None and set(kept) == prior[0] and view == prior[1]:
+            kept, view = set(prior[2]), dict(prior[3])
+        else:
+            inputs = (set(kept), dict(view))
+            kept, _pulled, view = close_landing(root, kept, removed, own, view)
+            prior = (*inputs, set(kept), dict(view))
         if kept == before:
             break
     return kept, view
@@ -901,16 +908,31 @@ def lands_own_set(halted: dict) -> bool:
     return halted.get("halted") == "review_blocked" and halted.get("blocker") == TEST_BLOCKER
 
 
-def _peer_named(root: Path, run_id: str, rel: str) -> bool:
-    """True when a live sibling declares ``rel`` or another run recorded a hunk of it; unknown reads as shared."""
+def _peer_named(root: Path, run_id: str, rels: Sequence[str]) -> set:
+    """The ``rels`` a live sibling declares or another run recorded a hunk of, from one read of each for the
+    whole set. When the declarations cannot be read every one reads as shared; when the batched record query
+    fails each path is asked alone, so only a path that fails itself reads as shared."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
 
+    if not rels:
+        return set()
     try:
-        if rel in {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}:
-            return True
-        return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+        declared = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
     except Exception:  # noqa: BLE001 -- peers unknown: the path is shared
-        return True
+        return set(rels)
+    try:
+        recorded = co_tenant_owner.peer_hunk_runs_many(root, rels, exclude_run_id=run_id)
+        return {r for r in rels if r in declared or recorded.get(r)}
+    except Exception:  # noqa: BLE001 -- one path's records may be unreadable: ask path by path
+        pass
+
+    def named(rel: str) -> bool:
+        try:
+            return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+        except Exception:  # noqa: BLE001 -- peers unknown: the path is shared
+            return True
+
+    return {r for r in rels if r in declared or named(r)}
 
 
 def own_set_landing(
@@ -930,9 +952,12 @@ def own_set_landing(
     supplied: dict = {}
     foreign: dict = {}
     tracked = _entries_at(root, None, sorted(p for p in landing if p not in removed)) or {}
-    for p in sorted(p for p in landing if p in tracked):
+    asked = sorted(p for p in landing if p in tracked)
+    shared = _peer_named(root, run_id, asked)
+    hrc.seed_head_entries(root, {p: tracked[p] for p in asked})
+    for p in asked:
         # A path no peer names is the run's whole; a shared one needs a recorded block for every own hunk.
-        res = hrc._candidate_for(root, run_id, p, declared=not _peer_named(root, run_id, p))
+        res = hrc._candidate_for(root, run_id, p, declared=p not in shared)
         if not res or res.get("error") or "bytes" not in res:
             withheld[p] = FOREIGN_HUNKS
             landing.discard(p)
@@ -1243,17 +1268,24 @@ def _defer_on_peer_merge(
     }
 
 
+def _run_baseline(root: Path, run_id: str) -> Optional[dict]:
+    """``halted_hunk_attribution._baseline``, read once per open ``call_io_scope``; callers do not mutate it."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
+
+    return call_io_scope.memo("halt-run-baseline", f"{root}\0{run_id}", lambda: hha._baseline(root, run_id))
+
+
 def _run_left_nothing(root: Path, run_id: str, paths: list) -> set:
     """Paths whose tree bytes equal the run's own write baseline: the run left no hunk there, so
     the dirt is a peer's and is neither landed nor withheld. A path outside the baseline, or an
     unreadable baseline, is never idle."""
     if not paths:
         return set()
-    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
     from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
 
     try:
-        baseline = hha._baseline(root, run_id)
+        baseline = _run_baseline(root, run_id)
         if baseline is None:
             return set()
         return {p for p in paths if p in baseline and fingerprint(root, p) == baseline[p]}
@@ -1267,11 +1299,10 @@ def _baseline_declared_product(root: Path, run_id: str, product: list, withheld:
     outside the baseline, one a peer holds, or one an unexecuted row owns is never claimed."""
     if not product:
         return []
-    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
     from coordinator_core.ops.dispatch_emit.halted_record_eviction import _NOT_RUN_OWNED
 
     try:
-        baseline = hha._baseline(root, run_id)
+        baseline = _run_baseline(root, run_id)
     except Exception:  # noqa: BLE001 -- unknown is not the run's
         return []
     if not baseline:
@@ -1322,12 +1353,11 @@ def _peer_only_after_checkpoint(
     """
     if not paths or not isinstance(plan_rel, str) or not plan_rel:
         return set()
-    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
     from coordinator_core.ops.dispatch_emit import kept_work, own_checkpoint_paths
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     try:
-        baseline = hha._baseline(root, run_id)
+        baseline = _run_baseline(root, run_id)
         if baseline is None:
             return set()
         landed = own_checkpoint_paths.checkpoint_landed_paths(
@@ -1377,6 +1407,7 @@ def _land(
     base = {"record_dir": record_dir_rel, "halted": halted["halted"]}
     kind = halted["halted"]
     halt_reason = _held_reason(halted)
+    land_deadline.mark("land_run_halt._land.marker_write")
     set_aside_refused = restore_halted_reports(root, run_id, params.get("script_path"), record_dir_rel)
     run_base = landing_integrity.run_base_for(root, run_id, params)
     session_id = params.get("session_id")
@@ -1405,6 +1436,7 @@ def _land(
             held_rows=held_rows,
         )
 
+    land_deadline.mark("land_run_halt._land.artifact_probe")
     owner, done_ids, cache, inband = _done_owners(root, params)
     home, _siblings = split_sibling_paths(list(owner), root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
@@ -1474,10 +1506,12 @@ def _land(
     product = [p for p in product if p not in idle]
     removed = [p for p in removed if p not in idle]
     own_set = lands_own_set(halted)
+    measured: Optional[list] = None
     if own_set:
         # The review measured every path measured-rev.json records, declared or not: the halt lands that set.
         seen = set(declared) | set(artifacts.paths()) | set(paths) | set(deleted)
-        more = [p for p in _measured_own_paths(root, run_id, record_dir_rel) if p not in seen and p not in peer_only]
+        measured = _measured_own_paths(root, run_id, record_dir_rel)
+        more = [p for p in measured if p not in seen and p not in peer_only]
         more_entries = _entries_at(root, None, more) if more else {}
         if more and more_entries is not None:
             more_differ, more_gone = _differs(root, more_entries, more)
@@ -1546,12 +1580,18 @@ def _land(
     supplied: dict = {}
     foreign: dict = {}
     if own_set and landing:
+        land_deadline.mark("land_run_halt._land.own_set")
         landing, supplied, foreign = own_set_landing(root, run_id, landing, removed, own_product, withheld)
+    closed_once = None
     if landing:
         from coordinator_core.ops.dispatch_emit.halt_landed_closure import close_landing
 
+        land_deadline.mark("land_run_halt._land.close_landing")
+        inputs = (set(landing), dict(withheld))
         landing, _pulled, closed_withheld = close_landing(root, landing, removed, own_product, withheld)
         withheld.update(closed_withheld)
+        closed_once = (*inputs, set(landing), dict(withheld))
+    land_deadline.mark("land_run_halt._land.rows")
     request, held_back_ids, _staged_rows = _run_request(root, params.get("script_path"))
     rows = _row_paths(root, request, cache, record_dir_rel)
     declared_code = {p for ps in rows.values() for p in ps if _is_code(p)} | {p for p in declared if _is_code(p)}
@@ -1561,10 +1601,14 @@ def _land(
     changed_code = {p for p in own_product if _is_code(p)} | set(unfinished)
     if landing:
         before_rows = set(landing)
-        landing, row_reasons = _close_whole_rows(root, landing, removed, own_product, withheld, rows, changed_code, unfinished)
+        land_deadline.mark("land_run_halt._land.whole_rows")
+        landing, row_reasons = _close_whole_rows(
+            root, landing, removed, own_product, withheld, rows, changed_code, unfinished, closed_once,
+        )
         withheld.update({p: row_reasons[p] for p in before_rows - landing if p in row_reasons})
         foreign = {p: h for p, h in foreign.items() if p in landing}
         supplied = {p: s for p, s in supplied.items() if p in landing}
+    land_deadline.mark("land_run_halt._land.run_written")
     withheld.update({
         p: unexecuted.get(p, HALT_RECORD_ONLY) for p in product + removed if p not in withheld and p not in landing
     })
@@ -1591,18 +1635,22 @@ def _land(
     from coordinator_core.ops.dispatch_emit.halted_record_commit import _run_written, _withhold_run_dirt
 
     run_written = [p for p in _run_written(root, session_id, run_id, _live_run_ids(repo_root)) if p not in peer_only]
-    run_written += [p for p in _measured_own_paths(root, run_id, record_dir_rel) if p not in run_written and p not in peer_only]
+    if measured is None:
+        measured = _measured_own_paths(root, run_id, record_dir_rel)
+    run_written += [p for p in measured if p not in run_written and p not in peer_only]
     run_written += [
         p for p in _baseline_declared_product(root, run_id, product, withheld, unexecuted) if p not in run_written
     ]
     from coordinator_core.ops.dispatch_emit import review_edits
     from coordinator_core.ops.dispatch_emit.halted_record_commit import _coded_rows
 
-    coded, _coded_error = _coded_rows(root, halted)
-    coded_uncredited = [
-        review_edits.norm(p) for c in (request.chunks if request is not None else ()) if c.id in coded
+    unowned = [
+        (c.id, review_edits.norm(p)) for c in (request.chunks if request is not None else ())
         for p in c.paths if p not in owner and review_edits.norm(p) not in peer_only
     ]
+    # the plan is loaded only when some path could be credited through a coded row
+    coded = _coded_rows(root, halted)[0] if unowned else set()
+    coded_uncredited = [p for cid, p in unowned if cid in coded]
     run_written += [p for p in coded_uncredited if p not in run_written]
     written_entries = _entries_at(root, None, run_written) if run_written else {}
     if written_entries is None:
@@ -1611,6 +1659,7 @@ def _land(
         own_differ, own_gone = _differs(root, written_entries, run_written)
         own_changed = own_differ | own_gone
     _withhold_run_dirt(withheld, run_written, own_changed, set(paths) | set(deleted))
+    land_deadline.mark("land_run_halt._land.own_delta")
     own_delta_reply: dict = {}
     if (root / record_dir_rel).is_dir():
         from coordinator_core.ops.dispatch_emit.halted_record_commit import (
@@ -1632,12 +1681,14 @@ def _land(
             own_delta_written[0] if own_delta_written else "", written=bool(own_delta_written),
             write_error=own_delta_error, committed=False,
         )
+    land_deadline.mark("land_run_halt._land.eviction")
     from coordinator_core.ops.dispatch_emit.halted_record_eviction import plan_tree_eviction
 
     eviction = plan_tree_eviction(
         root, record_dir_rel, run_written, own_changed, [*run_written, *owner, *declared], withheld, paths,
         halt_kind=halted.get("halted") if isinstance(halted, dict) else None,
     )
+    land_deadline.mark("land_run_halt._land.pathspec")
 
     # invariant: the eviction plan lands a run-owned path whose bytes equal a recorded blob; the halt commit stages record paths only.
     late_product = [

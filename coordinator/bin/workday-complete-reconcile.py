@@ -121,7 +121,10 @@ def run_cruft_sweep(
 
     try:
         result = subprocess.run(
-            [*_cruft_sweep_argv(cruft_sweep_bin), "--class", "all", "--apply", "--quiet"],
+            [
+                *_cruft_sweep_argv(cruft_sweep_bin),
+                "--class", "all", "--apply", "--quiet", "--trigger", "workday-complete",
+            ],
             **_no_console_passthrough_kw(),
         )
         rc = result.returncode

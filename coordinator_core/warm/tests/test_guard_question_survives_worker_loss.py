@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -27,10 +28,12 @@ _ASK_COLD = -32007
 
 
 def _light_init(*_args) -> None:
-    pass
+    """The real start-up's watch on its parent, which this stands in for: a run that is killed leaves no worker."""
+    threading.Thread(target=server._exit_with_parent, args=(os.getppid(),), daemon=True).start()
 
 
 def _slow_init(*_args) -> None:
+    _light_init()
     time.sleep(3.0)
 
 
@@ -84,7 +87,7 @@ def ctx(tmp_path, monkeypatch):
         healed.wait(_WAIT_SECS)
     for pool in (context._dispatch_pool, context._guard_pool):
         if pool is not None:
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
 
 
 @pytest.fixture
@@ -275,6 +278,127 @@ def test_a_question_that_ends_two_workers_is_sent_cold_never_run_here(ctx, tmp_p
     assert ran.read_text() == "xx" and not here
 
 
+def _dies_judging(msg, caller, dispatch_key=None, claim_dir=None, stall_secs=0.0):
+    """The real worker's first act, then `_fake_worker`; a `last_words` frame dies with them in its log."""
+    assert server._mark_started(msg.pop(server._START_PLACE_KEY, None))
+    words = (msg.get("params") or {}).get("last_words")
+    if words and not os.path.exists(msg["params"]["ran"]):
+        Path(server._worker_stderr_log(msg["params"]["log_dir"], os.getpid())).write_text(words, encoding="utf-8")
+    return _fake_worker(msg, caller)
+
+
+def _marking_init(*args) -> None:
+    _light_init()
+    server._WORKER_START_MARKS = args[5]
+
+
+@pytest.mark.parametrize("last_words, refusal", [
+    ("", True),
+    ("Traceback (most recent call last):\nModuleNotFoundError: No module named 'x'", False),
+    ('Fatal Python error: Segmentation fault\n  File "<frozen importlib._bootstrap>", line 1 in _load', False),
+])
+def test_a_worker_lost_while_judging_refuses_work_loss_until_a_retry_is_judged(
+    ctx, tmp_path, here, monkeypatch, last_words, refusal
+):
+    """Dying on a broken import is allowed: a refusal would block the repair."""
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    log = _no_worker_for_a_second_ask(ctx, monkeypatch)
+    msg = _question("door", ran=str(tmp_path / "ran"), die_once=True, last_words=last_words, log_dir=str(ctx._worker_stderr_dir))
+
+    first = json.dumps(ctx._pool_dispatch(json.loads(json.dumps(msg))))
+    _boot(ctx, True)
+    again = ctx._pool_dispatch(json.loads(json.dumps(msg)))
+
+    assert (loss.WORKER_LOST in first) is refusal, (first, log)
+    assert "result" in again and loss.WORKER_LOST not in json.dumps(again), again  # a worker's answer, or this process's
+    causes = [cause for cause, _form in log if cause.startswith("unjudged-")]
+    assert causes == (["unjudged-worker-lost-refused", "unjudged-retry-judged"] if refusal else ["unjudged-broken-allowed"])
+
+
+def _no_worker_for_a_second_ask(ctx, monkeypatch) -> list:
+    """Workers that die while judging, and none for the second ask, so that no guard run follows. Returns the log."""
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    monkeypatch.setattr(server, "_pool_dispatch_worker", _dies_judging)
+    monkeypatch.setattr(server, "_worker_process_init", _marking_init)
+    monkeypatch.setattr(loss, "_waiting", {})
+    log: list = []
+    monkeypatch.setattr(server.hook_http, "record_failure", lambda _e, cause, form, *_a: log.append((cause, form)))
+    monkeypatch.setattr(server, "_offload_fs", lambda fn, *args: fn(*args))
+    _boot(ctx, True)
+    ctx._worker_stderr_dir.mkdir(parents=True, exist_ok=True)
+    real = server._ServerContext._pool_dispatch_untimed
+
+    def _full_on_the_second_ask(msg, **kwargs):
+        if kwargs.get("_healed_retry"):
+            return server._guard_held_verdict(msg, [], over_cap=False)
+        return real(ctx, msg, **kwargs)
+
+    healed = threading.Event()
+    healed.set()
+    monkeypatch.setattr(ctx, "_heal_lost_pool", lambda *_a: healed, raising=False)
+    monkeypatch.setattr(ctx, "_pool_dispatch_untimed", _full_on_the_second_ask, raising=False)
+    return log
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["late", "never"])
+def test_the_cause_of_a_lost_worker_is_waited_for_within_the_deadline(ctx, tmp_path, here, monkeypatch, arrives):
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    log = _no_worker_for_a_second_ask(ctx, monkeypatch)
+    waited: list = []
+    real = server._why_worker_was_lost
+
+    def _timed(postmortem, secs):
+        if arrives:  # behind the 0.25 s any other question waits, inside the limit
+            threading.Timer(0.5, postmortem.put, [{"exitcode": 3, "stderr_tail": ""}]).start()
+        began = time.monotonic()
+        try:
+            return real(postmortem, secs)
+        finally:
+            waited.append((time.monotonic() - began, secs))
+
+    monkeypatch.setattr(server, "_why_worker_was_lost", _timed)
+    monkeypatch.setattr(server, "_start_postmortem", lambda *_a: server.queue.Queue())
+    if arrives:  # a slow box must not use up the budget before the wait begins
+        monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", 60.0)
+    began = time.monotonic()
+    out = json.dumps(ctx._pool_dispatch(_question("door", ran=str(tmp_path / "ran"), die=True)))
+    took = time.monotonic() - began
+
+    ((_waited, secs),) = waited
+    assert secs <= server._LOST_CAUSE_SECS
+    if arrives:
+        assert loss.WORKER_LOST in out, (out, log)
+        assert ("unjudged-worker-lost-refused", "git reset --hard") in log
+        return
+    assert loss.WORKER_LOST not in out and "deny" not in out, out
+    assert ("unjudged-broken-allowed", "git reset --hard: worker died, cause not known in time") in log
+    assert took < server._HOOK_LANE_BUDGET_SECS, (took, secs)
+
+
+@pytest.mark.parametrize("command, left, secs", [
+    ("git reset --hard", 3.0, 1.0), ("git clean -fd", 3.0, 1.0),
+    ("git reset --hard", 0.75, 0.5), ("git reset --hard", 0.2, 0.0), ("git reset --hard", -1.0, 0.0),
+    ("ls", 3.0, 0.25), ("ls", 0.1, 0.25), ("git checkout -- .", 3.0, 0.25), ("rm -rf state", 3.0, 0.25),
+])
+def test_only_work_loss_waits_longer_and_never_past_its_deadline(monkeypatch, command, left, secs):
+    monkeypatch.setattr(server, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+    assert server._lost_cause_wait_secs(_question("door", command=command), 100.0 + left) == pytest.approx(secs)
+
+
+@pytest.mark.parametrize("command, refused", [("git reset --hard", True), ("ls", False)])
+def test_a_recycled_worker_refuses_work_loss_only(ctx, tmp_path, here, monkeypatch, command, refused):
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    monkeypatch.setattr(loss, "_waiting", {})
+    _boot(ctx, True)
+    monkeypatch.setattr(ctx, "_take_recycled", lambda _future: {"op": "hooks.dispatch_event"}, raising=False)
+    out = json.dumps(ctx._pool_dispatch(_question("door", command=command, ran=str(tmp_path / "ran"), die=True)))
+    assert (loss.WORKER_LOST in out) is refused, out
+
+
 def test_a_question_asked_again_stays_inside_the_hook_budget(ctx, tmp_path, here, monkeypatch):
     """The replacement is slow to start: no waiting past the budget, and no run here either."""
     _boot(ctx, True)
@@ -414,6 +538,44 @@ def test_questions_do_not_wait_behind_a_replacement_still_starting(ctx, here, mo
     assert not healing.is_set(), "the replacement was already up; nothing was shown"
     healing.wait(_WAIT_SECS)
     assert ctx._pool_dispatch(_question("door"))["result"].get("pid"), "the replacement never took over"
+
+
+_A_PARENT_THAT_DIES = """
+import concurrent.futures, os, sys, time
+from coordinator_core.warm.tests import test_guard_question_survives_worker_loss as t
+if __name__ == "__main__":
+    pool = concurrent.futures.ProcessPoolExecutor(2, initializer=getattr(t, sys.argv[1]))
+    asked = [pool.submit(time.sleep, 600) for _ in range(2)]
+    while not all(f.running() for f in asked):
+        time.sleep(0.05)
+    time.sleep(1.0)
+    print(*pool._processes, flush=True)
+    os._exit(1)
+"""
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("init", ["_light_init", "_slow_init"])
+def test_no_worker_of_this_file_outlives_its_parent(tmp_path, init):
+    import psutil
+
+    script = tmp_path / "parent.py"
+    script.write_text(_A_PARENT_THAT_DIES, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(Path(server.__file__).parents[2])}
+    # The workers inherit the pipe, so a worker that stays would also hold `run` until its timeout.
+    out = subprocess.run([sys.executable, str(script), init], env=env, capture_output=True, text=True,
+                         timeout=2 * _WAIT_SECS, **no_console_creationflags())
+    pids = [int(pid) for pid in out.stdout.split()]
+    assert len(pids) == 2, out.stderr
+
+    deadline = time.monotonic() + _WAIT_SECS
+    while any(psutil.pid_exists(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = [pid for pid in pids if psutil.pid_exists(pid)]
+    for pid in left:
+        psutil.Process(pid).kill()
+    assert not left
 
 
 def test_boot_imports_the_hook_chain_into_the_server_process(ctx, monkeypatch):

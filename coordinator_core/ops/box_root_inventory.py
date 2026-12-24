@@ -35,6 +35,10 @@ NAMES_ONLY_NOTE = (
     "Names only: this box's refusal lists (machine-local distill.refused_words, distill.refused_senders, "
     "distill.refused_repos) are %s, so no entry was opened. An empty list states that nothing is refused."
 )
+#: A folder that changed this recently may change again without its time stamp moving, so its check is repeated.
+_SETTLE_NS = 2_000_000_000
+#: Listing changes seen on one entry before it stops holding the pass open.
+_CHANGES_HELD = 3
 MARK_PREFIXES = ("IN-USE", "DO-NOT-DELETE")
 
 _SCHEMA = {
@@ -220,18 +224,27 @@ def _stamps(info: os.stat_result) -> tuple[int, int]:
 def _fresh(entry: dict) -> dict:
     if entry["kind"] != "dir":
         return {}
-    settled = {"t": 1, "d": 1, "e": 1} if entry["withheld"] else {}
-    return {"i": entry["same"], "w": entry["changed"], **settled}
+    if entry["withheld"]:
+        return {"i": entry["same"], "w": entry["changed"], "t": 1, "d": 1, "e": 1}
+    return {"i": entry["same"], "w": entry["changed"], **({"y": 1} if entry["young"] else {})}
 
 
 def _resumed(entry: dict, record: dict) -> dict:
     """``record`` for the entry as it is now: a new one when the folder was replaced, and one owing its
-    in-use check again when the folder's own listing changed."""
+    in-use check again when the folder's own listing changed, or was too new to tell (``y``) when last read.
+    A folder that keeps changing (``c``) is still checked, as ``t`` = 3, but no longer holds the pass open."""
     if entry["kind"] != "dir" or entry["withheld"] or record.get("i") != entry["same"]:
         return _fresh(entry)
-    if record.get("w") != entry["changed"]:
-        record.pop("t", None)
+    changed = record.get("w") != entry["changed"]
+    if changed:
         record["w"] = entry["changed"]
+        record["c"] = min(record.get("c", 0) + 1, _CHANGES_HELD)
+    if changed or record.pop("y", None):
+        record.pop("t", None)
+        if record.get("c", 0) >= _CHANGES_HELD:
+            record["t"] = 3
+    if entry["young"]:
+        record["y"] = 1
     return record
 
 
@@ -255,6 +268,7 @@ def _enumerate(roots: list[dict], words: Optional[tuple[str, ...]]) -> list[dict
             root["state"] = "unreadable"
             continue
         for child in children:
+            now = time.time_ns()
             try:
                 info = child.stat(follow_symlinks=False)
                 if child.is_symlink():
@@ -269,13 +283,15 @@ def _enumerate(roots: list[dict], words: Optional[tuple[str, ...]]) -> list[dict
                     kind = "other"
                 size, mtime = info.st_size, info.st_mtime
                 same, changed = _stamps(info)
+                young = abs(now - info.st_mtime_ns) < _SETTLE_NS
             except OSError:
                 kind, size, mtime, same, changed = "unknown", 0, None, 0, 0
+                young = False
             path = os.path.join(root["path"], child.name)
             withheld = words is None or _closed(child.name, words) or (kind == "dir" and _refused_checkout(path, words))
             entries.append({
                 "root": index, "name": child.name, "path": path,
-                "kind": kind, "size": size, "mtime": mtime, "same": same, "changed": changed,
+                "kind": kind, "size": size, "mtime": mtime, "same": same, "changed": changed, "young": young,
                 "withheld": withheld,
             })
     return entries
@@ -460,7 +476,7 @@ def _decode(cursor: str, fingerprint: str) -> dict:
         for root_index, name, record in payload["n"]:
             if not (isinstance(root_index, int) and isinstance(name, str) and isinstance(record, dict)):
                 raise ValueError("entry")
-            if not isinstance(record.get("s", 0), int):
+            if not (isinstance(record.get("s", 0), int) and isinstance(record.get("c", 0), int)):
                 raise ValueError("record")
             if "m" in record and not _is_mark_path(record["m"]):
                 raise ValueError("mark path")
@@ -559,10 +575,10 @@ def _status(in_use: Optional[bool], live: Optional[bool], owned: bool) -> str:
 
 def _check_marks(pairs: list[tuple], deadline: float, words: tuple[str, ...]) -> None:
     """The two-level in-use check over unchecked entries. The first one always runs, and one too large
-    to finish is left to the size walk (``t`` = 2)."""
+    to finish is left to the size walk (``t`` = 2). Entries that keep changing (``t`` = 3) come last."""
     first = True
-    for entry, record in pairs:
-        if entry["kind"] != "dir" or record.get("t"):
+    for entry, record in sorted(pairs, key=lambda pair: pair[1].get("t") == 3):
+        if entry["kind"] != "dir" or record.get("t") not in (None, 3):
             continue
         now = time.monotonic()
         if not first and now >= deadline:
@@ -632,7 +648,7 @@ def inventory(cursor: Optional[str] = None, budget_ms: int = DEFAULT_BUDGET_MS) 
         if kind == "dir":
             size = record.get("s", 0)
             size_partial = not record.get("d") or bool(record.get("e"))
-            checked = bool(record.get("t")) and not size_partial
+            checked = record.get("t") in (1, 2) and not size_partial
             in_use = True if mark_rel is not None else False if checked else None
         elif kind == "unknown":
             size, size_partial = entry["size"], True

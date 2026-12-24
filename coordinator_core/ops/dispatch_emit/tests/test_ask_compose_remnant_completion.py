@@ -191,7 +191,8 @@ def test_a_cap_exhausted_chunk_the_remnant_leg_completes_leaves_no_open_row(monk
 @pytest.mark.parametrize("extra", [{"rulable_ids": ["R1"]}, {"owed": [{"id": "X1", "reason": "em", "detail": "d"}]}])
 def test_a_rulable_or_owed_row_runs_no_remnant_leg(monkeypatch, extra):
     item = {**_ORPHAN, **({"owed_by": ["X1"]} if "owed" in extra else {})}
-    out = _run(_script(monkeypatch), items=[item], manifest={**_DISK, **extra})
+    manifest = {**_DISK, **extra}
+    out = _run(_script(monkeypatch, manifest), items=[item], manifest=manifest)
     assert REMNANT_LABEL not in _labels(out)
     assert REMNANT_REVERIFY_LABEL not in _labels(out)
 
@@ -205,7 +206,8 @@ def test_a_rulable_or_owed_row_runs_no_remnant_leg(monkeypatch, extra):
     ids=["em_run-owed-row-named", "needs_slot-row-claims-item"],
 )
 def test_an_item_owned_by_an_em_run_or_needs_slot_row_runs_no_remnant_leg(monkeypatch, extra, item):
-    out = _run(_script(monkeypatch), items=[item], manifest={**_DISK, **extra})
+    manifest = {**_DISK, **extra}
+    out = _run(_script(monkeypatch, manifest), items=[item], manifest=manifest)
     assert REMNANT_LABEL not in _labels(out)
     assert REMNANT_REVERIFY_LABEL not in _labels(out)
 
@@ -213,7 +215,7 @@ def test_an_item_owned_by_an_em_run_or_needs_slot_row_runs_no_remnant_leg(monkey
 def test_an_item_no_held_row_owns_still_runs_the_remnant_leg(monkeypatch):
     manifest = {**_DISK, "owed": [{"id": "C4", "reason": "em-performed", "detail": "d"}]}
     out = _run(
-        _script(monkeypatch), items=[_ORPHAN], manifest=manifest,
+        _script(monkeypatch, manifest), items=[_ORPHAN], manifest=manifest,
         replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_MET]}},
     )
     assert _labels(out).count(REMNANT_LABEL) == 1
@@ -291,7 +293,7 @@ def test_a_met_criterion_runs_no_remnant_leg(monkeypatch):
 
 def test_a_held_row_and_a_clean_ledger_run_no_remnant_leg(monkeypatch):
     manifest = {**_DISK, "gated": [{"id": "C9", "reason": "depends_on_plan"}]}
-    out = _run(_script(monkeypatch), items=[_unmet(["C9 waits on another plan"])], manifest=manifest)
+    out = _run(_script(monkeypatch, manifest), items=[_unmet(["C9 waits on another plan"])], manifest=manifest)
     assert REMNANT_LABEL not in _labels(out)
     clean = _run(_script(monkeypatch), items=[_MET])
     assert REMNANT_LABEL not in _labels(clean)
@@ -365,3 +367,19 @@ def test_an_unattributed_row_runs_no_rejudge_leg(monkeypatch):
         replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_ORPHAN]}},
     )
     assert REMNANT_REJUDGE_LABEL not in _labels(out)
+
+
+def test_late_reopen_preserves_remnant_reverify_status_and_owner(monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_ledger_recovery_loop import (
+        _assert_recovery_survives_reopen,
+    )
+
+    owned = {**_unmet(["C5 operator owed"]), "owed_by": ["C5"]}
+    repaired_r2 = {**_MET, "id": "R2"}
+    _assert_recovery_survives_reopen(
+        monkeypatch,
+        initial=[_MET, _unmet(["something no chunk owns"], rid="R2")],
+        repaired=[owned],
+        replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [owned, repaired_r2]}},
+        recovery_label=REMNANT_REVERIFY_LABEL,
+    )

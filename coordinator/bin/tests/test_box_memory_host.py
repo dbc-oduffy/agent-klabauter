@@ -22,6 +22,25 @@ _spec.loader.exec_module(host)
 GIB = host.GIB
 
 
+@pytest.mark.parametrize("field,mb", [("4704K", 4704 / 1024), ("1536M+", 1536), ("24G-", 24 * 1024), ("2048B", 2048 / 1048576)])
+def test_fseventsd_mb_parses_top_memory_field(field, mb):
+    text = f"Processes: 1 total\n\nPID   MEM   COMMAND\n7501  {field}  fseventsd  \n"
+    assert host.fseventsd_mb_darwin(text) == mb
+
+
+@pytest.mark.parametrize("text", ["", "PID MEM COMMAND\n", "7501 4704K fseventsd-helper\n", "7501 N/A fseventsd\n"])
+def test_fseventsd_mb_is_none_without_a_readable_row(text):
+    assert host.fseventsd_mb_darwin(text) is None
+
+
+def test_fseventsd_mb_is_none_when_top_fails(monkeypatch):
+    def boom():
+        raise subprocess.TimeoutExpired("top", 2.0)
+
+    monkeypatch.setattr(host, "_top_fseventsd", boom)
+    assert host.fseventsd_mb_darwin() is None
+
+
 @pytest.mark.parametrize("matching", [True, False])
 def test_standalone_require_psutil_checks_engine_site_stamp(tmp_path, matching):
     if matching and not (Path(__file__).resolve().parents[3] / "pyproject.toml").is_file():

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.commenting import authorship
 from coordinator_core.ops.ceremony import governed_by
 from coordinator_core.ops.ceremony.commit_message import compose_message
 
@@ -176,7 +177,7 @@ def test_land_check_folds_sha_resolution_into_the_detector_batch(repo: Path) -> 
         trailer = governed_by.format_trailer(sha, "2026-11-26T20:00:00+00:00", "docs/plans/p.md")
         _git(repo, "commit", "-q", "-m", f"edit {name}\n\nSession-Id: sess-1\n{trailer}")
     spawned: list = []
-    real = subprocess.run
+    real = authorship.run_git
 
     def counting(*a, **k):
         spawned.append(a[0])
@@ -185,7 +186,7 @@ def test_land_check_folds_sha_resolution_into_the_detector_batch(repo: Path) -> 
     import unittest.mock as mock
 
     full_base = _git(repo, "rev-parse", base)
-    with mock.patch("coordinator_core.commenting.authorship.subprocess.run", counting):
+    with mock.patch.object(authorship, "run_git", counting):
         _comments, rows = rr._land_findings(repo, full_base)
     assert len(spawned) == 2
     assert [(r["reason"], r["shas"]) for r in rows] == [("unresolved", ["0" * 40])]

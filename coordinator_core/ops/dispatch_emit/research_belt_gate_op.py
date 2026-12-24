@@ -34,6 +34,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_ID_PREFIX
 from coordinator_core.ops.dispatch_emit.pipeline_run import mark_halted
 from coordinator_core.ops.dispatch_emit.research_belts import SLOT_END_OF_RUN, SLOT_PRE_PLANNING
 from coordinator_core.ops.sizing_intake_contract import read_em_context_paths
+from coordinator_core.rulings.citations import expand_full_text
 from coordinator_core.session import record_homes
 
 OP_NAME = "dispatch.research_belt_gate"
@@ -831,7 +832,7 @@ def _plan_drops_commission(run_dir: Path, plan_text: str, row: dict) -> bool:
     text = plan_text
     req = _read(run_dir / "requirements.md")
     if req:
-        text += "\n" + req.decode("utf-8", "replace")
+        text += "\n" + expand_full_text(run_dir.parents[2], req.decode("utf-8", "replace"))
     plugin = re.escape(str(row["plugin"]))
     if not re.search(rf"(?<!\w){plugin}/[A-Za-z]+\d+(?!\w)", text):
         return False
@@ -1214,7 +1215,7 @@ def _run_context(sizing: str, run_dir: Path, root: Path) -> tuple[list[str], set
         paths = []
     raw = _read(run_dir / "requirements.md")
     notes = _REVISE_NOTES.search(raw.decode("utf-8", errors="replace")) if raw else None
-    text = notes.group(1) if notes else ""
+    text = expand_full_text(root, notes.group(1)) if notes else ""
     return [p for p in paths if p], _source_tokens(text), text
 
 

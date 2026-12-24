@@ -107,8 +107,10 @@ def _publish_rewritten(text):
     return rewrite_stems(text, {"agent-klabauter": "agent_klabauter"})
 
 
-def test_stem_rewritten_script_still_resolves_against_the_doe_seam(tmp_path, monkeypatch):
+@pytest.mark.parametrize("seam", [_SEAM_STUB, _publish_rewritten(_SEAM_STUB)], ids=["original", "rewritten"])
+def test_stem_rewritten_script_still_resolves_against_the_doe_seam(tmp_path, monkeypatch, seam):
     bin_dir = _doe_shaped_mirror(tmp_path)
+    (tmp_path / "coordinator" / "hooks" / "scripts" / "_engine_root.py").write_text(seam, encoding="utf-8")
     rewritten = _publish_rewritten(_SCRIPT.read_text(encoding="utf-8"))
     assert "engine_root.resolve_agent_klabauter_root" not in rewritten
     (bin_dir / "gem-triage-turn-intent.py").write_text(rewritten, encoding="utf-8")

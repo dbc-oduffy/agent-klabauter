@@ -230,6 +230,7 @@ def _arm_git_probe_deadline(budget: Optional[float] = None) -> None:
     exercise exhaustion in milliseconds instead of seconds."""
     if budget is None:
         budget = _GIT_PROBE_BUDGET_SECONDS
+    _git_probe_unanswered.set(False)
     _git_probe_deadline.set(time.monotonic() + budget)
 
 
@@ -239,6 +240,27 @@ def _disarm_git_probe_deadline() -> None:
     guard chain cannot leave a stale deadline armed for the next call in a
     long-lived process (a test run; anything embedding this engine)."""
     _git_probe_deadline.set(None)
+
+
+#: True once a lookup of the dispatch in flight got no answer in time and its check carried on as if
+#: there were nothing to report. Reset by `_arm_git_probe_deadline`.
+_git_probe_unanswered: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_dispatch_checks_git_probe_unanswered", default=False
+)
+
+
+def _noting_unanswered(run: Callable[..., Tuple[int, str]]) -> Callable[..., Tuple[int, str]]:
+    """`run` (a `_run_git` memo), noting a lookup that timed out or was never started for lack of time.
+    The other checks still run, since one of them may refuse on the text alone; `evaluate_payload_json`
+    then reports no verdict instead of an allow."""
+
+    def _run(*args: Any) -> Tuple[int, str]:
+        rc, out = run(*args)
+        if rc == -1 or (rc == _GIT_PROBE_BUDGET_SPENT_RC and _git_probe_budget_spent()):
+            _git_probe_unanswered.set(True)
+        return rc, out
+
+    return _run
 
 
 def _git_probe_budget_spent() -> bool:

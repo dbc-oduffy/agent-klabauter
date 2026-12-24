@@ -10,7 +10,8 @@ and the direct importers of each touched module in the working tree on the curre
 re-runs the reds at `--base-sha`, and reports `new_red`: red post-land, not red at base.
 
 Without `--touched` the targets run in the same working tree. A peer's uncommitted edit can therefore reach the
-verdict; a red in a file the run did not touch is attributed to its live owner, not charged to the run.
+verdict; a red in a file the run did not touch is attributed to its live owner, not charged to the run, and a green
+whose imports reach such an edit is run once more with those files at their committed bytes (`_without_peer_edits`).
 
 Usage: python -m coordinator_core.ops.test_leg_run [--base-sha <sha>] [--head-sha <sha>]
        [--base-export-out <path>] [--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>
@@ -54,8 +55,8 @@ from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_A
 from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
 from coordinator_core import pyresolve, temp_layout
-from coordinator_core.git import call_io_scope
-from coordinator_core.testing import leg_batch, scoped_pytest
+from coordinator_core.git import call_io_scope, git_state
+from coordinator_core.testing import committed_bytes, leg_batch, scoped_pytest
 from coordinator_core.win_portability import no_console_creationflags
 
 #: Minutes one test leg may occupy the box; the whole command must finish inside the 10-minute
@@ -95,7 +96,7 @@ ZERO_RUN_SELECTOR_ERROR = "selector-error"
 SELECTOR_ERROR_TEXT = "pytest rejected the test selector (exit 4, zero tests run): a target was read as an option value"
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
-_PYTEST = ["-rA", "-p", "no:cacheprovider"]
+_PYTEST = ["-rap", "-p", "no:cacheprovider"]
 #: An empty `-m` after the repo's own `addopts -m`: every target the run handed to the leg runs whatever its marker.
 _ALL_MARKERS = ["-m", ""]
 _PYTEST_ENCODING = "utf-8"
@@ -106,8 +107,11 @@ _IDS_RUNNER = ("import sys, pytest, importlib.util\n"
                f"spec = importlib.util.spec_from_file_location('leg_reporter', {leg_batch.PLUGIN_FILE!r})\n"
                "rep = importlib.util.module_from_spec(spec)\n"
                "spec.loader.exec_module(rep)\n"
+               f"spec = importlib.util.spec_from_file_location('leg_committed_bytes', {committed_bytes.PLUGIN_FILE!r})\n"
+               "com = importlib.util.module_from_spec(spec)\n"
+               "spec.loader.exec_module(com)\n"
                "ids = [i for i in open(sys.argv[1], encoding='utf-8').read().split('\\n') if i]\n"
-               "sys.exit(pytest.main([*sys.argv[2:], '--', *ids], plugins=[rep]))\n")
+               "sys.exit(pytest.main([*sys.argv[2:], '--', *ids], plugins=[rep, *com.install(sys.argv[1])]))\n")
 
 
 def selector_argv(flags: Sequence[str], targets: Sequence[str], marker: Optional[str] = None) -> list[str]:
@@ -768,8 +772,11 @@ def _stamp_leaks(result: dict, leaks: Sequence[tuple[str, str]]) -> list[str]:
 
 
 def _write_ids(holder: Path, targets: Sequence[str]) -> Path:
-    """`targets` one per line in `holder/ids.txt`, the file `_IDS_RUNNER` reads in place of argv."""
+    """`targets` one per line in `holder/ids.txt`, the file `_IDS_RUNNER` reads in place of argv, and beside it the
+    open `_BYTES_PLAN`, by which the child reports what it read and reads the served files at other bytes."""
     id_file = holder / "ids.txt"
+    if _BYTES_PLAN:
+        Path(f"{id_file}{committed_bytes.PLAN_SUFFIX}").write_text(json.dumps(_BYTES_PLAN), encoding="utf-8")
     id_file.write_text("\n".join(targets) + "\n", encoding="utf-8", newline="\n")
     return id_file
 
@@ -1273,7 +1280,7 @@ def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str], named:
     argv = cov._pytest_argv(root, dest, basetemp, targets, "" if named else None)
     _RAN_PY[:] = [argv[0]]
     argv.insert(argv.index("--rootdir"), "--continue-on-collection-errors")
-    argv.insert(argv.index("--rootdir"), "-rA")
+    argv.insert(argv.index("--rootdir"), "-rap")
     for flag in reversed(_timeout_flags(argv[0])):
         argv.insert(argv.index("--rootdir"), flag)
     argv.insert(argv.index("--rootdir"), f"--junitxml={_next_junit(basetemp.parent)}")
@@ -1318,6 +1325,29 @@ def _summary_line(stdout: str) -> str:
         if _SUMMARY_TAIL.search(raw):
             return raw
     return ""
+
+
+def _node_measurement(targets: list[str], rc: int, stdout: str, prefixes: Sequence[str]) -> Optional[dict]:
+    """Outcome evidence from one actual pytest invocation, before phase summaries are merged."""
+    if len(targets) != 1 or "::" not in targets[0] or len(_RAW) != 1:
+        return None
+    summary = _summary_line(stdout).strip("= ")
+    match = re.fullmatch(r"(\d+ \w+(?:, \d+ \w+)*) in \d+(?:\.\d+)?s(?: \(\d+:[0-5]\d:[0-5]\d\))?", summary)
+    if not match:
+        return None
+    counts = dict.fromkeys(("passed", "failed", "xfailed", "xpassed", "skipped", "errors", "deselected"), 0)
+    for n, word in re.findall(r"(\d+) (\w+)", match[1]):
+        if word in ("warning", "warnings"):
+            continue
+        word = "errors" if word == "error" else word
+        if word not in counts or counts[word]:
+            return None
+        counts[word] = int(n)
+    tail = stdout.rpartition(_SUMMARY_MARK)[2] if _SUMMARY_MARK in stdout else ""
+    prefix = prefixes[0] + "/" if prefixes else ""
+    passed = [prefix + line.removeprefix("PASSED ").strip()
+              for line in tail.splitlines() if line.startswith("PASSED ")]
+    return {"targets": list(targets), "exit_code": rc, "counts": counts, "passed_nodes": passed}
 
 
 def _can_reconcile_reds(rc: int, lines: Sequence[str]) -> bool:
@@ -1796,41 +1826,6 @@ def _run_blob_paths(root: Path, exclude: str, run_id: Optional[str] = None,
                 if now != entry["run"] and remeasured is not None and path not in remeasured:
                     remeasured.append(path)
     return list(owned)
-
-
-OWN_TREE_RECORD_UNREAD_KEY = "own_tree_record_unread"
-
-
-def _recorded_sources(root: Path, run_id: Optional[str],
-                      result: Optional[dict] = None) -> tuple[list[str], dict[str, bytes]]:
-    """`(paths, overrides)`: paths `run_id`'s own record lists as touched (`touched-blobs.json`, the run's blob
-    differing from its base) or withheld (the halt index entry) whose worktree file exists, at their worktree
-    bytes even when the path is tracked at HEAD and the record blob no longer matches. A path a live peer run
-    also declared stays in at its worktree bytes (`overrides`, from `own_from_prints.decide`'s own paths; a
-    withheld path carries no override): it is the run's own write, never dropped to HEAD.
-    Spawn-free; empty with no `run_id`, and with an unreadable record, which it stamps on `result` as
-    `own_tree_record_unread` (the leg still runs, at HEAD)."""
-    if not run_id:
-        return [], {}
-    try:
-        from coordinator_core.ops.dispatch_emit import halted_withheld_index, own_from_prints, review_edits, stranded_sibling
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-        listed = [p for p, e in stranded_sibling.read(record_dir(root, run_id)).items() if e.get("run") != e.get("base")]
-        entry = halted_withheld_index.run_entry(root, run_id)
-        if entry is not None:
-            listed.extend(entry.paths)
-        sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
-        out = (review_edits.norm(p) for p in listed)
-        paths = [p for p in dict.fromkeys(out)
-                 if p and not p.startswith("-") and not review_edits.out_of_worktree(p) and (root / p).is_file()]
-        shared = [p for p in paths if p in sibling]
-        owned = own_from_prints.decide(root, run_id, shared).own if shared else {}
-        return paths, {p: (root / p).read_bytes() for p, blob in owned.items() if blob is not None}
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, ImportError, subprocess.SubprocessError) as exc:
-        if result is not None:
-            result[OWN_TREE_RECORD_UNREAD_KEY] = f"{type(exc).__name__}: {exc}"[:300]
-        return [], {}
 
 
 def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], base_sha: Optional[str],
@@ -2532,11 +2527,168 @@ def _collected_before_deadline(credit: Optional[dict]) -> bool:
     return any(int(n) > 0 for _, out in _RAW for n in _COLLECTED_LINE.findall(out or ""))
 
 
+#: The open pass's `committed_bytes` plan (`root`, `report`, `served`); empty outside `_run_once`.
+_BYTES_PLAN: dict = {}
+#: Verdict keys: the uncommitted files of others the green read (`{path, holder, state}`), and what the second pass said.
+PEER_EDITS_KEY = "peer_edits"
+PEER_EDITS_VERDICT_KEY = "peer_edits_verdict"
+#: Verdict keys that name what the check took as the run's own or left out: files the run and another run both claim,
+#: uncommitted test files no run claims, and how many data files past `_DATA_READS_CHECKED` were not compared.
+PEER_EDITS_NOTES = ("peer_edits_shared", "peer_edits_unclaimed_tests", "peer_edits_data_unchecked")
+
+
+def _observed_pass(targets: list[str], kwargs: dict, holder: Path, name: str,
+                   served: Mapping[str, Optional[bytes]]) -> tuple[dict, set[str], bool]:
+    """`(verdict, repo-relative files its pytest children read, whether one started a Python process)` of one
+    `_run_leg` whose children read each `served` path at the given bytes (None: absent)."""
+    root = Path(kwargs["cwd"])
+    plan: dict = {"root": str(root), "report": str(holder / f"{name}.jsonl"), "served": {}}
+    for index, (path, data) in enumerate(served.items()):
+        held = holder / f"{name}-{index}{Path(path).suffix}"
+        if data is not None:
+            held.write_bytes(data)
+        plan["served"][str(root / path)] = None if data is None else str(held)
+    _BYTES_PLAN.update(plan)
+    try:
+        result = _run_leg(targets, **kwargs)
+    finally:
+        _BYTES_PLAN.clear()
+    try:
+        rows = [json.loads(line) for line in Path(plan["report"]).read_text(encoding="utf-8").splitlines()]
+    except FileNotFoundError:
+        rows = []
+    return result, {p for row in rows for p in row["read"]}, any(row["python"] for row in rows)
+
+
+def _peer_edits(root: Path, read: Collection[str], nodes: Sequence[str], touched: Sequence[str],
+                run_id: str) -> tuple[dict[str, Optional[bytes]], dict[str, tuple], dict]:
+    """`(served, claims, notes)`: `claims` is `{path: run ids}` of other runs, `notes` the `PEER_EDITS_NOTES` that apply
+    and `served` is `{path: bytes the run's commit would leave there}` of the uncommitted files of others among `read` and the
+    Python the files of `nodes` import: HEAD's bytes (None when HEAD has no such file), plus the run's own hunks in a
+    file it shares with a halted peer. A file the run recorded as touched is its own, as is a test file of `nodes` no
+    other run claims. Engine records (`state/`, `.coordinator-local/`) are no one's edit. A file a peer deleted
+    is not seen."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.worktree_snapshot import changed_python_paths, worktree_snapshot
+
+    changed = {p.replace("\\", "/") for p in (changed_python_paths(root) or ())}
+    data = _newest(root, [p for p in read if not p.endswith(".py")
+                          and not p.startswith(("state/", ".coordinator-local/", ".git/"))])
+    notes: dict = {}
+    if len(data) > _DATA_READS_CHECKED:
+        notes["peer_edits_data_unchecked"] = len(data) - _DATA_READS_CHECKED
+        data = data[:_DATA_READS_CHECKED]
+    snapshot = worktree_snapshot(root, data, [], []) if data else None
+    changed |= {p.replace("\\", "/") for p in (snapshot.changed if snapshot is not None else ())}
+    if not changed:
+        return {}, {}, notes
+    files = list(dict.fromkeys(_file_part(n).replace("\\", "/") for n in nodes if not n.startswith("-")))
+    reached = {*files, *read, *_dirty_closure(root, files)} & changed
+    if not reached:
+        return {}, {}, notes
+    claims = co_tenant_owner._snapshotted(root, lambda: co_tenant_owner._claim_index(root, run_id))
+    owned, overrides, _ = _declared_overlay_detail(root, run_id)
+    own = {p.replace("\\", "/") for p in (*owned, *touched, *_own_whole_paths(root, run_id),
+                                          *_reviewed_scope(root, run_id),
+                                          *(stranded_sibling.read(record_dir(root, run_id)) or ()))}
+    shared = sorted(p for p in reached & own if p in claims and p not in overrides)
+    unclaimed = sorted(f for f in reached.intersection(files) - own if f not in claims)
+    notes.update({k: v for k, v in (("peer_edits_shared", shared), ("peer_edits_unclaimed_tests", unclaimed)) if v})
+    foreign = reached - own - overrides.keys() - set(unclaimed)
+    served = {**(cov._head_sources(root, foreign) if foreign else {}),
+              **{p: overrides[p] for p in reached & overrides.keys()}}
+    return served, claims, notes
+
+
+#: Data files a leg read that are compared with HEAD, newest first: 0.4 ms each, and an uncommitted edit is recent.
+_DATA_READS_CHECKED = 500
+
+
+def _newest(root: Path, paths: Sequence[str]) -> list[str]:
+    """`paths`, the most recently written first; a path that is gone is left out."""
+    at = {}
+    for path in paths:
+        with contextlib.suppress(OSError):
+            at[path] = (root / path).stat().st_mtime_ns
+    return sorted(at, key=at.__getitem__, reverse=True)
+
+
+def _holders(root: Path, claims: Mapping[str, Sequence[str]], paths: Collection[str]) -> list[dict]:
+    """`{path, holder, state}` per path; a path no run claims has a null `holder`."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    out = []
+    for path in sorted(paths):
+        states = co_tenant_owner.claimant_states(root, claims.get(path, ()))
+        first = next((s for s in states if s["state"] == "live"), states[0] if states else {})
+        out.append({"path": path, "holder": first.get("run_id"), "state": first.get("state")})
+    return out
+
+
+def _without_peer_edits(targets: list[str], kwargs: dict) -> dict:
+    """The leg's verdict, unless it is a green that read a peer's uncommitted edit: then the same leg once more with
+    those files at `_peer_edits`' bytes, whose verdict stands. A green stays unproven (`indeterminate`, never a pass)
+    when a Python process the tests started could have read an edited module, when the second pass cannot finish, or
+    when the check itself fails.
+    A leg of no run is one plain pass, for no edit is known to be a peer's."""
+    run_id = kwargs.get("declared_run") or kwargs.get("run_id")
+    if not run_id:
+        return _run_leg(targets, **kwargs)
+    root = Path(kwargs["cwd"])
+    touched = list(kwargs.get("touched") or ())
+    with tempfile.TemporaryDirectory(prefix="test-leg-bytes-") as holder:
+        result, read, _ = _observed_pass(targets, kwargs, Path(holder), "first", {})
+        if result.get("status_after") != "pass" or not result.get("tests_run"):
+            return result
+        try:
+            served, claims, notes = _peer_edits(root, read, [*(result.get("targets_run") or targets), *touched],
+                                                touched, run_id)
+            found = _holders(root, claims, served) if served else []
+        except Exception as exc:  # noqa: BLE001 -- a green nobody could check is not a pass
+            why = f"{type(exc).__name__}: {exc}"[:300]
+            result.update(status="error", status_after=ltt.REVERIFY_INDETERMINATE, peer_edits_unread=why,
+                          summary=f"green not proven, the check for uncommitted edits of others failed: {why}")
+            result[PEER_EDITS_VERDICT_KEY] = "unproven"
+            return result
+        result.update(notes)
+        if not served:
+            return result
+        named = ", ".join(f"{f['path']} (held by {f['holder'] or 'no recorded run'})" for f in found)
+        spent = float(result.get("elapsed_s") or 0.0)
+        left = kwargs["budget_s"] - spent
+        second, python = None, False
+        if left > 0:
+            second, _, python = _observed_pass(targets, {**kwargs, "budget_s": left}, Path(holder), "second", served)
+    unproven = ""
+    if second is None or second.get("over_budget"):
+        second, unproven = result, "the pass without them did not finish"
+    elif second.get("status_after") == "pass" and second.get("tests_run"):
+        if python and any(p.endswith(".py") for p in served):
+            unproven = "a Python process the tests start still reads them"
+    else:
+        second["summary"] = f"passes only with uncommitted edits of others: {named}. {second.get('summary') or ''}".strip()
+        for entry in second.get("failing_detail") or ():
+            entry["message"] = f"passes only with uncommitted edits of others: {named}\n{entry.get('message') or ''}"
+    if unproven:
+        second.update(status="error", status_after=ltt.REVERIFY_INDETERMINATE,
+                      summary=f"green not proven, {unproven}: {named}")
+    second[PEER_EDITS_KEY] = found
+    second[PEER_EDITS_VERDICT_KEY] = ("unproven" if unproven else "pass" if second.get("status_after") == "pass"
+                                      and second.get("tests_run") else "needs-peer-edit")
+    second.update(notes)
+    if second is not result:
+        second["elapsed_s"] = round(spent + float(second.get("elapsed_s") or 0.0), 3)
+        second["budget_s"] = kwargs["budget_s"]
+    return second
+
+
 def _run_once(targets: list[str], **kwargs) -> dict:
-    """`_run_leg` inside one `call_io_scope`, so the co-tenant claim index and each run's liveness are read once per leg."""
+    """`_run_leg`, checked by `_without_peer_edits`, inside one `call_io_scope`, so the co-tenant claim index and each
+    run's liveness are read once per leg. A rerun inside an open pass is part of that pass."""
     try:
         with call_io_scope.call_io_scope():
-            return _run_leg(targets, **kwargs)
+            return _run_leg(targets, **kwargs) if _BYTES_PLAN else _without_peer_edits(targets, kwargs)
     finally:
         _LEG_SLICES.clear()
 
@@ -2660,6 +2812,8 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
         rc, lines, reds, stderr, stdout = _rooted_phase(first, run_cwd, left_first, all_reds, shown, red_non, batch, ran_in)
         result["pytest_phases"] = [{"exit_code": rc, "stderr": stderr[-4096:],
                                     "stdout": stdout[-_PYTEST_STDOUT_LIMIT:], "encoding": _PYTEST_ENCODING}]
+        if not second and len(first) == 1 and "::" in first[0]:
+            result["pytest_node_evidence"] = _node_measurement(first, rc, stdout, ran_in)
         phase_one = (rc, lines, stderr)
         unreached = _files(second)
         if reds and _can_reconcile_reds(rc, lines):
@@ -3150,7 +3304,8 @@ def _main(argv: list[str]) -> int:
             root, reuse_run, targets, head_sha=head_at_start, extra=[f"removed:{r}" for r in removed])
     except cov.ExportError:  # an unfinished key reads as an unreadable input: no reuse
         reuse_key = None
-    held = test_result_reuse.lookup(root, reuse_run, reuse_key, base_sha=args.base_sha)
+    node_only = test_result_reuse.node_only(targets)
+    held = test_result_reuse.lookup(root, reuse_run, reuse_key, base_sha=args.base_sha, node_only=node_only)
     if held is not None:
         result = {**held, "reused": True}
         _fold_not_found(result, measured=args.measured, touched=args.touched)
@@ -3159,6 +3314,7 @@ def _main(argv: list[str]) -> int:
         out.write_text(json.dumps(result) + "\n", encoding="utf-8")
         print(json.dumps(result))
         return EXIT_OK
+    actual_head_before = git_state.head_sha(root, fresh=True) if node_only else None
     result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
                  base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
                  run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
@@ -3188,6 +3344,12 @@ def _main(argv: list[str]) -> int:
     mirror = result.get("own_tree")
     mirror_at = mirror.get("at") if isinstance(mirror, dict) else None
     result.update(test_leg_freshness.stamp({}, measured_at=measured_at, head_sha=mirror_at or head_at_start))
+    if node_only:
+        if (not actual_head_before or actual_head_before != result["head_sha"]
+                or git_state.head_sha(root, fresh=True) != actual_head_before):
+            result["pytest_node_evidence"] = None
+        else:
+            result.setdefault("pytest_node_evidence", None)
     if result.get("tests_run") and result.get("status_after") == "pass" and not result.get("over_budget"):
         if not derived:
             result = stamp_green_leg(result, root, targets)

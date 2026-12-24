@@ -351,6 +351,53 @@ def _carries_print(root: Path, rel: str, print_: str, live: Optional[str]) -> bo
     return bool(added) and not (added - _lines(data))
 
 
+def chain_recorded(root: Path, run_dir: Path, blobs: Mapping[str, Optional[str]]) -> frozenset[str]:
+    """The paths of ``blobs`` whose blob is, line endings aside, exactly what the run's own chain recorded: the image
+    its edit journal replays to over HEAD, a journaled whole-file write (of a path HEAD holds, the first), or a blob of its
+    ``withheld-own-delta.json``. Dirt of those bytes is the chain's own work, never foreign. A write print does not
+    count: it pictures the whole file, a peer's lines included. An unreadable record credits nothing."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+    from coordinator_core.ops.dispatch_emit.hand_edit_record import chain_homes
+
+    wanted = {p: s for p, s in blobs.items() if isinstance(p, str) and isinstance(s, str)}
+    if not wanted:
+        return frozenset()
+    root = Path(root)
+    try:
+        journal = own_edit_journal.entries(run_dir)
+        withheld: dict[str, set[str]] = {}
+        for home in chain_homes(root, Path(run_dir).name):
+            try:
+                doc = json.loads((home / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            specs = doc.get("paths") if isinstance(doc, dict) else None
+            for p, spec in (specs.items() if isinstance(specs, dict) else ()):
+                if isinstance(spec, dict) and isinstance(spec.get("blob"), str):
+                    withheld.setdefault(p, set()).add(spec["blob"])
+        out = {p for p, sha in wanted.items() if sha in withheld.get(p, ())}
+        judged = sorted(p for p in wanted if p in journal and p not in out)
+        head, common = HeadView(root, judged), resolve_git_common_dir(root)
+        for p in judged:
+            found = read_object(common, wanted[p])
+            if found is None or found[0] != "blob":
+                continue
+            held = found[1].replace(b"\r\n", b"\n")
+            image = own_edit_journal.replay(head.head_bytes(p), journal[p], root=root, path=p)
+            whole = journal[p] if head.entry(p) is None else journal[p][:1]
+            if image == held or any(
+                e["kind"] == own_edit_journal.KIND_WRITE and own_edit_journal._lf(e["new"]) == held for e in whole
+            ):
+                out.add(p)
+        return frozenset(out)
+    except Exception:  # noqa: BLE001 -- no record credits nothing
+        return frozenset()
+
+
 def predecessor_wrote(root: Path, run_dir: Path, baseline: Mapping[str, Optional[str]]) -> frozenset[str]:
     """Paths a ``resumed_from`` predecessor of ``run_dir`` wrote, read from its stage manifest alone:
     a path the predecessor baselined whose fingerprint at this run's stage (``baseline``) differs
@@ -361,14 +408,15 @@ def predecessor_wrote(root: Path, run_dir: Path, baseline: Mapping[str, Optional
     Adoption: a baselined path whose current blob equals a blob the predecessor's own ``kept.json``
     fingerprints is credited too, since a ledger-fix recovery reproduces those exact bytes and stages
     its baseline over them. A blob the record does not list, or a predecessor without a ``kept.json``,
-    credits nothing."""
+    credits nothing. A path baselined at bytes the chain itself recorded (``chain_recorded``) is credited as well:
+    a predecessor that staged twice baselined its own earlier write."""
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
 
     if not baseline or not safe_id(run_dir.name):
         return frozenset()
-    out: set[str] = set()
+    out: set[str] = set(chain_recorded(root, run_dir, baseline))
     for prev in _resumed_chain(root, run_dir.name):
         try:
             home = record_dir(root, prev)

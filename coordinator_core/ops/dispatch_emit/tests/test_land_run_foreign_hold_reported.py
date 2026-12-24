@@ -9,7 +9,8 @@ import time
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import land_run, live_run_index
+from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_declared_write_left_dirty import (  # noqa: F401
     CODE, DOC, SIZING, _git, _land, _write, repo,
 )
@@ -38,6 +39,22 @@ def test_a_path_held_by_a_halted_foreign_run_is_named_in_both_withheld_maps(repo
     landed = _git(repo, "show", "--name-only", "--format=", "HEAD").split()
     assert CODE not in landed and DOC in landed, landed
     assert out["criterion_status"] == "not_met", out
+
+
+def test_an_unknown_run_list_holds_the_path_and_the_refusal_says_to_repeat(repo, monkeypatch):
+    real = land_run.foreign_halted_withheld
+
+    def stalled(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(live_run_index, "read", lambda *a, **k: STALLED)
+            return real(*args, **kwargs)
+
+    monkeypatch.setattr(land_run, "foreign_halted_withheld", stalled)
+    before = _git(repo, "rev-parse", "HEAD").strip()
+    out = _land(repo, hand_commit=False)
+
+    assert "withheld by holder list unavailable, repeat" in json.dumps(out), out
+    assert CODE not in _git(repo, "diff", "--name-only", before, "HEAD").split(), out
 
 
 def test_no_foreign_hold_adds_no_withheld_entry(repo):

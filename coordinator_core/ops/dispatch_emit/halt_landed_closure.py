@@ -15,7 +15,7 @@ import ast
 import re
 import subprocess
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 
 LOST_DEFINITION = "lost-definition"
 TEST_WITHOUT_SOURCE = "test-without-source"
@@ -43,9 +43,10 @@ _TEST_DIRS = ("tests", "test", "__tests__")
 def _defines_collectable(source: str) -> bool:
     """True when `source` has a top-level `test*` function or `Test*` class (pytest's default collection)
     or cannot be parsed (an unjudgeable file keeps the basename verdict)."""
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+
+    tree = import_closure.parse_shared(source)
+    if tree is None:
         return True
     return any(
         (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"))
@@ -85,11 +86,12 @@ def _literal_text(source: Optional[str]) -> Optional[str]:
     """All string-literal content of Python `source` joined by newlines; None when it does not parse."""
     if source is None:
         return None
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+
+    nodes = import_closure.shared_nodes(source)
+    if nodes is None:
         return None
-    return "\n".join(n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    return "\n".join(n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str))
 
 
 def _js_defs(literals: str) -> set:
@@ -164,12 +166,14 @@ def _pair_step(st: _State) -> bool:
 
 
 def _python_step(st: _State, deleted: Sequence[str]) -> bool:
+    from coordinator_core.ops.dispatch_emit import land_deadline
     from coordinator_core.ops.dispatch_emit import landing_integrity as li
 
     py = [p for p in st.landing if p.endswith(".py")]
     if not py:
         return False
     found = li.import_closure_findings(st.root, py, list(deleted))
+    land_deadline.mark("halt_landed_closure.lost_definitions")
     if any(not f.path for f in found):
         return any([st.withhold(p, CLOSURE_UNJUDGED) for p in py])
     changed = False
@@ -273,6 +277,15 @@ def close_landing(
     `own` is the run's own paths; `dirty` (default `own`) the caller's existing status read of dirty
     tracked paths, the pool of out-of-landing definers. A partner outside `own` is never pulled.
     A stage that cannot judge withholds its dependents `closure-unjudged`; never raises."""
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
+    def marked(leg: str, step: Callable[[], bool]) -> Callable[[], bool]:
+        def run() -> bool:
+            land_deadline.mark(leg)
+            return step()
+
+        return run
+
     out_withheld = dict(withheld or {})
     as_set = isinstance(landing, (set, frozenset))
     original = list(landing)
@@ -285,7 +298,8 @@ def close_landing(
             moved = False
             for step in (
                 lambda: _pair_step(st), lambda: _python_step(st, deleted_l),
-                lambda: _js_step(st, deleted_l), lambda: _ignored_step(st), lambda: _over_step(st, sorted(own_set)),
+                marked("halt_landed_closure.js_step", lambda: _js_step(st, deleted_l)), lambda: _ignored_step(st),
+                marked("halt_landed_closure.over_step", lambda: _over_step(st, sorted(own_set))),
             ):
                 try:
                     moved |= step()

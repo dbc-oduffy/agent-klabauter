@@ -122,7 +122,10 @@ def test_run_agent_agy_429_stderr_tail_halts_as_usage_limit_in_ask_compose(tmp_p
         encoding="utf-8",
     )
     monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
-    monkeypatch.setattr(workflow, "shape_agy_child", lambda *a, **kw: None)
+    (Path.home() / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(tmp_path / "agy-scratch"))
+    (tmp_path / "local-app-data").mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-helium"))
     monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
 

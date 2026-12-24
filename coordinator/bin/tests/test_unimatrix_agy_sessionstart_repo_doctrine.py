@@ -63,6 +63,42 @@ def test_untrusted_workspace_still_injects_agents_md(tmp_path, monkeypatch):
     assert "agents text" in sess._repo_claude_md(str(repo))
 
 
+def test_untrusted_fleet_sized_guidance_is_complete(tmp_path, monkeypatch):
+    body = "fleet instruction\n" * 650 + "last instruction"
+    repo, _ = _repo(tmp_path, agents=body)
+    _settings(tmp_path, monkeypatch, {"trustedWorkspaces": []})
+    assert body in sess._repo_claude_md(str(repo))
+
+
+def test_overflow_names_all_sources_even_when_first_line_is_oversized(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, agents="漢" * 10000)
+    (sub / "CLAUDE.md").write_text("nested rule\n" * 3000, encoding="utf-8")
+    _settings(tmp_path, monkeypatch, {"trustedWorkspaces": []})
+    text = sess._repo_claude_md(str(sub))
+    assert len(text.encode("utf-8")) <= 16000
+    assert "Truncated" in text and "Read" in text
+    assert str(repo / "AGENTS.md") in text and str(sub / "CLAUDE.md") in text
+    assert "�" not in text
+
+
+def test_overflow_when_absolute_paths_do_not_fit_uses_ancestor_depths(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, agents="a" * 400)
+    (sub / "CLAUDE.md").write_text("b" * 400, encoding="utf-8")
+    _settings(tmp_path, monkeypatch, {"trustedWorkspaces": []})
+    text = sess._repo_claude_md(str(sub), max_bytes=180)
+    assert len(text.encode("utf-8")) <= 180
+    assert "CLAUDE.md: 0" in text and "AGENTS.md: 1" in text
+
+
+def test_overflow_when_depth_listing_does_not_fit_retains_read_instruction(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, agents="a" * 400)
+    (sub / "CLAUDE.md").write_text("b" * 400, encoding="utf-8")
+    _settings(tmp_path, monkeypatch, {"trustedWorkspaces": []})
+    text = sess._repo_claude_md(str(sub), max_bytes=100)
+    assert len(text.encode("utf-8")) <= 100
+    assert "Truncated. Read CLAUDE.md or AGENTS.md at cwd and each ancestor through the project root." in text
+
+
 @pytest.mark.parametrize("content", [None, "{not json", {"agentMode": "x"}, {"trustedWorkspaces": 5}])
 def test_unreadable_settings_keep_agents_md(tmp_path, monkeypatch, content):
     repo, _ = _repo(tmp_path, agents="agents text\n")
@@ -133,3 +169,27 @@ def test_register_accepts_integer_agy_pid_without_cwd(tmp_path, monkeypatch):
     record_path = tmp_path / "unimatrix" / "agy-legs" / f"{conv}.json"
     record = json.loads(record_path.read_text(encoding="utf-8"))
     assert (record["agy_pid"], record["cwd"]) == (os.getpid(), None)
+
+
+def test_child_session_skips_repo_doctrine_and_vendored_refresh(tmp_path, monkeypatch, capsys):
+    import io
+
+    repo, _ = _repo(tmp_path, claude="claude text\n")
+    refreshed = []
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "false")
+    monkeypatch.delenv("COORDINATOR_AGENT_ROLE", raising=False)
+    monkeypatch.delenv("COORDINATOR_PARENT_SESSION_ID", raising=False)
+    monkeypatch.setattr(sess, "_refresh_vendored", lambda here, root: refreshed.append((here, root)) or 0)
+    monkeypatch.setattr(sess, "register", lambda *a, **k: False)
+    monkeypatch.setattr(sys, "argv", ["hook", "--engine-root", str(tmp_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": "sub-1", "cwd": str(repo), "agentId": "child"})))
+    assert sess.main() == 0
+    assert refreshed == []
+    notes = json.loads(capsys.readouterr().out)["injectSteps"]
+    assert len(notes) == 1 and "Worker mode:" in notes[0]["systemMessage"]["systemMessage"]
+
+
+def test_load_sibling_caches_loaded_module():
+    first = sess.load_sibling("unimatrix-roster")
+    second = sess.load_sibling("unimatrix-roster")
+    assert first is second

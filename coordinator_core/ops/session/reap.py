@@ -95,6 +95,7 @@ import sys
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 from datetime import datetime, timezone
@@ -104,6 +105,7 @@ from typing import List, Optional, Tuple
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.liveness import resolve_live_session_ids
+from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.ops.fleet._common import (
     _sessions_dir,
     build_setup_error_result,
@@ -569,6 +571,7 @@ def _reap_stale_sessions(
 def _reap_stale_agents(
     sessions_dir: Path,
     repo_root: Optional[Path] = None,
+    journal: Optional[DeletionJournal] = None,
 ) -> Tuple[List[str], List[dict], List[dict]]:
     """Sync: move stale agent dirs (newest contained file mtime > 24h) to .archive/.
 
@@ -736,10 +739,16 @@ def _reap_stale_agents(
             else:
                 # Move failed and dest absent — fallback rm (mirrors shell || rm -rf "$adir").
                 try:
+                    if journal is not None:
+                        journal.before([(adir, None)])
                     shutil.rmtree(str(adir))
+                    if journal is not None:
+                        journal.after(adir)
                     _LOG.info("session.reap: reaped stale agent %s (fallback rm) after mv err: %s", aid, exc)
                     reaped.append(aid)
                 except OSError as rm_exc:
+                    if journal is not None:
+                        journal.after(adir, error=rm_exc)
                     failed.append({"id": aid, "reason": f"mv failed ({exc}); rm fallback failed: {rm_exc}"})
 
     return reaped, deferred, failed
@@ -749,7 +758,9 @@ def _reap_stale_agents(
 # Sub-reaper (iv): stale agent-archive prune
 # ---------------------------------------------------------------------------
 
-def _prune_stale_session_archive(sessions_dir: Path) -> Tuple[List[str], List[dict]]:
+def _prune_stale_session_archive(
+    sessions_dir: Path, journal: Optional[DeletionJournal] = None
+) -> Tuple[List[str], List[dict]]:
     """Sub-reap (v): delete `.archive/<sid>-<YYYY-MM-DD>/` session archives
     older than `_SESSION_ARCHIVE_RETENTION_SECONDS`. `_agents-*` entries and
     any name not matching the session-archive shape are never touched."""
@@ -757,10 +768,13 @@ def _prune_stale_session_archive(sessions_dir: Path) -> Tuple[List[str], List[di
         sessions_dir,
         lambda name: bool(_SESSION_ARCHIVE_NAME_RE.match(name)),
         _SESSION_ARCHIVE_RETENTION_SECONDS,
+        journal,
     )
 
 
-def _prune_stale_agent_archive(sessions_dir: Path) -> Tuple[List[str], List[dict]]:
+def _prune_stale_agent_archive(
+    sessions_dir: Path, journal: Optional[DeletionJournal] = None
+) -> Tuple[List[str], List[dict]]:
     """Sync: delete .archive/_agents-* entries older than the retention window.
 
     Sub-reap (ii) moves stale agent dirs into .archive/_agents-<aid>-<YYYYMMDD>/
@@ -777,11 +791,13 @@ def _prune_stale_agent_archive(sessions_dir: Path) -> Tuple[List[str], List[dict
     Returns (pruned, failed).
     """
     return _prune_archive_entries(
-        sessions_dir, lambda name: name.startswith("_agents-"), _AGENT_ARCHIVE_RETENTION_SECONDS
+        sessions_dir, lambda name: name.startswith("_agents-"), _AGENT_ARCHIVE_RETENTION_SECONDS, journal
     )
 
 
-def _prune_archive_entries(sessions_dir: Path, select, retention_seconds: int) -> Tuple[List[str], List[dict]]:
+def _prune_archive_entries(
+    sessions_dir: Path, select, retention_seconds: int, journal: Optional[DeletionJournal] = None
+) -> Tuple[List[str], List[dict]]:
     pruned: List[str] = []
     failed: List[dict] = []
 
@@ -812,12 +828,18 @@ def _prune_archive_entries(sessions_dir: Path, select, retention_seconds: int) -
             continue  # within retention window — keep
 
         try:
+            if journal is not None:
+                journal.before([(entry, None)])
             shutil.rmtree(str(entry))
+            if journal is not None:
+                journal.after(entry)
             _LOG.info(
                 "session.reap: pruned stale agent-archive entry %s (age=%.0fs)", name, age
             )
             pruned.append(name)
         except OSError as exc:
+            if journal is not None:
+                journal.after(entry, error=exc)
             _LOG.warning(
                 "session.reap: prune: rm failed for archive entry %s — skip: %s", name, exc
             )
@@ -837,7 +859,7 @@ _LIVE_BOOKKEEPING_DIRS = frozenset(
 
 
 def _purge_test_residue(
-    sessions_dir: Path, live_sids: frozenset
+    sessions_dir: Path, live_sids: frozenset, journal: Optional[DeletionJournal] = None
 ) -> Tuple[List[str], List[dict]]:
     """Sync: rm -rf hub children whose NAME is a known test-residue shape
     (`s1`, `probe-*`, `sess-*`) and that no live session id names.
@@ -857,10 +879,16 @@ def _purge_test_residue(
         ):
             continue
         try:
+            if journal is not None:
+                journal.before([(sdir, None)])
             shutil.rmtree(sdir)
         except OSError as exc:
+            if journal is not None:
+                journal.after(sdir, error=exc)
             failed.append({"id": name, "reason": f"test-residue purge failed: {exc}"})
             continue
+        if journal is not None:
+            journal.after(sdir)
         _LOG.info("session.reap: purged test residue dir %s", name)
         purged.append(name)
     return purged, failed
@@ -951,6 +979,8 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
       pruned_agent_archive [str]  .archive/_agents-* entry names successfully rm'd
       deferred         [dict]  records kept due to liveness ambiguity / fail-closed
       failed           [dict]  records that could not be moved/rm'd (mv/rm error)
+      log_unwritable   [str]   present only when non-empty: deleted paths whose
+                               deletion-log row could not be written
     """
     if repo_root is None:
         _LOG.error("session.reap: repo_root handler arg is None")
@@ -1024,6 +1054,13 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     # .parent — main_worktree_root's own negative-spec).
     worktree_cwd = str(main_worktree_root(common_dir))
 
+    # trap: without the hub as a root, the journal re-reads the git index for every deleted entry.
+    journal = DeletionJournal(
+        worktree_cwd,
+        "session.reap",
+        roots=(Path(os.path.relpath(sessions_dir, worktree_cwd)).as_posix(),),
+    )
+
     reaped_sessions, deferred_sessions, failed_sessions = await asyncio.to_thread(
         _reap_stale_sessions, sessions_dir, live_sids, liveness_error, worktree_cwd
     )
@@ -1033,18 +1070,18 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     # by design (see module docstring). worktree_cwd IS passed (C6): it is
     # the dirty-touched-path refusal's working tree, not a liveness cwd.
     reaped_agents, deferred_agents, failed_agents = await asyncio.to_thread(
-        _reap_stale_agents, sessions_dir, Path(worktree_cwd)
+        _reap_stale_agents, sessions_dir, Path(worktree_cwd), journal
     )
 
     # --- Sub-reap (iv): stale agent-archive prune ---
     # Behind the same 12h cadence gate as (i)/(ii) — it prunes the .archive/
     # output of sub-reap (ii).
     pruned_agent_archive, failed_prune = await asyncio.to_thread(
-        _prune_stale_agent_archive, sessions_dir
+        _prune_stale_agent_archive, sessions_dir, journal
     )
     # --- Sub-reap (v): stale session-archive prune (same cadence gate) ---
     pruned_session_archive, failed_session_prune = await asyncio.to_thread(
-        _prune_stale_session_archive, sessions_dir
+        _prune_stale_session_archive, sessions_dir, journal
     )
     pruned_agent_archive = pruned_agent_archive + pruned_session_archive
     failed_prune = failed_prune + failed_session_prune
@@ -1054,7 +1091,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     failed_residue: List[dict] = []
     if liveness_error is None:
         purged_residue, failed_residue = await asyncio.to_thread(
-            _purge_test_residue, sessions_dir, live_sids
+            _purge_test_residue, sessions_dir, live_sids, journal
         )
 
     # Update .last-reap cadence marker to now (regardless of partial failures).
@@ -1062,7 +1099,9 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     # no-op path above returns before this point and never touches the marker.
     _touch_last_reap(sessions_dir)
 
-    return _build_result(
+    log_unwritable = (await asyncio.to_thread(journal.finish))["log_unwritable"]
+
+    result = _build_result(
         cadence_gated=False,
         reaped_sessions=reaped_sessions,
         reaped_agents=reaped_agents,
@@ -1072,6 +1111,9 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         failed=failed_sessions + failed_agents + failed_prune + failed_residue,
         purged_test_residue=purged_residue,
     )
+    if log_unwritable:
+        result["log_unwritable"] = log_unwritable
+    return result
 
 
 # ---------------------------------------------------------------------------

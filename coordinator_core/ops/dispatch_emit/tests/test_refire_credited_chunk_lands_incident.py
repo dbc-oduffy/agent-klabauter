@@ -12,6 +12,8 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -96,6 +98,8 @@ def halted(_base_repo, monkeypatch):  # noqa: F811
     _write(root, X1_PATH, "x1 = 1\n")
     rl.start(root, RUN1, all_of_pm_ask=False)
     rl.bind(root, RUN1, SIZING)
+    own_edit_journal.append(record_dir(root, RUN1), X0_PATH, "write", "", "x0 = 1\n")
+    own_edit_journal.append(record_dir(root, RUN1), X1_PATH, "write", "", "x1 = 1\n")
     script = _stage_run(root, RUN1, {"X0": X0_PATH, "X1": X1_PATH})
     first = _land(root, script, RUN1, ["X0", "X1"])
     assert first.get("refused") == "no-credited-chunk-landed", first
@@ -117,6 +121,7 @@ def test_refire_after_credit_lands_the_credited_rows_declared_path(halted):
     script = _stage_run(root, RUN2, {"X0": X0_PATH})
     rl.start(root, RUN2, all_of_pm_ask=False, resumed_from=RUN1)
     rl.bind(root, RUN2, SIZING)
+    own_edit_journal.append(record_dir(root, RUN2), X0_PATH, "write", "", "x0 = 2\n")
     out = _land(root, script, RUN2, [])
 
     assert out["committed"] is True, out

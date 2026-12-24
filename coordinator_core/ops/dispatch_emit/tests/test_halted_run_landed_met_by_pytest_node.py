@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 
 import pytest
 
+from coordinator_core.ops import test_leg_run
 from coordinator_core.ops.dispatch_emit import ask_gate
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger, test_result_reuse
@@ -53,9 +56,33 @@ def spawned(monkeypatch):
 def _fixture(tmp_path):
     root = tmp_path / "repo"
     _repo(root, "land the run")
-    _write(root, "tests/test_pure.py", "def test_helper():\n    assert True\n")
+    _write(root, "tests/test_pure.py", """import pytest
+def test_helper(): assert True
+def test_fail(): assert False
+@pytest.mark.skip(reason="fixture")
+def test_skip(): assert False
+@pytest.mark.xfail(reason="fixture")
+def test_xfail(): assert False
+@pytest.mark.xfail(reason="fixture", strict=False)
+def test_xpass(): assert True
+@pytest.mark.xfail(reason="fixture", strict=True)
+def test_strict_xpass(): assert True
+@pytest.mark.parametrize("value", [True, pytest.param(False, marks=pytest.mark.skip)])
+def test_mixed_skip(value): assert value
+@pytest.mark.parametrize("value", [True, pytest.param(False, marks=pytest.mark.xfail)])
+def test_mixed_xfail(value): assert value
+@pytest.mark.parametrize("value", [True, True])
+def test_all_pass(value): assert value
+""")
+    _write(root, "pytest.ini", "[pytest]\n")
+    _write(root, "coordinator.local.md", f'---\ntargeted_test_python: {json.dumps(sys.executable)}\n---\n')
+    _write(root, f"state/warp/{RUN}/manifest.json", json.dumps({
+        "run_id": RUN, "review_declared_paths": ["tests/test_pure.py"],
+        "test_targets": ["tests/test_pure.py"], "declared_test_targets": ["tests/test_pure.py"],
+        "rows": [{"id": "C1", "writes": ["tests/test_pure.py"]}],
+    }))
     _write(root, "tests/untracked_pure.py", "def test_helper():\n    assert True\n")
-    sha = _commit(root, "add the pure helper test", "tests/test_pure.py")
+    sha = _commit(root, "add the pure helper test", "tests/test_pure.py", "pytest.ini", "coordinator.local.md")
     return root, sha
 
 
@@ -65,6 +92,13 @@ def _store(root, sha, node=NODE, status="pass", **extra):
     assert test_result_reuse.record(root, RUN, key, {"status": status, "tests_run": 1, **extra})
 
 
+def _measure(root, sha, *targets):
+    out = root / "state" / "warp" / RUN / "test-leg.json"
+    assert test_leg_run.main(["--repo-root", str(root), "--head-sha", sha, "--run-id", RUN,
+                              "--out", str(out), "--", *(targets or (NODE,))]) == 0
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
 def _params(sha, node=NODE, **proof):
     return {"run_id": RUN, "sha": sha, "met_by": {"R1": {"sha": sha, "pytest_node": node, "observed": "1 passed", **proof}}}
 
@@ -72,14 +106,16 @@ def _params(sha, node=NODE, **proof):
 def _no_pytest(spawned):
     def starts_pytest(args) -> bool:
         tokens = args.split() if isinstance(args, str) else [str(t) for t in args]
-        return any(os.path.basename(t) in ("pytest", "pytest.exe", "py.test") for t in tokens)
+        return any(os.path.basename(t) in ("pytest", "pytest.exe", "py.test") or "pytest.main(" in t for t in tokens)
 
     assert not [a for a in spawned if starts_pytest(a)], spawned
 
 
 def test_stored_pass_credits_the_row_and_reaches_the_rejudge_record_and_the_refire_gate(tmp_path, spawned):
     root, sha = _fixture(tmp_path)
-    _store(root, sha)
+    measured = _measure(root, sha)
+    assert measured["status"] == "pass" and measured["tests_run"] == 1 and not measured.get("reused")
+    spawned.clear()
 
     reply = op._handler(_params(sha), root)
 
@@ -96,12 +132,13 @@ def test_stored_pass_credits_the_row_and_reaches_the_rejudge_record_and_the_refi
     _no_pytest(spawned)
 
 
-@pytest.mark.parametrize("status", ["fail"])
-def test_a_stored_fail_credits_nothing(tmp_path, spawned, status):
+def test_a_stored_fail_credits_nothing(tmp_path, spawned):
     root, sha = _fixture(tmp_path)
-    _store(root, sha, status=status)
+    node = "tests/test_pure.py::test_fail"
+    assert _measure(root, sha, node)["status"] == "fail"
+    spawned.clear()
 
-    reply = op._handler(_params(sha), root)
+    reply = op._handler(_params(sha, node), root)
 
     assert reply["ok"] is False and "halt reason stands" in reply["error"]
     assert reply["met_by_unwired"]["R1"].startswith(op.PYTEST_NODE_FAILED)
@@ -217,4 +254,162 @@ def test_a_pytest_command_is_refused_with_the_pytest_node_route(tmp_path, spawne
     said = reply["met_by_unwired"]["R1"]
     assert f"{{sha, {op.PYTEST_NODE_FIELD}, observed}}" in said
     assert f"test_leg_run --head-sha {sha}" in said and f"--run-id {RUN}" in said
+    _no_pytest(spawned)
+
+
+@pytest.mark.parametrize(("name", "ran", "status", "credited"), [
+    ("xfail", 1, "pass", False),
+    ("xpass", 1, "pass", False),
+    ("strict_xpass", 1, "fail", False),
+    ("mixed_skip", 1, "pass", False),
+    ("mixed_xfail", 2, "pass", False),
+    ("all_pass", 2, "pass", True),
+    ("all_pass[True0]", 1, "pass", True),
+])
+def test_actual_node_outcomes(tmp_path, spawned, name, ran, status, credited):
+    root, sha = _fixture(tmp_path)
+    node = "tests/test_pure.py::test_" + name
+    measured = _measure(root, sha, node)
+    assert measured["tests_run"] == ran and measured["status"] == status
+    assert not measured.get("reused")
+    spawned.clear()
+    reply = op._handler(_params(sha, node), root)
+    assert bool(reply.get("met_by_wired", {}).get("R1")) is credited, reply
+    if not credited:
+        assert reply["ok"] is False and "halt reason stands" in reply["error"]
+    _no_pytest(spawned)
+
+
+def test_legacy_pass_is_refused_and_ordinary_retry_remeasures(tmp_path, spawned):
+    root, sha = _fixture(tmp_path)
+    _store(root, sha)
+    reply = op._handler(_params(sha), root)
+    assert reply["ok"] is False
+    reason = reply["met_by_unwired"]["R1"]
+    assert reason.startswith(op.PYTEST_NODE_UNMEASURED)
+    assert f"--head-sha {sha}" in reason and f"--run-id {RUN}" in reason and f"-- {NODE}" in reason
+    _no_pytest(spawned)
+    fresh = _measure(root, sha)
+    assert not fresh.get("reused") and fresh["pytest_node_evidence"]["counts"]["passed"] == 1
+    assert _measure(root, sha)["reused"] is True
+    spawned.clear()
+    assert op._handler(_params(sha), root)["met_by_wired"]["R1"]["pytest_node"] == NODE
+    _no_pytest(spawned)
+
+
+def test_head_drift_leaves_no_node_credit_and_retry_measures_again(tmp_path, spawned):
+    root, sha = _fixture(tmp_path)
+    run = test_leg_run.run
+
+    def drift(*args, **kwargs):
+        result = run(*args, **kwargs)
+        patch.setattr(test_leg_run.git_state, "head_sha", lambda *a, **kw: "f" * 40)
+        return result
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(test_leg_run, "run", drift)
+        first = _measure(root, sha)
+    assert first["status"] == "pass" and first["pytest_node_evidence"] is None
+    assert not op._handler(_params(sha), root)["ok"]
+    fresh = _measure(root, sha)
+    assert not fresh.get("reused") and fresh["pytest_node_evidence"]["passed_nodes"] == [NODE]
+    spawned.clear()
+    assert op._handler(_params(sha), root)["met_by_wired"]["R1"]["pytest_node"] == NODE
+    _no_pytest(spawned)
+
+
+@pytest.mark.parametrize(("suffix", "valid"), [(" (0:01:02)", True), (" (1:00:00)", True),
+                                           (" (unexpected)", False), (" (0:01:02) 1 skipped", False)])
+def test_slow_pytest_node_summary_accepts_only_a_duration_suffix(monkeypatch, suffix, valid):
+    output = f"=== short test summary info ===\nPASSED {NODE}\n=== 1 passed in 62.00s{suffix} ===\n"
+    monkeypatch.setattr(test_leg_run, "_RAW", [("", output)])
+    evidence = test_leg_run._node_measurement([NODE], 0, output, [])
+    if valid:
+        assert evidence["passed_nodes"] == [NODE] and evidence["counts"]["passed"] == 1
+    else:
+        assert evidence is None
+
+
+def test_skipped_node_reselected_to_wider_file_cannot_credit(tmp_path, spawned):
+    root, sha = _fixture(tmp_path)
+    # The wider fixture must be green for the normal test leg.
+    _write(root, "tests/test_pure.py", """import pytest
+@pytest.mark.skip(reason="fixture")
+def test_skip(): assert False
+def test_helper(): assert True
+""")
+    sha = _commit(root, "green sibling", "tests/test_pure.py")
+    node = "tests/test_pure.py::test_skip"
+    measured = _measure(root, sha, node)
+    assert measured["status"] == "pass" and measured["tests_run"] == 1
+    assert measured["reselected_from_manifest"] == ["tests/test_pure.py"]
+    assert measured["pytest_node_evidence"] is None
+    retry = _measure(root, sha, node)
+    assert not retry.get("reused") and retry["reselected_from_manifest"] == ["tests/test_pure.py"]
+    spawned.clear()
+    reply = op._handler(_params(sha, node), root)
+    assert reply["ok"] is False and "halt reason stands" in reply["error"]
+    _no_pytest(spawned)
+
+
+def test_mixed_selection_cannot_credit_one_node(tmp_path, spawned):
+    root, sha = _fixture(tmp_path)
+    measured = _measure(root, sha, NODE, "tests/test_pure.py::test_all_pass")
+    assert measured["status"] == "pass" and measured["tests_run"] == 3
+    spawned.clear()
+    assert op._handler(_params(sha), root)["ok"] is False
+    _no_pytest(spawned)
+
+
+@pytest.mark.parametrize("mutation", ["unrelated", "unknown", "peer", "indeterminate", "revision", "failed_count", "exit_code"])
+def test_incomplete_real_record_cannot_credit(tmp_path, spawned, mutation):
+    root, sha = _fixture(tmp_path)
+    measured = _measure(root, sha)
+    assert measured["pytest_node_evidence"]["counts"]["passed"] == 1
+    if mutation == "unrelated":
+        measured["pytest_node_evidence"]["passed_nodes"] = ["tests/test_pure.py::test_other"]
+    elif mutation == "unknown":
+        measured["pytest_node_evidence"]["counts"].pop("skipped")
+    elif mutation == "peer":
+        measured["peer_edits_verdict"] = "unproven"
+    elif mutation == "indeterminate":
+        measured["status_after"] = "indeterminate"
+    elif mutation == "revision":
+        measured["head_sha"] = "b" * 40
+    elif mutation == "failed_count":
+        measured["tests_failed"] = 1
+    else:
+        measured["pytest_node_evidence"]["exit_code"] = False
+    key = test_result_reuse.key_for(root, RUN, [NODE], head_sha=sha)
+    assert test_result_reuse.record(root, RUN, key, measured)
+    spawned.clear()
+    assert op._handler(_params(sha), root)["ok"] is False
+    _no_pytest(spawned)
+
+
+def test_already_stamped_node_credit_survives_legacy_store(tmp_path):
+    root, sha = _fixture(tmp_path)
+    _measure(root, sha)
+    prior = op._handler({**_params(sha), "keep_open": True}, root)
+    assert prior["ok"] is True, prior
+    entry = prior["met_by_wired"]["R1"]
+    _store(root, sha)
+    reply = op._handler({"run_id": RUN, "sha": sha}, root)
+    assert reply["ok"] is True, reply
+    assert json.loads((root / "state" / "warp" / RUN / "halted.json").read_text(encoding="utf-8"))["met_by_wired"]["R1"] == entry
+
+
+def test_tracked_test_symlink_outside_repo_cannot_be_proved(tmp_path, spawned):
+    root, sha = _fixture(tmp_path)
+    outside = tmp_path / "outside.py"
+    outside.write_text("def test_helper(): assert True\n", encoding="utf-8")
+    link = root / "tests" / "test_link.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    sha = _commit(root, "track link", "tests/test_link.py")
+    node = "tests/test_link.py::test_helper"
+    reply = op._handler(_params(sha, node), root)
+    assert reply["ok"] is False and reply["met_by_unwired"]["R1"].startswith(op.PYTEST_NODE_MALFORMED)
     _no_pytest(spawned)

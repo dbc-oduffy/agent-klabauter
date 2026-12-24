@@ -633,6 +633,36 @@ def _git_dirty_paths(root: Path) -> "list[str] | None":
     return [line[3:] for line in result.stdout.splitlines() if line.strip()]
 
 
+JSON_STDOUT_CAP_BYTES = 32_768
+
+
+def _emit_bounded_json(payload: dict, subject: Path) -> None:
+    rendered = json.dumps(payload, indent=2, sort_keys=True)
+    if len(rendered.encode("utf-8")) <= JSON_STDOUT_CAP_BYTES:
+        print(rendered)
+        return
+    import tempfile
+
+    spill_dir = subject / ".coordinator-local" / "ceremony-output"
+    spill_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(spill_dir),
+        prefix="check-citation-integrity-",
+        suffix=".json",
+        delete=False,
+    ) as fh:
+        fh.write(rendered + "\n")
+        spill = Path(fh.name)
+    compact = {
+        k: v for k, v in payload.items() if not isinstance(v, (list, dict)) or k in ("counts", "new_violation_counts")
+    }
+    compact["truncated"] = True
+    compact["full_output_path"] = str(spill)
+    print(json.dumps(compact, indent=2, sort_keys=True))
+
+
 def _git_head_sha(root: Path) -> "str | None":
     result = _run_git(["rev-parse", "HEAD"], root)
     if result.returncode != 0:
@@ -722,7 +752,7 @@ def main(argv: "list[str] | None" = None) -> int:
         wiki_root=subject_wiki, repo_root=subject, baseline_path=args.baseline
     )
     if args.json:
-        print(json.dumps(summary, indent=2, sort_keys=True))
+        _emit_bounded_json(summary, subject)
     else:
         print(human)
     return exit_code

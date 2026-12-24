@@ -42,13 +42,16 @@ bash guards treat it as a hostile shape, so widening it to cover in-order enrich
 would disarm them on every dispatch. See _resolve_row_collision for the full table.
 
 Write atomicity (D6 — shared singleton engine): concurrent sessions sharing the
-engine can invoke this op simultaneously. An asyncio.Lock keyed to the
-dispatched-agents.txt file path serializes concurrent thread-pool invocations on
-the same file. The source's process-isolation guarantee does NOT apply in-engine;
-the "tolerated TOCTOU" comment in the source is not tolerated here.
+engine can invoke this op simultaneously. A threading.Lock keyed to the
+dispatched-agents.txt path, held in the worker thread across the whole write
+(including the unlocked fallback), serializes calls on any event loop;
+locked_rmw's file lock serializes processes. An asyncio.Lock keyed to the running
+loop and the path queues same-loop calls without occupying worker threads. The
+source's process-isolation guarantee does NOT apply in-engine; the "tolerated
+TOCTOU" comment in the source is not tolerated here.
 
-Back-pointer writers hold the same per-path lock while checking for an owner and
-publishing the complete owner record atomically.
+Back-pointer writers hold a file lock on the pointer while checking for an owner
+and publishing the complete owner record atomically.
 
 R-1 contingency: dispatched_agent_id and dispatched_model arrive as flat scalars.
 The manifest extracts them from tool_response.agentId (3-pass cascade: agentId →
@@ -95,15 +98,55 @@ from coordinator_core.locked_write import LockTimeout, MutateAbort, held_lock, l
 from coordinator_core.session_hub_path import hub_for_common
 
 _locks_mutex: threading.Lock = threading.Lock()
-_locks: Dict[str, asyncio.Lock] = {}
+_locks: Dict[str, _PathLock] = {}
+_write_locks: Dict[str, threading.Lock] = {}
 
 
-def _get_file_lock(path: str) -> "asyncio.Lock":
-    import asyncio
+def _get_write_lock(path: str) -> threading.Lock:
+    """The thread lock for one path, shared by every event loop. Take it only off-loop."""
+    with _locks_mutex:
+        return _write_locks.setdefault(path, threading.Lock())
 
+
+class _PathLock:
+    """Async lock for one path, holding a separate asyncio.Lock per event loop.
+
+    An asyncio.Lock stays bound to the first loop that contends it, and each hook
+    dispatch runs its own loop.
+    """
+
+    def __init__(self) -> None:
+        self._by_loop: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+    def _current(self) -> "asyncio.Lock":
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        with _locks_mutex:
+            lock = self._by_loop.get(loop)
+            if lock is None:
+                for stale in [known for known in self._by_loop if known.is_closed()]:
+                    del self._by_loop[stale]
+                lock = self._by_loop[loop] = asyncio.Lock()
+            return lock
+
+    async def acquire(self) -> None:
+        await self._current().acquire()
+
+    def release(self) -> None:
+        self._current().release()
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self.release()
+
+
+def _get_file_lock(path: str) -> _PathLock:
     with _locks_mutex:
         if path not in _locks:
-            _locks[path] = asyncio.Lock()
+            _locks[path] = _PathLock()
         return _locks[path]
 
 
@@ -294,8 +337,9 @@ def _process_dispatched_sync(
 ) -> None:
     """Read, dedup-or-collision-rewrite, or append to dispatched-agents.txt.
 
-    Called under the per-file asyncio.Lock so concurrent engine invocations serialize —
-    the "tolerated TOCTOU" of the source is NOT tolerated in-engine (D6).
+    Called under the per-path thread lock (`_get_write_lock`) so concurrent engine
+    invocations serialize — the "tolerated TOCTOU" of the source is NOT tolerated
+    in-engine (D6).
 
     Dedup logic:
         Column-1 match + same subagent_type → idempotent silent exit (same dispatch shape).
@@ -400,18 +444,19 @@ def _process_dispatched_locked(
     repo_root_path: Path,
 ) -> None:
     mutate = _make_dispatch_mutate(agent_id, model, subagent_type)
-    try:
-        locked_rmw(Path(dispatched), mutate, repo_root=repo_root_path, missing_ok=True)
-    except MutateAbort:
-        pass
-    except LockTimeout:
-        print(
-            f"track_dispatched_agents: LockTimeout — dropped write for agent_id={agent_id!r} "
-            f"to {dispatched} (another process held the lock)",
-            file=sys.stderr,
-        )
-    except Exception:
-        _process_dispatched_sync(dispatched, agent_id, model, subagent_type)
+    with _get_write_lock(dispatched):
+        try:
+            locked_rmw(Path(dispatched), mutate, repo_root=repo_root_path, missing_ok=True)
+        except MutateAbort:
+            pass
+        except LockTimeout:
+            print(
+                f"track_dispatched_agents: LockTimeout — dropped write for agent_id={agent_id!r} "
+                f"to {dispatched} (another process held the lock)",
+                file=sys.stderr,
+            )
+        except Exception:
+            _process_dispatched_sync(dispatched, agent_id, model, subagent_type)
 
 
 @register_op("hooks.track_dispatched_agents")

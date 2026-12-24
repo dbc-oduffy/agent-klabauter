@@ -69,6 +69,10 @@ def _print(root: Path, data: bytes) -> None:
     _put(root, f"{RECORD_DIR_ROOT}/{RUN}/write_prints.json", json.dumps({SHARED: blob_sha(data)}).encode())
 
 
+def _whole_write(root: Path, data: bytes) -> None:
+    own_edit_journal.append(record_dir(root, RUN), SHARED, "write", "", data.decode("utf-8"))
+
+
 def _stage(root: Path, data: bytes | None) -> None:
     """Snapshot the stage-time bytes of SHARED (None: a snapshot silent on the path)."""
     rd = root / RECORD_DIR_ROOT / RUN
@@ -97,10 +101,23 @@ def test_a_later_own_print_of_the_worktree_supersedes_the_stale_pin(repo: Path) 
     newer = _text({5: "OWN2", 8: "OWN"})
     _put(repo, SHARED, newer)
     _print(repo, newer)
+    _whole_write(repo, newer)
 
     got = _derive(repo)
 
     assert got.image == newer
+
+
+def test_a_print_after_an_edit_does_not_supersede_the_pin(repo: Path) -> None:
+    _pin(repo, _text({8: "OWN"}))
+    _stage(repo, _text({8: "OWN"}))
+    newer = _text({5: "OWN2", 8: "OWN"})
+    _put(repo, SHARED, newer)
+    _print(repo, newer)
+
+    got = _derive(repo)
+
+    assert got.image == _text({8: "OWN"})
 
 
 def test_without_a_print_of_the_worktree_the_stale_pin_stands(repo: Path) -> None:
@@ -123,7 +140,7 @@ def test_a_peer_claimed_hunk_in_the_printed_worktree_never_rides_the_image(repo:
 
     got = _derive(repo)
 
-    assert got.image == _text({5: "OWN2", 8: "OWN"})
+    assert got.image == _text({8: "OWN"})
 
 
 def test_a_peer_hunk_over_the_pinned_block_still_refuses(repo: Path) -> None:
@@ -168,5 +185,18 @@ def test_stage_bytes_a_lineage_run_printed_let_the_later_print_supersede(repo: P
     newer = _text({4: "KIN", 5: "OWN2", 8: "OWN"})
     _put(repo, SHARED, newer)
     _print(repo, newer)
+    _whole_write(repo, newer)
 
     assert _derive(repo).image == newer
+
+
+def test_stage_bytes_a_lineage_run_printed_do_not_let_a_print_after_an_edit_supersede(repo: Path) -> None:
+    _pin(repo, _text({8: "OWN"}))
+    earlier = _text({4: "KIN", 8: "OWN"})
+    _stage(repo, earlier)
+    _kin_print(repo, earlier)
+    newer = _text({4: "KIN", 5: "OWN2", 8: "OWN"})
+    _put(repo, SHARED, newer)
+    _print(repo, newer)
+
+    assert _derive(repo).image == _text({8: "OWN"})

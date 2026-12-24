@@ -18,6 +18,7 @@ from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -76,7 +77,7 @@ def repo(tmp_path, monkeypatch):
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
-    _write(root, "a.py", "a\n")
+    journaled_write(root, RUN, "a.py", "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
     rl.revise(root, RUN, verbatim="use the asked cache")

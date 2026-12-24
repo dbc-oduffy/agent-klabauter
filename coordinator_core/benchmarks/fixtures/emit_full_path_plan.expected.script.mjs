@@ -487,12 +487,23 @@ const _isBaselineRed = (id, err) =>
     return _ZC_CHANGED_RE.test(s) && _ZC_PASS_RE.test(s) && !_ZC_REFUSAL_RE.test(s);
   }
   const _GATE_OWED_RE = /(?:^"?|\n|\\n)(?:[ >#-]|\\t)*[*_`]{0,2}gate-blocker[*_`]{0,2}(?:[ ]|\\t)*:(?:[ ]|\\t)*[*_`]{0,2}(?:[ ]|\\t)*(outside\-footprint|guard\-denied|needs\-dependent)\b((?:[^"\\\n]|\\[^n])*)/i;
-  const _CHECKPOINT_RE = /(?:^"?|\n|\\n)\s*[*_`]{0,2}CHECKPOINT[*_`]{0,2}:\s*`?([^\s`"*\\]+)/;
+  const _CHECKPOINT_RE = /(?:^"?|\n|\\n)\s*[*_`]{0,2}CHECKPOINT[*_`]{0,2}:\s*`?([^\s`"*]+)/;
   const _BG_REFUSAL_RE = /(?:(?:parent\s+bg|background)\s+session\s+hasn(?:['\u2018\u2019]|\\+u2019|\\+u2018|\\+u0027|\\+')t\s+isolated|(?:^"?|\n|\\n)BG-ISOLATION-REFUSED:[ \t]*(?!\\n)[^\s])/i;
   const _headOf = (t) => { const i = t.search(/(?:\n|\\n)REPORT-INBAND:/); return i > 0 ? t.slice(0, i) : t; };
   const _contOf = {};
   function _contText(c, prefix) {
-    return '\n\nContinue from ' + c.path + '; the work it records is done; do not redo it. Read that checkpoint first. If you too reach the context ceiling, write the next checkpoint at ' + prefix + (c.n + 1) + '.md and reply `CHECKPOINT: <that path>`.';
+    return '\n\nContinue from ' + c.path + '; the work it records is done; do not redo it. Read that checkpoint first. If you too reach the context ceiling, write the next checkpoint at ' + prefix + c.next + '.md and reply `CHECKPOINT: <that path>`.';
+  }
+  function _ckptOf(id, plan, said, from) {
+    const slug = (x) => String(x).replace(/[^A-Za-z0-9._-]/g, '-');
+    const f = /^(.*?\.checkpoint-\d+\.md)[.,;:!?)\]}>'\u2019]*(?:\\*$|\\+[nrt])/.exec(String(said));
+    const p = f ? f[1].replace(/\\+/g, '/') : '';
+    const at = p.lastIndexOf('.coordinator-local/workflow-sidecars/emit/');
+    if (at < 0 || !/^(?:(?:\.\/)*|(?:[A-Za-z]:|~)?\/(?:.*\/)?)$/.test(p.slice(0, at))) return null;
+    const m = /^([^\/]+)\/([^\/]+)\/([^\/]+)\.checkpoint-([1-9]\d*)\.md$/.exec(p.slice(at + '.coordinator-local/workflow-sidecars/emit/'.length));
+    if (!m || m[2] !== slug(id) || m[3] !== id || Number(m[4]) < from) return null;
+    if (plan && m[1] !== slug(plan.split(/[\\\/]/).pop().replace(/(?!^)\.[^.]*$/, ''))) return null;
+    return { path: p.slice(at), n: Number(m[4]) };
   }
   function _gateOwedOf(t) {
     if (_DEP_BLOCKED_RE.test(t)) return null;
@@ -820,14 +831,19 @@ const _isBaselineRed = (id, err) =>
       for (;;) {
         const _ck = _CHECKPOINT_RE.exec(_headOf(typeof result === 'string' ? result : JSON.stringify(result ?? null)));
         if (!_ck) break;
-        if (!(id in _contOf) || _ckpts >= 2) {
-          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _ck[1];
+        const _cp = _ckptOf(id, plan || (typeof _planRel === 'string' ? _planRel : ''), _ck[1], (_contOf[id] ? _contOf[id].next : 1));
+        if (!_cp) {
+          if (!_DEP_ANY_STATUS_RE.test(typeof result === 'string' ? result : JSON.stringify(result ?? null))) result = 'PARTIAL: the checkpoint named is not a new one of row ' + id + ': ' + _ck[1].slice(0, 200);
           break;
         }
-        if (await _cancelCheck()) break;
+        if (!(id in _contOf) || _ckpts >= 2) {
+          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _cp.path;
+          break;
+        }
+        if (await _cancelCheck()) { result = 'PARTIAL: run cancelled at checkpoint ' + _cp.path; break; }
         _ckpts++;
-        log(id + ': checkpoint ' + _ck[1] + ', continuation ' + _ckpts);
-        _contOf[id] = { n: _ckpts, path: _ck[1] };
+        log(id + ': checkpoint ' + _cp.path + ', continuation ' + _ckpts);
+        _contOf[id] = { n: _ckpts, path: _cp.path, next: _cp.n + 1 };
         result = _captureWork(id, await run());
       }
       if (typeof reroute === 'function') {
@@ -861,7 +877,7 @@ const _isBaselineRed = (id, err) =>
     }
     let _rowFailed = false;
     let _rowFailReason = '';
-    if (result == null && !_rowError) {
+    if (result == null && !_rowError && !(await _cancelCheck())) {
       try {
         const _lost = await agent('Row ' + id + ' reported its work, but its final reply reached the engine empty. Inspect what the row wrote (its report sidecar and the changed files) and reply with ONLY one line: DONE: <one-line reason>, PARTIAL: <one-line reason> or BLOCKED: <one-line reason>. Do no new work.', { label: 'lost-reply-reask:' + id, agentType: 'coordinator:executor', model: 'sonnet', effort: 'low' });
         const _lt = typeof _lost === 'string' ? _lost : JSON.stringify(_lost ?? null);
@@ -888,7 +904,7 @@ const _isBaselineRed = (id, err) =>
     }
     let _noStatusHead = '';
     let _reaskPartial = false;
-    if (result != null && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:PARTIAL|BLOCKED)[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*(?:PARTIAL|BLOCKED)\b|<exit-status>(?:PARTIAL|BLOCKED)<\/exit-status>/.test(_text) && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:DONE(?:_WITH_CONCERNS)?|PARTIAL|BLOCKED)[*_`]{0,2}:|<exit-status>(?:DONE|PARTIAL|BLOCKED)<\/exit-status>/.test(_text) && !_trVerdictOf(_text) && _abstainOf(_text) === null) {
+    if (result != null && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:PARTIAL|BLOCKED)[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*(?:PARTIAL|BLOCKED)\b|<exit-status>(?:PARTIAL|BLOCKED)<\/exit-status>/.test(_text) && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:DONE(?:_WITH_CONCERNS)?|PARTIAL|BLOCKED)[*_`]{0,2}:|<exit-status>(?:DONE|PARTIAL|BLOCKED)<\/exit-status>/.test(_text) && !_trVerdictOf(_text) && _abstainOf(_text) === null && !(await _cancelCheck())) {
       const _raw = typeof result === 'string' ? result : _text;
       _noStatusHead = _raw.split(_REASON_SPLIT_RE).map((l) => l.trim()).find((l) => l) || '';
       _noStatusHead = _noStatusHead.slice(0, 200);
@@ -942,7 +958,7 @@ const _isBaselineRed = (id, err) =>
       if (_rowFailed && plan) {
         _haltedPlans.add(plan);
         if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _rowFailReason);
-      } else if (_rowFailed && !(_halted && typeof _halted === 'object')) {
+      } else if (_rowFailed && !_cancelled && !(_halted && typeof _halted === 'object')) {
         _halted = _rowFailReason;
       }
     }

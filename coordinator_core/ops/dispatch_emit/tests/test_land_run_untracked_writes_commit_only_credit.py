@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -46,7 +47,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _author(root: Path, rel: str, text: str) -> None:
-    _write(root, rel, text)
+    journaled_write(root, RUN, rel, text)
     session_scope.touch(SELF, rel, cwd=str(root))
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)),

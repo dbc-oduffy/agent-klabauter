@@ -127,6 +127,9 @@ _ENV_GATED_GUARDS: Dict[str, str] = {
 }
 _ENV_FLAG_TRUE = frozenset({"1", "true", "on"})
 
+#: trap: these join the winning advisory and are imported on every matching first-wins call.
+_APPENDED_ADVISORIES = frozenset({"nudge_scratch_needed_file"})
+
 
 class _Guard:
     __slots__ = ("name", "cls", "matchers", "priority", "check")
@@ -434,6 +437,43 @@ def _apply_level(
         return apply_guard_level(name, out, once=once)
 
 
+def _append_advisories(
+    winner: Optional[Dict[str, Any]], guards: List[_Guard], payload: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """``winner`` with each appended guard's text on its own line BEFORE its ``additionalContext``,
+    or that text alone when nothing won. A deny envelope is returned unchanged; never raises."""
+    try:
+        if winner is not None:
+            from coordinator_core.machine_profile import is_deny_envelope
+
+            if is_deny_envelope(winner):
+                return winner
+        texts: List[str] = []
+        for g in guards:
+            out = _run_check(g, payload)
+            text = ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext")
+            if not text:
+                continue
+            texts.append(text)
+            try:
+                _record_advisory_fire(g.name, payload.get("session_id") or "", payload.get("cwd"))
+            except Exception:
+                pass
+        if not texts:
+            return winner
+        merged = dict(winner or {})
+        hso = dict(merged.get("hookSpecificOutput") or {"hookEventName": "PreToolUse"})
+        if hso.get("additionalContext"):
+            texts.append(hso["additionalContext"])
+        # invariant: appended text leads, so a cue word in the winner cannot strip it from the dedupe key.
+        hso["additionalContext"] = "\n".join(texts)
+        merged["hookSpecificOutput"] = hso
+        return merged
+    except Exception:
+        # invariant: a deadline stop here must not cost the caller the winner already computed.
+        return winner
+
+
 def evaluate(
     payload: Dict[str, Any],
     *,
@@ -589,6 +629,10 @@ def _guard_phases(
         (g for g in applicable if g.cls == "advisory"),
         key=lambda g: g.priority,
     )
+    appended: List[_Guard] = []
+    if not aggregate:
+        appended = [g for g in advisories if g.name in _APPENDED_ADVISORIES]
+        advisories = [g for g in advisories if g.name not in _APPENDED_ADVISORIES]
     if held is not None and not aggregate:
         # A demoted hard-deny advisory must not shadow an advisory-class guard
         # that returns a deny envelope (guard_doctrine_surface_edits floor deny).
@@ -602,7 +646,7 @@ def _guard_phases(
                 except Exception:
                     pass
                 return out
-        return held
+        return _append_advisories(held, appended, payload)
     if aggregate:
         fired: List[Dict[str, Any]] = [held] if held is not None else []
         for g in advisories:
@@ -622,9 +666,9 @@ def _guard_phases(
                 _record_advisory_fire(g.name, payload.get("session_id") or "", payload.get("cwd"))
             except Exception:
                 pass
-            return out
+            return _append_advisories(out, appended, payload)
 
-    return None
+    return _append_advisories(None, appended, payload)
 
 
 def evaluate_payload_json(

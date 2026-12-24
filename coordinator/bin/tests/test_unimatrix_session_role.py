@@ -40,6 +40,10 @@ CASES = [
     ("claude", {"session_id": "s1", "agent_id": "a9"}, {}, "agent"),
     ("claude", {"session_id": "s1"}, {"COORDINATOR_PARENT_SESSION_ID": "p1"}, "agent"),
     ("codex", {"session_id": "t1", "source": "cli"}, {}, "em"),
+    ("codex", {"session_id": "t1", "source": "cli"}, {"COORDINATOR_AGENT_WORKER": "codex"}, "agent"),
+    ("codex", {"session_id": "t1", "source": "cli"}, {"COORDINATOR_AGENT_WORKER": " 0 "}, "em"),
+    ("codex", {"session_id": "t1", "source": "cli"}, {"COORDINATOR_AGENT_WORKER": "False"}, "em"),
+    ("codex", {"session_id": "t1", "source": "cli"}, {"COORDINATOR_AGENT_WORKER": "NO"}, "em"),
     ("codex", {"session_id": "t1", "source": {"subagent": {"parent": "p"}}}, {}, "agent"),
     ("codex", {"session_id": "t1", "source": "exec"}, {}, "agent"),
     ("grok", {"session_id": "g1", "session_kind": "root"}, {}, "em"),
@@ -67,6 +71,7 @@ def test_family_payload_classifies(family, payload, env, expected):
 
 @pytest.mark.parametrize("family,payload,env,expected", [
     ("agy", {"conversationId": CONV_EM}, {}, "em"),
+    ("agy", {"conversationId": CONV_EM}, {"COORDINATOR_AGENT_WORKER": "agy"}, "agent"),
     ("agy", {"conversationId": CONV_CHILD}, {}, "agent"),
     ("agy", {"conversationId": CONV_NOROW}, {}, "agent"),
     ("agy", {"conversationId": "99999999-2222-4333-8444-555555555555"}, {}, "agent"),

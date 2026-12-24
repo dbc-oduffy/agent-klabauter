@@ -383,6 +383,13 @@ def _holder_pid(path: Path) -> str:
     if sys.platform == "win32":
         return "unknown"
     try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(str(Path(__file__).resolve().parents[1] / "unimatrix-install.py"))
+    except ImportError:
+        pass
+    try:
         from coordinator_core import proc_read
     except ImportError:
         return "unknown"

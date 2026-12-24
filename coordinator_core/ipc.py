@@ -625,7 +625,7 @@ _STAMP_GATE_ARMED = True
 def allow_unstamped_dispatch() -> None:
     """Explicit, process-local opt-out of the stamp gate below.
 
-    THE TWO SANCTIONED CALLERS, per the PM ruling: (1) `coordinator_core`'s
+    SANCTIONED CALLERS. Two per the PM ruling: (1) `coordinator_core`'s
     own `conftest.py`, so the test suite -- which imports and dispatches
     against the live tree by design -- keeps working; (2) an explicit CLI
     flag on the dispatch entrypoint (`coordinator_core.invoke.__main__`'s
@@ -633,6 +633,10 @@ def allow_unstamped_dispatch() -> None:
     manual testing against a live engine build. Neither is ambient: a
     conftest fixture runs only inside that process's own pytest collection,
     and a CLI flag is visible in the command that set it.
+
+    Also opted out: the `--tree` child of
+    `coordinator/bin/check-dispatch-event-parity.py`, which dispatches an
+    unpublished checkout on purpose and only when `--tree` is typed.
 
     Not a toggle callers are expected to pair with a matching "off" call --
     tests that need the ENFORCED behaviour for one case (asserting the
@@ -1422,6 +1426,8 @@ from coordinator_core.op_scopes import (  # noqa: E402,F401
 )
 
 from coordinator_core import op_budget_suspension  # noqa: E402
+from coordinator_core._hook_envelope import payload_of  # noqa: E402
+from coordinator_core.contract.op_params import declared_param_keys  # noqa: E402
 
 OP_TIMEOUT_OVERRIDES = type(type.__dict__)(dict(_OP_TIMEOUT_OVERRIDES))
 
@@ -1495,6 +1501,7 @@ def _file_path_param(params: dict) -> Optional[str]:
     and most PostToolUse hook ops); falls back to a nested "tool_input.file_path"
     shape some hook payloads carry. Returns None if neither is a non-empty string.
     """
+    params = payload_of(params)
     raw = params.get("file_path")
     if isinstance(raw, str) and raw:
         return raw
@@ -1579,6 +1586,7 @@ def resolve_request_repo(msg: dict) -> Optional[Path]:
 
     Reads the _ORIGIN_WORKTREE_FIELD top-level envelope field (C1a transport seam) and
     returns the canonical Path (Path.resolve()) if present and non-empty, else None.
+    Another platform's absolute path also returns None, with a stderr refusal.
     The canonical Path is cached per raw string; while a realpath is kernel-blocked the
     return is the absolute unresolved Path (junction, 8.3 or case may differ from the
     canonical form) until a later call resolves and caches it.
@@ -1589,7 +1597,8 @@ def resolve_request_repo(msg: dict) -> Optional[Path]:
 
     Returns:
         Optional[Path] — canonical resolved Path if _origin_worktree is a non-empty string;
-                         None if the field is absent, empty, or not a string.
+                         None if the field is absent, empty, not a string, or
+                         another platform's absolute path.
 
     Spec backlink: pln-coordinator-core-global-multip-9ddcf7 § C1b
 
@@ -1615,7 +1624,53 @@ def resolve_request_repo(msg: dict) -> Optional[Path]:
                 )
                 return _resolve_root_cached(fallback)
         return None
-    return _resolve_root_cached(raw)
+    if _refused_foreign(raw):
+        return None
+    return _resolve_root_cached(native_repo_path(raw))
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _drive_exists(letter: str) -> bool:
+    """Reads the drive table only: a stat of a dead network drive can block."""
+    import ctypes
+
+    mask = ctypes.windll.kernel32.GetLogicalDrives()  # type: ignore[attr-defined]
+    return bool(mask >> (ord(letter.upper()) - ord("A")) & 1)
+
+
+def native_repo_path(raw: str) -> str:
+    """On Windows, Git Bash's `/c/dev/x` as `C:/dev/x` when drive C exists; anything else unchanged."""
+    if not _on_windows() or raw[:1] != "/" or raw[2:3] not in ("", "/"):
+        return raw
+    letter = raw[1:2]
+    if not (letter.isascii() and letter.isalpha() and _drive_exists(letter)):
+        return raw
+    return f"{letter.upper()}:/{raw[3:]}"
+
+
+def foreign_platform_path_refusal(raw: str) -> Optional[str]:
+    """Refusal text when `raw` is another platform's absolute path: drive or UNC on POSIX, `/...` on
+    Windows unless `native_repo_path` can translate it."""
+    from pathlib import PureWindowsPath
+
+    if _on_windows():
+        native = native_repo_path(raw)
+        foreign = native.startswith("/") and not native.startswith("//")
+    else:
+        foreign = not raw.startswith("/") and bool(PureWindowsPath(raw).drive)
+    if not foreign:
+        return None
+    return f"repo path {raw!r} is not an absolute path on this platform; pass this host's own path."
+
+
+def _refused_foreign(raw: str) -> bool:
+    refusal = foreign_platform_path_refusal(raw)
+    if refusal:
+        _sys.stderr.write(f"coordinator_core.ipc: {refusal}\n")
+    return refusal is not None
 
 
 def resolve_caller_cwd(msg: dict) -> Optional[Path]:
@@ -1630,17 +1685,18 @@ def resolve_caller_cwd(msg: dict) -> Optional[Path]:
 
     Returns:
         Optional[Path] — the caller's cwd if _caller_cwd is a non-empty
-                         string; None if the field is absent, empty, or not
-                         a string (e.g. a pre-C7 client that never stamped it).
+                         string; None if the field is absent, empty, not a
+                         string (e.g. a pre-C7 client that never stamped it), or
+                         another platform's absolute path.
 
     Spec backlink: docs/plans/2026-08-20-a-refusal-cannot-exit-zero.md § C7
     """
     from pathlib import Path
 
     raw = msg.get(_CALLER_CWD_FIELD)
-    if not raw or not isinstance(raw, str):
+    if not raw or not isinstance(raw, str) or _refused_foreign(raw):
         return None
-    return Path(raw)
+    return Path(native_repo_path(raw))
 
 
 # ---------------------------------------------------------------------------
@@ -2077,26 +2133,70 @@ def _record_self_reported_touches(result: object, sid_cwd: Optional[str]) -> obj
 
 _REGISTRY: Dict[str, Callable] = {}
 
-# Read by contract.op_contract and by undeclared_param_keys (strict schemas only).
+# Registered schemas only; dispatch and contract.op_contract read accepted_params_schema.
 _PARAMS_SCHEMA: Dict[str, dict] = {}
 
 
-def undeclared_param_keys(name: str, params: dict) -> list:
-    """Return the sorted *params* keys that op *name*'s strict schema does not declare.
+def accepted_params_schema(name: str) -> Optional[dict]:
+    """Return the strict params schema dispatch enforces for op *name*, or None.
 
-    Empty unless the registered schema has a dict ``properties`` and
-    ``additionalProperties is False``. Keys starting with ``_`` (envelope
-    fields such as ``_origin_worktree``) are never reported.
+    A strict registered schema is returned as is. Otherwise the keys declared in
+    ``contract.op_params`` are added to a copy of the registered schema (or to an
+    empty one) and it is made strict. A mutating op with no declaration gets no
+    declared keys, so dispatch refuses them all. None means nothing is enforced.
     """
-    schema = _PARAMS_SCHEMA.get(name)
-    if not isinstance(schema, dict):
+    registered = _PARAMS_SCHEMA.get(name)
+    if not isinstance(registered, dict):
+        registered = None
+    elif (
+        isinstance(registered.get("properties"), dict)
+        and registered.get("additionalProperties") is False
+    ):
+        return registered
+    declared = declared_param_keys(name)
+    if declared is None:
+        from coordinator_core.authz.classification import OpClass, classify
+
+        try:
+            if classify(name) is not OpClass.MUTATING:
+                return None
+        except KeyError:
+            return None
+    schema = dict(registered) if registered is not None else {"type": "object"}
+    properties = dict(schema.get("properties") or {})
+    for key in sorted(declared or ()):
+        properties.setdefault(key, {})
+    schema["properties"] = properties
+    schema["additionalProperties"] = False
+    return schema
+
+
+# "ticket" marks the launcher's own hooks.foreign_hook request.
+_HOST_EVENT_KEYS = frozenset({"payload", "hook_event_name", "session_id", "tool_name", "tool_input", "ticket"})
+
+
+def _is_host_hook_event(name: str, params: dict) -> bool:
+    """True for a hooks.* call carrying a host event, wrapped or bare.
+
+    invariant: such a call is never refused for its keys. An older launcher sends the event
+    bare or adds keys of its own, and a refusal there means the guard did not run.
+    """
+    return name.startswith("hooks.") and not _HOST_EVENT_KEYS.isdisjoint(params)
+
+
+def undeclared_param_keys(name: str, params: dict) -> list:
+    """Return the sorted *params* keys that op *name* does not accept.
+
+    Empty when accepted_params_schema(name) is None, or for a host hook event. Keys starting with ``_``
+    (envelope fields such as ``_origin_worktree``) are never reported.
+    """
+    sent = [k for k in params if isinstance(k, str) and not k.startswith("_")]
+    if not sent or _is_host_hook_event(name, params):
         return []
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or schema.get("additionalProperties") is not False:
+    schema = accepted_params_schema(name)
+    if schema is None:
         return []
-    return sorted(
-        k for k in params if isinstance(k, str) and not k.startswith("_") and k not in properties
-    )
+    return sorted(k for k in sent if k not in schema["properties"])
 
 
 def get_op_handler(name: str, msg: Any = None) -> Optional[Callable]:
@@ -2193,10 +2293,11 @@ def register_op(
     live for other partitions while sync work runs — do NOT add blocking I/O to async
     handlers without wrapping it in asyncio.to_thread at the call site (AC-3 Gap-3).
 
-    ``params_schema`` (optional JSON-Schema dict) is op-contract metadata. A strict
-    schema (dict ``properties`` and ``additionalProperties: false``) is enforced at
-    dispatch: an undeclared param key is refused with INVALID_PARAMS before the
-    handler runs.
+    ``params_schema`` (optional JSON-Schema dict) is op-contract metadata. Dispatch
+    refuses an undeclared param key with INVALID_PARAMS before the handler runs,
+    for every strict schema and every mutating op (see accepted_params_schema). A
+    mutating op without a strict schema declares its keys in
+    ``contract/op_params``. ``x-unknown-param-hint`` is appended to the refusal.
     """
     def _decorator(fn: Callable) -> Callable:
         _REGISTRY[name] = fn
@@ -2686,17 +2787,19 @@ async def _dispatch_message_impl(msg: dict) -> dict:
     # The lookup above lazily registered the op's schema, so read it only now.
     undeclared = undeclared_param_keys(method, params)
     if undeclared:
-        accepted = sorted(_PARAMS_SCHEMA[method]["properties"])
+        schema = accepted_params_schema(method) or {}
+        accepted = sorted(schema.get("properties", ()))
+        message = (
+            f"undeclared param key(s) {undeclared} for {method}; accepted: {accepted}. "
+            "Nothing ran; resend with accepted keys only"
+        )
+        hint = schema.get("x-unknown-param-hint")
+        if hint:
+            message = f"{message}. {hint}"
         return {
             "jsonrpc": "2.0",
             "id": id_,
-            "error": {
-                "code": INVALID_PARAMS,
-                "message": (
-                    f"undeclared param key(s) {undeclared} for {method}; "
-                    f"accepted: {accepted}"
-                ),
-            },
+            "error": {"code": INVALID_PARAMS, "message": message},
         }
 
     request_repo = resolve_request_repo(msg)
@@ -2730,7 +2833,10 @@ async def _dispatch_message_impl(msg: dict) -> dict:
                 "id": id_,
                 "error": {
                     "code": INVALID_PARAMS,
-                    "message": f"Missing required routing key: {exc}",
+                    "message": (
+                        foreign_platform_path_refusal(str(msg.get(_ORIGIN_WORKTREE_FIELD) or ""))
+                        or f"Missing required routing key: {exc}"
+                    ),
                 },
             }
 
@@ -3973,7 +4079,14 @@ def _hook_envelope(
     Shared by dispatch_from_hook and dispatch_ops_from_hook so the two cannot
     drift on envelope shape or on the omit-empty _origin_worktree rule
     documented in dispatch_from_hook's Args section.
+
+    A hooks.* event sent bare is wrapped under ``payload``, the one key those ops
+    declare; ``_``-prefixed transport keys stay at top level.
     """
+    if op_name.startswith("hooks.") and isinstance(params, dict) and "payload" not in params:
+        transport = {k: v for k, v in params.items() if k.startswith("_")}
+        event = {k: v for k, v in params.items() if not k.startswith("_")}
+        params = {**transport, "payload": event}
     msg: dict = {
         "jsonrpc": "2.0",
         "id": 1,

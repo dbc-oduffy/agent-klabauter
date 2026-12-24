@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_remainder as lane
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit import land_remainder_contract as contract
 from coordinator_core.ops.dispatch_emit import land_remainder_writeset as writeset
 from coordinator_core.win_portability import no_console_creationflags
@@ -65,6 +67,8 @@ def _write(root, *rels):
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("VALUE = 1\n", encoding="utf-8")
+        if rel not in ("foreign.py", "z/stray.py"):
+            own_edit_journal.append(root / "state" / "warp" / RUN, rel, "write", "", "VALUE = 1\n")
 
 
 def _head_message(root) -> str:
@@ -120,6 +124,43 @@ def test_halted_fixture_run_lands_with_run_id_and_lands_chunks_trailers(repo) ->
     committed = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
     assert committed == {"a/one.py", "b/two.py", "b/three.py"}
     assert inline < 0.5
+
+
+def test_a_line_no_record_shows_the_run_wrote_is_refused_until_accepted(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    _write(repo, "a/one.py")
+    (repo / "a/one.py").write_text("VALUE = 1\nPEER = 2\n", encoding="utf-8", newline="\n")
+    before = _git(["rev-parse", "HEAD"], repo)
+
+    reply = lane.land(repo, {"run_id": RUN})
+
+    assert reply["landed"] is False and reply["refused"] == "no-record-of-a-run-write", reply
+    assert "a/one.py" in reply["error"] and "accept_blobs" in reply["error"], reply
+    assert _git(["rev-parse", "HEAD"], repo) == before
+    accept = {"a/one.py": blob_sha((repo / "a/one.py").read_bytes())}
+    hand_edit_record.record_hand_edits(repo, RUN, ["a/one.py"], accept=accept)
+
+    assert lane.land(repo, {"run_id": RUN})["landed"] is True
+    assert _git(["show", "HEAD:a/one.py"], repo) == "VALUE = 1\nPEER = 2\n"
+
+
+def test_a_claimed_cli_write_lands_and_is_named(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import cli_write_claim
+    from coordinator_core.session import touch_record
+
+    home = repo / "state" / "warp" / RUN
+    (repo / "a").mkdir()
+    (repo / "a/one.py").write_text("GENERATED = 1\n", encoding="utf-8")
+    (home / "manifest.json").write_text(json.dumps({"rows": [], "write_baseline": {"a/one.py": None}}), encoding="utf-8")
+    (home / "run-stage.json").write_text(json.dumps({"started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))}), encoding="utf-8")
+    sha = touch_record.compute_content_hash(repo / "a/one.py")
+    cli_write_claim._record(home, {"row": "C1", "path": "a/one.py", "cli": "gen", "sha256": sha})
+
+    reply = lane.land(repo, {"run_id": RUN, "paths": ["a/one.py"]})
+
+    assert reply["landed"] is True, reply
+    assert reply["landed_by_claim"] == ["a/one.py"], reply
 
 
 def test_declared_dirty_paths_left_out_are_named_and_their_chunk_is_not_credited(repo) -> None:

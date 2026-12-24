@@ -10,11 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Mapping, Optional, Sequence
 
 from coordinator_core.git import call_io_scope, git_state
 from coordinator_core.ipc import register_op
+from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
 OP_NAME = "dispatch.test_result_reuse"
@@ -37,13 +38,19 @@ def normalize_targets(root: Path, targets: Sequence[str]) -> list[str]:
     for raw in targets:
         text = str(raw).replace("\\", "/")
         path = PurePosixPath(text)
-        if path.is_absolute():
+        if path.is_absolute() or PureWindowsPath(text).is_absolute():
             try:
                 text = path.relative_to(PurePosixPath(Path(root).as_posix())).as_posix()
             except ValueError:
                 pass
         out.add(text)
     return sorted(out)
+
+
+def node_only(targets: Sequence[str]) -> bool:
+    """Whether this leg requests just one Python node and no other selectors."""
+    return (len(targets) == 1 and not targets[0].startswith("-")
+            and targets[0].partition("::")[0].endswith(".py") and "::" in targets[0])
 
 
 def reuse_key(head_sha: str, targets: Sequence[str], overlay: Mapping[str, str], extra: Sequence[str] = ()) -> str:
@@ -64,7 +71,10 @@ def overlay_blob_shas(root: Path, run_id: str) -> Optional[dict[str, str]]:
             data = overrides.get(rel)
             if data is None:
                 try:
-                    data = (Path(root) / rel).read_bytes()
+                    path = contained_path(Path(root) / rel, [Path(root)])
+                    if path is None:
+                        return None
+                    data = path.read_bytes()
                 except FileNotFoundError:
                     shas[rel] = _ABSENT
                     continue
@@ -77,7 +87,7 @@ def overlay_blob_shas(root: Path, run_id: str) -> Optional[dict[str, str]]:
 def key_for(root, run_id: Optional[str], targets: Sequence[str], *, head_sha: Optional[str] = None,
             extra: Sequence[str] = ()) -> Optional[str]:
     """The reuse key for the run's leg at `head_sha` (default: the tree's HEAD); None when any input is unreadable."""
-    if not run_id or not targets:
+    if not isinstance(run_id, str) or not safe_id(run_id) or not targets:
         return None
     try:
         root = Path(root)
@@ -99,8 +109,12 @@ def key_for(root, run_id: Optional[str], targets: Sequence[str], *, head_sha: Op
 
 def _store_path(root, run_id: str) -> Optional[Path]:
     try:
-        return record_dir(Path(root), run_id) / STORE_FILE
-    except (ValueError, OSError):
+        directory = record_dir(Path(root), run_id)
+        path = directory / STORE_FILE
+        if contained_path(directory, [Path(root)]) is None or contained_path(path, [directory]) is None:
+            return None
+        return path
+    except (ValueError, OSError, RuntimeError):
         return None
 
 
@@ -118,8 +132,8 @@ def _read_store(path: Optional[Path]) -> dict:
 _UNCHECKED = object()
 
 
-def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECKED) -> Optional[dict]:
-    """The recorded verdict stored under `key`, or None. A `base_sha` given must equal the recorded one."""
+def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECKED, node_only: bool = False) -> Optional[dict]:
+    """The stored verdict, or None. Match a given base SHA and remeasure node-only passes without evidence."""
     if not run_id or not key:
         return None
     entry = _read_store(_store_path(root, run_id)).get(key)
@@ -129,6 +143,8 @@ def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECK
     if not isinstance(result, dict) or result.get("status") not in REUSABLE_STATUSES:
         return None
     if base_sha is not _UNCHECKED and entry.get("base_sha") != base_sha:
+        return None
+    if node_only and result.get("status") == "pass" and result.get("pytest_node_evidence") is None:
         return None
     return result
 
@@ -172,7 +188,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"error": f"{OP_NAME} requires targets: a list of strings"}
     key = key_for(root, run_id, targets)
     kwargs = {"base_sha": params["base_sha"]} if "base_sha" in params else {}
-    found = lookup(root, run_id, key, **kwargs)
+    found = lookup(root, run_id, key, node_only=node_only(targets), **kwargs)
     if found is None:
         return {"hit": False}
     return {"hit": True, "result": {**found, "reused": True}}

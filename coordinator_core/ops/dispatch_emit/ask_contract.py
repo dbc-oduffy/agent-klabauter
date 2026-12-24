@@ -29,11 +29,13 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
@@ -2062,27 +2064,112 @@ RUN_STAGES = ("minted", "staged", "halted", "landed")
 
 _RUN_STAGE_LOCKS: dict[str, "threading.RLock"] = {}
 _RUN_STAGE_LOCKS_GUARD = threading.Lock()
+_RUN_STAGE_HELD = threading.local()
+RUN_STAGE_LOCK_TIMEOUT = 0.10
+DURABLE_STAGE_LOCK_TIMEOUT = 0.90
+
+
+class RunStageLockTimeout(OSError):
+    """A run's evidence publication section could not be entered in time."""
+
+
+def _run_stage_root(path: Path) -> Path | None:
+    for base in (Path(RECORD_DIR_ROOT), Path(RUN_DIR_ROOT)):
+        if path.parent.parts[-len(base.parts):] == base.parts:
+            return path.parents[len(base.parts)]
+    return None
+
+
+def _run_stage_lock_path(record_path: Path) -> Path:
+    path = Path(record_path).resolve()
+    root = _run_stage_root(path)
+    if root is not None:
+        return root / ".coordinator-local" / "run-stage-locks" / (path.name + ".lock")
+    return path.parent / ".run-stage-locks" / (path.name + ".lock")
+
+
+def _initial_halt_present(record_path: Path) -> bool:
+    path = Path(record_path).resolve()
+    root = _run_stage_root(path)
+    directories = [path]
+    if root is not None:
+        directories = [root / base / path.name for base in (RECORD_DIR_ROOT, RUN_DIR_ROOT)]
+    for directory in directories:
+        try:
+            (directory / "halted.json").lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
+@contextmanager
+def run_stage_section(record_path: Path, *, timeout: float = RUN_STAGE_LOCK_TIMEOUT):
+    """Per-run reentrant kernel lock, shared by admission and evidence writers."""
+    from coordinator_core.locked_write import LockTimeout, _acquire_flock, _plat_unlock
+
+    path = _run_stage_lock_path(record_path)
+    key = os.path.normcase(str(path))
+    held = getattr(_RUN_STAGE_HELD, "keys", None)
+    if held is None:
+        held = _RUN_STAGE_HELD.keys = set()
+    if key in held:
+        yield
+        return
+    deadline = time.monotonic() + timeout
+    with _RUN_STAGE_LOCKS_GUARD:
+        lock = _RUN_STAGE_LOCKS.setdefault(key, threading.RLock())
+    if not lock.acquire(timeout=max(0, deadline - time.monotonic())):
+        raise RunStageLockTimeout(f"run-stage lock timed out: {record_path.name}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                _acquire_flock(fd, max(0, deadline - time.monotonic()))
+            except LockTimeout as exc:
+                raise RunStageLockTimeout(f"run-stage lock timed out: {record_path.name}") from exc
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.remove(key)
+                _plat_unlock(fd)
+        finally:
+            os.close(fd)
+    finally:
+        lock.release()
 
 
 def _locks_run_stage(
     record_of: Callable[..., Path] = lambda record_path, *_a, **_k: record_path,
+    *, best_effort: bool = False, durable: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Hold the record dir's in-process lock across the wrapped run-stage read-modify-write; `record_of`
-    maps the call's arguments to the record dir (default: the first argument).
-    invariant: `touch_run_activity_deferred` writes from a daemon thread; unlocked, its stale read overwrites a
-    concurrent writer's field (a recorded driver, a stage) in the same warm process."""
+    """Serialize the wrapped run-stage read-modify-write across threads and processes."""
 
     def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(fn)
         def locked(*args: Any, **kwargs: Any) -> Any:
             try:
-                key = os.path.abspath(str(record_of(*args, **kwargs)))
+                record_path = Path(record_of(*args, **kwargs))
             except ValueError:
                 return fn(*args, **kwargs)
-            with _RUN_STAGE_LOCKS_GUARD:
-                lock = _RUN_STAGE_LOCKS.setdefault(key, threading.RLock())
-            with lock:
-                return fn(*args, **kwargs)
+            try:
+                timeout = DURABLE_STAGE_LOCK_TIMEOUT if durable else RUN_STAGE_LOCK_TIMEOUT
+                with run_stage_section(record_path, timeout=timeout):
+                    return fn(*args, **kwargs)
+            except RunStageLockTimeout as exc:
+                if durable:
+                    logging.getLogger(__name__).error("RunStageLockTimeout: %s (%s)", exc, fn.__name__)
+                if best_effort:
+                    return False
+                raise
+            except OSError:
+                if best_effort:
+                    return False
+                raise
 
         return locked
 
@@ -2159,7 +2246,7 @@ def _predecessor_submitter(record_path: Path) -> tuple[bool, str | None]:
     return bool(names), None
 
 
-@_locks_run_stage()
+@_locks_run_stage(durable=True)
 def write_run_stage_at(
     record_path: Path, stage: str, *, steps_planned: int | None = None, now: str | None = None,
     warp_run: str | None = None, session_id: str | None = None, rag_use: dict[str, Any] | None = None,
@@ -2176,7 +2263,7 @@ def write_run_stage_at(
     prior file unless given. A `minted`/`staged` stamp over a halted prior (`rearms_run_wall`) re-arms
     the run wall: it writes `WALL_START_FIELD`.
     Raises RunHalted for any stage but `halted`/`landed` over a `wall_timeout` halt marker, and ValueError
-    on a stage outside RUN_STAGES."""
+    on a stage outside RUN_STAGES. A durable lock timeout is reported and raises RunStageLockTimeout."""
     from datetime import datetime, timezone
 
     if stage not in _HALT_PASSABLE_STAGES and _wall_timeout_halted(Path(record_path)):
@@ -2224,7 +2311,7 @@ _HEARTBEAT_TERMINAL = frozenset({"halted", "complete", "landed"})
 RUN_PHASES = ("executing", "plan-author", "review")
 
 
-@_locks_run_stage()
+@_locks_run_stage(best_effort=True)
 def stamp_run_phase_at(record_path: Path, phase: str, *, now: str | None = None) -> bool:
     """Set `phase` (one of `RUN_PHASES`) on `<record_path>/run-stage.json` and advance `last_activity_at`.
     True when it wrote. False for an unknown phase, an absent, malformed, stage-less or terminal
@@ -2256,7 +2343,7 @@ def stamp_run_phase_at(record_path: Path, phase: str, *, now: str | None = None)
 RESUMED_AT_FIELD = "resumed_at"
 
 
-@_locks_run_stage()
+@_locks_run_stage(best_effort=True)
 def stamp_run_resumed_at(record_path: Path, *, now: str | None = None) -> bool:
     """Stamp `resumed_at`, `phase` `executing` and a fresh `last_activity_at` on a non-terminal run-stage
     record; `stage` is untouched. False (no write) for an absent, malformed or stage-less record or one at
@@ -2289,7 +2376,7 @@ def stamp_agent_dispatch_at(record_path: Path, phase: str = "") -> bool:
         return False
 
 
-@_locks_run_stage()
+@_locks_run_stage(best_effort=True)
 def touch_run_activity(record_path: Path, *, now: "datetime | None" = None) -> bool:
     """Advance `<record_path>/run-stage.json`'s `last_activity_at` only, at most once per `HEARTBEAT_MIN_S`.
 
@@ -2367,7 +2454,7 @@ def touch_run_activity_deferred(record_path: Path) -> "threading.Thread | None":
 PLAN_STARTED_FIELD = "plan_started_at"
 
 
-@_locks_run_stage()
+@_locks_run_stage(best_effort=True)
 def stamp_plan_phase_at(record_path: Path, *, now: str | None = None) -> bool:
     """Record that the run's Workflow began its plan stage: set `plan_started_at` (first stamp wins)
     and advance `last_activity_at` on a `minted` run-stage record; `stage` stays `minted`. True when
@@ -2420,11 +2507,13 @@ def adopt_run_stage_at(record_path: Path, session_id: str, *, now: str | None = 
 
 
 @_locks_run_stage()
-def record_driver_session_at(record_path: Path, session_id: str) -> Path:
+def record_driver_session_at(record_path: Path, session_id: str, *, initial_only: bool = False) -> Path:
     """Append `session_id` to `<record_path>/run-stage.json`'s `driver_session_ids` (once); every other field
     stays. The stall detector reads these sessions for liveness beside `session_id`. Raises ValueError when
     the file is absent or malformed, or `session_id` is empty."""
     path = Path(record_path) / RUN_STAGE_FILE
+    if initial_only and _initial_halt_present(path.parent):
+        raise ValueError(f"cannot record an initial driver on halted run {path.parent.name}")
     data = _read_json_object(path)
     if data is None or not isinstance(session_id, str) or not session_id:
         raise ValueError(f"cannot record a driver on {path}: no run-stage record or empty session id")
@@ -2432,7 +2521,12 @@ def record_driver_session_at(record_path: Path, session_id: str) -> Path:
     if session_id not in drivers:
         drivers.append(session_id)
     data["driver_session_ids"] = drivers
+    original = path.read_bytes() if initial_only else None
     atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    if initial_only and _initial_halt_present(path.parent):
+        # A halt must publish even if a wedged holder exhausts its lock wait.
+        atomic_write_bytes(path, original)
+        raise ValueError(f"halt published during initial driver claim on {path.parent.name}")
     return path
 
 
@@ -2452,7 +2546,7 @@ def read_run_stage(repo_root: Path, run_id: str) -> dict[str, Any] | None:
         return None
 
 
-@_locks_run_stage(lambda repo_root, run_id, *_a, **_k: record_dir(repo_root, run_id))
+@_locks_run_stage(lambda repo_root, run_id, *_a, **_k: record_dir(repo_root, run_id), best_effort=True)
 def stamp_run_fire(
     repo_root: Path, run_id: str, fire_id: str, registration_generation: str | None = None,
 ) -> bool:
@@ -2512,6 +2606,8 @@ def stamp_run_stage_at(
             record_path, stage, steps_planned=steps_planned, warp_run=warp_run, session_id=session_id,
             rag_use=rag_use,
         )
+    except RunStageLockTimeout:
+        return  # The mandatory write reported the timeout; no terminal judge without the stamp.
     except (ValueError, OSError):
         pass
     if stage == "landed":

@@ -66,7 +66,9 @@ import time
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, halted_withheld_index, sibling_claims
+from coordinator_core.ops.dispatch_emit import (
+    halted_hold_release, halted_holder_lookup, halted_run, halted_withheld_index, sibling_claims,
+)
 from coordinator_core.session import core as session_core
 
 WANTED = "src/landing.py"
@@ -84,6 +86,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # The cold lookup build reads old records in its own thread; these tests count the caller's reads.
+    monkeypatch.setattr(halted_holder_lookup, "_start_rebuild", lambda root: None)
     session_core.init(SESSION, cwd=str(root))
     return root
 

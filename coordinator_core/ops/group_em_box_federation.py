@@ -182,20 +182,21 @@ def _groupem_suite_grant_receive(params: dict, repo_root: Optional[Path] = None)
     """JSON-RPC "groupem.suite_grant_receive" handler: the far end of a relayed suite grant.
 
     Params:
-        envelope (dict) -- the signed grant the issuing box built; verified here against the key
-            pinned for its ``issuer_box_id``.
+        envelope (dict) -- the signed grant the issuing box built.
+        peer (str, optional) -- the member the relay proved from the caller's key; the envelope is verified
+            against the key pinned for it. Absent (a full-shell caller): the key pinned for its ``issuer_box_id``.
 
     Returns:
         {"ok": True, "reason": "received"} | {"ok": False, "reason"} -- a refusal writes nothing.
     """
     p = params if isinstance(params, dict) else {}
-    envelope = p.get("envelope")
+    envelope, peer = p.get("envelope"), _str(p, "peer")
     if not isinstance(envelope, dict):
         return {"error": "envelope (object) is required"}
     try:
         from coordinator_core.group_em import suite_grant
 
-        return suite_grant.receive_relayed_grant(envelope)
+        return suite_grant.receive_relayed_grant(envelope, peer=peer)
     except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
         return {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -240,20 +241,21 @@ def _groupem_suite_grant_revoke_receive(params: dict, repo_root: Optional[Path] 
     """JSON-RPC "groupem.suite_grant_revoke_receive" handler: the far end of a relayed grant revoke.
 
     Params:
-        envelope (dict) -- the signed ``suite-grant-revoke`` the issuing box built; verified against
-            the key pinned for its ``issuer_box_id``.
+        envelope (dict) -- the signed ``suite-grant-revoke`` the issuing box built.
+        peer (str, optional) -- the member the relay proved from the caller's key; the envelope is verified
+            against the key pinned for it. Absent (a full-shell caller): the key pinned for its ``issuer_box_id``.
 
     Returns:
         {"ok": True, "reason": "revoked"} | {"ok": False, "reason"} -- a refusal changes nothing.
     """
     p = params if isinstance(params, dict) else {}
-    envelope = p.get("envelope")
+    envelope, peer = p.get("envelope"), _str(p, "peer")
     if not isinstance(envelope, dict):
         return {"error": "envelope (object) is required"}
     try:
         from coordinator_core.group_em import relayed_grant_peer
 
-        return relayed_grant_peer.receive_relayed_revoke(envelope)
+        return relayed_grant_peer.receive_relayed_revoke(envelope, peer=peer)
     except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
         return {"error": f"{type(exc).__name__}: {exc}"}
 

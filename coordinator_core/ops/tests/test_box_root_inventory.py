@@ -508,6 +508,53 @@ def test_a_mark_added_after_the_entry_was_finished_is_seen(box, monkeypatch):
     assert "held" not in {Path(r["path"]).name for r in reply["owner_not_found"]}
 
 
+def test_a_mark_added_in_the_same_clock_tick_is_seen(box, monkeypatch):
+    def add(held):
+        before = held.stat()
+        _file(held / "IN-USE", b"mine")
+        os.utime(held, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert held.stat().st_mtime_ns == before.st_mtime_ns
+
+    assert _by_name(_finished_then(box, monkeypatch, add))["held"]["in_use"] is True
+
+
+@pytest.mark.parametrize("offset_s, again", [(-3600, False), (3600, False), (0, True)])
+def test_only_a_just_changed_folder_is_checked_again(box, monkeypatch, offset_s, again):
+    held = _file(box.build / "held" / "f").parent
+    when = time.time_ns() + offset_s * 1_000_000_000
+    os.utime(held, ns=(when, when))
+    entry = next(e for e in bri._enumerate(bri._roots(), ()) if e["name"] == "held")
+    record = bri._resumed(entry, {**bri._fresh(entry), "t": 1, "d": 1})
+    assert ("t" not in record) is again
+
+    # Once the stamp is old enough the check is repeated one last time, then trusted.
+    entry["young"] = False
+    record = bri._resumed(entry, {**record, "t": 1})
+    assert ("t" not in record) is again
+    assert bri._resumed(entry, {**record, "t": 1})["t"] == 1
+
+
+def test_folders_that_never_stop_changing_do_not_hold_the_pass_open(box, monkeypatch):
+    names = [f"busy{i}" for i in range(6)]
+    for name in names:
+        _file(box.build / name / "f")
+    checked = bri._two_level
+    monkeypatch.setattr(bri, "_two_level", lambda *a: (time.sleep(0.002), checked(*a))[1])
+    reply = bri.inventory(budget_ms=1)
+    pages = 1
+    while not reply["complete"]:
+        assert pages < 200
+        for i, name in enumerate(names):
+            _file(box.build / name / f"n{pages}")
+            when = 1_600_000_000_000_000_000 + (pages * 10 + i) * 1_000_000_000
+            os.utime(box.build / name, ns=(when, when))
+        reply = bri.inventory(cursor=reply["cursor"], budget_ms=1)
+        pages += 1
+    # A change nobody had time to check reads unknown, never free.
+    unknown = {n for n, row in _by_name(reply).items() if row["in_use"] is None}
+    assert unknown and not unknown & {Path(r["path"]).name for r in reply["owner_not_found"]}
+
+
 def test_a_folder_replaced_under_the_same_name_is_measured_again(box, monkeypatch):
     def replace(held):
         held.rename(box.tmp / "moved-away")

@@ -282,14 +282,7 @@ def _index_cleanup_finallys():
     lost mid-commit makes git commit NOTHING rather than the empty tree, so the
     cancellation race there is a benign no-op rather than a deletion.
 
-    Known and excluded on exactly that basis:
-    `coordinator_core/ops/distill_apply_disposal.py`, whose batch commit passes
-    `"--", *commit_paths`. If it ever loses that pathspec it starts failing here
-    automatically — which is the intended behaviour, not a bug. This mirrors how
-    `test_pathspec_less_commit_seams_are_guarded.py` scopes out the two
-    real-index bootstrap seams.
-
-    That exclusion is EVIDENCED, not assumed — a 2026-08-19 review challenged it
+    The pathspec exclusion is EVIDENCED, not assumed — a 2026-08-19 review challenged it
     on the theory that a missing index would make git treat every pathspec'd
     path as staged-deleted, thereby deleting tracked parent files rather than
     committing nothing. Probed directly on git 2.55.0.windows.4 against
@@ -298,8 +291,8 @@ def _index_cleanup_finallys():
     - `git commit -- <paths>` with `GIT_INDEX_FILE` naming an ABSENT file, one
       pathspec'd path edited in the worktree: rc=0, the edit committed
       correctly, no path deleted.
-    - The same with a path `git rm`-ed into the private index first (distill's
-      actual reaped shape), then the index deleted before the commit: rc=0, the
+    - The same with a path `git rm`-ed into the private index first, then the
+      index deleted before the commit: rc=0, the
       reaped path deleted as intended, the edited path updated, and an
       unrelated tracked bystander left untouched.
 
@@ -550,10 +543,7 @@ def test_no_private_index_seam_runs_a_hook_running_commit_without_a_pathspec():
     survives in that form: the two fleet seams were rewritten to the
     `write-tree` -> `commit-tree` -> `update-ref` CAS ladder (2026-08-23), and
     `session.boot_sweep` was rebuilt onto the SHARED index, which nothing
-    unlinks. The one porcelain `git commit` left under a private index is
-    `distill_apply_disposal`'s, and it carries a trailing pathspec — the shape
-    a 2026-08-19 probe on git 2.55.0.windows.4 measured as harmless, because
-    with a pathspec git reads the worktree rather than the index.
+    unlinks.
 
     So this is not defence-in-depth over a live hazard; it is the pin under a
     hazard that is currently GONE, and whose absence is easy to undo by one
@@ -579,7 +569,7 @@ def test_no_private_index_seam_runs_a_hook_running_commit_without_a_pathspec():
     )
 
 
-def test_the_distill_seam_is_the_only_porcelain_commit_and_keeps_its_pathspec():
+def test_the_only_porcelain_commit_seam_keeps_its_pathspec():
     """Pins the surviving porcelain seams, so the walk cannot narrow to zero
     and pass vacuously — and so any of them losing its pathspec fails loud here.
 
@@ -609,13 +599,9 @@ def test_the_distill_seam_is_the_only_porcelain_commit_and_keeps_its_pathspec():
         (path.name, has_pathspec)
         for path, _lineno, has_pathspec in _porcelain_commit_seams()
     }
-    assert seams == {
-        ("distill_apply_disposal.py", True),
-        ("git_native.py", True),
-    }, (
-        "expected exactly the two known porcelain `git commit` seams "
-        "(distill_apply_disposal.py, git_native.py), all "
-        f"WITH a pathspec. Found: {sorted(seams)}. "
+    assert seams == {("git_native.py", True)}, (
+        "expected exactly the one known porcelain `git commit` seam "
+        f"(git_native.py), WITH a pathspec. Found: {sorted(seams)}. "
         "If a seam was legitimately added or removed, update this pin "
         "deliberately rather than widening the walk above."
     )

@@ -123,7 +123,7 @@ def test_checkpoint_branch_and_cap_are_in_the_row_helper():
     script = _script()
     assert "const _CHECKPOINT_RE" in script
     assert f"_ckpts >= {MAX_CONTINUATIONS}" in script
-    assert "_contOf[id] = { n: _ckpts, path: _ck[1] };" in script
+    assert "_contOf[id] = { n: _ckpts, path: _cp.path, next: _cp.n + 1 };" in script
     assert "'PARTIAL: executor checkpointed '" in script
 
 
@@ -133,7 +133,7 @@ def test_a_continuable_row_labels_its_continuation_and_appends_the_clause():
     assert "label: 'work:C1' + (_contOf['C1'] ? '#cont' + _contOf['C1'].n : '')" in script
     assert "Continue from " in script
     assert "_contText(_contOf['C1'], '" in script and "/C1/C1.checkpoint-')" in script
-    assert "prefix + (c.n + 1) + '.md and reply `CHECKPOINT: <that path>`.'" in script
+    assert "prefix + c.next + '.md and reply `CHECKPOINT: <that path>`.'" in script
 
 
 def test_continuation_label_parses_back_to_the_row_id():

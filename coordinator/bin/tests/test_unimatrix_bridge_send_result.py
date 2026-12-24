@@ -308,3 +308,16 @@ def test_the_recorded_observed_key_agrees_with_enqueue_state(error, queued, obse
     monkeypatch.setattr(bridge, "_tell_sender", lambda line, text: None)
     bridge._record_outcome(SENT, "fixture", "fixture", 1, error, box="other", transport="ssh", queued=queued)
     assert rows[0]["observed"] == observed
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_far_dormant_hold_is_recorded_on_the_delivery_row(env, monkeypatch: pytest.MonkeyPatch, held) -> None:
+    bridge, deliveries = env
+    reply = {"ok": True, "queued": True, "digest": hashlib.sha256(SENT).hexdigest(),
+             **({"held": True, "hold_expires_at": 1.8e9} if held else {})}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 0, json.dumps(reply).encode() + b"\n", b""))
+    bridge.serve_one(Conn([], deliveries))
+    [row] = [r for r in (json.loads(l) for l in deliveries.read_text().splitlines()) if r.get("queued")]
+    assert row["ok"]
+    assert (row.get("held"), row.get("hold_expires_at")) == ((True, 1.8e9) if held else (None, None))

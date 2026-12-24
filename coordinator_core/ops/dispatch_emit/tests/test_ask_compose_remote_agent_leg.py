@@ -194,6 +194,6 @@ def test_the_composed_ask_has_no_placement_leg_and_the_executor_label_stays_work
 
 
 def test_only_the_default_row_arm_is_placed(script):
-    assert "r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor'" in script
+    assert "r.group && !_contOf[r.id] ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor'" in script
     assert script.count("_placeLeg('executor'") == 1
     assert script.count("_placeLeg('review'") == 1

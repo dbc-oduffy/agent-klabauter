@@ -2,11 +2,13 @@
 
 ``derive_own_delta`` answers "what bytes are this run's own change to this path now" for the paths a caller
 names from the run's own records. A path held by the run's source-only result is measured from its work-entry
-bytes and no other rule applies. Otherwise, rules, first match decides: (1) a path absent from the run's base tree
+bytes and no other rule applies. Otherwise, rules, first match decides: (0) the worktree
+bytes the EM accepted whole are the run's own while no peer claims a line of them, and a path a stage of the run's chain adopted
+(``hand_edit_record.adopted_blobs``) is the adopted bytes on HEAD plus the edits journaled since; (1) a path absent from the run's base tree
 (its record dir's base sha, resumed chain included) and present in the worktree is a new file whose whole LF
-worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
-bytes winning for the blocks those edits touched (for a path the caller declares, also for every block outside
-them that no peer claims; and for the whole file when the journal opens with a whole-file write); (3) the write
+worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD (for a path the
+caller declares, the worktree's bytes also win for every changed block no peer claims, unless the journal opens
+with a whole-file write); (3) the write
 baseline's pre->post merge onto HEAD; (4) the recorded
 ``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (3) and (4) first
 subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's claim
@@ -21,6 +23,7 @@ from __future__ import annotations
 import difflib
 import json
 from dataclasses import dataclass
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -30,6 +33,7 @@ SOURCE_BASELINE = "baseline"
 SOURCE_RECORDED = "recorded"
 SOURCE_FLOOR = "declared-floor"
 SOURCE_ENTRY = "work-entry"
+SOURCE_ADOPTED = "adopted"
 _BASELINE_EQUALS_HEAD = "the baseline equals HEAD"
 
 
@@ -62,7 +66,7 @@ class _Run:
     def __init__(self, root: Path, run_id: str, paths: List[str]) -> None:
         from coordinator_core.authoring_leaks import HeadView
         from coordinator_core.git.git_dir import resolve_git_common_dir
-        from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_edit_journal
+        from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, hand_edit_record, own_edit_journal
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         self.root = root
@@ -75,8 +79,11 @@ class _Run:
         except ValueError:
             self.rdir = None
         self.journal = own_edit_journal.entries(self.rdir) if self.rdir is not None else {}
+        self.adopted = hand_edit_record.adopted_blobs(root, run_id)
+        self.base_blobs: Dict[str, List[str]] = {}
         self.base_absent = self._base_absent(paths)
         self._recorded: Optional[Dict[str, str]] = None
+        self._homes: Optional[List[Path]] = None
         self.claim_cache: dict = {}
 
     def _base_absent(self, paths: List[str]) -> set:
@@ -102,7 +109,26 @@ class _Run:
             if found is None:
                 return set()
             present.update(found)
+            for p, entry in found.items():
+                self.base_blobs.setdefault(p, []).append(entry[1])
         return {p for p in paths if p not in present}
+
+    def accepts(self, path: str, worktree: bytes) -> bool:
+        """True when the EM accepted, or a row claimed as its CLI's output, exactly these bytes of ``path`` for a run
+        of the chain."""
+        from coordinator_core.ops.dispatch_emit import cli_write_claim, hand_edit_record
+        from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+        if self._homes is None:
+            self._homes = [
+                h for h in hand_edit_record.chain_homes(self.root, self.run_id)
+                if (h / hand_edit_record.HAND_EDITS_FILE).is_file() or (h / cli_write_claim.CLI_WRITES_FILE).is_file()
+            ]
+        return any(
+            blob_sha(worktree) in hand_edit_record.accepted_blobs(h, path)
+            or cli_write_claim.holds(self.root, h, path, worktree, self.head.entry(path))
+            for h in self._homes
+        )
 
     def recorded_blob(self, path: str) -> Optional[bytes]:
         from coordinator_core.git.git_objects import read_object
@@ -152,11 +178,11 @@ def _worktree_wins_in_blocks(
 ) -> Tuple[Optional[bytes], str]:
     """``journal_image`` with the worktree's lines swapped in wherever they differ inside a journaled block.
 
-    ``peer_spans`` None keeps HEAD-side lines for every worktree change outside a journaled block. A callable
+    ``peer_spans`` None returns ``journal_image``: for an Edit only the journaled text is proof of a line. A callable
     returning ``(spans, refusal)`` (the peer claims over ``worktree``) makes a change outside the journaled blocks
     the run's own too, minus the blocks wholly inside a peer span; ``(None, reason)`` when a claim is unreadable or a
     change is only partly inside a peer span."""
-    if journal_image == worktree:
+    if peer_spans is None or journal_image == worktree:
         return journal_image, ""
     spans = _block_spans(journal_image, entries)
     old_lines = journal_image.splitlines(keepends=True)
@@ -168,8 +194,6 @@ def _worktree_wins_in_blocks(
             out.extend(old_lines[i1:i2])
         elif any((i1 < end and i2 > start) or (i1 == i2 and start <= i1 <= end) for start, end in spans):
             out.extend(new_lines[j1:j2])
-        elif peer_spans is None:
-            out.extend(old_lines[i1:i2])
         else:
             if claims is None:
                 claims = peer_spans()
@@ -191,6 +215,29 @@ def _peer_hits(spans: tuple, j1: int, j2: int) -> list:
     return [s for s in spans if s[0] < j1 < s[1]]
 
 
+def _replay_standing(
+    root: Path, path: str, raw: Optional[bytes], entries: List[dict], worktree: bytes, journal_only: bool, tracked: bool
+) -> Tuple[Optional[bytes], List[dict]]:
+    """``(image, entries used)`` of the journal replayed onto ``raw``, then of only its entries the worktree still
+    holds; the image is None when neither replays."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    used = list(entries)
+    if journal_only and used and used[0].get("kind") != own_edit_journal.KIND_WRITE:
+        # an edit whose new text is gone and whose old text is back was undone; it is not replayed.
+        standing = [e for e in used if _held(e, worktree) or _lf(e.get("old", "")) not in worktree]
+        if own_edit_journal.replay(raw, standing, root=root, path=path) is not None:
+            used = standing
+    image = own_edit_journal.replay(raw, used, root=root, path=path)
+    if image is None:
+        used = [e for e in entries if _held(e, worktree)]
+        # invariant: a rebuild from no entry is the starting text, never the run's image of a path it edited; one that
+        # opens with a later whole-file write credits the run with every line others typed before that write.
+        late = bool(used) and tracked and used[0] is not entries[0] and used[0].get("kind") == own_edit_journal.KIND_WRITE
+        image = own_edit_journal.replay(raw, used, root=root, path=path) if used and not late else None
+    return image, used
+
+
 def _journal_image(
     root: Path,
     path: str,
@@ -210,13 +257,9 @@ def _journal_image(
         based = _journal_image_on_base(root, path, head_raw, entries, worktree, peer_spans, base_raw)
         if based is not None:
             return based
-    used = list(entries)
-    image = own_edit_journal.replay(head_raw, used, root=root, path=path)
+    image, used = _replay_standing(root, path, head_raw, entries, worktree, peer_spans is None, head_raw is not None)
     if image is None:
-        used = [e for e in entries if _held(e, worktree)]
-        image = own_edit_journal.replay(head_raw, used, root=root, path=path)
-        if image is None:
-            return None, "the journaled edits do not replay onto HEAD"
+        return None, "the journaled edits do not replay onto HEAD"
     if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
         # invariant: a whole-file write makes every line one journaled block, so the worktree would win everywhere and
         # carry a peer's later hunks in the shared file; the replayed journal is the run's own image.
@@ -237,13 +280,9 @@ def _journal_image_on_base(
     from coordinator_core.ops.dispatch_emit import own_edit_journal, recorded_base
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
-    used = list(entries)
-    image = own_edit_journal.replay(base_raw, used, root=root, path=path)
+    image, used = _replay_standing(root, path, base_raw, entries, worktree, peer_spans is None, head_raw is not None)
     if image is None:
-        used = [e for e in entries if _held(e, worktree)]
-        image = own_edit_journal.replay(base_raw, used, root=root, path=path)
-        if image is None:
-            return None
+        return None
     if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
         return image, ""
     own, why = _worktree_wins_in_blocks(image, worktree, used, peer_spans)
@@ -256,6 +295,49 @@ def _journal_image_on_base(
     if rebased is None:
         return None, "the run's own delta collides with HEAD since its recorded base"
     return rebased, ""
+
+
+def drops_standing(tip: bytes, image: bytes, live: bytes) -> bool:
+    """True when ``image`` lacks a line of ``tip`` that ``live`` still holds in its place."""
+    if image == live:
+        return False
+    lines, new = tip.splitlines(keepends=True), live.splitlines(keepends=True)
+    held, there = Counter(image.splitlines(keepends=True)), Counter(new)
+    if not any(there[line] > held[line] for line in set(lines)):
+        return False
+    kept = []
+    for other in (image.splitlines(keepends=True), new):
+        blocks = difflib.SequenceMatcher(None, lines, other, autojunk=False).get_matching_blocks()
+        kept.append({i for at, _j, size in blocks for i in range(at, at + size)})
+    return any(there[lines[i]] > held[lines[i]] for i in kept[1] - kept[0])
+
+
+def _over_later_commits(
+    run: _Run, path: str, tip_raw: Optional[bytes], image: bytes, live: bytes, entries: List[dict]
+) -> Tuple[Optional[bytes], str]:
+    """``image`` when it drops no line of the tip that the worktree still holds; else the run's change since its
+    write baseline or base, merged onto the tip; ``(None, reason)`` when neither merges.
+
+    invariant: a journaled whole-file write replays as the entire file, so a line committed after it would be
+    deleted by the landing."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.own_delta_merge import apply_own_delta
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import KIND_WRITE
+
+    if tip_raw is None or not any(e.get("kind") == KIND_WRITE for e in entries):
+        return image, ""
+    tip = _image_form(run.root, path, tip_raw, tip_raw)
+    if tip is None or not drops_standing(tip, image, live):
+        return image, ""
+    gone = set(tip.splitlines(True)) - set(image.splitlines(True)) - set(live.splitlines(True))
+    for sha in dict.fromkeys([run.baseline.get(path), *run.base_blobs.get(path, ())]):
+        got = read_object(run.common, sha) if sha else None
+        pre = _image_form(run.root, path, got[1], tip_raw) if got is not None and got[0] == "blob" else None
+        merged = apply_own_delta(pre, image, tip) if pre is not None else None
+        if merged is not None and not drops_standing(tip, merged, live) and not gone & set(merged.splitlines(True)):
+            return merged, ""
+    return None, "the run's journaled whole-file write is older than a commit whose lines it lacks, and the two do not merge"
 
 
 def _peer_spans_reader(
@@ -359,6 +441,44 @@ def _baseline_image(
     return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
 
 
+def _rewritten_over_baseline(
+    run: _Run, path: str, head_raw: Optional[bytes], entries: List[dict], worktree: bytes, peer_spans: Callable
+) -> Optional[bytes]:
+    """The worktree image when the journal, replayed onto the write baseline, gives it and each change over HEAD
+    adds only lines the run changed since that baseline and removes only lines that baseline still held: the run wrote
+    over the foreign lines, so neither one of them nor somebody else's deletion is left.
+
+    invariant: HEAD's blob is still the run base's; a line committed since would be reverted unseen."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    sha = run.baseline.get(path)
+    if head_raw is None or not sha or set(run.base_blobs.get(path, ())) != {blob_sha(head_raw)}:
+        return None
+    got = read_object(run.common, sha)
+    pre = _image_form(run.root, path, got[1], head_raw) if got is not None and got[0] == "blob" else None
+    tip = _image_form(run.root, path, head_raw, head_raw)
+    if pre is None or tip is None or own_edit_journal.replay(pre, entries) != worktree:
+        return None
+    if peer_spans()[0] != ():
+        return None
+    now = worktree.splitlines(keepends=True)
+
+    def changed(old: List[bytes], new: List[bytes]) -> list:
+        codes = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+        return [code[1:] for code in codes if code[0] != "equal"]
+
+    held, base = tip.splitlines(keepends=True), pre.splitlines(keepends=True)
+    own = {j for _i1, _i2, j1, j2 in changed(base, now) for j in range(j1, j2)}
+    gone = {i for i1, i2, _j1, _j2 in changed(held, base) for i in range(i1, i2)}
+    for i1, i2, j1, j2 in changed(held, now):
+        if j1 == j2 or not own.issuperset(range(j1, j2)) or gone.intersection(range(i1, i2)):
+            return None
+    return worktree
+
+
 def _declared_floor(run: _Run, path: str, head_raw: Optional[bytes], worktree: bytes) -> Tuple[Optional[bytes], str]:
     """A declared path's worktree image with each change wholly inside a peer's claimed span reverted to HEAD;
     ``(None, reason)`` when the worktree holds no change, a peer claim is unreadable, or a peer span cuts a change."""
@@ -410,16 +530,33 @@ def _stage_bytes_are_chains(run: _Run, path: str, recorded: bytes) -> bool:
         return False
 
 
-def _worktree_is_last_print(run: _Run, path: str, worktree: bytes, recorded: bytes) -> bool:
-    """True when the worktree bytes are exactly the run's last recorded write print of ``path`` and the bytes the
-    run staged from are proven its chain's (``_stage_bytes_are_chains``): the run wrote them after the recorded
-    blob, so they supersede it. A foreign edit made during the refire is as exposed as in ``_declared_floor``."""
+def _whole_write_holds(entries: List[dict], worktree: bytes, tracked: bool) -> bool:
+    """True when a journaled whole-file write (of a path HEAD tracks: its first entry) holds exactly ``worktree``
+    (LF form). invariant: a write print hashes the whole file, so after an Edit it also covers lines others typed;
+    only such a write makes a print proof of lines. A ``codex`` entry is a snapshot of the tree, not a write the run made."""
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import KIND_WRITE
+
+    live = worktree.replace(b"\r\n", b"\n")
+    return any(
+        e.get("kind") == KIND_WRITE and e.get("agent_id") != "codex" and _lf(e.get("new", "")) == live
+        for e in (entries[:1] if tracked else entries)
+    )
+
+
+def _worktree_is_last_print(run: _Run, path: str, worktree: bytes, recorded: bytes, tracked: bool) -> bool:
+    """True when the worktree bytes are exactly the run's last recorded write print of ``path``, a journaled
+    whole-file write holds them (``_whole_write_holds``) and the bytes the run staged from are proven its chain's
+    (``_stage_bytes_are_chains``): the run wrote them after the recorded blob, so they supersede it."""
     try:
         from coordinator_core.ops.dispatch_emit import run_write_prints
         from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
         printed = (run_write_prints.read(run.root, run.run_id) or {}).get(path)
-        return bool(printed) and printed == blob_sha(worktree) and _stage_bytes_are_chains(run, path, recorded)
+        return (
+            bool(printed) and printed == blob_sha(worktree)
+            and _whole_write_holds(run.journal.get(path, []), worktree, tracked)
+            and _stage_bytes_are_chains(run, path, recorded)
+        )
     except Exception:  # noqa: BLE001 -- an unreadable print supersedes nothing
         return False
 
@@ -491,8 +628,54 @@ def _work_entry_image(
     return OwnDelta(path, image, SOURCE_ENTRY)
 
 
+def _adopted_image(
+    run: _Run, path: str, spec: dict, head_raw: Optional[bytes], worktree: bytes
+) -> Tuple[Optional[bytes], str]:
+    """HEAD plus the change the stage adopted, minus the spans a peer claims, plus the edits journaled since. A
+    line typed after the adoption is in neither, so it is not in the image."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.own_delta_merge import apply_own_delta
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import KIND_WRITE
+
+    live = _image_form(run.root, path, worktree, head_raw)
+    tip = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+    if live is None or tip is None:
+        return None, "an image has no LF form"
+    seen = spec.get("entries")
+    later = run.journal.get(path, [])[seen if isinstance(seen, int) else 0:]
+    writes = [i for i, e in enumerate(later) if e.get("kind") == KIND_WRITE]
+    later = later[writes[-1]:] if writes else later
+    image: Optional[bytes] = None
+    if spec.get("blob") is not None:
+        sides = []
+        for sha in (spec.get("head"), spec["blob"]):
+            got = read_object(run.common, sha) if sha else ("blob", b"")
+            raw = got[1] if got is not None and got[0] == "blob" else None
+            sides.append(_image_form(run.root, path, raw, head_raw) if raw is not None else None)
+        pre, post = sides
+        if pre is None or post is None:
+            return None, "the adopted blob is unreadable"
+        image = post if pre == tip else apply_own_delta(pre, post, tip)
+        if image is None:
+            return None, "a change at HEAD since the adoption collides with the adopted lines"
+        claims = peer_claims(run.root, run.run_id, path, tip, image, cache=run.claim_cache)
+        if claims.unreadable or claims.deleted:
+            return None, _unreadable_reason(claims)
+        if claims.spans:
+            image, why = _subtract_peer_spans(tip, image, claims.spans)
+            if image is None:
+                return None, why
+    if later:
+        replayed, why = _journal_image(run.root, path, image, later, live)
+        return _over_later_commits(run, path, head_raw, replayed, live, later) if replayed is not None else (None, why)
+    return (image, "") if image is not None else (None, "the path was absent at the adoption and no edit since is journaled")
+
+
 def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
 
     in_head = run.head.entry(path) is not None
     head_raw = run.head.head_bytes(path) if in_head else None
@@ -510,8 +693,18 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     except OSError:
         worktree = None
     reasons: List[str] = []
+    if worktree is not None and run.accepts(path, worktree):
+        tip = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+        live = _image_form(run.root, path, worktree, head_raw)
+        if tip is not None and live is not None:
+            claims = peer_claims(run.root, run.run_id, path, tip, live, cache=run.claim_cache)
+            if not (claims.unreadable or claims.deleted or claims.spans):
+                return OwnDelta(path, live, SOURCE_RECORDED)
     if worktree is None:
         reasons.append("the worktree holds no file")
+    elif path in run.adopted:
+        image, why = _adopted_image(run, path, run.adopted[path], head_raw, worktree)
+        return OwnDelta(path, image, SOURCE_ADOPTED, why)
     else:
         if path in run.base_absent:
             image = _image_form(run.root, path, worktree, head_raw)
@@ -529,6 +722,11 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
                     _peer_spans_reader(run, path, head_raw, wt_image) if declared else None,
                     base_raw=_recorded_base_lf(run, path, head_raw),
                 )
+                if image is not None:
+                    image, why = _over_later_commits(run, path, head_raw, image, wt_image, journaled)
+                if image is None:
+                    spans = _peer_spans_reader(run, path, head_raw, wt_image)
+                    image = _rewritten_over_baseline(run, path, head_raw, journaled, wt_image, spans)
                 if image is not None:
                     return OwnDelta(path, image, SOURCE_JOURNAL)
                 reasons.append(why)
@@ -556,7 +754,7 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
             if _recorded_blocks_held(head_image, recorded, wt_image):
                 refusal = _recorded_peer_refusal(run, path, head_image, recorded, wt_image)
                 if not refusal:
-                    if _worktree_is_last_print(run, path, worktree, recorded):
+                    if _worktree_is_last_print(run, path, worktree, recorded, head_raw is not None):
                         image, why = _declared_floor(run, path, head_raw, worktree)
                         if image is not None and image != head_image:
                             return OwnDelta(path, image, SOURCE_FLOOR)
@@ -631,6 +829,7 @@ def peer_trimmed_splits(root: Path, run_id: str, paths: Iterable[str], declared:
     out: Dict[str, Dict[str, str]] = {}
     try:
         common = resolve_git_common_dir(root)
+        found: Dict[str, Tuple[bytes, bytes]] = {}
         for path, delta in derive_own_delta(root, run_id, paths, declared=declared).items():
             if delta.image is None:
                 continue
@@ -639,8 +838,17 @@ def peer_trimmed_splits(root: Path, run_id: str, paths: Iterable[str], declared:
             except OSError:
                 continue
             if delta.image != worktree:
+                found[path] = (delta.image, worktree)
+        # invariant: this blob is committed as is, so a journaled path is imaged from its journal alone; the declared
+        # reading keeps every unclaimed line of the worktree.
+        strict = derive_own_delta(root, run_id, list(found))
+        for path, (image, worktree) in found.items():
+            alone = strict.get(path)
+            if alone is not None and alone.source in (SOURCE_JOURNAL, SOURCE_ADOPTED) and alone.image is not None:
+                image = alone.image
+            if image != worktree:
                 owner, lines = _claim_owner(root, run_id, path, worktree)
-                out[path] = {"blob": write_object(common, b"blob", delta.image), "owner": owner, "lines": lines}
+                out[path] = {"blob": write_object(common, b"blob", image), "owner": owner, "lines": lines}
     except Exception:  # noqa: BLE001 -- an unreadable input names no trimmed blob
         return {}
     return out

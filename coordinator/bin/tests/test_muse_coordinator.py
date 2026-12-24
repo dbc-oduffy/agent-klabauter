@@ -236,9 +236,9 @@ def test_missing_counts_or_rates_are_unknown_not_zero(usage):
 
 
 def _registry(monkeypatch, rows):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: rows.get(sid))
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, *_a, **_k: rows.get(sid))
 
 
 def _row(name="repo-muse-ab-1"):

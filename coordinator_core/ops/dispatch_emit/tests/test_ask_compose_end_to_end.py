@@ -81,7 +81,10 @@ def test_no_standalone_stage_agent_is_composed() -> None:
     assert _NO_FOLD in script
 
 
-def test_review_prep_is_the_first_act_of_each_wave_agent_and_no_prep_agent_spawns() -> None:
+def test_review_prep_is_the_first_act_of_each_wave_agent_and_no_prep_agent_spawns(monkeypatch) -> None:
+    # A script over the size limit is minified; these assertions read its readable form.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
     script = _compose()
     assert "label: 'review:coordinator:review-prep'" not in script and "phase('Review prep')" not in script
     assert "'Review prep'" not in script.split("phases: [", 1)[1].split("]", 1)[0]
@@ -380,7 +383,10 @@ def test_the_verify_leg_rules_the_ledger_at_every_size_and_gates_the_commit() ->
     assert "ledger: _ledger, docs: _docs" in script
 
 
-def test_ledger_check_admits_post_commit_items() -> None:
+def test_ledger_check_admits_post_commit_items(monkeypatch) -> None:
+    # A script over the size limit is minified; these assertions read its readable form.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
     script = _compose(in_run_commit=True)
     opts = script[script.index("label: 'verify'"):]
     opts = opts[: opts.index("\n")]
@@ -391,7 +397,7 @@ def test_ledger_check_admits_post_commit_items() -> None:
     assert "const _ledgerBlocking = (l) =>" in script
     assert '"remaining"' in opts
     assert "remaining: i.remaining" in script
-    assert "post_commit_acts: i.post_commit_acts" in script
+    assert 'Object.fromEntries(["superseded_by","withheld_by","post_commit_acts","met_by",' in script
 
 
 def test_ledger_verdict_carries_root_read_per_item() -> None:

@@ -181,9 +181,10 @@ def registration_plan(rag: RagInstall) -> dict:
             for slug, root in roots.items()
         },
         # `index --non-interactive` refuses without `--kind`; detecting it spawns, so the worker
-        # appends `--kind <project_rag_core.project_type.detect(root)>` to each index_argv.
+        # probes `<module_prefix>_core.project_type` and appends the kind to each index_argv.
         "index_needs_kind": True,
         "index_host": is_index_host(),
+        "module_prefix": "project_rag",
         "extractor_argv": extractor_install_argv(rag, fleet_languages(roots.values())),
     }
 

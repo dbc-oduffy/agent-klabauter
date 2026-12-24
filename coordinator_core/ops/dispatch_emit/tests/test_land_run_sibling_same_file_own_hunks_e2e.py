@@ -1,6 +1,7 @@
 """Falsifier: two LIVE runs (no halt record, no `withheld-own-delta.json`) each declare one shared file and
 journal a disjoint hunk in it; `dispatch.land_run` at default arguments lands the run's own hunk only, in
-either order, leaving the sibling's hunk in the worktree and returning no refusal."""
+either order, leaving the sibling's hunk in the worktree and returning no refusal. A run with no journal is
+refused instead, and its line never rides the sibling's commit."""
 
 from __future__ import annotations
 
@@ -54,12 +55,10 @@ def _make_live(root, run: str) -> None:
     live_run_writes.index_stage(root, RUNS[run]["id"], manifest)
 
 
-def _land_live_in_order(root, order: str, unjournaled: str = "") -> None:
+def _land_live_in_order(root, order: str) -> None:
     _build(root, pre_halted=False)
     for run in RUNS:
         _make_live(root, run)
-    if unjournaled:
-        (root / _rec(unjournaled) / JOURNAL_FILE).unlink()
     for run in RUNS:
         assert not (root / f"state/warp/{RUNS[run]['id']}/withheld-own-delta.json").exists()
     head = _git(root, "rev-parse", "HEAD").strip()
@@ -90,9 +89,32 @@ def test_two_live_runs_in_one_file_b_lands_own_hunk_first(repo) -> None:  # noqa
     _land_live_in_order(repo, "BA")
 
 
-def test_two_live_runs_a_without_journal_lands_own_hunk_first(repo) -> None:  # noqa: F811
-    _land_live_in_order(repo, "AB", unjournaled="A")
+def _land_live_with_a_unjournaled(root, order: str) -> None:
+    """A has no journal, so nothing proves its line: A is refused and told the accept call, or, while B still claims
+    a line of the path, to land B first; B lands its own hunk only, and A's unproven line stays in the worktree."""
+    _build(root, pre_halted=False)
+    for run in RUNS:
+        _make_live(root, run)
+    (root / _rec("A") / JOURNAL_FILE).unlink()
+    for run in order:
+        _measure(root, run)
+        at_head = _git(root, "show", f"HEAD:{SHARED}")
+        out = _land(root, run)
+        if run == "A":
+            assert not out.get("committed"), out
+            step = "land that run first" if order.index("A") < order.index("B") else "dispatch.restore_evicted"
+            assert "no record of this run wrote" in out["error"] and step in out["error"], out
+            assert _git(root, "show", f"HEAD:{SHARED}") == at_head
+        else:
+            _assert_not_refused(out)
+            assert _blob_text(root, f"{out['sha']}:{SHARED}") == B_ONLY
+        assert (root / SHARED).read_text(encoding="utf-8") == BOTH
+    assert RUNS["A"]["new"].strip() not in _git(root, "show", f"HEAD:{SHARED}")
+
+
+def test_two_live_runs_a_without_journal_is_refused_and_b_lands_own_hunk(repo) -> None:  # noqa: F811
+    _land_live_with_a_unjournaled(repo, "AB")
 
 
 def test_two_live_runs_b_first_a_without_journal_lands_own_hunk(repo) -> None:  # noqa: F811
-    _land_live_in_order(repo, "BA", unjournaled="A")
+    _land_live_with_a_unjournaled(repo, "BA")

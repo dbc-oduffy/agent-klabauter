@@ -2828,6 +2828,16 @@ def _wg_benign(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     }
 
 
+def _wg_scratch_needed_file_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
+    return {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(scratch_dir / "probe.py"),
+            "content": 'from pathlib import Path\nMODEL = Path("scratch/likeness/model.task").read_bytes()\n',
+        },
+    }
+
+
 def _wg_completion_monolith_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     return {
         "tool_name": "Write",
@@ -3841,6 +3851,8 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     WriteGuardRow("nudge_authoring_leak", "control", False, _wg_benign),
     WriteGuardRow("nudge_executor_added_comment", "fire", True, _wg_executor_added_comment_fire),
     WriteGuardRow("nudge_executor_added_comment", "control", False, _wg_benign),
+    WriteGuardRow("nudge_scratch_needed_file", "fire", True, _wg_scratch_needed_file_fire),
+    WriteGuardRow("nudge_scratch_needed_file", "control", False, _wg_benign),
     WriteGuardRow("block_consumed_handoff_edit", "fire", True, _wg_consumed_handoff_fire),
     WriteGuardRow("block_consumed_handoff_edit", "control", False, _wg_benign),
     WriteGuardRow(

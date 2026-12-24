@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -127,7 +128,7 @@ def test_pid_reused_by_another_process_reads_dead(store, worker, monkeypatch) ->
 def test_mark_worker_dead_flags_only_the_records_that_pid_owned(store, worker) -> None:
     mine, theirs, unbound = _admit(store, 4), _admit(store, 5), _admit(store, 6)
     _bind(store, mine, worker)
-    store.bind_worker(theirs, lambda: (worker.pid + 1_000_000, None))
+    store.bind_worker(theirs, lambda: (os.getppid(), None))
     assert store.mark_worker_dead(worker.pid) == 1
     assert store.status(mine)["reason"] == dispatch_ack.REASON_WORKER_DEAD
     assert store.status(theirs) == {"state": dispatch_ack.STATE_EXECUTING}

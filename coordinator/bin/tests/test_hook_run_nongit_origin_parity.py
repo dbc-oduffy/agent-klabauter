@@ -203,3 +203,58 @@ def test_non_string_cwd_falls_back_to_the_project_dir(hook_run, monkeypatch, tmp
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     _run(mod, monkeypatch, _event(cwd=123))
     assert Path(seen["origin"]).resolve() == tmp_path.resolve()
+
+
+def _serve_through_dispatch_event(monkeypatch, mod, event):
+    import coordinator_core.ipc as ipc
+    from coordinator_core.hooks.event_dispatch import dispatch_event
+
+    monkeypatch.setattr(ipc, "dispatch_from_hook", lambda op, params, origin_worktree=None: dispatch_event(params["payload"]))
+    monkeypatch.setattr(mod, "_ask_for_the_engine_back", lambda: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert mod.main(["hook-run", _NONE_SCOPED_OP]) == 0
+    return out.getvalue()
+
+
+def test_precompact_prints_the_steering_line_alone(hook_run, monkeypatch):
+    mod, _ = hook_run
+    from coordinator_core.hooks import context_pressure_precompact as pre
+
+    monkeypatch.setattr(pre, "run", lambda raw: "PM turns: here")
+    assert _serve_through_dispatch_event(monkeypatch, mod, {"hook_event_name": "PreCompact"}) == "PM turns: here"
+
+
+def test_precompact_with_nothing_to_say_prints_nothing(hook_run, monkeypatch):
+    mod, _ = hook_run
+    from coordinator_core.hooks import context_pressure_precompact as pre
+
+    monkeypatch.setattr(pre, "run", lambda raw: "")
+    assert _serve_through_dispatch_event(monkeypatch, mod, {"hook_event_name": "PreCompact"}) == ""
+
+
+def test_subagent_start_answer_stays_one_line_of_json(hook_run, monkeypatch):
+    mod, _ = hook_run
+    from coordinator_core.hooks import subagent_start_leg as leg
+
+    answer = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": "role"}}
+    monkeypatch.setattr(leg, "subagent_start_answer", lambda event, text="": answer)
+    out = _serve_through_dispatch_event(monkeypatch, mod, {"hook_event_name": "SubagentStart"})
+    assert out.count("\n") == 1 and out.endswith("\n") and json.loads(out)["hookSpecificOutput"]["additionalContext"].startswith("role")
+
+
+def test_an_engine_without_render_stdout_still_delivers_the_deny(hook_run, monkeypatch):
+    mod, _ = hook_run
+    import coordinator_core._hook_envelope as envelope
+    import coordinator_core.ipc as ipc
+
+    deny = envelope.deny("PreToolUse", "no")
+    monkeypatch.delattr(envelope, "render_stdout")
+    monkeypatch.setattr(ipc, "dispatch_from_hook", lambda op, params, origin_worktree=None: deny)
+    monkeypatch.setattr(mod, "_ask_for_the_engine_back", lambda: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_event())))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert mod.main(["hook-run", _NONE_SCOPED_OP]) == 0
+    assert json.loads(out.getvalue()) == deny

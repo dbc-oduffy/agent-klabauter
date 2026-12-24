@@ -57,7 +57,7 @@ def test_argv_carries_the_timeout_flag_beside_rA(monkeypatch, tmp_path):
     (tmp_path / "bt").mkdir()
     argv = tlr._argv(tmp_path, tmp_path, tmp_path / "bt" / "x", ["tests/test_a.py"])
     assert f"--timeout={tlr.PER_TEST_TIMEOUT_S}" in argv
-    assert "-rA" in argv
+    assert "-rap" in argv
 
 
 def test_note_hung_reads_the_reporters_timeout_failure(tmp_path, monkeypatch):
@@ -139,7 +139,7 @@ def test_dispatch_refusal_names_the_hung_test(monkeypatch, tmp_path):
         record_verdict(run_leg(["t.py"])), {"ran": False, "reason": None})[1])
     monkeypatch.setattr(dtl, "_RUN_LEG", lambda root, plan_file, t: leg)
     with pytest.raises(dtl.CallerFacingValidationError) as raised:
-        dtl._test_leg({"plan_path": str(plan), "run_base_sha": "a" * 40}, repo_root=tmp_path)
+        dtl._test_leg({"plan_path": str(plan), "run_base_sha": "a" * 40, "wait": True}, repo_root=tmp_path)
     assert "t.py::test_hang" in str(raised.value)
 
 

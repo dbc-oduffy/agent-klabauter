@@ -241,7 +241,10 @@ def _inproc(step_id: str, fn: str, *, stage: str, detail: str, **kw: Any) -> Ste
 
 
 def _hygiene_op(apply: bool) -> StepSpec:
-    params = json.dumps({"repo_root": "{repo_root}", "cadence": "workweek_start", "apply": apply})
+    fields = {"repo_root": "{repo_root}", "cadence": "workweek_start", "apply": apply}
+    if apply:
+        fields["trigger"] = "workweek-start"
+    params = json.dumps(fields)
     sid = STEP_SCRATCH_APPLY if apply else STEP_SCRATCH_DRY
     return _step(sid, "op", "fleet.scratch_hygiene", (params,), stage="scratch-apply" if apply else "hygiene",
                  detail=f"Scratch purge, {'apply' if apply else 'dry run'}.")

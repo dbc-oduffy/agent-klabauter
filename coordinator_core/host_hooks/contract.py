@@ -5,7 +5,8 @@ Stdlib only: the shim imports this on a cold interpreter, so nothing here may pu
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Protocol, runtime_checkable
+import os
+from typing import Any, Dict, Mapping, Optional, Protocol, runtime_checkable
 
 from coordinator_core.install.host_registry import REGISTRY
 
@@ -33,6 +34,23 @@ class HostEvent:
     tool_input: Mapping[str, Any] = field(default_factory=dict)
     cwd: str = ""
     metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+_NON_EM_ENV_ROLES = frozenset({"worker", "reviewer", "subagent", "workflow-agent", "agent"})
+
+
+def worker_env_agent_id(session_id: str = "", environ: Optional[Mapping[str, str]] = None) -> str:
+    """Synthetic non-empty `agent_id` when child/worker env markers prove this hook process is a non-EM worker."""
+    env = os.environ if environ is None else environ
+    role = (env.get("COORDINATOR_AGENT_ROLE") or "").strip().lower()
+    if role in _NON_EM_ENV_ROLES:
+        return session_id or f"env-{role}"
+    if (env.get("COORDINATOR_AGENT_WORKER") or "").strip().lower() not in ("", "0", "false", "no"):
+        return session_id or "env-worker"
+    parent = (env.get("COORDINATOR_PARENT_SESSION_ID") or "").strip()
+    if parent and parent != session_id:
+        return session_id or f"child-of-{parent}"
+    return ""
 
 
 def neutral_fallback(host: str) -> Dict[str, Any]:

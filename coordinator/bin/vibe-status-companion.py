@@ -173,24 +173,16 @@ def session_effort(meta: dict, home: Path, model: str | None) -> str | None:
     return _text(doc.get("thinking"))
 
 
-_JOURNAL_CACHE: dict[Path, tuple[tuple[int, int], list[tuple[str, str | None, dict]]]] = {}
+_JOURNAL_INCREMENTAL_FLOOR = 65_536
+_JOURNAL_TAIL_CHECK = 64
+_JOURNAL_CACHE: dict[Path, tuple[tuple[int, int, int], int, bytes, list[tuple[str, str | None, dict]]]] = {}
 
 
-def _journal_completions(path: Path) -> list[tuple[str, str | None, dict]] | None:
-    """(action id, model, usage) per completed call in one journal file; re-parsed only when its mtime or size changes."""
-    try:
-        info = path.stat()
-        stamp = (info.st_mtime_ns, info.st_size)
-        cached = _JOURNAL_CACHE.get(path)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
+def _parse_completion_lines(text: str) -> list[tuple[str, str | None, dict]]:
     rows: list[tuple[str, str | None, dict]] = []
-    for line in lines:
+    for raw_line in text.splitlines():
         try:
-            rec = json.loads(line)
+            rec = json.loads(raw_line)
         except ValueError:
             continue
         res = (rec.get("payload") or {}).get("result") if isinstance(rec, dict) else None
@@ -202,7 +194,52 @@ def _journal_completions(path: Path) -> list[tuple[str, str | None, dict]] | Non
         result = res.get("result") or {}
         usage, model = result.get("usage"), result.get("model")
         rows.append((action, model if isinstance(model, str) else None, usage if isinstance(usage, dict) else {}))
-    _JOURNAL_CACHE[path] = (stamp, rows)
+    return rows
+
+
+def _journal_completions(path: Path) -> list[tuple[str, str | None, dict]] | None:
+    """(action id, model, usage) per completed call in one journal file; uses an offset watermark past 64 KiB."""
+    try:
+        info = path.stat()
+        stamp = (info.st_dev, info.st_ino, info.st_mtime_ns)
+        cached = _JOURNAL_CACHE.get(path)
+        if cached is not None and cached[0] == stamp and cached[1] == info.st_size:
+            return cached[3]
+        if (
+            cached is not None
+            and cached[0][:2] == (info.st_dev, info.st_ino)
+            and cached[1] >= _JOURNAL_INCREMENTAL_FLOOR
+            and info.st_size >= cached[1]
+        ):
+            offset, tail, prev_rows = cached[1], cached[2], cached[3]
+            with path.open("rb") as fh:
+                check_len = min(offset, _JOURNAL_TAIL_CHECK)
+                fh.seek(offset - check_len)
+                if fh.read(check_len) == tail:
+                    delta = fh.read()
+                    last_nl = delta.rfind(b"\n")
+                    complete = delta[: last_nl + 1] if last_nl >= 0 else b""
+                    new_offset = offset + len(complete)
+                    rows = (
+                        [*prev_rows, *_parse_completion_lines(complete.decode("utf-8", errors="replace"))]
+                        if complete
+                        else prev_rows
+                    )
+                    new_tail = (tail + complete)[-_JOURNAL_TAIL_CHECK:] if complete else tail
+                    _JOURNAL_CACHE[path] = (stamp, new_offset, new_tail, rows)
+                    return rows
+        if info.st_size >= _JOURNAL_INCREMENTAL_FLOOR:
+            raw = path.read_bytes()
+            last_nl = raw.rfind(b"\n")
+            complete = raw[: last_nl + 1] if last_nl >= 0 else b""
+            rows = _parse_completion_lines(complete.decode("utf-8", errors="replace"))
+            _JOURNAL_CACHE[path] = (stamp, len(complete), complete[-_JOURNAL_TAIL_CHECK:], rows)
+            return rows
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    rows = _parse_completion_lines(text)
+    _JOURNAL_CACHE[path] = (stamp, info.st_size, b"", rows)
     return rows
 
 

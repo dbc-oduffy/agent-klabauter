@@ -51,7 +51,7 @@ from typing import Callable, List, Optional, Tuple
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks import guard_em_prefire_survey, guard_grep_tool_scope, nudge_em_turn_budget
-from coordinator_core.hooks._preuse_phases import check_deadline, run_phased
+from coordinator_core.hooks._preuse_phases import check_deadline, run_phased, told_unjudged
 from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
 from coordinator_core.hooks.support.session_hub import (
@@ -282,7 +282,7 @@ def _grep_scope_deny(params: dict) -> Optional[dict]:
 @register_op("hooks.preuse_search_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
-    return run_phased("hooks.preuse_search_dispatch", params, _chain)
+    return run_phased("hooks.preuse_search_dispatch", params, _chain, told_unjudged)
 
 
 def _chain(params: dict) -> dict:

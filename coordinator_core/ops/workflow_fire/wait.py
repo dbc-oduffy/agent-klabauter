@@ -34,6 +34,8 @@ Negative-spec:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 from pathlib import Path
@@ -149,13 +151,270 @@ def _headless_view(record: dict) -> dict | None:
 def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.fire_wait" handler -- see module docstring for the wire contract."""
     fire_id = params.get("fire_id")
+    run_id = params.get("run_id")
     cwd = str(repo_root) if repo_root is not None else None
+    if not fire_id and isinstance(run_id, str) and run_id.strip():
+        return _wait_by_run_id(run_id.strip(), cwd, repo_root)
     if not fire_id:
         return _own_open_runs(cwd, repo_root)
     record = fire.fire_status(fire_id, cwd=cwd)
     if record is None:
         return _not_found(fire_id, "no record for fire_id")
     return _reply(fire_id, record, repo_root)
+
+
+def _worktree_root(repo_root: Path) -> Path:
+    """Worktree root from either a worktree path or a `.git` common_dir path; spawn-free."""
+    if repo_root.name == ".git" and (repo_root / "HEAD").is_file():
+        return repo_root.parent
+    return repo_root
+
+
+def _tokens_dir(repo_root: Path, wt: Path) -> Optional[Path]:
+    from coordinator_core import _settings_home
+
+    common = repo_root if (repo_root / "HEAD").is_file() else (wt / ".git" if (wt / ".git").is_dir() else None)
+    if common is None:
+        return None
+    try:
+        resolved = common.resolve()
+    except OSError:
+        resolved = common
+    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return _settings_home.machine_local_dir() / "engine-records" / key / "coordinator-warp-run-tokens"
+
+
+def _caller_session_id(cwd: Optional[str]) -> Optional[str]:
+    from coordinator_core.ops.workflow_fire import authority
+
+    try:
+        return authority.fire_record_caller_session_id(authority.caller_principal(cwd))
+    except Exception:  # noqa: BLE001 -- an unresolvable caller owns no run
+        return None
+
+
+def _unfired_stage_reply(run_id: str, stage_name: str, *, ready: bool) -> dict:
+    command = f'coordinator-invoke dispatch.minted_run \'{{"run_id":"{run_id}","action":"start","initial_only":true}}\''
+    reason = f"run {run_id} never started; start explicitly with {command}" if ready else None
+    return {
+        "reason": reason,
+        "fire_id": None,
+        "found": True,
+        "state": "never_started" if ready else "pending",
+        "outcome": None,
+        "outcome_basis": None,
+        "run_id": run_id,
+        "commit_sha": None,
+        "commit_sha_reason": "run not exited",
+        "timed_out": False,
+        "exit_code": None,
+        "timeout_s": DEFAULT_TIMEOUT_S,
+        "deadline_at": None,
+        "run_view": {
+            "fire_id": None,
+            "run_id": run_id,
+            "stage": stage_name,
+            "phase": "starting" if ready else "emitting",
+            "freshness": None,
+            "terminal_outcome": None,
+            "next_action": command if ready else None,
+            "observed_at": None,
+        },
+    }
+
+
+def _absent(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _initial_script(wt: Path, run_id: str, value: object) -> bool:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
+
+    if not isinstance(value, str) or not value:
+        return False
+    expected = Path(RUN_DIR_ROOT) / f"{run_id}{RUN_SCRIPT_SUFFIX}"
+    return Path(value) in (expected, wt / expected)
+
+
+def _initial_stage(wt: Path, run_id: str, stage: dict, sid: str, *, token: dict | None) -> bool:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, minted_run, run_token, staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
+
+    try:
+        rd = record_dir(wt, run_id)
+    except (OSError, ValueError):
+        return False
+    # Even a corrupt resume receipt is contrary evidence.
+    dirs = (wt / RECORD_DIR_ROOT / run_id, wt / RUN_DIR_ROOT / run_id)
+    if any(not _absent(directory / name) for directory in dirs for name in (
+        "halted.json", halt_resume_record.RESUME_FILE, halt_resume_record.REFIRE_PENDING_FILE,
+        halt_resume_record.REFIRE_LOG_FILE, halt_resume_record.BUILDING_FILE, "fire-intake.json",
+    )):
+        return False
+    for directory in dirs:
+        ledger = directory / "run.json"
+        if not _absent(ledger):
+            try:
+                run = json.loads(ledger.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if not isinstance(run, dict) or any(run.get(key) for key in ("resumed_from", "resumes_ask", "reserved_parent")):
+                return False
+    drivers = stage.get("driver_session_ids", [])
+    if drivers not in ([], None):
+        return False
+    if stage.get("fire_id") or stage.get("plan_started_at") or staged_stall.native_handoff_attached(wt, run_id):
+        return False
+    submission = warp_live._submission_path(wt, run_id)
+    if not _absent(submission):
+        try:
+            sub = json.loads(submission.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if (not isinstance(sub, dict) or sub.get("run_id") != run_id or sub.get("session_id") != sid
+                or any(key not in sub or sub[key] is not None for key in ("tool_use_id", "transcript_path"))
+                or not _initial_script(wt, run_id, sub.get("script_path"))):
+            return False
+    elif stage.get("stage") == "staged":
+        return False
+    if stage.get("stage") == "staged":
+        return minted_run.staged_unfired(wt, run_id)
+    return (token is not None and run_token._fresh(token)
+            and (not stage or minted_run.is_minted_only(rd))
+            and not stage.get("staged_at") and not staged_stall.fire_records_for_run(wt, run_id))
+
+
+def _emit_pending(tdir: Path, run_id: str) -> bool | None:
+    """True for live initial emit, False for no holder, None for contrary evidence."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    path = tdir / minted_run._EMIT_LIVE_DIR / f"{run_id}.json"
+    if not _absent(path):
+        record = minted_run._read_emit_record(path)
+        if (record and record.get("run_id") == run_id
+                and record.get("kind") == minted_run.EMIT_KIND_FIRST_SUBMIT
+                and not record.get("exit") and minted_run._holder_live(record)):
+            return True
+        return None
+    return False
+
+
+def _unfired_run_reply(
+    repo_root: Path, run_id: str, cwd: Optional[str], *, caller_sid: Optional[str] = None,
+) -> Optional[dict]:
+    """Read-only observation of a caller-owned unfired `minted`/`staged` (or `emit_pending`) run."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, SUBMITTER_FIELD, read_run_stage
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
+
+    if not safe_id(run_id):
+        return _not_found(None, f"invalid run_id: {run_id!r}")
+    sid = caller_sid if caller_sid is not None else _caller_session_id(cwd)
+    if not sid:
+        return _not_found(None, "caller session unresolved: pass fire_id")
+    wt = _worktree_root(repo_root)
+    dirs = (wt / RECORD_DIR_ROOT / run_id, wt / RUN_DIR_ROOT / run_id)
+    stage = read_run_stage(wt, run_id)
+    if stage is not None:
+        owner = stage.get(SUBMITTER_FIELD, stage.get("session_id"))
+        if owner != sid:
+            return _not_found(None, f"run {run_id} is not owned by this session")
+        stage_name = stage.get("stage")
+        if stage_name in ("landed", "halted"):
+            return _not_found(None, f"run {run_id} already {stage_name} with no fire record")
+        if stage_name not in ("minted", "staged"):
+            return None
+    elif any(not _absent(rd / "run-stage.json") for rd in dirs):
+        return None
+    if any(not _absent(rd / "halted.json") for rd in dirs):
+        return _not_found(None, f"run {run_id} already halted with no fire record")
+    tdir = _tokens_dir(repo_root, wt)
+    tok = None
+    if tdir is not None:
+        for base in (tdir, wt / ".git" / tdir.name):
+            for subdir in ("claimed", "spent", "halted"):
+                if not _absent(base / subdir / f"{run_id}.json"):
+                    return None
+        tfile = tdir / f"{run_id}.json"
+        try:
+            tok = json.loads(tfile.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if (not _absent(tfile) or not _absent(tdir / "retired" / tfile.name)
+                    or not _absent(wt / ".git" / tdir.name / "retired" / tfile.name)):
+                return None
+        except (OSError, ValueError):
+            return None
+        else:
+            if (not isinstance(tok, dict) or tok.get("run_id") != run_id or tok.get("session_id") != sid
+                    or not _initial_script(wt, run_id, tok.get("script_path"))
+                    or type(tok.get("minted_at")) not in (int, float)
+                    or not 0 <= time.time() - tok["minted_at"]
+                    or tok.get("launcher_id")):
+                return None
+            prior = tok.get("prior", [])
+            if not isinstance(prior, list) or any(
+                not isinstance(item, dict) or not _initial_script(wt, run_id, item.get("script_path"))
+                for item in prior
+            ):
+                return None
+    if _initial_stage(wt, run_id, stage or {}, sid, token=tok):
+        stage_name = stage["stage"] if stage else "minted"
+        script = wt / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}"
+        emitting = _emit_pending(tdir, run_id) if tdir is not None and tok is not None else False
+        if emitting is None:
+            return None
+        if emitting:
+            return _unfired_stage_reply(run_id, stage_name, ready=False)
+        if script.is_file():
+            return _unfired_stage_reply(run_id, stage_name, ready=True)
+        from coordinator_core.ops.dispatch_emit import minted_run
+
+        if (stage_name == "minted" and tok is not None
+                and 0 <= time.time() - tok["minted_at"] < minted_run.EMIT_MINT_GRACE_SECS):
+            return _unfired_stage_reply(run_id, stage_name, ready=False)
+    return None
+
+
+def _wait_by_run_id(run_id: str, cwd: Optional[str], repo_root: Optional[Path]) -> dict:
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    wt_or_root = _worktree_root(repo_root) if repo_root is not None else None
+    ownership = session_runs.resolve_run_fire(wt_or_root, run_id)
+    if ownership.status == session_runs.UNIQUE and ownership.fire_id:
+        record = fire.fire_status(ownership.fire_id, cwd=cwd)
+        if record is not None:
+            return _reply(ownership.fire_id, record, repo_root)
+    if ownership.status == session_runs.AMBIGUOUS:
+        return _not_found(None, ownership.reason or f"multiple fires match {run_id}; pass fire_id")
+    if repo_root is not None and _no_fire_record(ownership, cwd):
+        pending = _unfired_run_reply(repo_root, run_id, cwd)
+        if pending is not None:
+            return pending
+    return _not_found(None, ownership.reason or f"no fire record for run_id {run_id}")
+
+
+def _no_fire_record(ownership, cwd: Optional[str]) -> bool:
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    if ownership.status != session_runs.UNAVAILABLE:
+        return False
+    if ownership.reason == "no fire record names this run":
+        return True
+    # A repository's first emit may precede creation of its fire registry.
+    if ownership.reason and ownership.reason.startswith("fire registry unreadable:"):
+        try:
+            return _absent(fire._registry_dir(cwd))
+        except (OSError, RuntimeError):
+            pass
+    return False
 
 
 def _not_found(fire_id: Optional[str], reason: str) -> dict:
@@ -173,7 +432,7 @@ def _run_view(record: dict, repo_root: Optional[Path]) -> Optional[dict]:
         return None
     from coordinator_core.ops.workflow_fire.run_feed import run_view
 
-    view = run_view(Path(root), record)
+    view = run_view(_worktree_root(Path(root)), record)
     headless = _headless_view(record)
     if headless is not None:
         view = {
@@ -264,23 +523,46 @@ def _reply(fire_id: str, record: dict, repo_root: Optional[Path]) -> dict:
 
 
 def _own_open_runs(cwd: Optional[str], repo_root: Optional[Path]) -> dict:
-    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.ops.workflow_fire import session_runs
     from coordinator_core.ops.workflow_fire.session_runs import open_runs_for_session
 
     if repo_root is None:
         return {**_not_found(None, "no repo_root: cannot resolve the caller's runs"), "runs": []}
-    try:
-        session_id = authority.fire_record_caller_session_id(authority.caller_principal(cwd))
-    except Exception:  # noqa: BLE001 -- an unresolvable caller owns no run
-        session_id = None
+    session_id = _caller_session_id(cwd)
     if not session_id:
         return {**_not_found(None, "caller session unresolved: pass fire_id"), "runs": []}
+    wt = _worktree_root(repo_root)
     runs = []
-    for open_run in open_runs_for_session(repo_root, session_id):
+    seen_run_ids: set[str] = set()
+    for open_run in open_runs_for_session(wt, session_id):
         fid = open_run.get("fire_id")
+        rid = open_run.get("run_id")
+        if isinstance(rid, str) and rid:
+            seen_run_ids.add(rid)
         record = fire.fire_status(fid, cwd=cwd) if fid else None
         if record is not None:
             runs.append(_reply(fid, record, repo_root))
+    tdir = _tokens_dir(repo_root, wt)
+    if tdir is not None and tdir.is_dir():
+        try:
+            token_files = sorted(tdir.glob("*.json"))
+        except OSError:
+            token_files = []
+        for tfile in token_files:
+            rid = tfile.stem
+            if rid in seen_run_ids:
+                continue
+            try:
+                tok = json.loads(tfile.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(tok, dict) or tok.get("session_id") != session_id:
+                continue
+            if not _no_fire_record(session_runs.resolve_run_fire(wt, rid), cwd):
+                continue
+            pending = _unfired_run_reply(repo_root, rid, cwd, caller_sid=session_id)
+            if pending is not None and pending.get("found") is True:
+                runs.append(pending)
     if len(runs) == 1:
         return {**runs[0], "runs": runs}
     reason = "no open run owned by this session in this repo" if not runs else (

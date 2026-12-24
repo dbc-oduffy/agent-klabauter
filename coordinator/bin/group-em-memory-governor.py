@@ -1511,7 +1511,7 @@ def spawn_retention_if_due() -> bool:
             sys.path.insert(0, str(root))
         from coordinator_core.ops import retention_run
 
-        return retention_run.spawn_if_due(str(root))
+        return retention_run.spawn_if_due(str(root), trigger="memory-governor")
     except Exception:
         return False
 

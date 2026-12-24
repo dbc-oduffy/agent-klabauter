@@ -1,6 +1,6 @@
 """A measured-touched path outside the run's write_baseline lands as the run's own: only a proven-foreign
 hunk (not in the run's write print, inside a peer holder's baseline delta) is split out of the overlay and
-the commit; with no proof the whole file lands."""
+the commit. A line no record of the run holds stays out too, with or without a proven owner."""
 
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import unclaimed_dirt_stage as uds
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -56,7 +57,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _author(root: Path, rel: str, text: str) -> None:
-    _write(root, rel, text)
+    journaled_write(root, RUN, rel, text)
     session_scope.touch(SELF, rel, cwd=str(root))
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)),
@@ -127,9 +128,11 @@ def _declare(root: Path) -> str:
 def _stage(root: Path, monkeypatch, *, print_own: bool = True, peer: bool = True) -> str:
     """TARGET carries the run's line10 edit and a peer's line1 edit; the peer baseline is the seed."""
     _write(root, REPORT, "PARTIAL: X1\nNot done: nothing edited, files written by the run\n")
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", "{}\n")
     token = _declare(root)
     _author(root, DECLARED, OWN)
-    _author(root, TARGET, BOTH)
+    _author(root, TARGET, OWN)
+    _write(root, TARGET, BOTH)
     own_print = _blob(root, OWN)
     seed = _blob(root, SEED)
     monkeypatch.setattr(
@@ -216,7 +219,7 @@ def test_land_run_commits_the_undeclared_touched_path_own_only_and_leaves_the_pe
     assert TARGET in {ln[3:] for ln in _git(repo, "status", "--porcelain").splitlines()}
 
 
-def test_land_run_lands_the_undeclared_path_whole_when_no_hunk_is_proven_foreign(repo, monkeypatch):
+def test_land_run_leaves_out_an_unrecorded_hunk_with_no_proven_owner(repo, monkeypatch):
     token = _stage(repo, monkeypatch, peer=False)
     measured_rev.touched_record_path(repo, RUN).parent.mkdir(parents=True, exist_ok=True)
     measured_rev.touched_record_path(repo, RUN).write_text(json.dumps([DECLARED, TARGET]), encoding="utf-8")
@@ -224,4 +227,5 @@ def test_land_run_lands_the_undeclared_path_whole_when_no_hunk_is_proven_foreign
     out = _land(repo, token)
 
     assert out.get("committed") is True, out
-    assert _git(repo, "show", f"HEAD:{TARGET}") == BOTH
+    assert _git(repo, "show", f"HEAD:{TARGET}") == OWN
+    assert (repo / TARGET).read_text(encoding="utf-8") == BOTH

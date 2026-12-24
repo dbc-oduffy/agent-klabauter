@@ -22,7 +22,8 @@ def invoke(tmp_path, monkeypatch):
     params = {"ask": "build the thing", "ask_source": "pm", "session_id": "sess-1",
               "caller": "codex-em", "cwd": str(tmp_path), "fire": True}
 
-    monkeypatch.setattr(submit, "_em_family", lambda _: None)
+    monkeypatch.setattr(submit, "_interactive_em_family", lambda *a, **k: None)
+    monkeypatch.setattr(submit, "_vendor_em_family", lambda *a, **k: None)
     monkeypatch.setattr(_engine_ask_gates, "submit_ask", lambda **kw: {
         "run_id": RUN, "script_path": state["script"], "sha256": NOTICE_SHA})
     monkeypatch.setattr(workflow, "_workflow_fire", lambda *a: {"fire_id": "fire-1", "run_id": RUN})
@@ -61,9 +62,9 @@ def test_a_start_refusal_keeps_the_run_and_names_the_start_call(invoke, refusal)
     state["reply"] = {"ok": False, "run_id": RUN, "refusal": refusal}
     reply, _ = invoke()
     assert reply["run_id"] == RUN and "fire_params" not in reply and "script_path" not in reply
-    assert refusal in reply["fire_error"] and f'dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}' in reply["fire_error"]
+    assert refusal in reply["fire_error"] and START_CALL in reply["fire_error"]
     assert refusal not in reply["next_action"] and reply["fire_state"] == "indeterminate"
-    assert reply["next_action"] == f'Start the run with dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}.'
+    assert reply["next_action"] == f'Start the run with {START_CALL}.'
 
 
 def _stdout(reply, tmp_path):
@@ -73,7 +74,8 @@ def _stdout(reply, tmp_path):
         json.dumps({"jsonrpc": "2.0", "id": 1, "result": reply}, indent=2), ["engine_ask.submit"], str(tmp_path))
 
 
-START_CALL = f'dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}'
+START_CALL = f'dispatch.minted_run {{"run_id":"{RUN}","action":"start","initial_only":true}}'
+RECOVERY_CALL = f'dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}'
 
 
 def test_a_start_refusal_stdout_is_under_the_ceiling_and_names_the_start_route(invoke, tmp_path):
@@ -95,7 +97,7 @@ def test_a_fire_refusal_after_the_start_route_stdout_is_under_the_ceiling(invoke
     out = _stdout(reply, tmp_path)
     assert len(out.encode("utf-8")) <= 400
     brief = json.loads(out)
-    assert START_CALL in brief["next"] and brief["refused"] == "no-script-hash"
+    assert RECOVERY_CALL in brief["next"] and brief["refused"] == "no-script-hash"
 
 
 def test_a_fire_false_notice_reply_mints_without_a_start_attempt(invoke):
@@ -103,7 +105,7 @@ def test_a_fire_false_notice_reply_mints_without_a_start_attempt(invoke):
     assert state["started"] == []
     assert reply["run_id"] == RUN and reply["fire_state"] == "minted" and "fire_error" not in reply
     assert not {"fire_params", "script_path", "sha256"} & set(reply)
-    assert reply["next_action"] == f'Start the run with dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}.'
+    assert reply["next_action"] == f'Start the run with {START_CALL}.'
 
 
 def test_a_still_running_emit_answers_emit_pending_with_the_one_next_call_and_no_fire_error(invoke):

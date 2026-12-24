@@ -12,7 +12,7 @@ import shlex
 from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core.host_hooks.codex_adapter import ASK_DECISIONS, ask_denies, verdict_parts
-from coordinator_core.host_hooks.contract import HOST_MUSE, HostEvent, Verdict
+from coordinator_core.host_hooks.contract import HOST_MUSE, HostEvent, Verdict, worker_env_agent_id
 from coordinator_core.host_hooks.grok_adapter import GrokAdapter
 
 #: invariant: equals `warm.hook_http.SERVED_EVENTS` (test-pinned); hook_http is not cold-start cheap to import.
@@ -101,6 +101,10 @@ class MuseAdapter:
         if isinstance(subagent_type, str) and subagent_type and session_id:
             metadata["agent_type"] = subagent_type
             metadata["agent_id"] = session_id
+        elif "agent_id" not in metadata:
+            env_agent = worker_env_agent_id(session_id, os.environ)
+            if env_agent:
+                metadata["agent_id"] = env_agent
         return HostEvent(
             host=HOST_MUSE,
             event=str(event or payload.get("hook_event_name") or ""),

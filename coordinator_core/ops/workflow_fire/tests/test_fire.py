@@ -135,6 +135,7 @@ def test_build_fire_command_includes_resolved_plugin_dir_and_allowed_tools():
     assert "--allowedTools" in command
     assert "--plugin-dir" in command
     assert command[command.index("--plugin-dir") + 1] == "/resolved/plugin/dir"
+    assert "--disable-slash-commands" in command
     assert "--model" in command
     assert command[command.index("--model") + 1] == "haiku"
     assert "--max-turns" in command

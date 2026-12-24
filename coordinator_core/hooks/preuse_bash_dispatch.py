@@ -91,12 +91,17 @@ from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, 
 from coordinator_core.ipc import register_op
 from coordinator_core.protected_rm_target import native_refusal
 from coordinator_core.telemetry import op_row_fields
+from coordinator_core.warm import residency
+
+
+#: `warm.server._settle_unjudged` knows an answer whose guards broke by this text.
+NOT_RUN_NOTICE = "It did not pass -- it did not run."
 
 
 def _unevaluated(detail: str) -> dict:
     message = (
         f"A coordinator guard for PreToolUse could not be evaluated "
-        f"(hooks.preuse_bash_dispatch: {detail}). It did not pass -- it did not run."
+        f"(hooks.preuse_bash_dispatch: {detail}). {NOT_RUN_NOTICE}"
     )
     print(f"[coordinator] {message}", file=sys.stderr)
     return allow_advisory("PreToolUse", message)
@@ -126,6 +131,7 @@ def _cannot_evaluate(params: dict, exc: Exception, phase: str) -> dict:
     refusal = native_refusal(params)
     if refusal:
         return deny("PreToolUse", refusal)
+    _open_shell_window(params)
     return _unevaluated(detail)
 
 
@@ -185,16 +191,19 @@ def _handler(params: dict, repo_root=None) -> dict:
     return run_phased("hooks.preuse_bash_dispatch", params, _timed_chain, no_verdict=no_verdict)
 
 
-NO_VERDICT_NOTICE = "coordinator: guard did not finish; allowed, not evaluated."
+#: `warm.server._settle_unjudged` and the door know a reply without a verdict by this text.
+NO_VERDICT_NOTICE = "coordinator: guard did not finish in time; allowed, not evaluated."
+_CRASH_NOTICE = f"coordinator: the shell guards crashed; allowed, not evaluated. {NOT_RUN_NOTICE}"
 
 
 def no_verdict(params: dict, late: bool = True) -> dict:
     """The answer when time ran out (`late`) or the shell guards crashed before any verdict: the commands that destroy
     what cannot be got back are refused, any other is allowed and told so. Leaves one line in the fail-open log.
-    After a crash `git reset --hard` and `git clean -f` pass with the notice: asking again would crash again. Never raises."""
+    `git reset --hard` and `git clean -f` pass with the notice after a crash, and in a run without the engine: there
+    asking again need not help, and a refusal would block the repair. Never raises."""
     refusal = native_refusal(params)
     try:
-        if not refusal and late:
+        if not refusal and late and residency.answers_for_engine():
             refusal = _unjudged_work_loss.refusal(params)
         if not refusal:
             command = (params.get("tool_input") or {}).get("command")
@@ -205,10 +214,22 @@ def no_verdict(params: dict, late: bool = True) -> dict:
                 )
     except Exception:  # noqa: BLE001 -- a command this cannot read is told, never a lost answer
         pass
-    log_unjudged(params, f"the guards {'ran past the hook deadline' if late else 'crashed'}", bool(refusal))
+    log_unjudged(params, f"the guards {'did not finish in time' if late else 'crashed'}", bool(refusal))
     if refusal:
         return deny("PreToolUse", refusal)
-    return {"systemMessage": NO_VERDICT_NOTICE, **context_only("PreToolUse", NO_VERDICT_NOTICE)}
+    notice = NO_VERDICT_NOTICE if late else _CRASH_NOTICE
+    return {"systemMessage": notice, **context_only("PreToolUse", notice)}
+
+
+def _with_notice(out: object) -> dict:
+    """`out` with the notice that a guard did not finish; its own message, context and rewrite stay."""
+    out = out if isinstance(out, dict) else {}
+    specific = out.get("hookSpecificOutput")
+    specific = specific if isinstance(specific, dict) else {"hookEventName": "PreToolUse"}
+    joined = [text for text in (specific.get("additionalContext"), NO_VERDICT_NOTICE) if text]
+    said = [text for text in (out.get("systemMessage"), NO_VERDICT_NOTICE) if text]
+    return {**out, "systemMessage": "\n".join(said),
+            "hookSpecificOutput": {**specific, "additionalContext": "\n".join(joined)}}
 
 
 def _timed_chain(params: dict) -> dict:
@@ -250,7 +271,7 @@ def _run_chain(params: dict) -> dict:
 
     try:
         with leg("prelude"):
-            from coordinator_core.bash_guards.dispatch import evaluate_payload_json
+            from coordinator_core.bash_guards.dispatch import evaluate_payload_json, lookup_unanswered
             from coordinator_core.hooks._guard_policy_inputs import (
                 engine_resolution_class as _engine_resolution_class,
                 policy_file_for as _policy_file_for,
@@ -266,27 +287,45 @@ def _run_chain(params: dict) -> dict:
         with leg("engine_resolution"):
             resolution_class = _engine_resolution_class()
         out = evaluate_payload_json(raw, policy_file=policy_file, resolution_class=resolution_class)
+        unanswered = lookup_unanswered() and not _is_deny(out)
     except DeadlineStop:
         raise
     except Exception as exc:
         return _cannot_evaluate(params, exc, "evaluate")
 
+    if unanswered:
+        refusal = no_verdict(params)
+        if _is_deny(refusal):
+            out, unanswered = refusal, False
     # A chain that finished without an objection has judged: a later leg running late is no missing verdict.
-    hold_verdict(out if isinstance(out, dict) else no_advisory())
+    hold_verdict(_with_notice(out) if unanswered else out if isinstance(out, dict) else no_advisory())
     with leg("render"):
         if _is_deny(out):
             return out
-        return _after_chain(params, out)
+        after = _after_chain(params, out)
+        return _with_notice(after) if unanswered and not _is_deny(after) else after
+
+
+def _open_shell_window(params: dict) -> None:
+    """Record the before image, or the bare fact, of a call that is about to run; fails open."""
+    try:
+        from coordinator_core.write_guards import record_run_own_edit
+
+        record_run_own_edit.open_shell_window(params)
+    except Exception:
+        return
 
 
 def _after_chain(params: dict, out: object) -> dict:
-    """The legs that run after an allowing chain: pre-fire survey deny, the chain's own advisory, else the
-    turn-budget nudge."""
+    """The legs that run after an allowing chain: pre-fire survey deny, the own-edit window, then the chain's
+    own advisory, else the turn-budget nudge."""
     with _listing_scope():
         check_deadline("prefire_survey")
         guard_deny = _prefire_deny(params)
         if guard_deny:
             return guard_deny
+        with leg("shell_window"):
+            _open_shell_window(params)
         if isinstance(out, dict):
             return out
         try:

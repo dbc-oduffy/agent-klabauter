@@ -15,7 +15,7 @@ RELAY = BIN / "unimatrix-relay.py"
 
 
 def envelope(**over):
-    env = {"grantee_session_id": "sess1", "grantee_box_id": "box-b", "note": "suite run",
+    env = {"issuer_box_id": "box-a", "grantee_session_id": "sess1", "grantee_box_id": "box-b", "note": "suite run",
            "issued_at": "2026-11-05T10:00:00Z", "expires_at": "2026-11-05T11:00:00Z",
            "scope_root": "/repo"}
     env.update(over)
@@ -25,19 +25,20 @@ def envelope(**over):
 CMD = "grant box-b:sess1 'suite run' 60 /repo"
 
 
-def run_relay(cmd, cwd, stdin=""):
+def run_relay(cmd, cwd, stdin="", *args):
     env = {**os.environ, "SSH_ORIGINAL_COMMAND": cmd,
            "COORDINATOR_SETTINGS_HOME": str(cwd / "home")}
-    return subprocess.run([sys.executable, str(RELAY)], cwd=cwd, env=env, input=stdin,
+    return subprocess.run([sys.executable, str(RELAY), *args], cwd=cwd, env=env, input=stdin,
                           capture_output=True, text=True, timeout=30)
 
 
 def test_grant_mode_accepted_from_foreign_cwd_and_refuses_unsigned(tmp_path):
     # An envelope with no pinned issuer key must be refused by the engine, not by `usage:`.
-    p = run_relay(CMD, tmp_path, json.dumps(envelope()) + "\n")
+    p = run_relay(CMD, tmp_path, json.dumps(envelope()) + "\n", "--peer", "box-a")
     assert "usage:" not in p.stderr
     assert p.returncode == 1
-    assert json.loads(p.stdout)["ok"] is False
+    reply = json.loads(p.stdout)
+    assert reply["ok"] is False and reply["reason"] not in ("no_peer", "issuer_not_peer")
 
 
 def test_malformed_grant_exits_with_usage(tmp_path):
@@ -48,20 +49,21 @@ def test_malformed_grant_exits_with_usage(tmp_path):
 # A box with coordinator_core installed in site-packages still resolves the engine under `-I`;
 # the launcher makes `import coordinator_core` fail so the relay takes its door path everywhere.
 NO_ENGINE_LAUNCHER = (
-    "import runpy, sys\n"
+    "import os, runpy, sys\n"
     "class _NoEngine:\n"
     "    def find_spec(self, name, path=None, target=None):\n"
     "        if name.split('.')[0] == 'coordinator_core':\n"
     "            raise ModuleNotFoundError(name)\n"
     "sys.meta_path.insert(0, _NoEngine())\n"
-    "script = sys.argv[1]\n"
-    "sys.argv = [script]\n"
-    "runpy.run_path(script, run_name='__main__')\n")
+    "sys.argv = sys.argv[1:]\n"
+    "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
 
 
 def run_isolated_relay(tmp_path, door_body):
-    """Run a lone copy of the relay under `-I` with no engine, no lib/, and a stub door."""
+    """Run a copy of the relay with its `_unimatrix/` under `-I`: no engine, no lib/, a stub door."""
     shutil.copy(RELAY, tmp_path / "unimatrix-relay.py")
+    shutil.copytree(BIN / "_unimatrix", tmp_path / "_unimatrix", ignore=shutil.ignore_patterns("__pycache__"))
     home = tmp_path / "home"
     if door_body is not None:
         door = home / "bin" / "coordinator-invoke"
@@ -71,7 +73,8 @@ def run_isolated_relay(tmp_path, door_body):
     env = {k: v for k, v in os.environ.items()
            if k not in ("PYTHONPATH", "COORDINATOR_ENGINE_ROOT", "COORDINATOR_ENGINE_SOURCE_ROOT")}
     env.update(SSH_ORIGINAL_COMMAND=CMD, COORDINATOR_SETTINGS_HOME=str(home))
-    return subprocess.run([sys.executable, "-I", "-c", NO_ENGINE_LAUNCHER, str(tmp_path / "unimatrix-relay.py")], cwd=tmp_path,
+    return subprocess.run([sys.executable, "-I", "-c", NO_ENGINE_LAUNCHER, str(tmp_path / "unimatrix-relay.py"),
+                           "--peer", "box-a"], cwd=tmp_path,
                           env=env, input=json.dumps(envelope()) + "\n", capture_output=True,
                           text=True, timeout=30)
 

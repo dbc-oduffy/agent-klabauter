@@ -431,3 +431,16 @@ def test_private_prompt_provenance_preserves_hook_output(monkeypatch, em):
     assert private == {**ordinary, "coordinatorEmRole": {
         "offset": 0, "length": len(body.encode()), "sha256": hashlib.sha256(body.encode()).hexdigest(),
     }}
+
+
+@pytest.mark.parametrize("worker_env", [
+    {"COORDINATOR_PARENT_SESSION_ID": "parent-1"},
+    {"COORDINATOR_AGENT_WORKER": "1"},
+    {"COORDINATOR_AGENT_ROLE": "worker"},
+    {"COORDINATOR_AGENT_ROLE": "subagent"},
+    {"COORDINATOR_AGENT_ROLE": "agent"},
+])
+def test_headless_worker_stop_skips_status_refresh_spawn(monkeypatch: pytest.MonkeyPatch, worker_env: dict) -> None:
+    spawned = _capture_popen(monkeypatch)
+    assert life.handle({"hook_event_name": "Stop", "session_id": SID}, worker_env) == {}
+    assert spawned == []

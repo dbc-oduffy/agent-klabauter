@@ -343,8 +343,10 @@ def test_a_merged_leg_that_returns_no_test_leaves_the_result_unread_and_no_targe
 
 def test_the_review_phase_runs_on_every_arm_but_xs_and_xs_hands_commit_an_empty_wave():
     script = _compose()
-    gate = "if (!_halted && !_reviewReused && !_noReviewPaths && ((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {\n  phase('Review wave');"
+    gate = "if (!_halted && !_reviewReused && !_noReviewPaths && ((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {\n"
     assert script.count(gate) == 1
+    opened = script.index(gate)
+    assert script.index("\n  phase(", opened) == script.index("\n  phase('Review wave');", opened)
     assert "phase('review')" not in script
     assert script.index("await Promise.all(_verifications);") < script.index(gate) < script.index("label: 'verify'")
     assert "if (!_halted && !_codeReviewOwed && (_gate.arm === 'xs' || _xsTail)) { _reviewWave = []; }" in script
@@ -1306,10 +1308,13 @@ def test_em_brief_block_reads_the_run_base_on_a_refire(tmp_path):
     assert "CONTRADICTED" not in em_brief_block(sizing, tmp_path, sha)
 
 
-def test_ledger_verdict_relay_carries_the_evidence_and_the_departure_reason():
+def test_ledger_verdict_relay_carries_the_evidence_and_the_departure_reason(monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
     script = _compose(in_run_commit=True)
-    assert "...(i.evidence ? { evidence: i.evidence } : {})" in script
-    assert "...(i.departure_reason ? { departure_reason: i.departure_reason } : {})" in script
+    assert '"evidence","departure_reason"]' in script
+    assert ".filter((k) => i[k]).map((k) => [k, i[k]])" in script
 
 
 def _rag_gate_run(stage, reply):

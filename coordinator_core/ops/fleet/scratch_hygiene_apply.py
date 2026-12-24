@@ -1,7 +1,8 @@
 """Apply executor for ``fleet.scratch_hygiene``: delete the planned would-delete set, never following a link.
 
-In-process ``os.unlink``/``os.rmdir`` only; no subprocess is spawned. Each entry is re-gated
-immediately before deletion, so one that became young, live or linked since planning is left in place.
+Deletion is in-process ``os.unlink``/``os.rmdir`` only; a ``journal``, when given, may spawn one
+``git grep``. Each entry is re-gated immediately before deletion, so one that became young, live or
+linked since planning is left in place.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from coordinator_core.install.junction import is_junction, remove_junction
+from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.owner_safe_rmtree import make_removable
 from coordinator_core.ops.fleet.scratch_hygiene_plan import _is_link
 from coordinator_core.ops.fleet.scratch_hygiene_records import purge_record
@@ -111,11 +113,13 @@ def apply_purge(
     *,
     recheck: Recheck,
     log: Callable[[str], None] | None = None,
+    journal: DeletionJournal | None = None,
 ) -> list[dict[str, Any]]:
     """Return one purge record per input purge record; ``would-delete`` entries become ``deleted``.
 
     ``log(line)`` is called with the entry's path and bytes immediately before its deletion starts
     (default: flushed to stderr), so a crash mid-delete still leaves the name on record.
+    ``journal`` records each deletion before it starts and its failure after; it never stops one.
 
     ``recheck(entry_path)`` returns the planner's current record for the entry; any action other than
     ``would-delete`` is reported as given and the entry is left in place. A refused path or a failed
@@ -154,11 +158,17 @@ def apply_purge(
         if action != "would-delete":
             out.append(emit(action or "skipped-live", str(now.get("reason", ""))))
             continue
+        if journal is not None:
+            journal.before([(entry, sizes["bytes"])])
         try:
             (log or _log_stderr)(f"scratch-hygiene: deleting {entry} bytes={sizes['bytes']}")
             remove_tree_no_follow(entry)
         except OSError as exc:
+            if journal is not None:
+                journal.after(entry, error=exc)
             out.append(emit("skipped-live", f"delete-failed:{exc.errno}"))
             continue
+        if journal is not None:
+            journal.after(entry)
         out.append(emit("deleted"))
     return out

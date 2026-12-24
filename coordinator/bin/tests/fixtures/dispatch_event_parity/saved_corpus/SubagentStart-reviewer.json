@@ -1,0 +1,1 @@
+{"hook_event_name": "SubagentStart", "session_id": "c1-parity", "cwd": "/placeholder-rewritten-by-the-check", "agent_id": "c1reviewer", "agent_type": "coordinator:code-reviewer", "transcript_path": "/nonexistent", "_parity": {"git": true}}

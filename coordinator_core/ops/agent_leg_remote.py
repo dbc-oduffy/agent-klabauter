@@ -6,7 +6,7 @@ Usage: python -m coordinator_core.ops.agent_leg_remote --leg executor|review --p
 
 The far side is the allowlisted `agent_leg.remote_run` / `agent_leg.remote_poll` ops (`remote_run` / `remote_poll`
 here); transport, bundle and receipt shape are `test_leg_remote`'s. Stdout and `--out` carry
-`{placed, leg, box_id, reply, fallback, reason}`; the receipt is `<out stem>-placement.json` beside `--out`.
+`{placed, leg, out, box_id, reply, fallback, reason}`; the receipt is `<out stem>-placement.json` beside `--out`.
 An executor's far-tree binary diff is applied locally to `--writes` only; an executor with no declared write
 is never placed. Exit 0 whether or not the leg was placed; 2 is a usage error.
 
@@ -210,9 +210,16 @@ def main(argv: list[str], *, chooser: Callable[..., dict] = leg_placement.choose
     reason = ""
     box = None
     try:
-        prompt = Path(args.prompt_file).read_text(encoding="utf-8")
+        brief = Path(args.prompt_file)
+        if not brief.is_absolute():
+            if not args.repo_root:
+                raise ValueError("relative brief has no repository root")
+            root = Path(args.repo_root).resolve(strict=True)
+            brief = (root / brief).resolve(strict=True)
+            brief.relative_to(root)
+        prompt = brief.read_text(encoding="utf-8")
         schema = _schema(args)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         prompt, schema, reason = "", None, f"inputs_unreadable:{type(exc).__name__}"
     writes = [w for w in args.writes if w and run_delta._safe_rel(w)]
     if not reason and leg == "executor" and not writes:
@@ -244,11 +251,11 @@ def main(argv: list[str], *, chooser: Callable[..., dict] = leg_placement.choose
                 result, reason = None, f"diff_apply_failed:{error}"
     if result is not None:
         _receipt(out, leg, choice, bundle, None, "", dropped)
-        _emit(out, {"placed": True, "leg": leg, "box_id": choice.get("box_id"), "reply": result.get("reply"),
+        _emit(out, {"placed": True, "leg": leg, "out": args.out, "box_id": choice.get("box_id"), "reply": result.get("reply"),
                     "fallback": None, "reason": ""})
         return 0
     _receipt(out, leg, choice, bundle, "local", reason)
-    _emit(out, {"placed": False, "leg": leg, "box_id": choice.get("box_id"), "reply": None,
+    _emit(out, {"placed": False, "leg": leg, "out": args.out, "box_id": choice.get("box_id"), "reply": None,
                 "fallback": "local", "reason": reason})
     return 0
 

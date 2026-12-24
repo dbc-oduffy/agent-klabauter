@@ -1483,6 +1483,9 @@ _ANSWER = "## Q\n\nThe answer is yes.\nEvidence: {cite}\n"
 @pytest.mark.parametrize("cite,cited,ok", [
     ("outputs/x.md", {"outputs/x.md"}, True),
     ("x.md", {"outputs/x.md"}, True),
+    ("outputs/x.md; outputs/y.md", {"outputs/x.md", "outputs/y.md"}, True),
+    ("outputs/x.md; y.md", {"outputs/x.md", "outputs/y.md"}, True),
+    ("outputs/x.md; outputs/z.md", {"outputs/x.md", "outputs/y.md"}, False),
     ("outputs/x.md", {"outputs/outputs/x.md"}, False),
     ("y.md", {"outputs/x.md"}, False),
 ])

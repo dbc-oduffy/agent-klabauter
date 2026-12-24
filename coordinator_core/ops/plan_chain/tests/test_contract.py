@@ -11,7 +11,7 @@ from coordinator_core.ops.plan_chain import contract
 
 SCHEMA = Path(contract.__file__).resolve().parents[2] / "contract" / "doe-wake-digest.schema.json"
 # DoE 80494a529c (doe-wake-digest schema 1.6.0) plus the UE halted_by widening pending DoE re-vendor
-SCHEMA_SHA256 = "d6d8b47682ebc58f693943eea432205a2c9cd5f2a2ed734eae367eca3ede407c"
+SCHEMA_SHA256 = "79321fe0147b48c7499950982e3a54393d27bc8ab1f999595a1fa6fc636b069c"
 
 
 def _schema() -> dict:

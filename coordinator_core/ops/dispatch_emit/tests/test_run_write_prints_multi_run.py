@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from coordinator_core.ops.dispatch_emit import kept_work, run_token, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from pathlib import Path
-import pytest
 
 A, B = "runA", "runB"
 
@@ -16,6 +18,12 @@ A, B = "runA", "runB"
 def _live(monkeypatch, *run_ids, session: str = "S1") -> None:
     records = [{"run_id": r, "session_id": session} for r in run_ids]
     monkeypatch.setattr(run_token, "live_records", lambda root: iter(records))
+
+
+def _member(root, agent: str, *run_ids: str) -> None:
+    """Evidence that `agent` belongs to one of `run_ids`; with several, the path tiers choose."""
+    for run_id in run_ids:
+        run_write_prints.bind_leg(root, run_id, agent)
 
 
 def _manifest(root, run_id, *writes) -> None:
@@ -38,6 +46,8 @@ def _two_runs(tmp_path, monkeypatch) -> None:
 
 def test_each_edit_prints_under_its_own_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _two_runs(tmp_path, monkeypatch)
+    _member(tmp_path, "agentA", A, B)
+    _member(tmp_path, "agentB", A, B)
 
     assert run_write_prints.record_write(tmp_path, "S1", "agentA", "a.txt") == A
     assert run_write_prints.record_write(tmp_path, "S1", "agentB", "b.txt") == B
@@ -48,6 +58,7 @@ def test_each_edit_prints_under_its_own_run(tmp_path: Path, monkeypatch: pytest.
 
 def test_binding_carries_an_undeclared_path_to_the_same_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _two_runs(tmp_path, monkeypatch)
+    _member(tmp_path, "agentA", A)
     run_write_prints.record_write(tmp_path, "S1", "agentA", "a.txt")
 
     assert run_write_prints.record_write(tmp_path, "S1", "agentA", "free.txt") == A
@@ -85,7 +96,8 @@ def test_binding_beats_a_shared_footprint(tmp_path: Path, monkeypatch: pytest.Mo
     _manifest(tmp_path, B, "a.txt", "b.txt")
     (tmp_path / "a.txt").write_bytes(b"x\n")
     (tmp_path / "b.txt").write_bytes(b"y\n")
-    run_write_prints.record_write(tmp_path, "S1", "agentB", "b.txt")  # unique to B: binds
+    _member(tmp_path, "agentB", B)
+    run_write_prints.record_write(tmp_path, "S1", "agentB", "b.txt")
 
     assert run_write_prints.record_write(tmp_path, "S1", "agentB", "a.txt") == B
     assert "a.txt" in run_write_prints.read(tmp_path, B)
@@ -95,6 +107,7 @@ def test_binding_beats_a_shared_footprint(tmp_path: Path, monkeypatch: pytest.Mo
 def test_a_single_live_run_is_bound_and_still_prints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _live(monkeypatch, A)
     (tmp_path / "x.txt").write_bytes(b"x\n")
+    _member(tmp_path, "agentA", A)
 
     assert run_write_prints.record_write(tmp_path, "S1", "agentA", "x.txt") == A
     assert _agents(tmp_path, A) == {"agentA": True}
@@ -120,6 +133,7 @@ def test_refire_driver_session_resolves_a_run_minted_under_the_prior_session(
     _live(monkeypatch, A, session="S1")
     _stage(tmp_path, A, **{field: ["S2"]})
     (tmp_path / "x.txt").write_bytes(b"x\n")
+    _member(tmp_path, "agentR", A)
 
     assert run_write_prints.record_write(tmp_path, "S2", "agentR", "x.txt") == A
     assert set(run_write_prints.read(tmp_path, A)) == {"x.txt"}
@@ -132,6 +146,7 @@ def test_refire_stale_binding_to_a_prior_agent_does_not_block_the_new_executor(
     _stage(tmp_path, A, driver_session_ids=["S2"])
     run_write_prints._bind(tmp_path, A, "agentPrior")
     (tmp_path / "x.txt").write_bytes(b"x\n")
+    _member(tmp_path, "agentR", A)
 
     assert run_write_prints.record_write(tmp_path, "S2", "agentR", "x.txt") == A
     assert set(_agents(tmp_path, A)) == {"agentPrior", "agentR"}
@@ -172,6 +187,8 @@ def test_an_unbound_fix_leg_editing_what_the_executor_wrote_resolves_to_that_run
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _two_runs(tmp_path, monkeypatch)
+    _member(tmp_path, "executor", A)
+    _member(tmp_path, "fixleg", A, B)
     assert run_write_prints.record_write(tmp_path, "S1", "executor", "a.txt") == A
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "fixleg", "a.txt") == A
@@ -244,6 +261,20 @@ def test_concurrent_binds_keep_every_agent(tmp_path: Path) -> None:
     assert sorted(_agents(tmp_path, A)) == sorted(agents)
 
 
+@pytest.mark.parametrize("error, taken", [(PermissionError, True), (FileNotFoundError, False)])
+def test_take_lock_waits_out_a_delete_pending_lock_only(tmp_path: Path, monkeypatch, error, taken) -> None:
+    real, raised = os.open, []
+
+    def once(path, *args, **kwargs):
+        if not raised:
+            raised.append(path)
+            raise error()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(run_write_prints.os, "open", once)
+    assert run_write_prints._take_lock(tmp_path / "x.lock") is taken
+
+
 def _rows(root, run_id, row_id, path, *, returned: bool) -> None:
     d = record_dir(root, run_id)
     d.mkdir(parents=True, exist_ok=True)
@@ -258,6 +289,7 @@ def test_a_footprint_tie_resolves_to_the_one_run_whose_row_is_still_in_flight(
     _rows(tmp_path, A, "C1", "live.py", returned=False)
     _rows(tmp_path, B, "C7", "live.py", returned=True)
     (tmp_path / "live.py").write_bytes(b"x\n")
+    _member(tmp_path, "agentA", A, B)
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentA", "live.py") == A
     assert "agentA" in _agents(tmp_path, A)
@@ -294,6 +326,7 @@ def test_a_stale_run_that_printed_the_path_does_not_outrank_the_run_with_a_leg_i
     _manifest(tmp_path, B, "other.py")
     (tmp_path / "live.py").write_bytes(b"x\n")
     run_write_prints.record(tmp_path, B, ["live.py"])  # B printed live.py earlier and is idle
+    _member(tmp_path, "agentFresh", A, B)
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentFresh", "live.py") == A
 
@@ -312,6 +345,7 @@ def test_the_newest_attempt_of_one_lineage_wins_over_its_predecessor_still_in_fl
     (tmp_path / "live.py").write_bytes(b"x\n")
     run_write_prints.record(tmp_path, B, ["live.py"])
     monkeypatch.setattr(run_hunk_claims, "own_lineage", lambda root, run, holders: {old} if kin else set())
+    _member(tmp_path, "agentFresh", old, new, B)
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentFresh", "live.py") == (new if kin else B)
 
@@ -357,9 +391,31 @@ def test_a_workflow_of_an_ended_run_is_not_given_to_a_live_one(tmp_path: Path, m
     _two_runs(tmp_path, monkeypatch)
     ended = "ask-20261217T173757-d1b94a"
     _stage(tmp_path, ended)
-    _workflow(tmp_path, monkeypatch, "wf_3", ("c1", f"stage run {ended}"), ("c2", f"compare with {A}"))
+    (record_dir(tmp_path, ended) / "halted.json").write_text(json.dumps({"status": "landed"}), encoding="utf-8")
+    _workflow(tmp_path, monkeypatch, "wf_3", ("c1", f"stage run {ended}"), ("c2", "edit the file"))
 
-    assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") is None
+    assert run_write_prints.attribute(tmp_path, "S1", "c2", "free.txt") == (None, [(ended, "terminal")])
+
+
+def test_an_owned_run_that_is_not_live_is_accepted_on_the_workflows_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    idle = "ask-20261217T173757-d1b94a"
+    _stage(tmp_path, idle)
+    _workflow(tmp_path, monkeypatch, "wf_3", ("c1", f"stage run {idle}"), ("c2", "edit the file"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") == idle
+
+
+@pytest.mark.parametrize("folder_prompt", ["edit things", f"runs {A} and {B}"])
+def test_the_agents_own_prompt_decides_when_the_folder_names_no_single_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder_prompt: str
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    _workflow(tmp_path, monkeypatch, "wf_1", ("c1", folder_prompt), ("c2", f"execute a row of {B}"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") == B
 
 
 def test_an_agent_of_a_shared_launcher_belongs_to_the_sibling_its_own_prompt_names(

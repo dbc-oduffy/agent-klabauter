@@ -112,6 +112,11 @@ def _refuse_over_depth() -> None:
 
 _refuse_over_depth()
 
+# The node route sits outside the windowless wrap, and here so the checkout's own package is bound.
+from coordinator_core.testing import node_starts  # noqa: E402
+
+node_starts.install()
+
 _ENGINE_ROOT_ASSERTED_MODULES = ("coordinator_core", "coordinator_core.sizing_assemble")
 
 
@@ -1106,6 +1111,7 @@ def _checkout_head_fixture_knows_the_basetemp(tmp_path_factory: pytest.TempPathF
 
 def pytest_configure(config: pytest.Config) -> None:
     _refuse_over_depth()
+    node_starts.register(config)
     from coordinator_core.ipc import PYTEST_UNSTAMPED_DISPATCH_ENV, allow_unstamped_dispatch
 
     allow_unstamped_dispatch()
@@ -2244,6 +2250,8 @@ def managed_temp_session_start(session: pytest.Session) -> None:
     """Point ``tempfile.tempdir`` at a managed per-process session dir (workers get their own)."""
     from coordinator_core import temp_layout
 
+    # A run of `coordinator/` never loads this file as a conftest; the root conftest calls this.
+    node_starts.register(session.config)
     if getattr(session.config, _SESSION_TEMP_ATTR, None) is not None:
         return
     setattr(session.config, _ROOT_BEFORE_ATTR, managed_temp_own_root_entries())
@@ -2325,6 +2333,7 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     overlay verify's persistent cache, and its ``overlay-run.identity.jsonl`` its log: neither is a leak, both are
     removed before the listing.
     """
+    node_starts.finish(session)  # the host ends before the session Temp is listed
     _reap_default_basetemp(session, exitstatus)
     state = getattr(session.config, _SESSION_TEMP_ATTR, None)
     if state is None:

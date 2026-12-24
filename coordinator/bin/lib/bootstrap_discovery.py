@@ -163,9 +163,18 @@ _RESOLVER_CALL_FAMILY: dict[str, str] = {
     "resolve_engine_root": FAMILY_ENV_FIRST,
     "ensure_engine_on_path": FAMILY_ENV_FIRST,
     "require_engine_on_path": FAMILY_ENV_FIRST,
-    "resolve_colocated_agent_klabauter_root": FAMILY_SELF_LOCATION,
     "require_colocated_engine_on_path": FAMILY_SELF_LOCATION,
 }
+
+#: Publishing renames the `agent-klabauter` in `resolve_colocated_agent_klabauter_root`, and source files carry both spellings.
+_SELF_LOCATION_CALL_PREFIX = "resolve_colocated_"
+
+
+def _resolver_family(call_name: str) -> str | None:
+    if call_name.startswith(_SELF_LOCATION_CALL_PREFIX):
+        return FAMILY_SELF_LOCATION
+    return _RESOLVER_CALL_FAMILY.get(call_name)
+
 
 #: Directories excluded from the family-map scan (`scan_resolver_call_sites`)
 #: — deliberately narrower than `_EXCLUDED_DIR_NAMES` above: the family-map
@@ -545,7 +554,7 @@ def scan_resolver_call_sites(bin_dir: str | os.PathLike) -> list[ResolverCallSit
                 name = _resolver_call_name(node)
                 if name is None:
                     continue
-                family = _RESOLVER_CALL_FAMILY.get(name)
+                family = _resolver_family(name)
                 if family is None:
                     continue
                 sites.append(

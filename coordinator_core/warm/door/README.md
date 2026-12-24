@@ -597,6 +597,9 @@ output. Up to 32 run at once; one more is dropped at once.
 32-bit number: a child that ends with 0xC0000005 reads as -1073741819. A byte of output that is not valid UTF-8 becomes
 U+FFFD.
 
+When `out` or `err` is not valid UTF-8, the answer also carries `out_b64` or `err_b64`: that stream's exact bytes in
+base64. Both fields are optional. A caller that needs exact bytes reads them first and falls back to the text field.
+
 ### No answer line means: run the one-shot launcher
 
 **A request without an answer line has no verdict. It never means "allowed".** The caller must then run the one-shot

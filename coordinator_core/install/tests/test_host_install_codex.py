@@ -206,3 +206,14 @@ def test_live_launcher_entry_is_drift_untouched(tmp_path: Path) -> None:
     assert r.mcp == hic.MCP_DRIFT and r.notes
     assert cfg.read_bytes() == original.encode()
     assert not list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_prune_backups_caps_retained_bak_siblings(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    for idx in range(6):
+        (cfg.parent / f"config.toml.bak-20261223T18000{idx}").write_text(f"bak-{idx}\n", encoding="utf-8")
+    hic._prune_backups(cfg)
+    kept = sorted(p.name for p in cfg.parent.glob("config.toml.bak-*"))
+    assert len(kept) == hic.KEEP_BACKUPS
+    assert kept == [f"config.toml.bak-20261223T18000{idx}" for idx in (3, 4, 5)]

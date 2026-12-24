@@ -39,11 +39,13 @@ def engine_stamp_lines(engine_root: Path, stamp: str, sha: str) -> str:
     return f"engine-stamp: {stamp}\nsource-sha: {sha}\n"
 
 
-def key_worker_header(key: Optional[str], pid: Optional[int]) -> str:
+def key_worker_header(key: Optional[str], pid: Optional[int], claimless: bool = False) -> str:
     """`dump-key:` and `key-worker-pid:` header lines naming whose record this is: the worker that
-    claimed `key`, or `none` when no worker claimed it. A reader never takes a worker block of another
+    claimed `key`, or `none` when no worker claimed it. A `claimless` key (every hook question) records no
+    claim, so nothing is said about whether a worker runs it. A reader never takes a worker block of another
     pid in the same record as this key's stack."""
-    return f"dump-key: {key or 'nokey'}\nkey-worker-pid: {pid if pid is not None else 'none (no worker claimed this key)'}\n"
+    why = "no claim is recorded for this key; a worker may be running it" if claimless else "no worker claimed this key"
+    return f"dump-key: {key or 'nokey'}\nkey-worker-pid: {pid if pid is not None else f'none ({why})'}\n"
 
 
 def key_worker_block(key: Optional[str], pid: Optional[int], stack_text: str) -> str:

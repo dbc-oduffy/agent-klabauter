@@ -169,8 +169,9 @@ def test_bad_request_is_refused_before_any_gate_runs(params, seen, mutate) -> No
 
 
 def test_unknown_param_is_refused_by_name(params, seen) -> None:
-    result = _dispatch({**params, "bogus": 1})
-    assert result["refused"] == "bad-request" and "bogus" in result["reason"]
+    msg = {"jsonrpc": "2.0", "id": 1, "method": OP, "params": {**params, "bogus": 1}}
+    error = asyncio.run(dispatch_message(msg))["error"]
+    assert error["code"] == -32602 and "bogus" in error["message"]
 
 
 def test_subagent_caller_reaches_the_hook_refusal(params) -> None:

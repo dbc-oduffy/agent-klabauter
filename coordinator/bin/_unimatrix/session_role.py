@@ -17,7 +17,6 @@ FAMILIES = ("claude", "codex", "agy", "grok", "vibe", "muse")
 SUBAGENT_KINDS = ("subagent", "subagent_fork", "subagent_resume")
 WORKER_MARKS = ("parent_session_id", "agent_id", "agent_worker", "agent_role", "parent_cascade_id", "spawned_child")
 AGY_CONVERSATIONS_ENV = "UNIMATRIX_AGY_CONVERSATIONS_DIR"
-_TRUTHY = ("1", "true", "yes")
 
 
 def _text(value) -> str:
@@ -33,7 +32,7 @@ def _worker_marks(payload, env) -> dict:
     agent_id = _text(payload.get("agent_id")) or _text(payload.get("agentId"))
     if agent_id:
         marks["agent_id"] = agent_id
-    if _text(env.get("COORDINATOR_AGENT_WORKER")).lower() in _TRUTHY:
+    if _text(env.get("COORDINATOR_AGENT_WORKER")).lower() not in ("", "0", "false", "no"):
         marks["agent_worker"] = True
     role = _text(env.get("COORDINATOR_AGENT_ROLE"))
     if role and role != "em":

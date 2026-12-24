@@ -263,14 +263,34 @@ def build(root, run_id: str) -> Optional[dict]:
             ask_sizing, resume = _read_resume_inputs(root, run_id, sizing_rel)
         resume_plan_rel = resume.plan_rel if resume else None
         verdict = {"ask_sizing": _jsonable(ask_sizing), "resume": _jsonable(resume), **lookup_note}
-        with _building(root, run_id):
-            script = compose_ask_script(**_compose_kwargs(
-                root, rd, run_id, sizing_rel, fragments, ask_sizing, resume,
-                session_id=session_id, run_base=run_base, stop_after=stop_after,
-            ))
-        if fragments:
-            asp.publish_bodies(rd / PROMPTS_DIR, fragments, _write_staged_prompt)
         target = rd / COMPOSED_SCRIPT_FILE
+        prompts = rd / PROMPTS_DIR
+        try:
+            asp.verify(rd)
+        except asp.StagedBodyRefused as exc:
+            staged_refusal = exc
+        else:
+            staged_refusal = None
+        kwargs = _compose_kwargs(
+            root, rd, run_id, sizing_rel, fragments, ask_sizing, resume,
+            session_id=session_id, run_base=run_base, stop_after=stop_after,
+        )
+        with _building(root, run_id):
+            script = compose_ask_script(**kwargs)
+            if staged_refusal is not None:
+                # invariant: the prior script must be unavailable while its gate inputs are replaced.
+                target.unlink(missing_ok=True)
+                if not fragments:
+                    raise staged_refusal
+                asp.publish_bodies(prompts, fragments, _write_staged_prompt)
+                restored = fragments
+                fragments = {}
+                script = compose_ask_script(**{**kwargs, "staged_out": fragments})
+                if fragments and fragments != restored:
+                    asp.publish_bodies(prompts, fragments, _write_staged_prompt)
+                asp.verify(rd)
+            elif fragments:
+                asp.publish_bodies(prompts, fragments, _write_staged_prompt)
         atomic_write_bytes(target, deliver_script(script).encode("utf-8"))
         from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
         from coordinator_core.ops.dispatch_emit.requirements_ledger import write_late_leg_witness
@@ -281,6 +301,12 @@ def build(root, run_id: str) -> Optional[dict]:
         _write_emission_receipt(target, resume_plan_rel or plan_rel, {}, {"session_id": session_id})
         script_rel = target.relative_to(root).as_posix()
         _rebind_escrowed_token(root, run_id, script_rel, sizing_rel, session_id)
+    except asp.StagedBodyRefused as exc:
+        fragments.clear()
+        retry_not_before = time.time() + REFUSAL_BACKOFF_S
+        verdict["halt"] = {
+            "kind": "refusal", "reason": str(exc), "staged_body": exc.name, "staged_body_kind": exc.kind,
+        }
     except (SizingFireRefused, SizingHandBack) as exc:
         verdict = {
             "refused": _jsonable(getattr(exc, "fields", None) or [str(exc)]),
@@ -357,8 +383,8 @@ def _composed_by_running_engine(rd: Path, root: Path) -> bool:
 def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     """The run script for a run that lost its scratch script, as ``(text, "")``; ``(None, reason)`` when
     it cannot be had (no halted marker, a gate refusal, an unreadable result). A readable
-    ``COMPOSED_SCRIPT_FILE`` already under the run dir is returned as is only when the run's resume
-    record names the running engine's sha and current session ID; a stale or missing
+    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies verify and
+    the resume record matches the current inputs; a stale or missing
     record runs `build` inline, which persists the resume record, the receipt and that file
     (overwriting them). A pack-read stall retries once; a persisting one returns a reason starting
     ``STALL_REASON_PREFIX``, which a caller must read as retryable, not as a refusal. Call it only on a
@@ -368,9 +394,11 @@ def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
         rd = record_dir(root, run_id)
         kept = rd / COMPOSED_SCRIPT_FILE
         if kept.is_file() and _composed_by_running_engine(rd, root):
-            return kept.read_text(encoding="utf-8"), ""
-    except (OSError, UnicodeDecodeError):
-        pass  # an unreadable kept script falls through to a fresh build
+            script = kept.read_text(encoding="utf-8")
+            asp.verify(rd)
+            return script, ""
+    except (OSError, UnicodeDecodeError, asp.StagedBodyRefused):
+        pass
     try:
         try:
             record = build(root, run_id)

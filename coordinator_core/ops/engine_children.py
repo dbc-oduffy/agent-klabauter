@@ -199,12 +199,13 @@ def _child_env(env: Optional[Mapping[str, str]]) -> dict:
     return out
 
 
-def spawn_recorded(argv, owner: Optional[str], **popen_kw: Any) -> "subprocess.Popen":
+def spawn_recorded(argv, owner: Optional[str], *, keep_tree: bool = False, **popen_kw: Any) -> "subprocess.Popen":
     """Spawn `argv` like `subprocess.Popen(argv, **popen_kw)` and record the child under `owner`'s ledger.
 
     `owner` None spawns exactly as `subprocess.Popen` would, with no ledger write and no job object. A recorded
     child's env never carries COORDINATOR_ENGINE_CHILD_OWNER. Returns the Popen; when the ledger cannot be
     written the child still runs and the Popen carries `engine_child_unrecorded` (the reason), else None.
+    With `keep_tree` the caller must end the child with `end_tree`, which also reaches what it left running.
     """
     argv = list(argv)
     proc: Any
@@ -220,12 +221,36 @@ def spawn_recorded(argv, owner: Optional[str], **popen_kw: Any) -> "subprocess.P
         return proc
     popen_kw["env"] = _child_env(popen_kw.get("env"))
     if sys.platform == "win32":
-        proc = _spawn_windows(argv, owner, path, popen_kw)
+        proc = _spawn_windows(argv, owner, path, popen_kw, keep_tree)
     else:
         popen_kw["start_new_session"] = True
         proc = subprocess.Popen(argv, creationflags=popen_kw.pop("creationflags", 0), **popen_kw)
+        if keep_tree:
+            setattr(proc, _TREE_ATTR, proc.pid)
         _record(proc, path, _entry(proc, argv, pgid=proc.pid))
     return proc
+
+
+_TREE_ATTR = "engine_child_tree"
+
+
+def end_tree(proc: Any) -> bool:
+    """Kill a `keep_tree` child and all it started, also after the child itself exited; False when out of reach
+    (no `keep_tree`, no job, already ended)."""
+    tree = proc.__dict__.pop(_TREE_ATTR, None)
+    if tree is None:
+        return False
+    if sys.platform == "win32":
+        _create, _open, _assign, terminate, _resume, close = _win_api()
+        try:
+            return terminate(tree)
+        finally:
+            close(tree)
+    try:
+        os.killpg(tree, signal.SIGKILL)
+    except OSError:
+        pass
+    return True
 
 
 def _record(proc: Any, path: Path, entry: dict) -> None:
@@ -236,7 +261,7 @@ def _record(proc: Any, path: Path, entry: dict) -> None:
         proc.engine_child_unrecorded = f"ledger write failed: {exc}"
 
 
-def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict) -> "subprocess.Popen":
+def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict, keep_tree: bool = False) -> "subprocess.Popen":
     create, _open, assign, _term, resume, close = _win_api()
     flags = int(popen_kw.pop("creationflags", 0))
     flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -260,6 +285,7 @@ def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict) -> "subpr
     except BaseException:
         close(job)
         raise
+    kept = False
     try:
         assigned = assign(job, proc)
         if assigned:
@@ -267,12 +293,17 @@ def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict) -> "subpr
         else:
             _record(proc, path, _entry(proc, argv))
         resume(proc)
+        if keep_tree and assigned:
+            # trap: the child holds the only other handle, so once it exits the job's name no longer opens.
+            setattr(proc, _TREE_ATTR, job)
+            kept = True
     except BaseException:
         proc.kill()
         proc.wait()
         raise
     finally:
-        close(job)
+        if not kept:
+            close(job)
     return proc
 
 

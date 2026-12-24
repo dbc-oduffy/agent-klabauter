@@ -73,6 +73,8 @@ def drain_for_payload(payload_bytes) -> "str | None":
     session = payload.get("session_id")
     if not isinstance(session, str) or not session.strip():
         return None
+    if payload.get("parent_session_id"):
+        return None
     if payload.get("hook_event_name") == "pre_agent":
         from _unimatrix.session_role import peer_role
 

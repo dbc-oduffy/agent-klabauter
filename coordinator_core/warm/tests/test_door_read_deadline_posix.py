@@ -275,7 +275,7 @@ def runtime_base_scope(prefix: str = "dr-", also_named: "tuple[Path, ...]" = ())
     # symlink to `/private/tmp` there: the C door reads the base out of the
     # environment verbatim while Python resolves it, and a socket name the
     # two spell differently connects to nothing.
-    roots = [r for r in ("/tmp", tempfile.gettempdir()) if os.path.isdir(r)]
+    roots = [r for r in (*(() if os.name == "nt" else ("/tmp",)), tempfile.gettempdir()) if os.path.isdir(r)]
     roots.sort(key=lambda r: len(os.fsencode(os.path.realpath(r))))
     base = Path(os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=roots[0])))
 
@@ -284,7 +284,7 @@ def runtime_base_scope(prefix: str = "dr-", also_named: "tuple[Path, ...]" = ())
     # a magic number so a change to either helper shows up as a skip here
     # instead of an overflow six frames down.
     projected = len(os.fsencode(str(base))) + len("/coordinator/warm/") + 16 + 1 + 16 + 5
-    if projected > SUN_PATH_MAX_BYTES:
+    if os.name != "nt" and projected > SUN_PATH_MAX_BYTES:
         shutil.rmtree(base, ignore_errors=True)
         pytest.skip(
             f"temp root {str(base)!r} leaves no room under the "

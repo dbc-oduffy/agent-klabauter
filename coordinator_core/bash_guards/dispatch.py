@@ -198,6 +198,7 @@ from coordinator_core.session.guard_unlock_sentinel import (
     annotate_deny as _annotate_unlock,
     consume as _consume_unlock,
 )
+from coordinator_core.bash_guards import _dc_git_probe
 from coordinator_core.bash_guards import dispatch_checks as _dc
 from coordinator_core.bash_guards import guard_table as _guard_table
 from coordinator_core.bash_guards.leg_attribution import leg as _leg
@@ -210,6 +211,12 @@ def _check_deadline(phase: str) -> None:
     mod = sys.modules.get("coordinator_core.hooks._preuse_phases")
     if mod is not None and mod._HOOK_DEADLINE.get() is not None:
         mod.check_deadline(phase)
+
+
+def lookup_unanswered() -> bool:
+    """True when a git lookup of this context's last `evaluate_payload_json` got no answer in time: what that
+    call returned, unless it is a deny, is then no verdict."""
+    return _dc_git_probe._git_probe_unanswered.get()
 
 
 import contextvars as _contextvars

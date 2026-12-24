@@ -93,6 +93,7 @@ def run_retention(
     apply: bool = True,
     force: bool = False,
     repo_root: "Optional[Path]" = None,
+    trigger: "Optional[str]" = None,
 ) -> dict:
     """Run transcript retention, cache caps, the Temp/claude prune and the aged `state/warp` run prune once.
 
@@ -113,36 +114,42 @@ def run_retention(
         if not _acquire(lock, now):
             return result
         try:
-            live = live_session_ids
-            if live is None:
-                from coordinator_core.ops.cruft_sweep import box_live_session_ids
+            from coordinator_core.ops.cruft_sweep import box_live_session_ids, collect_unwritable
+            from coordinator_core.ops.deletion_journal import trigger_scope
 
-                live = box_live_session_ids()
-            result["transcript_bytes"], result["transcript_items"] = _transcripts(home, live, apply)
-            from coordinator_core.ops import cache_caps
+            with trigger_scope(trigger or "retention-run"), collect_unwritable() as unwritable:
+                live = live_session_ids
+                if live is None:
+                    live = box_live_session_ids()
+                result["transcript_bytes"], result["transcript_items"] = _transcripts(home, live, apply)
+                from coordinator_core.ops import cache_caps
 
-            # An explicit claude_home is a fixture: cap only its own classes, never the
-            # real settings home or warm dirs.
-            classes = (
-                cache_caps.CACHE_CLASSES if claude_home is None
-                else [c for c in cache_caps.CACHE_CLASSES if c.base == "claude_home"]
-            )
-            result["cache_rows"] = len(
-                cache_caps.apply_caps(claude_home=home, apply=apply, classes=classes)
-            )
-            if apply and temp_root is None:
-                from coordinator_core.ops import prune_claude_temp
+                # An explicit claude_home is a fixture: cap only its own classes, never the
+                # real settings home or warm dirs.
+                classes = (
+                    cache_caps.CACHE_CLASSES if claude_home is None
+                    else [c for c in cache_caps.CACHE_CLASSES if c.base == "claude_home"]
+                )
+                result["cache_rows"] = len(
+                    cache_caps.apply_caps(claude_home=home, apply=apply, classes=classes)
+                )
+                if apply and temp_root is None:
+                    from coordinator_core.ops import prune_claude_temp
 
-                prune_claude_temp.prune("", live_session_ids=live)
-            if apply and claude_home is None:
-                from coordinator_core.ops import state_run_prune
+                    prune_claude_temp.prune("", live_session_ids=live)
+                if apply and claude_home is None:
+                    from coordinator_core.ops import state_run_prune
 
-                result["state_run_files"] = state_run_prune.prune(
-                    _REPO_ROOT if repo_root is None else repo_root, now=now, apply=True
-                )["files"]
-            result["ran"] = True
-            if apply:
-                (home / STAMP_NAME).touch()
+                    pruned = state_run_prune.prune(
+                        _REPO_ROOT if repo_root is None else repo_root, now=now, apply=True
+                    )
+                    result["state_run_files"] = pruned["files"]
+                    unwritable.extend(pruned.get("log_unwritable", ()))
+                result["ran"] = True
+                if apply:
+                    (home / STAMP_NAME).touch()
+            if unwritable:
+                result["log_unwritable"] = unwritable
         finally:
             try:
                 lock.unlink()
@@ -157,6 +164,7 @@ def spawn_if_due(
     repo_root: str,
     claude_home: "Optional[Path]" = None,
     spawn: "Optional[Callable[..., bool]]" = None,
+    trigger: str = "session-start:startup",
 ) -> bool:
     """Stamp check only; spawns the detached run when due. Never raises; True when spawned."""
     try:
@@ -164,7 +172,7 @@ def spawn_if_due(
             return False
         if spawn is None:
             from coordinator_core.ops.ceremony.detached_spawn import spawn_detached as spawn
-        return bool(spawn(str(repo_root), _SCRIPT, []))
+        return bool(spawn(str(repo_root), _SCRIPT, ["--trigger", trigger]))
     except Exception:  # noqa: BLE001
         return False
 
@@ -180,7 +188,8 @@ def main(argv: "list[str]") -> int:
         rest = [a for a in args[args.index("--census") + 1:] if not a.startswith("--")]
         print(json.dumps(state_run_prune.census(rest[0] if rest else _REPO_ROOT)))
         return 0
-    run_retention(force="--force" in args)
+    at = args.index("--trigger") + 1 if "--trigger" in args else len(args)
+    run_retention(force="--force" in args, trigger=args[at] if at < len(args) else None)
     return 0
 
 

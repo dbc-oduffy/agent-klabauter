@@ -137,6 +137,10 @@ def test_speaking_stage_is_not_retried(stage_env) -> None:
 
 
 def _silent_agy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    (Path.home() / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(tmp_path / "agy-scratch"))
+    (tmp_path / "local-app-data").mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     marker = tmp_path / "agy-attempts"
     script = tmp_path / "agy.py"
     script.write_text(

@@ -655,7 +655,8 @@ def finish_steps(
             steps.append(_step(
                 "fleet_scratch_hygiene_apply", "fleet.scratch_hygiene",
                 [json.dumps({"repo_root": _run_value(run, "repo_root", "."),
-                             "cadence": "workday_complete", "apply": True})],
+                             "cadence": "workday_complete", "apply": True,
+                             "trigger": "workday-complete"})],
                 kind="op", stage=STAGE_FINISH, best_effort=True,
                 detail="Step 8a: scratch purge, apply.",
             ))

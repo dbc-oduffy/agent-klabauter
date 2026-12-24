@@ -306,3 +306,62 @@ def test_a_hook_added_to_a_scanned_file_is_noticed(dirs, tmp_path, where):
     assert _lookup(dirs, _env(tmp_path), "/p/h.py").status == "unseen"
     _write(target, {"hooks": _hooks({"command": f"{_ROUTE} /p/h.py"})})
     assert _lookup(dirs, _env(tmp_path), "/p/h.py").status == "found"
+
+
+@pytest.mark.parametrize(
+    "line,named,lane",
+    [
+        (f"{_ROUTE} /p/a.py /p/b.py --repeatable", ["a.py", "b.py"], "hook-guard"),
+        (f"{_ROUTE} /p/a.py /p/b.PY --repeatable", ["a.py", "b.PY"], "hook-guard"),
+        (f"{_ROUTE} /p/a.py --repeatable", ["a.py"], "hook-guard"),
+        (f"{_ROUTE} /p/a.py /p/b.py", ["a.py"], None),
+        (f"{_ROUTE} /p/a.py --repeatable /p/b.py", ["a.py"], None),
+        (f"{_ROUTE} /p/a.py strict --repeatable", ["a.py"], None),
+        (f"{_ROUTE} /p/a.py --x.py --repeatable", ["a.py"], None),
+        ('"/s/bin/hook-run" --advisory --stdin-hook hooks.foreign_hook /p/a.py /p/b.py --repeatable', ["a.py"], ""),
+        (f"{_ROUTE} --repeatable", [], None),
+        (f"{_ROUTE} -- python3 /p/a.py /p/b.py --repeatable", ["a.py"], None),
+    ],
+)
+def test_the_scripts_and_lane_a_line_names(dirs, tmp_path, line, named, lane) -> None:
+    _settings(dirs[0], line)
+    env = _env(tmp_path)
+    routes = hook_registrations.route_registrations(env, dirs[1])
+    assert [Path(c.script).name for _, c in routes] == named
+    assert [hook_registrations.route_lane(r) for r, _ in routes] == [lane] * len(named)
+    for name in ("a.py", "b.py"):
+        if name in named:
+            assert _lookup(dirs, env, f"/p/{name}").status == "found"
+        elif name == "b.py" and "b.PY" not in named:
+            assert _lookup(dirs, env, "/p/b.py").status == "unseen"
+
+
+def test_each_script_of_a_line_is_remembered_and_removed_on_its_own(dirs, tmp_path) -> None:
+    env = _env(tmp_path)
+    _settings(dirs[0], f"{_ROUTE} /p/a.py /p/b.py --repeatable")
+    assert _lookup(dirs, env, "/p/b.py").status == "found"
+    seen = tmp_path / "settings-home" / "state" / "hook-registrations-seen.json"
+    assert sorted(row[4] for row in json.loads(seen.read_text(encoding="utf-8"))["seen"]) == ["/p/a.py", "/p/b.py"]
+
+    _settings(dirs[0], f"{_ROUTE} /p/a.py /p/c.py --repeatable")
+    hook_registrations._cache.clear()
+    assert _lookup(dirs, env, "/p/b.py").status == "removed"
+    assert _lookup(dirs, env, "/p/a.py").status == "found"
+
+
+def test_a_script_still_named_second_on_a_line_is_not_removed(dirs, tmp_path) -> None:
+    env = _env(tmp_path)
+    _settings(dirs[0], f"{_ROUTE} /p/a.py /p/b.py --repeatable")
+    assert _lookup(dirs, env, "/p/b.py").status == "found"
+    wanted = hook_registrations._path_key("/p/b.py")
+    source = dirs[0] / "settings.json"
+    assert hook_registrations._still_names(source, "PreToolUse", wanted, None, dirs[1], env)
+    _settings(dirs[0], f"{_ROUTE} /p/a.py /p/b.py")
+    assert not hook_registrations._still_names(source, "PreToolUse", wanted, None, dirs[1], env)
+
+
+@pytest.mark.parametrize("written,read", [("block", "block"), (None, None), (True, None)])
+def test_on_failure_is_read_from_the_entry(dirs, written, read) -> None:
+    entry = {} if written is None else {"onFailure": written}
+    _settings(dirs[0], f"{_ROUTE} /p/a.py", **entry)
+    assert [r.on_failure for r in iter_registrations(*dirs)] == [read]

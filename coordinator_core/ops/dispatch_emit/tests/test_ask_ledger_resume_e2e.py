@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.tests.test_requirements_ledger import WIRED_EVIDENCE
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
     DLV,
@@ -82,10 +83,9 @@ def _met_out_of_band(root) -> None:
     )
 
 
-def _second_run(root) -> str:
+def _second_run(root, *, wrote_note: bool = True) -> str:
     """Run `RUN2`'s ledger, stage manifest, commit request (the plan row's landed file plus a docs
     note) and script, with a freshly minted run token returned."""
-    _write(root, "docs/note.md", "note\n")
     request = CommitRequest(
         chunks=(
             ChunkCommit(id="C1", title="t", paths=("a.py",)),
@@ -103,6 +103,10 @@ def _second_run(root) -> str:
     _write(root, SCRIPT2, f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN2}/manifest.json\n")
     rl.start(root, RUN2, all_of_pm_ask=False)  # after the scratch run dir, as the emit does: the ledger lands beside it
     rl.bind(root, RUN2, SIZING)
+    if wrote_note:
+        journaled_write(root, RUN2, "docs/note.md", "note\n")
+    else:
+        _write(root, "docs/note.md", "note\n")
     return run_token.mint(root, RUN2, SCRIPT2, session_id=_SID, sizing_rel=SIZING)
 
 

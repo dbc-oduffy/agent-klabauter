@@ -166,6 +166,12 @@ def _revoke(homes, **over):
     )
 
 
+def _name_far(homes, box_id: str) -> None:
+    """Both identity files: the second copy decides."""
+    for path in (box_registry._identity_path, box_registry._identity_copy_path):
+        box_registry._write(path(homes["far"]), {"schema_version": 1, "box_id": box_id, "minted_at": 0})
+
+
 def _pin_issuer(homes) -> None:
     box_key.pin_peer_key(ISSUER, homes["key"], homes["far"])
 
@@ -182,9 +188,7 @@ def test_revoke_removes_the_grant_and_leaves_a_tombstone(homes) -> None:
 
 @pytest.mark.parametrize("spelling", ["Machine-b", "machine-b", "Machine-b.local", "machine-b-lan", "MACHINE-B-LAN.local"])
 def test_revoke_accepts_every_spelling_of_this_box(homes, spelling) -> None:
-    box_registry._write(
-        box_registry._identity_path(homes["far"]), {"schema_version": 1, "box_id": "Machine-b", "minted_at": 0}
-    )
+    _name_far(homes, "Machine-b")
     path = _stored(homes, grantee_box_id=spelling)
     _pin_issuer(homes)
     out = relayed_grant_peer.receive_relayed_revoke(_revoke(homes, grantee_box_id=spelling), homes["far"])
@@ -194,9 +198,7 @@ def test_revoke_accepts_every_spelling_of_this_box(homes, spelling) -> None:
 
 @pytest.mark.parametrize("other", ["mac-mini", "Machineb2", "machine-b-lan2"])
 def test_revoke_naming_a_different_box_is_refused(homes, other) -> None:
-    box_registry._write(
-        box_registry._identity_path(homes["far"]), {"schema_version": 1, "box_id": "Machine-b", "minted_at": 0}
-    )
+    _name_far(homes, "Machine-b")
     path = _stored(homes)
     _pin_issuer(homes)
     out = relayed_grant_peer.receive_relayed_revoke(_revoke(homes, grantee_box_id=other), homes["far"])

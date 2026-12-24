@@ -52,7 +52,7 @@ def test_two_held_entries_drain_once_into_one_context_then_empty(home):
     _hold(home, "m1", "first", NOW - 30)
     text, ids = drain_mod.drain({"session_id": SID})
     assert ids == ["m1", "m2"]
-    assert text.startswith("[2 Unimatrix messages arrived mid-turn; oldest first]")
+    assert text.startswith("[2 Unimatrix messages arrived while you were away or mid-turn; oldest first]")
     assert text.index("first") < text.index("second")
     assert drain_mod.drain({"session_id": SID}) == ("", [])
     rows = _journal(home)
@@ -168,7 +168,7 @@ def test_mcp_post_tool_use_delivers_held_messages_mid_turn(home, monkeypatch):
                                                                                 "additionalContext": "lifecycle"}}, []))
     out = server.answer({"hook_event_name": "PostToolUse", "session_id": SID}, {"threadId": SID}, None)
     context = out["hookSpecificOutput"]["additionalContext"]
-    assert context.startswith("lifecycle\n\n[1 Unimatrix message arrived mid-turn")
+    assert context.startswith("lifecycle\n\n[1 Unimatrix message arrived while you were away or mid-turn")
     assert "GO from group-em" in context
     assert (spool.spool_dir(home) / "m1.hooked").exists()
 
@@ -208,6 +208,89 @@ def test_subagent_post_tool_use_leaves_parent_mail_for_the_parent(home, monkeypa
     assert [row["msg_id"] for row in _journal(home)] == ["parent-mail"]
 
 
+def _prompt_call(thread=SID) -> str:
+    return json.dumps({"id": 1, "method": "tools/call", "params": {
+        "name": "hook", "_meta": {"threadId": thread},
+        "arguments": {"event": {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "go"}}}}) + "\n"
+
+
+def _prompt_server(monkeypatch, handle) -> object:
+    monkeypatch.setenv("CODEX_THREAD_ID", SID)
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+    monkeypatch.setattr(bridge, "handle", handle)
+    return server
+
+
+def _serve_prompt(server, thread=SID) -> dict:
+    out = io.StringIO()
+    server.serve(io.StringIO(_prompt_call(thread)), out, None)
+    return json.loads(json.loads(out.getvalue())["result"]["content"][0]["text"])
+
+
+def _engine_down(*_args) -> None:
+    raise RuntimeError("engine down")
+
+
+@pytest.mark.parametrize("handle", [lambda *_a: ({}, []), _engine_down, lambda *_a: None],
+                         ids=["engine-ok", "engine-fault", "engine-returns-garbage"])
+def test_user_prompt_submit_hands_held_text_over_and_leaves_it_hooked(home, monkeypatch, handle) -> None:
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    out = _serve_prompt(_prompt_server(monkeypatch, handle))
+    assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert "GO from group-em" in out["hookSpecificOutput"]["additionalContext"]
+    assert (spool.spool_dir(home) / "m1.hooked").exists()
+    assert [(r["msg_id"], r["event"]) for r in _journal(home)] == [("m1", "delivered-hook")]
+
+
+def test_user_prompt_submit_past_the_deadline_still_carries_the_held_text(home, monkeypatch) -> None:
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    gate = threading.Event()
+    server = _prompt_server(monkeypatch, lambda *_a: gate.wait(5) and ({}, []))
+    monkeypatch.setattr(server, "OTHER_DEADLINE_SECS", 0.2)
+    try:
+        out = _serve_prompt(server)
+    finally:
+        gate.set()
+    assert "no answer within" in out["systemMessage"]
+    assert "GO from group-em" in out["hookSpecificOutput"]["additionalContext"]
+    assert (spool.spool_dir(home) / "m1.hooked").exists()
+    assert [r["msg_id"] for r in _journal(home)] == ["m1"]
+
+
+def test_user_prompt_submit_releases_the_row_when_the_answer_is_not_written(home, monkeypatch) -> None:
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _prompt_server(monkeypatch, lambda *_a: ({}, []))
+
+    class Broken:
+        def write(self, _text: str) -> None:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            pass
+
+    with pytest.raises(BrokenPipeError):
+        server.serve(io.StringIO(_prompt_call()), Broken(), None)
+    assert (spool.spool_dir(home) / "m1.json").exists() and _journal(home) == []
+
+
+def test_user_prompt_submit_from_a_subagent_claims_nothing(home, monkeypatch) -> None:
+    _hold(home, "m1", "parent only", NOW - 5)
+    out = _serve_prompt(_prompt_server(monkeypatch, lambda *_a: ({}, [])), thread="child-thread")
+    assert out == {}
+    assert (spool.spool_dir(home) / "m1.json").exists() and _journal(home) == []
+
+
+def test_a_message_sent_on_an_earlier_day_renders_its_date(home) -> None:
+    earlier = NOW - 3 * 86400
+    _hold(home, "old", "from before", earlier)
+    _hold(home, "new", "from now", NOW)
+    text, _ids = drain_mod.drain({"session_id": SID})
+    assert time.strftime("at %Y-%m-%d %H:%M:%S", time.localtime(earlier)) in text
+    assert time.strftime("at %H:%M:%S ---\nfrom now", time.localtime(NOW)) in text
+
+
 def test_bridge_falls_back_to_a_settings_home_drain_with_only_held_context(monkeypatch):
     server = _mcp_server()
     bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
@@ -226,7 +309,7 @@ def test_status_reads_a_hook_drained_message_as_drained_not_unknown(home):
     drain_mod.drain({"session_id": SID})
     result = ms.lookup("m-status", settings_home=home)
     assert result["state"] == "queued" and result["route"] == "codex"
-    assert "drained by em-codex-1's PostToolUse hook" in ms.describe(result)
+    assert "drained by em-codex-1's hook" in ms.describe(result)
 
 
 def test_hook_outage_notices_share_a_bounded_thread_window(home, monkeypatch):

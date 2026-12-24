@@ -236,6 +236,16 @@ class TestPlanPathBridge:
             == "docs/plans/x.md"
         )
 
+    def test_queue_lands_in_the_location_production_reads(self, tmp_path: Path) -> None:
+        _init_git_dir(tmp_path)
+        subagent_type = next(iter(plan_path_bridge.PLAN_DERIVABLE_TYPES))
+        assert plan_path_bridge.record_plan_path(
+            "sidC", subagent_type, "docs/plans/x.md", cwd=str(tmp_path)
+        )
+        share = tmp_path / ".coordinator-local" / "subagent-share" / "sidC"
+        assert (share / plan_path_bridge.QUEUE_LEAF).is_file()
+        assert not (tmp_path / "state").exists()
+
     def test_record_plan_path_rejects_non_plan_derivable_type(self, tmp_path: Path) -> None:
         _init_git_dir(tmp_path)
         assert not plan_path_bridge.record_plan_path(

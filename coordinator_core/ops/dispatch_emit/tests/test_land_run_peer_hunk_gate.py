@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import peer_hunk_gate
+from coordinator_core.ops.dispatch_emit import own_edit_journal, peer_hunk_gate
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
@@ -440,15 +441,18 @@ def test_a_sibling_appending_to_a_per_run_artifact_does_not_block_the_landing(re
     prod._git(["commit", "-q", "-m", "delivery"], repo)
     mine = "mine1\nmine2\n"
     theirs = "theirs1\n"
-    prod._write(repo, f"state/warp/{prod.RUN}/manifest.json", json.dumps({
-        "rows": [{"id": "C1", "writes": [DELIVERY]}], "write_baseline": {DELIVERY: _blob(repo, "head\n")},
-    }))
+    prod._ask_script(repo, DELIVERY)
+    monkeypatch.setattr(prod.land_run, "_ledger_gate", lambda *a, **k: (None, None, []))
+    home = repo / "state" / "warp" / prod.RUN / "manifest.json"
+    home.write_text(json.dumps({
+        **json.loads(home.read_text(encoding="utf-8")), "write_baseline": {DELIVERY: _blob(repo, "head\n")},
+    }), encoding="utf-8")
     prod._write(repo, f"state/warp/{SIBLING}/manifest.json", json.dumps({
         "rows": [{"id": "C1", "writes": [DELIVERY]}],
         "write_baseline": {DELIVERY: _blob(repo, "head\n" + mine)},
     }))
     prod._author(repo, DELIVERY, "head\n" + mine + theirs)
-    prod._declare(repo, DELIVERY)
+    own_edit_journal.append(record_dir(repo, prod.RUN), DELIVERY, "edit", "head\n", "head\n" + mine)
     prod._record_dir(repo)
 
     import subprocess

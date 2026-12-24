@@ -38,6 +38,10 @@ def scratch_usage_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('COORDINATOR_LOCK_ROOT', str(tmp_path / 'locks'))
     (tmp_path / 'codex-home').mkdir()
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex-home'))
+    (Path.home() / '.gemini' / 'antigravity-cli' / 'brain').mkdir(parents=True)
+    monkeypatch.setenv('COORDINATOR_SCRATCH_ROOT_PIN', str(tmp_path / 'agy-scratch'))
+    (tmp_path / 'local-app-data').mkdir()
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
 
 
 def test_recorded_native_exec_shape_has_thread_and_cache_usage_only(tmp_path: Path) -> None:
@@ -1673,7 +1677,8 @@ def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
     snap = json.loads(probe_out.read_text(encoding="utf-8"))
     observed_home = Path(snap["home"])
     assert observed_home != real_home
-    assert observed_home.is_relative_to(scratch)
+    expected_base = tmp_path / "local-app-data" if sys.platform == "win32" else scratch
+    assert observed_home.is_relative_to(expected_base)
     assert snap["settings_home"] == str(settings)
     assert snap["has_antigravity_cli"] is True
     assert snap["has_hooks_json"] is True
@@ -1735,15 +1740,17 @@ def test_agy_worker_home_cleaned_up_on_nonzero_exit(
         )
 
     observed_home = Path(home_record.read_text(encoding="utf-8"))
-    assert observed_home.is_relative_to(scratch)
+    expected_base = tmp_path / "local-app-data" if sys.platform == "win32" else scratch
+    assert observed_home.is_relative_to(expected_base)
     assert not observed_home.exists()
     assert (real_home / ".gemini" / "antigravity-cli" / "brain").is_dir()
 
 
+@pytest.mark.parametrize("fault", ["missing", "link_error", "raw_skip", "raised_error"])
 def test_agy_worker_home_skipped_records_reason_and_keeps_real_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
+    from coordinator_core.codex_runner import agy_spawn_env
 
     monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
     real_home = tmp_path / "real-home"
@@ -1751,17 +1758,24 @@ def test_agy_worker_home_skipped_records_reason_and_keeps_real_home(
     monkeypatch.setenv("HOME", str(real_home))
     monkeypatch.setenv("USERPROFILE", str(real_home))
 
-    monkeypatch.setattr(
-        workflow,
-        "shape_agy_child",
-        lambda env, **kw: AgyHomeContext(
-            status="skipped",
-            scratch_home=None,
-            real_home=real_home,
-            reason="win32 symlink privilege unavailable",
-            omitted_mcp=False,
-        ),
-    )
+    monkeypatch.setattr(agy_spawn_env.temp_layout, "scratch_root", lambda _repo=None: tmp_path / "scratch")
+    if fault != "missing":
+        (real_home / ".gemini").mkdir()
+        secret = real_home / ".gemini" / "oauth_creds.json"
+        secret.write_text("made-up", encoding="utf-8")
+
+        def fail_link(*args, **kwargs):
+            exc = OSError(17, "link failed", str(secret))
+            exc.winerror = 17
+            raise exc
+
+        if fault == "link_error":
+            monkeypatch.setattr(agy_spawn_env, "_link_entry", fail_link)
+        elif fault == "raised_error":
+            monkeypatch.setattr(workflow, "shape_agy_child", fail_link)
+        else:
+            monkeypatch.setattr(workflow, "shape_agy_child", lambda *a, **kw: agy_spawn_env.AgyHomeContext(
+                status="skipped", scratch_home=None, real_home=real_home, reason=str(secret)))
 
     seen_home = tmp_path / "seen-home.txt"
     fake_agy = tmp_path / "ok_agy.py"
@@ -1777,22 +1791,104 @@ def test_agy_worker_home_skipped_records_reason_and_keeps_real_home(
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    out = workflow.run_agent(
-        "do it",
-        {"schema": _SCHEMA},
-        repo_root=repo,
-        artifact_dir=tmp_path / "art",
-        backend="agy",
-        parent_session_id="parent-sid",
+    phases = []
+    monkeypatch.setattr(workflow, "_record_execution", lambda *args, **kw: phases.append(args))
+    with pytest.raises(workflow.AgentFailed, match="agy worker HOME isolation skipped") as failure:
+        workflow.run_agent("do it", {}, repo_root=repo, artifact_dir=tmp_path / "art",
+                           backend="agy", parent_session_id="parent-sid")
+    reason = str(failure.value)
+    expected = {"missing": "real ~/.gemini absent", "link_error": "WinError 17"}
+    assert expected.get(fault, "home shape unavailable") in reason
+    assert str(real_home) not in reason and "oauth_creds.json" not in reason
+    assert not seen_home.exists() and phases == []
+    assert not (tmp_path / "art" / "process.json").exists()
+    assert not (tmp_path / "art" / "result.json").exists()
+    assert not workflow.transcript_record.index_path(tmp_path / "art").exists()
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_agy_family_invoke_cli_requires_isolated_home(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit import family_invoke, family_invoke_record
+
+    repo = tmp_path / "foreign-repo"
+    repo.mkdir()
+    (repo / "p.md").write_text("Reply READY", encoding="utf-8")
+    home = tmp_path / "synthetic-home"
+    gemini = home / ".gemini"
+    (gemini / "antigravity-cli" / "brain").mkdir(parents=True)
+    (gemini / "oauth_creds.json").write_text("synthetic-auth", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "seen-home.json"
+    fake = bin_dir / ("agy.py" if sys.platform == "win32" else "agy")
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.stdin.read()\n"
+        "home = Path(os.environ['HOME'])\n"
+        f"Path({str(seen)!r}).write_text(json.dumps([str(home), "
+        "(home / '.gemini' / 'oauth_creds.json').read_text(), "
+        "bool(os.environ.get('GEMINI_API_KEY'))]), encoding='utf-8')\n"
+        "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'READY'}}))\n",
+        encoding="utf-8",
     )
-    assert out == {"a": 9}
-    assert Path(seen_home.read_text(encoding="utf-8")) == real_home
-    proc_json = json.loads((tmp_path / "art" / "process.json").read_text(encoding="utf-8"))
-    assert proc_json["agy_worker_home"] == {
-        "status": "skipped",
-        "reason": "win32 symlink privilege unavailable",
-        "omitted_mcp": False,
-    }
+    fake.chmod(0o700)
+    for key, path in {
+        "HOME": home, "USERPROFILE": home, "LOCALAPPDATA": tmp_path / "local-app-data",
+        "APPDATA": tmp_path / "app-data", "ANTIGRAVITY_APP_DATA_DIR": gemini / "antigravity-cli",
+        "COORDINATOR_SETTINGS_HOME": tmp_path / "settings", "CLAUDE_HOME": tmp_path / "claude-home",
+        "COORDINATOR_SCRATCH_ROOT_PIN": tmp_path / "scratch", "SYNTH_REPO": repo,
+        "npm_config_prefix": tmp_path / "npm-prefix", "PATH": bin_dir,
+    }.items():
+        if key not in {"PATH", "SYNTH_REPO"}:
+            path.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(key, str(path))
+    for key in tuple(os.environ):
+        if key.upper().endswith("API_KEY") or key == "COORDINATOR_AGY_CLI":
+            monkeypatch.delenv(key, raising=False)
+
+    def invoke(run_id):
+        args = ["--root", os.environ["SYNTH_REPO"], "--run-id", run_id, "--row", "C2",
+                "--family", "agy", "--stage", "read", "--prompt", "p.md", "--session-id",
+                "00000000-0000-4000-8000-000000000001"]
+        if sys.platform == "win32":
+            # A script is not a native Windows agy.exe. Use the same CLI main with a Python child.
+            monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake)])
+            capsys.readouterr()  # drop this test's own progress lines
+            code = family_invoke.main(args)
+            return code, json.loads(capsys.readouterr().out)
+        monkeypatch.setenv("COORDINATOR_AGY_CLI", str(fake))
+        source_root = Path(workflow.__file__).resolve().parents[2]
+        monkeypatch.setenv("PYTHONPATH", str(source_root))
+        result = subprocess.run([sys.executable, "-P", "-m", family_invoke_record.INVOKE_MODULE, *args],
+                                cwd=repo, capture_output=True,
+                                text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert result.stdout, result.stderr
+        return result.returncode, json.loads(result.stdout)
+
+    code, success = invoke("agy-home-check")
+    assert code == 0 and success["verdict"] == "OK", success
+    isolated, auth, api_key = json.loads(seen.read_text(encoding="utf-8"))
+    assert Path(isolated) != home and not Path(isolated).exists()
+    assert auth == "synthetic-auth" and not api_key
+    record_dir = family_invoke_record.record_path(repo, "agy-home-check", "C2", "read").parent
+    receipt = json.loads((record_dir / "read.artifacts" / "process.json").read_text(encoding="utf-8"))
+    assert receipt["agy_worker_home"]["status"] == "shaped"
+    print(f"family-invoke foreign cwd: {repo}, rc={code}, verdict={success['verdict']}, isolated={isolated}")
+
+    gemini.rename(home / "absent-gemini")
+    seen.unlink()
+    code, failure = invoke("agy-home-check-missing")
+    assert code == 1 and failure["verdict"] == "FAILED", failure
+    assert failure["blocked_reason"] == "AgentFailed: agy worker HOME isolation skipped: real ~/.gemini absent"
+    assert not seen.exists()
+    print(f"family-invoke foreign cwd: rc={code}, verdict={failure['verdict']}, reason={failure['blocked_reason']}, no spawn")
+    record_dir = family_invoke_record.record_path(repo, "agy-home-check-missing", "C2", "read").parent
+    assert not (record_dir / "read.artifacts" / "process.json").exists()
 
 
 def _stub_run_agent_popen(monkeypatch: pytest.MonkeyPatch, backend: str, *, returncode: int = 0, stderr_bytes: bytes = b"", stdout_bytes: bytes = b"") -> list[str]:
@@ -1834,16 +1930,7 @@ def _stub_run_agent_popen(monkeypatch: pytest.MonkeyPatch, backend: str, *, retu
     monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
     monkeypatch.setattr(workflow.subprocess, "Popen", _fake_popen)
     if backend == "agy":
-        from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
-
         monkeypatch.setattr(workflow, "resolve_agy", lambda: ["/bin/agy-fake"])
-        monkeypatch.setattr(
-            workflow,
-            "shape_agy_child",
-            lambda env, **kw: AgyHomeContext(
-                status="skipped", scratch_home=None, real_home=Path("/tmp"), reason="test", omitted_mcp=False
-            ),
-        )
     elif backend == "codex":
         monkeypatch.setattr(workflow, "resolve_codex", lambda **kw: ["/bin/codex-fake"])
         monkeypatch.setattr(workflow, "shape_codex_child", lambda env, **kw: env)

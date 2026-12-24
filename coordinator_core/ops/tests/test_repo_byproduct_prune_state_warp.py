@@ -35,8 +35,10 @@ def _run(root: Path, name: str, days: float, read: bool = True) -> Path:
     d.mkdir(parents=True)
     if read:
         (root / "state" / "distillation-log.md").write_text(
-            f"## Run d1\n- state/warp/{name}/run.json -> DISTILLED, harvested (run: d1)\n", encoding="utf-8"
+            f"## Run d1\n- state/warp/{name}/ -> EPHEMERAL, harvested (run: d1)\n", encoding="utf-8"
         )
+        _git(root, "add", "--", "state/distillation-log.md")
+        _git(root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "harvest")
     marker = {"status": "landed", "sha": _git(root, "rev-parse", "HEAD")}
     (d / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
     for i in range(4):

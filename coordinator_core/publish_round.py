@@ -150,6 +150,9 @@ def reap_dead_rounds() -> List[Path]:
     except machine_resolver.SettingsKeyMissing:
         return []
     try:
-        return [Path(p) for p in run_scratch.sweep_kind(root, run_scratch.KEEP_DEFAULT, None)]
+        from coordinator_core.ops.deletion_journal import trigger_scope
+
+        with trigger_scope("publish-round"):
+            return [Path(p) for p in run_scratch.sweep_kind(root, run_scratch.KEEP_DEFAULT, None)]
     except OSError:
         return []

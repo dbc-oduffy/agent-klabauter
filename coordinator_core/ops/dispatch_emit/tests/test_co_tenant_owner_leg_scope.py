@@ -14,7 +14,7 @@ pytestmark = pytest.mark.complete
 
 def test_holder_liveness_is_computed_once_per_holder_inside_a_scope(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(co_tenant_owner, "_holder_liveness", lambda root, rid: calls.append(rid) or co_tenant_owner.LIVE)
+    monkeypatch.setattr(co_tenant_owner, "_probe_liveness", lambda root, rid: calls.append(rid) or co_tenant_owner.LIVE)
     with call_io_scope.call_io_scope():
         for _ in range(5):
             assert co_tenant_owner.holder_liveness(tmp_path, "run-a") == co_tenant_owner.LIVE
@@ -24,7 +24,7 @@ def test_holder_liveness_is_computed_once_per_holder_inside_a_scope(tmp_path, mo
 
 def test_holder_liveness_outside_a_scope_reads_fresh_every_call(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(co_tenant_owner, "_holder_liveness", lambda root, rid: calls.append(rid) or co_tenant_owner.NOT_LIVE)
+    monkeypatch.setattr(co_tenant_owner, "_probe_liveness", lambda root, rid: calls.append(rid) or co_tenant_owner.NOT_LIVE)
     co_tenant_owner.holder_liveness(tmp_path, "run-a")
     co_tenant_owner.holder_liveness(tmp_path, "run-a")
     assert calls == ["run-a", "run-a"]
@@ -32,7 +32,7 @@ def test_holder_liveness_outside_a_scope_reads_fresh_every_call(tmp_path, monkey
 
 def test_foreign_untracked_builds_the_claim_index_once_for_many_paths(tmp_path, monkeypatch):
     builds: list = []
-    monkeypatch.setattr(co_tenant_owner, "_claim_index", lambda root, rid: builds.append(rid) or {})
+    monkeypatch.setattr(co_tenant_owner, "_claim_index", lambda root, rid: builds.append(rid) or {"z.py": ("run-z",)})
     for paths in (["a.py", "b.py", "c.py"], ["d.py"]):
         co_tenant_owner.foreign_untracked(tmp_path, "run-x", paths)
     assert builds == ["run-x", "run-x"]  # one per scan; the scan opens its own scope

@@ -8,7 +8,9 @@ registered and is the body its row calls; no leg is re-folded here. `merge_envel
 their own stamps, the last `updatedInput` wins, and a deny ends the chain keeping what was gathered.
 
 `dispatch_event` runs every matching op in-process, in table order, under one
-`_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Stdlib plus
+`_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Advisory ops
+ahead of the frame's last engine deny op share one time budget; past it an op's answer is dropped. A leg in
+`_EVENT_LEGS` answers from the whole event in place of the op's registered handler. Stdlib plus
 the dependency-free envelope leaf at import; the op machinery loads lazily inside the chain.
 """
 
@@ -19,7 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Tuple
 
-from coordinator_core._hook_envelope import no_advisory, payload_of
+from coordinator_core._hook_envelope import no_advisory, payload_of, plain_stdout
 from coordinator_core.ipc import register_op
 
 OP_NAME = "hooks.dispatch_event"
@@ -89,7 +91,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("PreToolUse", "Read|Grep|Bash|Workflow|Skill", "hooks.em_submit_injection"),
     _advise_row(
         "PreToolUse",
-        f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__example_retrieval_repo__.*",
+        f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__project_rag__.*",
         "hooks.guard_corpus_first",
     ),
     _deny_row("PreToolUse", "Agent", "hooks.preuse_agent_dispatch"),
@@ -116,6 +118,12 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     # Thread caps before priority: the priority op must see the capped command.
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_python_thread_caps"),
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_bulk_cpu_priority"),
+    # invariant: no engine op follows a plugin leg in its frame. A leg may wait to the hook deadline, so
+    # it spends only what the engine's own checks left, and it is the one that may go unjudged.
+    _deny_row("PreToolUse", "Bash|PowerShell", "hooks.plugin_leg_guard_runaway_spawn"),
+    _deny_row("PreToolUse", "Bash|PowerShell", "hooks.plugin_leg_guard_family_stage_prompt_preamble"),
+    _deny_row("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "hooks.plugin_leg_preuse_write_dispatch"),
+    _deny_row("PreToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_pretooluse_config_abs_path_guard"),
     _advise_row("PostToolUse", "", "hooks.postuse_subagent_compaction_warning"),
     _advise_row(
         "PostToolUse", "Write|Edit|MultiEdit|Bash|PowerShell", "hooks.postuse_stop_family_dispatch"
@@ -133,6 +141,9 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     ),
     _advise_row("PostToolUse", "Skill|Agent|Workflow", "hooks.watchdog_undischarged_next_move"),
     _advise_row("PostToolUse", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    # invariant: no row follows these in their event; one may wait to the hook deadline.
+    _advise_row("PostToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_postuse_split_readme_autosync"),
+    _advise_row("PostToolUse", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
     _advise_row("SessionStart", _ANY_START, "hooks.sessionstart_dispatch"),
     _advise_row("SessionStart", _ANY_START, "hooks.assert_em_role"),
     _advise_row("SessionStart", "startup|resume|clear", "hooks.session_start_group_em_autoenter"),
@@ -141,7 +152,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("Stop", "", "hooks.stop_dispatch"),
     _deny_row("Stop", "", "hooks.guard_turn_intent"),
     _advise_row("SessionEnd", "", "hooks.sessionend_archive_session"),
-    _advise_row("SubagentStart", "", "hooks.track_dispatched_agents"),
+    _advise_row("SubagentStart", "", "hooks.track_dispatched_agents", "hooks.cater_subagent_start"),
     _advise_row("SubagentStart", "", "hooks.subagent_start_unreal_training_notice"),
     _advise_row("SubagentStart", "", "hooks.workflow_step_dispatch"),
     _advise_row("SubagentStop", "", "hooks.subagent_zero_tool_use_detect"),
@@ -157,6 +168,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_cross_repo_memo_remediate"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_path_fault_advisory"),
     _advise_row("PostToolUseFailure", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("PostToolUseFailure", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
     _advise_row("CwdChanged", "", "hooks.nudge_cross_repo_cwd_boundary"),
     _advise_row("ConfigChange", "", "hooks.guard_config_change_hookstack_selfdefence"),
 )
@@ -181,6 +193,14 @@ def ops_for(event: str, subject: Optional[str] = None) -> Tuple[str, ...]:
         for op in row.ops:
             seen.setdefault(op, None)
     return tuple(seen)
+
+
+def _deny_ops(event: dict) -> Tuple[str, ...]:
+    """The ops of this PreToolUse call's frame that can deny it, in run order; empty for any other event."""
+    if event.get("hook_event_name") != "PreToolUse":
+        return ()
+    can = {op for row in rows_for("PreToolUse", matcher_subject(event)) if not row.advisory for op in row.ops}
+    return tuple(op for op in ops_for("PreToolUse", matcher_subject(event)) if op in can)
 
 
 def _hso(envelope: Any) -> dict:
@@ -315,16 +335,71 @@ def _shape(event_name: str, out: Any, op: str = "") -> Any:
     return shaped
 
 
-def _call_op(op: str, event: dict) -> Any:
-    """Run one op's registered handler in-process; an op that raises (bar a deadline stop) answers
-    nothing, so one broken leg never blanks the frame."""
+def _subagent_start(event: dict) -> dict:
+    """Bookkeeping, start text and code-search duty as one envelope."""
+    from coordinator_core.hooks.subagent_start_leg import subagent_start_answer
+
+    return subagent_start_answer(event, _code_search_duty(event))
+
+
+def _code_search_duty(event: dict) -> str:
+    """The code-search duty text; "" when building it raises, so the bookkeeping still runs."""
+    try:
+        from coordinator_core.hooks.subagent_start_leg import effective_type
+        from coordinator_core.hooks.support.code_intel_push import code_intel_push
+        from coordinator_core.warm.caller_context import resolve_caller_context
+
+        cwd, agent_type = event.get("cwd"), event.get("agent_type")
+        return code_intel_push(
+            cwd if isinstance(cwd, str) else "",
+            agent_type if isinstance(agent_type, str) else "",
+            effective_type(event),
+            resolve_caller_context(event).plugin_root,
+        )
+    except Exception as exc:  # noqa: BLE001 - the duty text is advice
+        import sys
+
+        print(f"[event_dispatch] code-search duty skipped (fail-open): {type(exc).__name__}", file=sys.stderr)
+        return ""
+
+
+def _precompact(event: dict) -> dict:
+    """The compaction steering line as plain stdout; {} when there is none."""
+    import json
+
+    from coordinator_core.hooks.context_pressure_precompact import run
+
+    text = run(json.dumps(event))
+    return plain_stdout(text) if text.strip() else no_advisory()
+
+
+def _ran_with_first_of_row(event: dict) -> dict:
+    return no_advisory()
+
+
+#: (event, op) -> the answer for that leg, taking the event itself: these ops' registered handlers
+#: read other field names and need a repo, which `_call_op`'s bare call does not give them.
+_EVENT_LEGS: dict[Tuple[str, str], Callable[[dict], Any]] = {
+    ("SubagentStart", "hooks.track_dispatched_agents"): _subagent_start,
+    ("SubagentStart", "hooks.cater_subagent_start"): _ran_with_first_of_row,
+    ("PreCompact", "hooks.context_pressure_precompact"): _precompact,
+}
+
+
+#: What `_call_op` answers for an op that raised or is not registered; an op with nothing to say answers None or `{}`.
+_BROKEN = object()
+
+
+def _call_op(op: str, event: dict, leg_fn: Optional[Callable[[dict], Any]] = None) -> Any:
+    """Run `leg_fn`, else the op's registered handler, in-process; one that raises (bar a deadline
+    stop) answers `_BROKEN`, so one broken leg never blanks the frame."""
     from coordinator_core.hooks._preuse_phases import DeadlineStop
     from coordinator_core.ipc import get_op_handler
 
     try:
-        handler = get_op_handler(op)
+        handler = leg_fn or get_op_handler(op)
         if handler is None:
-            return None
+            return _BROKEN
         out = handler(event)
         if inspect.isawaitable(out):
             import asyncio
@@ -337,14 +412,13 @@ def _call_op(op: str, event: dict) -> Any:
         import sys
 
         print(f"[event_dispatch] {op} skipped (fail-open): {type(exc).__name__}", file=sys.stderr)
-        return None
+        return _BROKEN
 
 
 async def _await(awaitable: Any) -> Any:
     return await awaitable
 
 
-#: Once it answered, the command is judged: a later op running late is no missing verdict.
 _SHELL_GUARDS = "hooks.preuse_bash_dispatch"
 
 
@@ -383,23 +457,122 @@ def _shell_no_verdict(event: dict) -> Optional[Callable[..., dict]]:
     return no_verdict
 
 
+def _no_verdict_for(event: dict) -> Optional[Callable[..., dict]]:
+    """What answers this call when its guards gave no verdict; None when no op of its frame can deny it."""
+    from coordinator_core.hooks._preuse_phases import told_unjudged
+
+    return _shell_no_verdict(event) or (told_unjudged if _deny_ops(event) else None)
+
+
+def _told_beside(name: str, gathered: Tuple[Any, ...], event: dict) -> Callable[[], dict]:
+    """What answers a frame stopped at a plugin leg that can deny: `gathered` plus the notice. A shell command
+    here has its guards' verdict already, so the leg's silence is told and never refused."""
+    from coordinator_core.hooks._preuse_phases import told_unjudged
+
+    return lambda: merge_envelopes(name, [*gathered, told_unjudged(event)])
+
+
+_ADVISORY_BUDGET_S = 0.5
+#: Ops that run a plugin's own script. They judge the call as the caller sent it, never an earlier
+#: op's rewrite of it, because the plugin's own row does.
+_PLUGIN_LEG_PREFIX = "hooks.plugin_leg_"
+
+
+def _capped_ops(name: str, subject: str) -> frozenset[str]:
+    """The advisory ops that run ahead of this frame's last engine deny op."""
+    ops = [op for op in ops_for(name, subject) if not op.startswith(_PLUGIN_LEG_PREFIX)]
+    denying = {op for row in rows_for(name, subject) if not row.advisory for op in row.ops}
+    last = max((i for i, op in enumerate(ops) if op in denying), default=0)
+    return frozenset(op for op in ops[:last] if op not in denying)
+
+
+def _call_within(seconds: float, op: str, event: dict, leg_fn: Optional[Callable[[dict], Any]]) -> Tuple[bool, Any]:
+    """(finished, answer) of `_call_op` run in a daemon thread and waited on for `seconds`. A thread
+    still running is left behind: it can hold no verdict for the frame. Re-raises what it raised."""
+    import contextvars
+    import threading
+
+    from coordinator_core.hooks import _preuse_phases
+
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def work() -> None:
+        _preuse_phases._HELD.set(None)
+        try:
+            box["value"] = _call_op(op, event, *((leg_fn,) if leg_fn else ()))
+        except BaseException as exc:  # noqa: BLE001 - relayed to the chain thread
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True).start()
+    if not done.wait(seconds):
+        return False, None
+    if "error" in box:
+        raise box["error"]
+    return True, box["value"]
+
+
 def _chain(event: dict) -> dict:
+    import time
+
     from coordinator_core.bash_guards.leg_attribution import leg
-    from coordinator_core.hooks._preuse_phases import check_deadline, hold_verdict
+    from coordinator_core.hooks._preuse_phases import (
+        DeadlineStop, check_deadline, hold_verdict, past_deadline, told_unjudged,
+    )
+    from coordinator_core.telemetry import op_row_fields
 
     name = event.get("hook_event_name") or ""
+    subject = matcher_subject(event)
+    capped = _capped_ops(name, subject)
+    budget = _ADVISORY_BUDGET_S
+    sent = event
+    over: list[str] = []
     envelopes: list[Any] = []
-    for op in ops_for(name, matcher_subject(event)):
+    denying = _deny_ops(event)
+    for op in ops_for(name, subject):
+        is_plugin_leg = op.startswith(_PLUGIN_LEG_PREFIX)
+        if is_plugin_leg:
+            # A leg that runs to the deadline must not drop what the engine's own ops answered; one that
+            # could have denied is told as well, once, by whoever answers for the stopped chain.
+            told = _told_beside(name, tuple(envelopes), sent) if op in denying else None
+            hold_verdict(merge_envelopes(name, envelopes), latest=True, unfinished=told)
         check_deadline(op)
+        leg_fn = _EVENT_LEGS.get((name, op))
+        seen = sent if op.startswith(_PLUGIN_LEG_PREFIX) else event
         with leg(op):
-            raw = _call_op(op, event)
-            crashed = _shell_no_verdict(event) if raw is None and op == _SHELL_GUARDS else None
-            out = crashed(event, late=False) if crashed else _shape(name, raw, op)
+            # Two arguments unless the op has its own leg: in-test doubles take (op, event).
+            leg_args = (leg_fn,) if leg_fn else ()
+            if op in capped:
+                started = time.monotonic()
+                finished, answer = _call_within(max(0.0, budget), op, seen, leg_fn)
+                budget -= time.monotonic() - started
+                if not finished:
+                    over.append(op)
+                    op_row_fields.attach(advisory_over_budget=",".join(over))
+            else:
+                answer = _call_op(op, seen, *leg_args)
+            broken = answer is _BROKEN or getattr(answer, "unanswered", False)
+            crashed = _shell_no_verdict(event) if op == _SHELL_GUARDS and (answer is None or broken) else None
+            if crashed:
+                out = crashed(event, late=False)
+            elif broken and op in denying:
+                if past_deadline():
+                    raise DeadlineStop(op)
+                out = told_unjudged(sent, "crashed")
+            else:
+                out = _shape(name, answer, op)
         envelopes.append(out)
-        if _is_deny(out) or op == _SHELL_GUARDS:
-            hold_verdict(merge_envelopes(name, envelopes))
+        # The shell guards, or every op that can deny, have answered: a later advisory op running late is no
+        # missing verdict.
+        if _is_deny(out) or op == _SHELL_GUARDS or op == (denying or (None,))[-1]:
+            hold_verdict(merge_envelopes(name, envelopes), latest=True)
         if _is_deny(out):
             break
+        if name == "SubagentStart" and out:
+            # Its bookkeeping is done: a deadline stop at a later row must not drop the report path.
+            hold_verdict(merge_envelopes(name, envelopes))
         updated = _hso(out).get("updatedInput")
         if isinstance(updated, dict):
             event = {**event, "tool_input": updated}
@@ -409,13 +582,16 @@ def _chain(event: dict) -> dict:
 def dispatch_event(event: dict) -> dict:
     """Contract: `event` is the flat hook payload (`hook_event_name`, `tool_name`, ...); returns the
     merged envelope of every op `ops_for(hook_event_name, matcher_subject(event))` names, run in
-    table order under one `run_phased` frame and stopping at the first deny. A deadline stop answers
-    the held verdict, else `_shell_no_verdict`'s answer, else `no_advisory()`."""
+    table order under one `run_phased` frame and stopping at the first deny. Advisory ops ahead of
+    the last engine deny op share `_ADVISORY_BUDGET_S`; one that overruns answers nothing and is named in
+    `advisory_over_budget` on the request row. A deadline stop answers the held verdict, what the engine
+    ops answered before a plugin leg that ran out the frame (with a notice where that leg can deny), or the
+    first SubagentStart text, else `_no_verdict_for`'s answer, else `no_advisory()`."""
     from coordinator_core.hooks._preuse_phases import run_phased
 
     if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", matcher_subject(event)):
         return no_advisory()
-    return run_phased(OP_NAME, event, _chain, _shell_no_verdict(event))
+    return run_phased(OP_NAME, event, _chain, _no_verdict_for(event))
 
 
 @register_op(OP_NAME)

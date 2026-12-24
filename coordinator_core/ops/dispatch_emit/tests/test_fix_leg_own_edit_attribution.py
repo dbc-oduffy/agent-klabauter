@@ -59,6 +59,8 @@ def live(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(_repo_root, "resolve_repo_root", lambda cwd=None: str(repo))
     monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": SESSION}]))
     _halted_run(repo, pre=_text({}), tree=_text({}))
+    for agent in (EXECUTOR, FIX_LEG):
+        run_write_prints.bind_leg(repo, RUN, agent)
     return repo
 
 
@@ -277,6 +279,16 @@ def _codex_stream(root: Path, rel: str) -> Path:
     return stream
 
 
+def _codex_leg(root: Path, data: bytes) -> None:
+    """One codex leg as the headless host runs it: the tailer starts, codex writes SHARED, the stream names it."""
+    stream = root / "codex-stdout.jsonl"
+    tailer = run_write_prints.CodexWriteTailer(root, RUN, stream)
+    (root / SHARED).write_bytes(data)
+    _codex_stream(root, SHARED)
+    tailer._drain()
+    run_write_prints.record_codex_writes(root, RUN, stream)
+
+
 def test_codex_leg_write_is_printed(live: Path) -> None:
     """Cause (c), print side: `record_codex_writes` prints the codex leg's bytes; passes at HEAD."""
     (live / SHARED).write_bytes(_text({5: "CODEX"}))
@@ -290,19 +302,17 @@ def test_codex_leg_write_is_printed(live: Path) -> None:
 def test_codex_leg_write_appends_to_the_own_edit_journal(live: Path) -> None:
     """Cause (c), AC3: a codex-backend leg's write is in `own-edits.jsonl` as well as the prints.
     Red at HEAD: `record_codex_writes` calls `record` only, so the journal holds nothing."""
-    (live / SHARED).write_bytes(_text({5: "CODEX"}))
-
-    run_write_prints.record_codex_writes(live, RUN, _codex_stream(live, SHARED))
+    _codex_leg(live, _text({5: "CODEX"}))
 
     journaled = own_edit_journal.entries(record_dir(live, RUN)).get(SHARED, [])
-    assert [(e["kind"], e["new"].encode("utf-8")) for e in journaled] == [("write", _text({5: "CODEX"}))]
+    assert [e["kind"] for e in journaled] == ["edit"]
+    assert own_edit_journal.replay(_text({}), journaled) == _text({5: "CODEX"})
     assert [e.get("agent_id") for e in journaled] == ["codex"]
 
 
 def test_withheld_own_delta_carries_the_codex_legs_blob(live: Path) -> None:
     """Cause (c), AC2: the run's withheld-own-delta of a HEAD-tracked path only a codex leg wrote carries
     the codex bytes. Red at HEAD: no journal and no baseline entry make the path `unlandable`."""
-    (live / SHARED).write_bytes(_text({5: "CODEX"}))
-    run_write_prints.record_codex_writes(live, RUN, _codex_stream(live, SHARED))
+    _codex_leg(live, _text({5: "CODEX"}))
 
     assert _blob(live, _delta(live, own=[SHARED])[SHARED]) == _text({5: "CODEX"})

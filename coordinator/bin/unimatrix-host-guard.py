@@ -45,6 +45,7 @@ EVALUATED_ALLOW = "evaluated-allow"
 EVALUATED_ALLOW_GUARDS = frozenset({"block-noncanonical-branch-creation"})
 DEFAULT_BUDGET_SECS = 0.5
 DEGRADE_LOG_NAME = "host-guard-degrades.jsonl"
+DEGRADE_LOG_MAX_BYTES = 16 * 1024 * 1024
 ALLOW_LOG_NAME = "host-guard-allows.jsonl"
 ALLOW_LOG_MAX_BYTES = 1_000_000
 CLASSIFY_WALL_SECS = 0.25
@@ -221,10 +222,20 @@ def _append_record(path, rec) -> None:
 
 
 def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None) -> None:
-    """Append one JSON line naming why the guard degraded; never raises."""
+    """Append one JSON line naming why the guard degraded (rotating past DEGRADE_LOG_MAX_BYTES); never raises."""
     try:
         path = degrade_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError, TimeoutError, ImportError):
+            if path.stat().st_size >= DEGRADE_LOG_MAX_BYTES:
+                from coordinator_core.locked_write import LockTimeout, held_lock
+
+                try:
+                    with held_lock(path, lock_dir=path.parent, timeout=0.05, holder_label="host-guard-degrades"):
+                        if path.stat().st_size >= DEGRADE_LOG_MAX_BYTES:
+                            path.replace(path.with_suffix(".jsonl.1"))
+                except LockTimeout:
+                    pass
         rec = {"ts": round(time.time(), 3), "host": host, "cause": cause, "budget_secs": budget_secs,
                "cpu_secs": cpu_secs}
         if detail:

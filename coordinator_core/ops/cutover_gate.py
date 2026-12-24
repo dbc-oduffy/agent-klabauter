@@ -1237,7 +1237,7 @@ def _run_pytest_batch(
             return {ref: (False, f"test-node-id {ref!r}: {exc}") for ref in refs}
     try:
         proc = subprocess.run(
-            [python, "-m", "pytest", *refs, "-q", "--no-header", "-rA"],
+            [python, "-m", "pytest", *refs, "-q", "--no-header", "-rap"],
             cwd=str(root),
             capture_output=True,
             text=True,

@@ -7,6 +7,7 @@ its result, and never lets it fail the cycle.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.housekeeping import cycle
+from coordinator_core.ops import deletion_log
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -57,6 +59,8 @@ def test_cycle_deletes_old_scratch_and_keeps_young(repo: Path) -> None:
     assert result["scratch_swept"]["deleted"] >= 1
     assert not old.exists()
     assert young.exists()
+    rows = [json.loads(line) for line in deletion_log.log_path(repo).read_bytes().splitlines()]
+    assert [(r["path"], r["trigger"]) for r in rows] == [("scratch/old.txt", "housekeeping-cycle")]
 
 
 def test_cycle_without_scratch_reports_empty_sweep(repo: Path) -> None:

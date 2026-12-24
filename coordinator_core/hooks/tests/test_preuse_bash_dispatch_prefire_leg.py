@@ -88,6 +88,20 @@ def test_render_deadline_stop_with_no_chain_verdict_fails_open(monkeypatch):
     assert _run() == pp.no_advisory()
 
 
+def test_a_reset_the_chain_allowed_is_not_refused_when_a_later_leg_runs_late(monkeypatch):
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+    from coordinator_core.warm import server
+
+    monkeypatch.setattr(chain, "evaluate_payload_json", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "check_deadline", _overrun)
+    monkeypatch.setattr(loss, "_waiting", {})
+    payload = {"hook_event_name": "PreToolUse", "session_id": "late-leg", "tool_name": "Bash",
+               "tool_input": {"command": "git reset --hard"}}
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "hooks.preuse_bash_dispatch", "params": {"payload": payload}}
+    reply = {"jsonrpc": "2.0", "id": 1, "result": mod._handler({"payload": payload})}
+    assert loss.REFUSAL not in str(server._settle_unjudged(msg, reply, None))
+
+
 @pytest.mark.deliberate_wall_clock(reason="bounds the door deadline a blocked render leg must not outwait; blocked time burns no CPU")
 def test_render_overrun_in_flight_returns_the_computed_chain_verdict(monkeypatch):
     release = threading.Event()

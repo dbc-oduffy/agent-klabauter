@@ -9,6 +9,8 @@ import pytest
 
 from coordinator_core.git import commit
 from coordinator_core.ops.dispatch_emit import land_run, run_token
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -59,6 +61,8 @@ def _ask_stage(root, paths, text="a = 1\n"):
     prod._write(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
     prod._write(root, prod.SCRIPT, f"{ASK_MANIFEST_MARKER}{RECORD_DIR_ROOT}/{RUN}/manifest.json\n")
     prod._write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"sizing_rel": rf.SIZING}))
+    for p in paths:
+        own_edit_journal.append(record_dir(root, RUN), p, "write", "", text)
 
 
 def test_several_measured_paths_in_the_commit_with_identical_bytes_are_all_committed(repo):  # noqa: F811

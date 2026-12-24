@@ -462,6 +462,8 @@ DERIVED_SAFE_SITES = frozenset({
     # Re-wraps an already-validated leg envelope with `updatedInput` popped from a copy of its
     # hookSpecificOutput: a key removal, never a new decision or event name.
     "coordinator_core/hooks/preuse_workflow_dispatch.py:359",
+    # The same key removal on a script leg's own answer.
+    "coordinator_core/hooks/plugin_script_legs.py:246",
 })
 
 #: Module-qualified calls to a builder (`epf.deny(...)`) whose module re-exports the shared

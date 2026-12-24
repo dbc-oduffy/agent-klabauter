@@ -13,6 +13,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_clean_overlay_verify import _isolated_system_temp  # noqa: F401
 from coordinator_core.session import core as session_core
@@ -94,7 +95,7 @@ def _land(repo: Path, base: str, declared: str) -> dict:
 
 def test_foreign_dirty_file_dropping_foreign_lines_never_enters_the_landing_set(repo):
     base, original = _foreign_drops_lines_after(repo, FOREIGN)
-    _write(repo, "docs/own.md", "own\nedited\n")
+    journaled_write(repo, RUN, "docs/own.md", "own\nedited\n")
     session_scope.touch(SELF, "docs/own.md", cwd=str(repo))
     _record(repo, "docs/own.md")
     session_scope.touch(SELF, FOREIGN, cwd=str(repo))
@@ -112,7 +113,9 @@ def test_foreign_dirty_file_dropping_foreign_lines_never_enters_the_landing_set(
 
 
 def test_control_the_same_drop_on_a_declared_path_still_refuses(repo):
-    base, _original = _foreign_drops_lines_after(repo, FOREIGN)
+    base, original = _foreign_drops_lines_after(repo, FOREIGN)
+    _write(repo, FOREIGN, original + "foreign_added = 2\n")
+    journaled_write(repo, RUN, FOREIGN, original)
     session_scope.touch(SELF, FOREIGN, cwd=str(repo))
     _record(repo, FOREIGN)
 
@@ -123,7 +126,7 @@ def test_control_the_same_drop_on_a_declared_path_still_refuses(repo):
 
 def test_a_tests_only_sizing_lands_its_tests_committed(repo):
     base = _git(["rev-parse", "HEAD"], repo).strip()
-    _write(repo, "tests/test_stale_red.py", "def test_ok():\n    assert True\n")
+    journaled_write(repo, RUN, "tests/test_stale_red.py", "def test_ok():\n    assert True\n")
     session_scope.touch(SELF, "tests/test_stale_red.py", cwd=str(repo))
     _record(repo, "tests/test_stale_red.py")
 

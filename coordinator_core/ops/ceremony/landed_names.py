@@ -14,6 +14,10 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from coordinator_core.authoring_leaks import import_closure
+from coordinator_core.authoring_leaks.module_attrs import walk_nodes
+from coordinator_core.git import call_io_scope
+
 _Bindings = Tuple[Set[str], bool]
 
 #: Most parsed blobs the process-wide cache keeps; a warm engine is long-lived, so the cache is bounded.
@@ -59,6 +63,38 @@ def parse_blob(data: bytes) -> _Parsed:
     return parsed
 
 
+def _scope_text(data: bytes) -> Optional[str]:
+    """`data` as the text the other closure passes parse (universal newlines), for sharing their parse inside a
+    `call_io_scope`; None outside one, or when parsing the text could differ from parsing the bytes."""
+    if not call_io_scope.scope_open() or data.startswith(b"\xef\xbb\xbf") or b"coding" in data[:200]:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _tree_and_nodes(data: bytes) -> Tuple[Optional[ast.Module], Callable[[], list]]:
+    """`(tree, nodes)` of `data`; `tree` is None when it does not parse, `nodes()` is its flat node list."""
+    text = _scope_text(data)
+    if text is not None:
+        try:
+            return import_closure.parse_shared(text), lambda: import_closure.shared_nodes(text) or []
+        except RecursionError:
+            return None, list
+    tree = parse_blob(data).tree
+    return tree, lambda: walk_nodes(tree)
+
+
+def _is_literal_getattr(node: ast.Call) -> bool:
+    fn = node.func
+    return (
+        isinstance(fn, ast.Name) and fn.id == "getattr" and len(node.args) == 2 and not node.keywords
+        and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+    )
+
+
 class _Checker:
     def __init__(self, root: Path, read_landed: Callable[[str], Optional[bytes]]) -> None:
         # Lazy: commit_gates imports this module's gate wrapper, so a top-level import would cycle.
@@ -100,6 +136,14 @@ class _Checker:
         return self._wt_file[key]
 
     def _bindings(self, data: bytes) -> _Bindings:
+        text = _scope_text(data)
+        if text is not None:
+
+            def compute() -> _Bindings:
+                tree, _nodes = _tree_and_nodes(data)
+                return (set(), True) if tree is None else self._gates._module_bindings(tree)
+
+            return call_io_scope.memo("py-bindings", text, compute)
         parsed = parse_blob(data)
         if parsed.tree is None:
             return (set(), True)
@@ -148,7 +192,7 @@ class _Checker:
         data = self.landed(rel)
         if data is None:
             return
-        tree = parse_blob(data).tree
+        tree, flat_nodes = _tree_and_nodes(data)
         if tree is None:
             return
         pkg = rel.split("/")[:-1]
@@ -216,6 +260,35 @@ class _Checker:
                 return node.id, attrs[::-1]
             return None
 
+        def probe(lineno: int, start: Sequence[str], attrs: Sequence[str]) -> bool:
+            cur = list(start)
+            for attr in attrs:
+                kind, value = self.resolve(cur, attr)
+                if kind != "module":
+                    return kind == "refuse"
+                cur = value
+            return False
+
+        def refuses(node: ast.AST) -> bool:
+            if isinstance(node, ast.Attribute):
+                found = chain(node) if isinstance(node.ctx, ast.Load) else None
+                return found is not None and probe(node.lineno, roots[found[0]], found[1])
+            if not (isinstance(node, ast.Call) and _is_literal_getattr(node)):
+                return False
+            target, name = node.args[0], node.args[1].value
+            if isinstance(target, ast.Name) and target.id in roots:
+                return probe(node.lineno, roots[target.id], [name])
+            found = chain(target) if isinstance(target, ast.Attribute) else None
+            return found is not None and probe(node.lineno, roots[found[0]], found[1] + [name])
+
+        # The flat list checks a superset of the visitor's chains (inner ones are prefixes), so the ordered
+        # visit runs only for a file that has a finding.
+        attribute, call = ast.Attribute, ast.Call
+        if not any(
+            refuses(node) for node in flat_nodes() if node.__class__ is attribute or node.__class__ is call
+        ):
+            return
+
         class Visitor(ast.NodeVisitor):
             def visit_Attribute(self_v, node: ast.Attribute) -> None:  # noqa: N802
                 found = chain(node) if isinstance(node.ctx, ast.Load) else None
@@ -225,11 +298,7 @@ class _Checker:
                 walk_chain(node.lineno, roots[found[0]], found[1])
 
             def visit_Call(self_v, node: ast.Call) -> None:  # noqa: N802
-                fn = node.func
-                if (
-                    isinstance(fn, ast.Name) and fn.id == "getattr" and len(node.args) == 2 and not node.keywords
-                    and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
-                ):
+                if _is_literal_getattr(node):
                     target = node.args[0]
                     if isinstance(target, ast.Name) and target.id in roots:
                         walk_chain(node.lineno, roots[target.id], [node.args[1].value])

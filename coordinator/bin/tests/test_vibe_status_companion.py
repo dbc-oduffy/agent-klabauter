@@ -798,3 +798,36 @@ def test_reference_model_equals_the_conformance_reference():
     from coordinator_core.tui_status.model import REFERENCE
 
     assert vsc.reference_model() == REFERENCE
+
+
+def test_large_journal_incremental_watermark_preserves_torn_lines_and_crlf_offsets(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-0000000000f9"
+    jdir = tmp_path / "logs" / "session" / "unified" / sid / "journal"
+    jdir.mkdir(parents=True, exist_ok=True)
+    jpath = jdir / "0000000000000001.jsonl"
+    vsc._JOURNAL_CACHE.pop(jpath, None)
+
+    filler = json.dumps({"type": "pad", "blob": "x" * 2048}) + "\r\n"
+    seed = (filler * 34 + _call("first", inp=100, cached=0, out=10) + "\r\n").encode("utf-8")
+    assert len(seed) >= vsc._JOURNAL_INCREMENTAL_FLOOR
+    jpath.write_bytes(seed)
+
+    calls_1 = vsc.journal_calls(tmp_path, sid)
+    assert calls_1 is not None and len(calls_1) == 1
+
+    second_line = (_call("second", inp=200, cached=0, out=20) + "\r\n").encode("utf-8")
+    half = len(second_line) // 2
+    with jpath.open("ab") as fh:
+        fh.write(second_line[:half])
+    os.utime(jpath, ns=(jpath.stat().st_atime_ns, jpath.stat().st_mtime_ns + 1_000_000))
+
+    calls_partial = vsc.journal_calls(tmp_path, sid)
+    assert calls_partial is not None and len(calls_partial) == 1
+
+    with jpath.open("ab") as fh:
+        fh.write(second_line[half:])
+    os.utime(jpath, ns=(jpath.stat().st_atime_ns, jpath.stat().st_mtime_ns + 2_000_000))
+
+    calls_full = vsc.journal_calls(tmp_path, sid)
+    assert calls_full is not None and len(calls_full) == 2
+    assert [c["usage"]["input_tokens"] for c in calls_full] == [100, 200]

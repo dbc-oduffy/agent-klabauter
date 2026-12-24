@@ -143,17 +143,16 @@ def test_a_message_that_ages_out_is_pending_aged_then_delivered_by_its_late_echo
 
 def test_age_out_frees_the_slot_for_the_next_message_without_re_enqueuing_the_aged_one(tmp_path, monkeypatch):
     async def go():
-        calls, second_slot = [], []
+        calls, slots = [], []
         late, done = asyncio.Event(), asyncio.Event()
 
         async def adapter(peer, text):
             calls.append(text)
+            slots.append([m["id"] for m in r.outbox[NAME]["inflight"]["msgs"]])  # read on entry, before the bound can free it
             if peer["on_queued"] is not None:
                 peer["on_queued"]()
             if len(calls) == 1:
                 await late.wait()
-            else:
-                second_slot.extend(m["id"] for m in r.outbox[NAME]["inflight"]["msgs"])
             peer["on_echoed"]()
             await done.wait()
             return "answer"
@@ -162,13 +161,14 @@ def test_age_out_frees_the_slot_for_the_next_message_without_re_enqueuing_the_ag
         monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
         sending = asyncio.create_task(_send(r, "probe"))
         await _until(lambda: len(calls) == 1)
-        aged_id = next(m["id"] for m in r.outbox[NAME]["inflight"]["msgs"])
-        await asyncio.wait_for(_send(r, "next"), BOUND_S)
+        [aged_id] = slots[0]
+        following = asyncio.create_task(_send(r, "next"))  # held behind "probe", or direct when it has already aged out
         await _until(lambda: len(calls) == 2)
-        assert second_slot and aged_id not in second_slot  # the slot went to the next message, not back to the aged one
+        assert slots[1] and aged_id not in slots[1]  # the slot went to the next message, not back to the aged one
         late.set()
         await asyncio.sleep(0.1)
         done.set()
+        await asyncio.wait_for(following, BOUND_S)
         await asyncio.gather(sending, *r.tasks, return_exceptions=True)
         assert sum("probe" in text for text in calls) == 1 and len(calls) == 2
 

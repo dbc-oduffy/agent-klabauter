@@ -7,6 +7,7 @@ dirty and no kept.json frees it), yet the index entry still named the holder.
 
 from __future__ import annotations
 
+import time
 import json
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-HOLDER = "ask-20261113T133425-50fd28"
+_STAMP = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+HOLDER = f"ask-{_STAMP}-50fd28"
 HOLDER_EDIT = M_SIGNATURE
 LANDING_EDIT = M_SIGNATURE.replace("base_ref=None", "base_ref=None, extra=None")
 
@@ -43,12 +45,12 @@ def _plant_holder(root: Path, *, prints_text: str | None, record: bool) -> None:
     )
 
 
-def _gate(root: Path) -> tuple:
+def _gate(root: Path, advisories: list | None = None) -> tuple:
     kw = dict(
         session_id=prod.SELF, rid=prod.RUN, script_path=prod.SCRIPT, plan_rel=None, run_base=None,
         minted_before=None, own_run_ids=(prod.RUN, None),
     )
-    return land_run._needed_path_gate(root, [CALLER], [], {CALLEE}, reasons={}, barred=set(), **kw)
+    return land_run._needed_path_gate(root, [CALLER], [], {CALLEE}, reasons={}, barred=set(), advisories=advisories, **kw)
 
 
 def _hand_landed_then_edited(root: Path) -> None:
@@ -75,13 +77,14 @@ def test_an_index_entry_whose_record_is_gone_is_carried_not_refused(product_repo
     assert _gate(product_repo) == ([CALLEE], [])
 
 
-def test_a_path_never_hand_landed_still_refuses_against_the_holder(product_repo):
-    """The other side: HEAD does not carry the holder's blob, so the hold stands."""
+def test_a_path_never_hand_landed_is_carried_and_names_the_halted_holder(product_repo):
+    """The other side: HEAD does not carry the holder's blob, so the hold stands, but a halted run's hold is advisory."""
     _seed(product_repo)
     prod._write(product_repo, CALLEE, LANDING_EDIT)
     prod._write(product_repo, CALLER, U_NEW)
     _plant_holder(product_repo, prints_text=HOLDER_EDIT, record=True)
 
     assert M_BASE != HOLDER_EDIT
-    carry, refusal = _gate(product_repo)
-    assert carry == [] and [r["holder"] for r in refusal] == [HOLDER], refusal
+    advisories: list = []
+    assert _gate(product_repo, advisories) == ([CALLEE], [])
+    assert advisories == [{"path": CALLEE, "halted_run": HOLDER}]

@@ -175,6 +175,11 @@ def _fleet_row(box: dict, local_id: str, live_by_id: Optional[dict] = None, now:
     return row
 
 
+def _without_folded(boxes: list[dict], live: list[dict]) -> list[dict]:
+    folded = {i for r in live for i in r.get("folded") or ()}
+    return [b for b in boxes if b.get("box_id") not in folded]
+
+
 @register_op("groupem.fleet_capacity")
 def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "groupem.fleet_capacity" handler: every box's measured capacity, maxima and live use.
@@ -188,6 +193,7 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         ram_avail_mb, cores, cores_physical, load_pct, jobs, age_s, stale}, ...],
         "live": [fleet_live row per box: alias, os, state, maxima, current use, sampled_at, last_seen],
         "table": str (``fleet_live.render``), "power_on": [str per UNREACHABLE box]} or {"error": str}.
+        One machine under two names has one row in each; its live row lists the other ids under ``folded``.
         ``roster_problem`` is present only when the signed membership did not verify: its cause, and the peer list
         then comes from the BOX SPECS roster.
         A box with no fresh sample reads ``stale: true`` with its ``age_s`` (None when never
@@ -219,7 +225,7 @@ def _groupem_fleet_capacity(params: dict, repo_root: Optional[Path] = None) -> d
         return {
             **({"roster_problem": problem} if problem else {}),
             "local_box_id": local,
-            "boxes": [_fleet_row(b, local, live_by_id, now) for b in boxes],
+            "boxes": [_fleet_row(b, local, live_by_id, now) for b in _without_folded(boxes, live)],
             "live": live,
             "table": fleet_live.render(live),
             "power_on": fleet_live.power_on_items(live),

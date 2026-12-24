@@ -73,7 +73,7 @@ Bookkeeping hook ops (pcore-08, D1) — write .coordinator-local/coordinator-ses
     track_touched_files      — dedup-append to touched.txt (session + agent); MUTATING
     agent_completion_log     — jsonl append to logs/agent-audit.jsonl; MUTATING
     track_dispatched_agents  — tab-delimited dedup + collision rewrite; MUTATING
-    workflow_step_dispatch   — SubagentStart/Stop advisory; no-match no_advisory, no I/O; COMPUTE_ONLY
+    workflow_step_dispatch   — SubagentStart/Stop advisory; a stop settles own-edit windows; MUTATING
 
 Bookkeeping hook op (W4b) — writes the PreCompact sentinel + state snapshot to tempdir:
     context_pressure_precompact — compaction sentinel + state file; MUTATING
@@ -236,6 +236,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.session_start_thread_caps",
     "coordinator_core.hooks.em_engine_nag",
     "coordinator_core.hooks.foreign_hook",
+    "coordinator_core.hooks.plugin_script_legs",
     "coordinator_core.hooks.session_start_codex_windowsapps_heal",
     "coordinator_core.hooks.em_presubmit_advisory",
     "coordinator_core.hooks.guard_corpus_first",

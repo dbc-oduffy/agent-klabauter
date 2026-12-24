@@ -28,6 +28,11 @@ _PARAMS = (
     Field("evidence", "nonempty_str", required=True),
 )
 
+_SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+_SERVED_BASES = frozenset(
+    {"published-source-head", "published-stamp", "mirror-stamp", "merge-parent", "stamp-file"}
+)
+
 
 def _now() -> str:
     from datetime import datetime, timezone
@@ -35,11 +40,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _served_commit(root: Path, sha: str, landed: object) -> Optional[str]:
+def _commit_holding(root: Path, sha: str, landed: object) -> Optional[str]:
     """Full sha of the commit `sha` names when it is, or descends from, the `landed` one; else None."""
     from coordinator_core.git.run import run_git
 
-    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha) or not isinstance(landed, str) or not landed:
+    if not _SHA_RE.fullmatch(sha) or not isinstance(landed, str) or not landed:
         return None
     named = run_git(["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], cwd=str(root))
     if not named.ok:
@@ -49,11 +54,36 @@ def _served_commit(root: Path, sha: str, landed: object) -> Optional[str]:
     return full if held.returncode == 0 else None
 
 
+def _served_refusal(root: Path, named: str) -> Optional[str]:
+    """None when the running engine's published build is or descends from the full sha `named`; else why
+    that is false or cannot be established."""
+    from coordinator_core import engine_version
+    from coordinator_core.git.run import run_git
+
+    identity = engine_version.engine_identity()
+    served = identity.sha
+    unknown = f"cannot establish that the served build contains {named}:"
+    if not served or not _SHA_RE.fullmatch(served):
+        return f"{unknown} the running engine reports no commit (basis {identity.basis!r})"
+    if identity.basis not in _SERVED_BASES:
+        return f"{unknown} the running engine is not a published build (basis {identity.basis!r}, at {served})"
+    found = run_git(["rev-parse", "--verify", "--quiet", f"{served}^{{commit}}"], cwd=str(root))
+    if not found.ok:
+        return f"{unknown} served commit {served} cannot be read from this repository (git exit {found.returncode})"
+    held = run_git(["merge-base", "--is-ancestor", named, found.stdout.strip()], cwd=str(root))
+    if held.returncode == 0:
+        return None
+    if held.returncode == 1:
+        return f"the served build {served} does not contain {named}"
+    return f"{unknown} git failed comparing it with served commit {served} (git exit {held.returncode})"
+
+
 def _apply_verdict(
     rows: list[dict], row_id: str, verdict: str, sha: str, evidence: str, landed: Optional[str] = None,
 ) -> list[dict]:
     """`rows` with the verdict applied to row `row_id`; MutateAbort (nothing written) when the row is
-    missing, is not `post_landing`, has no owed record, or owes another sha than the `landed` one checked."""
+    missing, is not `post_landing`, has no owed record, owes another sha than the `landed` one checked, or
+    is being discharged with no `landed` sha checked."""
     from coordinator_core.locked_write import MutateAbort
 
     target = next((r for r in rows if r.get(rr.ROW_ID) == row_id), None)
@@ -65,6 +95,10 @@ def _apply_verdict(
         raise MutateAbort(f"ledger.post_serve_verdict: row {row_id!r} has no owed landing to discharge or reopen")
     if landed is not None and target[rr.ROW_OWED].get(rr.OWED_SHA) != landed:
         raise MutateAbort(f"ledger.post_serve_verdict: row {row_id!r} was landed again meanwhile; send the verdict again")
+    if landed is None and verdict == rr.POST_SERVE_DISCHARGED:
+        raise MutateAbort(
+            f"ledger.post_serve_verdict: row {row_id!r} names no landed sha, so {sha!r} cannot be discharged"
+        )
     target[rr.ROW_POST_SERVE] = {
         rr.POST_SERVE_VERDICT: verdict,
         rr.POST_SERVE_SHA: sha,
@@ -89,7 +123,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     the served sha: the landed commit the row owes, or a descendant) and `evidence` (non-empty str). `discharged` marks the row met with
     `met_by += "post-serve:<sha>"`; `reopened` sets it open; both record `post_serve {verdict, sha,
     evidence, at}`, drop `owed`, and close the row's `<row>-post-land-proof` owed-leg record. A row that is
-    not `post_landing` or has no owed landing, or a `sha` without the landed commit, refuses with nothing written. Replies `{status, row_id, sha}`
+    not `post_landing` or has no owed landing, or a `sha` without the landed commit, refuses with nothing written.
+    `discharged` also refuses unless the owed record names a landed sha and the running engine's published build
+    is known and is, or descends from, the named commit; unknown refuses. Replies `{status, row_id, sha}`
     (status the verdict), or `{"error": str}`."""
     if repo_root is None:
         return {"error": "ledger.post_serve_verdict requires repo_root"}
@@ -115,10 +151,14 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     owed = next((r.get(rr.ROW_OWED) for r in register if r.get(rr.ROW_ID) == row_id), None)
     landed = owed.get(rr.OWED_SHA) if isinstance(owed, dict) else None
     if landed is not None:
-        served = _served_commit(root, sha, landed)
-        if served is None:
+        named = _commit_holding(root, sha, landed)
+        if named is None:
             return {"error": f"ledger.post_serve_verdict: {sha!r} is not a commit that contains the landed {landed}"}
-        sha = served
+        sha = named
+        if verdict == rr.POST_SERVE_DISCHARGED:
+            why = _served_refusal(root, sha)
+            if why is not None:
+                return {"error": f"ledger.post_serve_verdict: {why}"}
     try:
         rl._mutate_register(root, sizing_rel, lambda rows: _apply_verdict(rows, row_id, verdict, sha, evidence, landed))
     except rl.LedgerRefused as exc:

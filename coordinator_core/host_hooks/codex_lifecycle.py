@@ -216,11 +216,17 @@ def attest_subagent_review(payload: dict) -> str | None:
                            started_at=started, finished_at=finished, body=body)
 
 
+def _headless_worker_env(env: dict) -> bool:
+    from coordinator_core.host_hooks.contract import worker_env_agent_id
+
+    return bool(worker_env_agent_id(environ=env))
+
+
 def handle(payload: dict, env: dict, *, plugin_root=None) -> dict:
     event = payload.get("hook_event_name")
     if event not in EVENTS:
         return {}
-    if event in ("Stop", "SubagentStop", "PostCompact"):
+    if event in ("Stop", "SubagentStop", "PostCompact") and not _headless_worker_env(env):
         refresh_status(payload, event)  # Advisory: a failed spawn never costs the other hook output.
     if event == "SubagentStop":
         try:

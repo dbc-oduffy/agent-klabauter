@@ -64,7 +64,7 @@ class RunCruftSweepDispatchTest(unittest.TestCase):
         argv = captured["argv"]
         self.assertEqual(argv[0], sys.executable)
         self.assertEqual(os.path.splitext(argv[1])[1], ".py")
-        self.assertEqual(argv[2:], ["--class", "all", "--apply", "--quiet"])
+        self.assertEqual(argv[2:], ["--class", "all", "--apply", "--quiet", "--trigger", "workday-complete"])
 
     def test_t5_spawn_failure_is_reported_not_clean(self) -> None:
         mod = _load_cli_module()

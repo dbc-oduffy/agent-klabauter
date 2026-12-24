@@ -381,6 +381,8 @@ def test_conditional_scratch_apply_needs_the_hold_pending_capability():
     without = [_ran(rs.STEP_SCRATCH_DRY, json.dumps({"capabilities": []}))]
     assert rs.STEP_SCRATCH_APPLY not in _ids(rs.finish_steps([sup], without, run=RUN))
     assert rs.STEP_SCRATCH_APPLY not in _ids(rs.finish_steps([sup], [], run=RUN))
+    assert json.loads(rs._hygiene_op(True).args[0])["trigger"] == "workweek-start"
+    assert "trigger" not in json.loads(rs._hygiene_op(False).args[0])
 
 
 def test_missing_session_id_fails_the_gate():

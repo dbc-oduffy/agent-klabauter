@@ -132,17 +132,16 @@ def test_worktree_equal_to_measured_blobs_lands(repo):  # noqa: F811
     assert _git(repo, "show", f"HEAD:{TARGET}") == own
 
 
-def test_peer_hunks_in_a_measured_path_land_with_the_worktree_blob(repo):  # noqa: F811
+def test_a_measurement_does_not_make_a_peer_hunk_the_runs_own(repo):  # noqa: F811
     token = _stage(repo, PEER, BOTH)
     _record(repo, [TARGET])
-    measured = commit.checkin_blob_sha(repo, TARGET)
 
     out = _land(repo, token)
 
     assert out.get("committed") is True, out
     assert out.get("refused") != LANDING_TREE_DIFFERS, out
-    assert _git(repo, "rev-parse", f"HEAD:{TARGET}").strip() == measured
-    assert _git(repo, "show", f"HEAD:{TARGET}") == BOTH
+    assert _git(repo, "show", f"HEAD:{TARGET}") == SEED.replace("line10\n", "own10\n")
+    assert (repo / TARGET).read_text(encoding="utf-8") == BOTH
 
 
 def test_a_commit_set_path_the_record_never_measured_is_excluded_and_reported(repo):  # noqa: F811
@@ -162,7 +161,7 @@ def test_a_commit_set_path_the_record_never_measured_is_excluded_and_reported(re
     assert out.get("refused") != LANDING_TREE_DIFFERS, out
     landed = set(_git(repo, "show", "--name-only", "--format=", "HEAD").split())
     assert TARGET in landed and OTHER not in landed
-    assert out.get("excluded_unmeasured") == [OTHER], out
+    assert out.get("unlanded_paths") == [OTHER] and OTHER in out["unlanded_remedy"], out
     assert OTHER in {ln[3:] for ln in _git(repo, "status", "--porcelain", "-uall").splitlines()}
     assert (repo / OTHER).read_text(encoding="utf-8") == "foreign = 100\n"
 

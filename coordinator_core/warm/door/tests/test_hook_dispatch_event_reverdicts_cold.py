@@ -100,7 +100,8 @@ def test_the_engine_answers_the_frame_this_door_sends(
     monkeypatch.setattr(harness, "_OP", _OP)
     proc = harness._run_door(built_door, harness._engine_root(tmp_path), runtime_base, "answers-32004", command, repo, *flags)
 
-    answer = server._ServerContext._answer_question_here(None, json.loads(proc.request), None, None)
+    engine = object.__new__(server._ServerContext)
+    answer = engine._answer_question_here(json.loads(proc.request), None, None)
 
     assert "error" not in answer, answer
     assert ("deny" in answer["result"]["stdout"]) is denied, answer

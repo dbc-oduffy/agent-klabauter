@@ -46,7 +46,8 @@ def _single_delay_wrap(fn):
 
     @_ft.wraps(fn)
     def _wrapped(msg, caller, *args, **kwargs):
-        if "warm_hold" in (msg.get("params") or dict()):
+        event = (msg.get("params") or dict()).get("payload") or dict()
+        if "warm_hold" in event:
             try:
                 _os.replace({marker!r}, {marker!r} + ".taken")
                 _secs = float(open({marker!r} + ".taken").read())
@@ -54,7 +55,7 @@ def _single_delay_wrap(fn):
                 _secs = 0.0
             with open({marker!r} + ".log", "a") as _log:
                 _log.write("%.3f pid=%d delay=%.1f id=%s\\n" % (_t.time(), _os.getpid(), _secs, msg.get("id")))
-            _secs = _secs or float((msg.get("params") or dict()).get("warm_hold") or 0)
+            _secs = _secs or float(event.get("warm_hold") or 0)
             if _secs > 0:
                 _t.sleep(_secs)
         return fn(msg, caller, *args, **kwargs)
@@ -72,9 +73,9 @@ dest, marker, delay, following, gap, pair_up_secs, LANES = sys.argv[1], sys.argv
 seq = iter(range(1, 10**6))
 
 def guard_for(n, hold=0.0):
-    return {"jsonrpc": "2.0", "id": n, "method": "hooks.preuse_bash_dispatch", "params": {
+    return {"jsonrpc": "2.0", "id": n, "method": "hooks.preuse_bash_dispatch", "params": {"payload": {
         "hook_event_name": "PreToolUse", "session_id": "single-delay-%d" % n, "cwd": dest, "tool_name": "Bash",
-        "tool_input": {"command": "git status"}, "warm_hold": hold}}
+        "tool_input": {"command": "git status"}, "warm_hold": hold}}}
 
 def call(hold=0.0):
     t = time.monotonic()

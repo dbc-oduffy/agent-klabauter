@@ -27,7 +27,7 @@ CROSS_BOX_RECORD_READERS: dict[str, str] = {
 }
 #: The names of `CROSS_BOX_RECORD_READERS`: the one allowlist every enumerator reads.
 CROSS_BOX_RECORD_FILES = frozenset(CROSS_BOX_RECORD_READERS)
-#: The kept files no prune, sweep or cleanup deletes, at any age, whether or not distill has read the run.
+#: The kept files no prune, sweep or cleanup deletes; requirements.md is reduced to a shell once distilled.
 PERMANENT_RUN_FILES = frozenset({"ask.md", "relayed-ask.md", "pm-intent.md", "requirements.md"})
 #: A committed `state/` blob larger than this many bytes is refused.
 STATE_BLOB_MAX_BYTES = 262144

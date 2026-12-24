@@ -15,9 +15,11 @@ from coordinator_core.ops.dispatch_emit.halt_landing import (
     NON_ESSENTIAL_OPEN_REASON,
     blocking_rows_downgraded,
 )
+from coordinator_core.ops.plan_tasks_mutate import EM_DISCHARGE_KEY, evidence_sidecar_path
 
 RUN = "ask-20261118T000000-abc123"
 REL = "state/sizings/2026-11-18-refire.yaml"
+PLAN = "docs/plans/p.md"
 
 
 def _land_run_gate(root, run_dir, verdict, resume):
@@ -39,14 +41,16 @@ def run(tmp_path: Path) -> tuple[Path, Path, list]:
         "schema": "sizing-object", "intent": "build the op", "estimate": {"tshirt": "S", "provisional": True},
         "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
         "premise": {"provenance": "not-applicable", "evidence": "fixture"},
-        "pm_verbatims": [{"turn": 1, "text": "build the op"}],
+        "pm_verbatims": [],
     }
     (tmp_path / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN, all_of_pm_ask=False)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
+    rl._handler({"run_id": RUN, "verbatim": "second thing"}, repo_root=tmp_path)
     run_dir = tmp_path / RECORD_DIR_ROOT / RUN
     ledger = rl.read_ledger(tmp_path, run_dir)
-    return tmp_path, run_dir, [i.id for i in ledger.items]
+    # The judged row comes first: only a revised row of a run without PM words may be non-essential.
+    return tmp_path, run_dir, [i.id for i in reversed(ledger.items)]
 
 
 def _verdict(ids: list, **extra) -> dict:
@@ -89,6 +93,28 @@ def test_refire_lets_a_row_that_never_blocked_stay_non_essential(run, gate) -> N
     refusal, _, open_rows = gate(root, run_dir, _verdict(ids, essential=False), {"blocking": ["R-other"]})
     assert refusal is None
     assert [r["reason"] for r in open_rows] == [NON_ESSENTIAL_OPEN_REASON]
+
+
+@pytest.mark.parametrize("closes", [True, False])
+@pytest.mark.parametrize("gate", [
+    pytest.param(lambda *a: land_run._ledger_gate(*a[:3], None, (), {}, None, {}, a[3], PLAN), id="land_run"),
+    pytest.param(
+        lambda *a: terminal_commit_ledger._ledger_gate(*a[:3], None, resume_ledger=a[3], plan_rel=PLAN),
+        id="terminal_commit",
+    ),
+])
+def test_a_downgraded_row_passes_only_on_a_closing_em_discharge(run, gate, closes) -> None:
+    root, run_dir, ids = run
+    plan = root / PLAN
+    plan.parent.mkdir(parents=True)
+    plan.write_text(
+        "---\ntitle: p\n---\n\n## Tasks\n\n```yaml plan-tasks\n- id: C1\n  title: t\n  disposition: open\n"
+        f"  register_rows: [{ids[0]}]\n  writes: [a.py]\n  body: |\n    b\n```\n", encoding="utf-8",
+    )
+    entry = {"evidence": "ruled by the EM", **({"commit": "a" * 40} if closes else {})}
+    evidence_sidecar_path(plan).write_text(yaml.safe_dump({EM_DISCHARGE_KEY: {"C1": entry}}), encoding="utf-8")
+    refusal, _, _ = gate(root, run_dir, _verdict(ids, essential=False), {"blocking": [ids[0]]})
+    assert (refusal is None) is closes, refusal
 
 
 def test_helper_matches_only_non_essential_open_blocking_rows() -> None:

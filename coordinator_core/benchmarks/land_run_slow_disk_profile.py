@@ -231,6 +231,15 @@ def _stream(tracked: int, chain: int, own: bool) -> bytes:
     return b"".join(out)
 
 
+def journal_edit(root: Path, run_id: str) -> None:
+    """The edit-journal line `run_id`'s edit hook appends for its write of PATH_P."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    text = (root / PATH_P).read_text(encoding="utf-8")
+    own_edit_journal.append(record_dir(root, run_id), PATH_P, own_edit_journal.KIND_WRITE, "", text)
+
+
 LAND_AXES = {
     "own": "land_run.own_checkpoint",
     "foreign": "land_run.refusal",
@@ -272,6 +281,7 @@ def build_land_fixture(parent: Path, *, mode: str, tracked: int, chain: int, sta
         content_hash=touch_record.compute_content_hash(root / PATH_P), kind="w",
     )
     _write(root, f"{RECORD_DIR_ROOT}/{RUN_ID}/run.json", json.dumps({"run_id": RUN_ID}))
+    journal_edit(root, RUN_ID)
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=(PATH_P,)),), plan_path=PLAN)
     _write(root, SCRIPT, "// emitted\n" + render_marker(request) + "\n")
     return root, base

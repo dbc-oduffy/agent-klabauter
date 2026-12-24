@@ -158,3 +158,34 @@ def test_relay_inventory_admits_only_attended_root_and_reply_is_separate(tmp_pat
 
     with tempfile.TemporaryDirectory(prefix="um-relay-", dir="/tmp") as short:
         asyncio.run(scenario(Path(short)))
+
+
+@pytest.mark.parametrize("dormant", [True, False])
+def test_a_dormant_daemon_peer_is_listed_not_ready_and_its_hold_reaches_the_far_sender(tmp_path, monkeypatch,
+                                                                                      dormant) -> None:
+    router, relay = load("peer-router"), load("relay")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setitem(relay._PEER, "box", "machine-a")
+    monkeypatch.setattr(relay, "entries", lambda: iter([]))
+    monkeypatch.setattr(relay, "record_delivery", lambda *a, **k: None)
+    peer = {"vendor": "codex", "name": NAME, "target": ROOT, "box": relay.local_box(),
+            **({"dormant": True} if dormant else {})}
+    ack = {"ok": True, "queued": True, "msg_id": "m", **({"held": True, "hold_expires_at": 1.8e9} if dormant else {})}
+    monkeypatch.setattr(relay, "_router_request", lambda request, timeout:
+                        {"ok": True, "pid": 9, "peers": [peer]} if request["op"] == "daemon-roster" else ack)
+
+    [row] = relay._daemon_entries([])
+    expected = ("unknown", False, "session_gone") if dormant else ("live", True, None)
+    assert (row["codexHolder"], row["canReceive"], row.get("receiveReason")) == expected
+    assert "startedAt" not in row
+    assert relay._core_module("proc").far_codex_row_unbacked(row) is False
+    assert load("roster").receive_state(row) == expected[1:]
+
+    frame = router._contract().build_frame(str(tmp_path / "origin.sock"), "origin", "hello", from_box="machine-a")
+    wire = json.dumps(router.routable_from(frame, ORIGIN)).encode() + b"\n"
+    emitted = []
+    relay.send_batch(row["pid"], relay.socket_digest(row["messagingSocketPath"]), relay.name_digest(NAME), ROOT,
+                     lines=[wire], emit=emitted.append)
+    reply = json.loads(emitted.pop())
+    assert reply["ok"] and reply["queued"], reply
+    assert (reply.get("held"), reply.get("hold_expires_at")) == ((True, 1.8e9) if dormant else (None, None))

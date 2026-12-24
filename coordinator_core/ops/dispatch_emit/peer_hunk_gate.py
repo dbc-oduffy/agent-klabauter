@@ -390,7 +390,10 @@ def _co_declared_peer_holds(
             halted_hold_release.prefetch_kept_blobs(
                 root, sibling_claims.halted_records(root, own_run_id, skip_irrelevant=True),
             )
-            unlanded = sibling_claims._unlanded_run_ids(root, own_run_id, own_plan, minted_before)
+            try:
+                unlanded = sibling_claims._unlanded_run_ids(root, own_run_id, own_plan, minted_before)
+            except sibling_claims.LiveIndexUnavailable:
+                return [(p, sibling_claims.LIVE_INDEX_UNAVAILABLE) for p in wanted if p in own]
             claims = dict(sibling_claims.sibling_run_claims(
                 root, own_run_id, wanted, own_plan=own_plan, minted_before=minted_before, own_declared=own,
                 unlanded=unlanded,
@@ -831,6 +834,9 @@ def _landing_holds(
     if unchanged:
         all_paths = [p for p in all_paths if p not in unchanged]
     held = foreign_halted_withheld(worktree_root, run_id, plan_path, [*all_paths, *deleted_paths])
+    unknown = sorted(p for p, h in held.items() if h == UNREADABLE_HALT_RECORD)
+    for p in unknown:  # a live holder found below names the path; an unknown one holds it at the end
+        del held[p]
     oa_stems: dict = {}
     needs_foreign_hunk: set = set()
     unconditional: set = set()
@@ -871,11 +877,11 @@ def _landing_holds(
     if declared_held:
         carried = hunk_provenance.landable_under_hold(
             worktree_root, run_id, plan_path,
-            {p: h for p, h in declared_held.items() if h != UNREADABLE_HALT_RECORD and p not in deleted_paths},
+            {p: h for p, h in declared_held.items() if p not in deleted_paths},
             split_only=frozenset(oa_paths) | frozenset(co_tenant),
         )
-        for p, h in declared_held.items():
-            if p in carried or h == UNREADABLE_HALT_RECORD or p in deleted_paths:
+        for p in declared_held:
+            if p in carried or p in deleted_paths:
                 del held[p]
     for p in [p for p in co_tenant if p in held]:
         owner, state = co_tenant[p]
@@ -883,6 +889,9 @@ def _landing_holds(
             held[p] = owner
         else:
             held[p] = co_tenant_unattributed_message(worktree_root, p, owner)
+    # The checks above never name a run with a damaged marker and no token, so its unknown hold stands.
+    for p in unknown:
+        held.setdefault(p, UNREADABLE_HALT_RECORD)
     return held
 
 

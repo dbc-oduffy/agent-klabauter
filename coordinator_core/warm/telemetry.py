@@ -339,7 +339,7 @@ def record_internal_error(
             try:
                 if path.stat().st_size > INTERNAL_ERROR_LOG_MAX_BYTES:
                     os.replace(path, path.with_name(path.name + ".1"))
-            except FileNotFoundError:
+            except OSError:
                 pass
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False, default=repr) + "\n")
@@ -554,6 +554,7 @@ def election_lost_samples(engine_root: Optional[Path] = None) -> list:
 
 
 WORKER_POOL_DEPTH_FILENAME = "worker-pool-depth.jsonl"
+WORKER_POOL_DEPTH_MAX_BYTES = 2 * 1024 * 1024
 WORKER_POOL_DEPTH_HEARTBEAT_SECS = 600.0
 _LAST_DEPTH_WRITE: "dict[tuple, tuple]" = {}
 
@@ -615,6 +616,11 @@ def record_worker_pool_depth(
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with locked_write.held_lock(path, holder_label="warm.telemetry.worker_pool_depth", timeout=BEST_EFFORT_LOCK_TIMEOUT_SECS):
+            try:
+                if path.stat().st_size > WORKER_POOL_DEPTH_MAX_BYTES:
+                    os.replace(path, path.with_name(path.name + ".1"))
+            except OSError:
+                pass
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         _LAST_DEPTH_WRITE[key] = (signature, now)

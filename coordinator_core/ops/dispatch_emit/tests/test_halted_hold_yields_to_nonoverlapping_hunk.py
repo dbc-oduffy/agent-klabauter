@@ -9,9 +9,9 @@ import time
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import halted_hold_release, land_run, run_token
+from coordinator_core.ops.dispatch_emit import halted_hold_release, land_run, own_edit_journal, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest, record_dir
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_declared_write_left_dirty import (  # noqa: F401
@@ -60,6 +60,9 @@ def _land(repo, worktree_text: str) -> dict:
     _write(repo, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(repo, RUN, all_of_pm_ask=False)
     rl.bind(repo, RUN, SIZING)
+    own_edit_journal.append(record_dir(repo, RUN), DOC, "write", "", "doc\n")
+    if "a = 1\n" in worktree_text:
+        own_edit_journal.append(record_dir(repo, RUN), CODE, "edit", "a = 0", "a = 1")
     token = run_token.mint(repo, RUN, f"{RUN}.mjs", session_id=SELF)
     return land_run._handler(
         {

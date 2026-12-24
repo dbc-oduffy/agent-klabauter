@@ -218,6 +218,9 @@ def _fail_open_class(event: HostEvent) -> str:
         return "recoverable"
 
 
+FAIL_OPEN_LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
 @step_trace.step("fail_open_log")
 def _log_fail_open(host: str, event: HostEvent, kind: str, cause: str, answer: str, started: float) -> None:
     """One `door-fail-open.log` row per neutral-unknown or degraded result, the door's line shape plus `class=`.
@@ -238,7 +241,13 @@ def _log_fail_open(host: str, event: HostEvent, kind: str, cause: str, answer: s
             elapsed, op, elapsed, klass, answer, " ".join(("%s %s" % (host, cause)).split())[:160])
         state = settings_home() / "state"
         state.mkdir(parents=True, exist_ok=True)
-        append_line(state / "door-fail-open.log", line.encode("utf-8"))
+        log_path = state / "door-fail-open.log"
+        try:
+            if log_path.stat().st_size > FAIL_OPEN_LOG_MAX_BYTES:
+                os.replace(log_path, log_path.with_name("door-fail-open.log.1"))
+        except OSError:
+            pass
+        append_line(log_path, line.encode("utf-8"))
         if klass == "irreversible" and answer == "neutral":
             sys.stderr.write("coordinator: the guard did not run on an irreversible-class command (%s); allowed loudly.\n" % cause)
     except Exception:  # noqa: BLE001 -- a failed log write never changes the answer

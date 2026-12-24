@@ -4,6 +4,7 @@ import io
 import json
 import os
 import signal
+import sqlite3
 import socket
 import subprocess
 import sys
@@ -28,6 +29,22 @@ def load(name):
 pre = load("unimatrix-agy-hook-pretool")
 launch = load("unimatrix-agy-hook-launch")
 CONV = "0cf351a3-6538-4a9b-814c-52b1b75a596c"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_worker_markers(monkeypatch):
+    for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def proved_root(home, monkeypatch):
+    store = home / "root-store"
+    store.mkdir()
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(store))
+    with sqlite3.connect(store / f"{CONV}.db") as db:
+        db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        db.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"used_claude",))
 
 
 class _NtOs:
@@ -603,6 +620,7 @@ def test_sessionstart_main_under_test_leaves_the_checkout_bin_untouched(tmp_path
         target.write_bytes(before)
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_sessionstart_spawns_leg_with_conversation_id_and_notes_visibly(home, agy_env, monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)) or FakeProc())
@@ -624,6 +642,7 @@ def config_home(home, monkeypatch):
     return cfg
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_register_with_an_agy_1_5_17_payload_records_the_launch_dir_not_the_config_home(home, config_home, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
@@ -637,6 +656,7 @@ def test_register_with_an_agy_1_5_17_payload_records_the_launch_dir_not_the_conf
     assert json.loads(record_path(home).read_text())["cwd"] == str(launch_dir)
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_pending_start_with_only_config_home_candidates_stores_no_cwd(home, config_home, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
@@ -669,6 +689,7 @@ def test_a_config_home_cwd_already_on_a_current_record_is_replaced_by_the_launch
     assert json.loads(record_path(home).read_text())["cwd"] == str(home)
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_sessionstart_with_only_conversation_id_registers_a_pending_leg(home, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
@@ -689,6 +710,7 @@ def _main_texts(monkeypatch, capsys, payload):
     return [s["systemMessage"]["systemMessage"] for s in json.loads(capsys.readouterr().out).get("injectSteps", [])]
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_sessionstart_with_a_pending_leg_adds_no_first_action_note(home, monkeypatch, capsys):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
@@ -700,6 +722,7 @@ def test_sessionstart_with_a_pending_leg_adds_no_first_action_note(home, monkeyp
     assert texts == [sess.NOTE]
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_sessionstart_with_a_live_leg_gives_only_the_registration_note(home, agy_env, monkeypatch, capsys):
     monkeypatch.setattr(pre, "agy_ancestor_pid", os.getpid)
     loader = sess.load_sibling
@@ -819,6 +842,74 @@ def test_main_with_engine_root_refreshes_before_registering(tmp_path, monkeypatc
     monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
     assert sess.main(["--engine-root", str(eng)]) == 0
     assert (here / "a.py").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("store_state", ["missing", "no-table", "empty", "corrupt"])
+@pytest.mark.parametrize("flag", ["0", "false"])
+def test_first_sessionstart_refreshes_and_injects_without_root_proof(home, monkeypatch, capsys, store_state, flag):
+    here, eng, src = _vendor_pair(home)
+    (src / "a.py").write_bytes(b"new")
+    (here / "a.py").write_bytes(b"old")
+    repo = home / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("First session standing instructions", encoding="utf-8")
+    store = home / "store"
+    store.mkdir()
+    db_path = store / f"{CONV}.db"
+    if store_state == "corrupt":
+        db_path.write_bytes(b"not a database")
+    elif store_state != "missing":
+        with sqlite3.connect(db_path) as db:
+            if store_state == "empty":
+                db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+            else:
+                db.execute("CREATE TABLE other (idx INTEGER)")
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(store))
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", flag)
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "grant")
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / "app"))
+    monkeypatch.setattr(sess, "HERE", here)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV, "cwd": str(repo)})))
+    assert sess.main(["--engine-root", str(eng)]) == 0
+    texts = [s["systemMessage"]["systemMessage"] for s in json.loads(capsys.readouterr().out).get("injectSteps", [])]
+    assert any("First session standing instructions" in text for text in texts)
+    assert not any("Worker mode:" in text or sess.HEADLESS_EM_NOTE in text or sess.NOTE in text for text in texts)
+    assert (here / "a.py").read_bytes() == b"new"
+    assert not record_path(home).exists()
+
+
+def test_evidence_read_failure_still_delivers_guidance_without_enrolling(home, monkeypatch, capsys):
+    from _unimatrix import session_role
+
+    def unavailable(*args, **kwargs):
+        raise OSError("role evidence unavailable")
+
+    monkeypatch.setattr(session_role, "evidence_for", unavailable)
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "grant")
+    (home / "AGENTS.md").write_text("First session rules", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV, "cwd": str(home)})))
+    assert sess.main(["--engine-root", str(BIN.parents[1])]) == 0
+    notes = json.loads(capsys.readouterr().out)["injectSteps"]
+    assert len(notes) == 1 and "First session rules" in notes[0]["systemMessage"]["systemMessage"]
+    assert not record_path(home).exists()
+
+
+def test_explicit_child_suppresses_guidance_even_when_store_evidence_fails(home, monkeypatch, capsys):
+    from _unimatrix import session_role
+
+    def unavailable(*args, **kwargs):
+        raise OSError("role evidence unavailable")
+
+    monkeypatch.setattr(session_role, "evidence_for", unavailable)
+    monkeypatch.setattr(sess, "_refresh_vendored", lambda *a: pytest.fail("child refreshed vendored files"))
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "grant")
+    (home / "AGENTS.md").write_text("First session rules", encoding="utf-8")
+    payload = {"conversationId": CONV, "cwd": str(home), "agentId": "child"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert sess.main(["--engine-root", str(BIN.parents[1])]) == 0
+    notes = json.loads(capsys.readouterr().out)["injectSteps"]
+    assert len(notes) == 1 and "Worker mode:" in notes[0]["systemMessage"]["systemMessage"]
+    assert not record_path(home).exists()
 
 
 def test_stashed_pretool_advisories_are_injected_once_at_preinvocation(home, capsys, monkeypatch):
@@ -999,15 +1090,19 @@ def test_sessionstart_worker_marker_adds_pointer_step_even_unregistered(home, mo
 
 
 @pytest.mark.parametrize("marker,value", [
-    ("COORDINATOR_AGENT_WORKER", "1"), ("COORDINATOR_PARENT_SESSION_ID", "parent"),
+    ("COORDINATOR_AGENT_WORKER", "1"), ("COORDINATOR_AGENT_WORKER", " YES "),
+    ("COORDINATOR_AGENT_WORKER", "TrUe"), ("COORDINATOR_PARENT_SESSION_ID", "parent"),
     ("COORDINATOR_AGENT_ROLE", "reviewer"), ("agentId", "child"), ("agent_id", "child"),
     ("parent_cascade_id", "native-store-parent")])
-def test_worker_sessionstart_preserves_doctrine_without_enrolling(home, monkeypatch, capsys, marker, value):
+def test_worker_sessionstart_skips_doctrine_and_refresh_without_enrolling(home, monkeypatch, capsys, marker, value):
     import sqlite3
     from coordinator_core.host_hooks import agy_adapter
 
     for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "false")
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "grant")
+    monkeypatch.setattr(sess, "_refresh_vendored", lambda *a: pytest.fail("child refreshed vendored files"))
     repo = home / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
@@ -1033,11 +1128,11 @@ def test_worker_sessionstart_preserves_doctrine_without_enrolling(home, monkeypa
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("worker spawned a process"))
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     assert sess.main([]) == 0
-    texts = [s["systemMessage"]["systemMessage"] for s in json.loads(capsys.readouterr().out)["injectSteps"]]
-    assert any("Worker standing instructions" in text for text in texts)
-    assert sess.NOTE not in texts and not (home / "unimatrix").exists()
-    if marker == "COORDINATOR_AGENT_WORKER":
-        assert any("worker-mode.md" in text for text in texts)
+    texts = [s["systemMessage"]["systemMessage"] for s in json.loads(capsys.readouterr().out).get("injectSteps", [])]
+    assert not any("Worker standing instructions" in text for text in texts)
+    assert sess.NOTE not in texts and sess.HEADLESS_EM_NOTE not in texts and not (home / "unimatrix").exists()
+    if marker in ("COORDINATOR_AGENT_WORKER", "agentId", "agent_id"):
+        assert any("coordinator/docs/wiki/non-claude-workers/worker-mode.md" in text for text in texts)
 
 
 def test_root_sessionstart_enrolls_when_native_metadata_has_no_parent(home, monkeypatch, capsys):
@@ -1047,6 +1142,8 @@ def test_root_sessionstart_enrolls_when_native_metadata_has_no_parent(home, monk
     for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID", "ANTIGRAVITY_CSRF_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "em")
+    monkeypatch.setenv("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "grant")
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(home))
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(Path(agy_adapter.__file__).resolve().parents[2]))
     monkeypatch.setattr(agy_adapter, "conversations_dir", lambda: home)
     with sqlite3.connect(home / f"{CONV}.db") as db:
@@ -1058,7 +1155,8 @@ def test_root_sessionstart_enrolls_when_native_metadata_has_no_parent(home, monk
     monkeypatch.setattr(sess, "load_sibling", lambda n: pre if n == "unimatrix-agy-hook-pretool" else loader(n))
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV})))
     assert sess.main([]) == 0
-    assert sess.NOTE in capsys.readouterr().out
+    notes = json.loads(capsys.readouterr().out)["injectSteps"]
+    assert notes[0]["systemMessage"]["systemMessage"] == f"{sess.NOTE}\n{sess.HEADLESS_EM_NOTE}"
     assert json.loads(record_path(home).read_text())["conversation"] == CONV
     peers = json.loads((home / "unimatrix" / "peers.json").read_text())
     rows = peers["peers"] if isinstance(peers, dict) else peers
@@ -1135,7 +1233,8 @@ def test_sessionstart_oversize_claude_md_truncates_on_line_boundary(tmp_path):
     capped = sess._repo_claude_md(str(repo), max_bytes=600)
     assert capped is not None
     assert len(capped.encode("utf-8")) <= 600
-    assert capped.endswith("x" * 80)
+    assert "x" * 80 in capped and "Truncated" in capped
+    assert str(repo / "CLAUDE.md") in capped
 
 
 def _engine_root() -> str:
@@ -1204,6 +1303,7 @@ def test_sessionstart_registers_external_session_when_stamped_engine_root_presen
     assert sess.register_external_session(CONV, str(tmp_path), rec_file, engine_root=str(unstamped)) is False
 
 
+@pytest.mark.usefixtures("proved_root")
 @pytest.mark.parametrize("cold", [False, True])
 def test_sessionstart_alone_registers_the_roster_row_with_the_roster_name(home, tmp_path, monkeypatch, capsys, cold):
     from coordinator_core.session import external_registry
@@ -1365,6 +1465,7 @@ def _sess_with_tree(monkeypatch, tree, payload):
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc())
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_sessionstart_records_the_agy_ancestor_and_workspace_cwd(home, agy_env, monkeypatch, capsys):
     _sess_with_tree(monkeypatch, AGY_TREE, {"conversationId": CONV, "workspacePaths": ["/repo/x", "/other"]})
     assert sess.main() == 0
@@ -1399,6 +1500,7 @@ def test_payload_cwd_falls_back_to_first_workspace_path(payload, expected):
     assert sess.payload_cwd(payload) == expected
 
 
+@pytest.mark.usefixtures("proved_root")
 def test_register_stamps_workspace_cwd_when_payload_cwd_absent(home, agy_env, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc())
     sess.register({"conversationId": CONV, "workspacePaths": ["/repo/x"]}, 77)

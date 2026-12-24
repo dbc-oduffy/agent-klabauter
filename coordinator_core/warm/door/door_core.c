@@ -746,13 +746,51 @@ void door_serve_request_free(door_serve_request_t *req) {
     memset(req, 0, sizeof *req);
 }
 
+static const char b64_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static int b64_append(buf_t *b, const char *data, size_t len) {
+    for (size_t i = 0; i < len; i += 3) {
+        size_t left = len - i;
+        unsigned v = (unsigned)(unsigned char)data[i] << 16;
+        if (left > 1) v |= (unsigned)(unsigned char)data[i + 1] << 8;
+        if (left > 2) v |= (unsigned char)data[i + 2];
+        char quad[4] = {b64_alphabet[v >> 18], b64_alphabet[(v >> 12) & 63],
+                        left > 1 ? b64_alphabet[(v >> 6) & 63] : '=', left > 2 ? b64_alphabet[v & 63] : '='};
+        if (!buf_append(b, quad, 4)) return 0;
+    }
+    return 1;
+}
+
+static int b64_decode(const char *s, size_t len, buf_t *out) {
+    if (len % 4) return 0;
+    for (size_t i = 0; i < len; i += 4) {
+        size_t pad = 0;
+        if (i + 4 == len && s[i + 3] == '=') pad = s[i + 2] == '=' ? 2 : 1;
+        unsigned v = 0;
+        for (size_t k = 0; k < 4; k++) {
+            const char *at = k < 4 - pad ? (const char *)memchr(b64_alphabet, s[i + k], 64) : b64_alphabet;
+            if (!at) return 0;
+            v = (v << 6) | (unsigned)(at - b64_alphabet);
+        }
+        char bytes[3] = {(char)(v >> 16), (char)(v >> 8), (char)v};
+        if (!buf_append(out, bytes, 3 - pad)) return 0;
+    }
+    return 1;
+}
+
+static int serve_append_exact(buf_t *b, const char *key, const buf_t *text) {
+    if (!text || serve_utf8_ok(text->data, text->len)) return 1;
+    return buf_append_cstr(b, key) && b64_append(b, text->data, text->len) && buf_append_cstr(b, "\"");
+}
+
 int door_serve_answer(buf_t *b, const char *id, long code, const buf_t *out, const buf_t *err) {
     size_t before = b->len;
     char number[48];
     snprintf(number, sizeof number, ",\"code\":%ld,\"out\":\"", code);
     if (buf_append_cstr(b, "{\"id\":") && buf_append_cstr(b, id) && buf_append_cstr(b, number) &&
         serve_append_text(b, out) && buf_append_cstr(b, "\",\"err\":\"") && serve_append_text(b, err) &&
-        buf_append_cstr(b, "\"}\n"))
+        buf_append_cstr(b, "\"") && serve_append_exact(b, ",\"out_b64\":\"", out) &&
+        serve_append_exact(b, ",\"err_b64\":\"", err) && buf_append_cstr(b, "}\n"))
         return 1;
     b->len = before;
     return 0;
@@ -769,7 +807,7 @@ static int parse_json_int(cursor_t *c, long *out) {
 }
 
 
-static int parse_result_object(cursor_t *c, result_fields_t *rf) {
+static int parse_result_fields(cursor_t *c, result_fields_t *rf, buf_t b64[2]) {
     skip_ws(c);
     if (c->p >= c->end || *c->p != '{') return 0;
     c->p++;
@@ -805,12 +843,47 @@ static int parse_result_object(cursor_t *c, result_fields_t *rf) {
             if (state.len < sizeof rf->state) memcpy(rf->state, state.data, state.len);
             free(state.data);
             matched = 1;
+        } else if (key.len == 10 && (memcmp(key.data, "stdout_b64", 10) == 0 ||
+                                     memcmp(key.data, "stderr_b64", 10) == 0)) {
+            buf_t *bytes = &b64[memcmp(key.data, "stderr", 6) == 0];
+            buf_t text;
+            if (!buf_init(&text, 256) || !parse_json_string(c, &text)) { free(key.data); return 0; }
+            free(bytes->data);
+            int ok = buf_init(bytes, text.len + 1) && b64_decode(text.data, text.len, bytes);
+            free(text.data);
+            if (!ok) { free(key.data); return 0; }
+            matched = 1;
+        } else if (key.len == 6 && memcmp(key.data, "queued", 6) == 0 && c->end - c->p >= 4 &&
+                   memcmp(c->p, "true", 4) == 0) {
+            c->p += 4;
+            rf->queued = 1;
+            matched = 1;
         }
         free(key.data);
         if (!matched) {
             if (!skip_json_value(c)) return 0;
         }
     }
+}
+
+static int parse_result_object(cursor_t *c, result_fields_t *rf) {
+    buf_t b64[2] = {{0, 0, 0}, {0, 0, 0}};
+    int ok = parse_result_fields(c, rf, b64);
+    if (ok && b64[0].data) {
+        free(rf->stdout_buf.data);
+        rf->stdout_buf = b64[0];
+        rf->have_stdout = 1;
+        b64[0].data = NULL;
+    }
+    if (ok && b64[1].data) {
+        free(rf->stderr_buf.data);
+        rf->stderr_buf = b64[1];
+        rf->have_stderr = 1;
+        b64[1].data = NULL;
+    }
+    free(b64[0].data);
+    free(b64[1].data);
+    return ok;
 }
 
 
@@ -898,6 +971,404 @@ int parse_response_envelope_msg(
     }
 
     return saw_result && rf->have_stdout && rf->have_stderr && rf->have_exit_code;
+}
+
+
+typedef struct merge_value {
+    char kind;
+    buf_t key, text;
+    struct merge_value *first, *next;
+} merge_value_t;
+
+#define MERGE_DEPTH_MAX 200
+
+static void merge_free(merge_value_t *v) {
+    while (v) {
+        merge_value_t *next = v->next;
+        merge_free(v->first);
+        free(v->key.data);
+        free(v->text.data);
+        free(v);
+        v = next;
+    }
+}
+
+static merge_value_t *merge_new(char kind) {
+    merge_value_t *v = (merge_value_t *)calloc(1, sizeof *v);
+    if (v) v->kind = kind;
+    return v;
+}
+
+static merge_value_t *merge_string(const char *data, size_t len) {
+    merge_value_t *v = merge_new('"');
+    if (v && !(buf_init(&v->text, len + 1) && buf_append(&v->text, data, len))) {
+        merge_free(v);
+        return NULL;
+    }
+    return v;
+}
+
+static int merge_text_is(const buf_t *text, const char *want) {
+    size_t len = strlen(want);
+    return text->len == len && memcmp(text->data, want, len) == 0;
+}
+
+static merge_value_t **merge_slot(merge_value_t *object, const char *key, size_t len) {
+    merge_value_t **slot = &object->first;
+    while (*slot && !((*slot)->key.len == len && memcmp((*slot)->key.data, key, len) == 0)) slot = &(*slot)->next;
+    return slot;
+}
+
+static merge_value_t *merge_get(merge_value_t *object, const char *key) {
+    return object && object->kind == '{' ? *merge_slot(object, key, strlen(key)) : NULL;
+}
+
+static int merge_is(const merge_value_t *v, char kind, const char *want) {
+    return v && v->kind == kind && merge_text_is(&v->text, want);
+}
+
+static void merge_put(merge_value_t *object, merge_value_t *v) {
+    merge_value_t **slot = merge_slot(object, v->key.data, v->key.len);
+    merge_value_t *old = *slot;
+    v->next = old ? old->next : NULL;
+    *slot = v;
+    if (old) {
+        old->next = NULL;
+        merge_free(old);
+    }
+}
+
+/* invariant: takes ownership of `v`, also when it fails. */
+static int merge_set(merge_value_t *object, const char *key, merge_value_t *v) {
+    if (!v) return 0;
+    v->key.len = 0;
+    if (!v->key.data && !buf_init(&v->key, strlen(key) + 1)) {
+        merge_free(v);
+        return 0;
+    }
+    if (!buf_append_cstr(&v->key, key)) {
+        merge_free(v);
+        return 0;
+    }
+    merge_put(object, v);
+    return 1;
+}
+
+static int merge_parse_text(cursor_t *c, buf_t *out) {
+    if (c->p >= c->end || *c->p != '"') return 0;
+    const char *p = c->p + 1;
+    for (; p < c->end && *p != '"'; p++) {
+        if ((unsigned char)*p < 0x20) return 0;
+        if (*p != '\\') continue;
+        if (++p >= c->end) return 0;
+        if (*p != 'u') {
+            if (!*p || !strchr("\"\\/bfnrt", *p)) return 0;
+            continue;
+        }
+        unsigned cp;
+        if (c->end - p <= 4 || !private_u16(p + 1, &cp)) return 0;
+        p += 4;
+    }
+    return buf_init(out, (size_t)(p - c->p) + 1) && parse_json_string(c, out);
+}
+
+static merge_value_t *merge_parse(cursor_t *c, int depth) {
+    static const char *const words[] = {"true", "false", "null", "NaN", "Infinity", "-Infinity"};
+    skip_ws(c);
+    if (c->p >= c->end || depth > MERGE_DEPTH_MAX) return NULL;
+    char ch = *c->p;
+    if (ch == '"') {
+        merge_value_t *v = merge_new('"');
+        if (v && merge_parse_text(c, &v->text)) return v;
+        merge_free(v);
+        return NULL;
+    }
+    if (ch == '{' || ch == '[') {
+        char close = ch == '{' ? '}' : ']';
+        merge_value_t *v = merge_new(ch);
+        if (!v) return NULL;
+        c->p++;
+        skip_ws(c);
+        if (c->p < c->end && *c->p == close) {
+            c->p++;
+            return v;
+        }
+        merge_value_t **tail = &v->first;
+        for (;;) {
+            buf_t key = {0, 0, 0};
+            if (ch == '{') {
+                skip_ws(c);
+                if (!merge_parse_text(c, &key)) { free(key.data); break; }
+                skip_ws(c);
+                if (c->p >= c->end || *c->p != ':') { free(key.data); break; }
+                c->p++;
+            }
+            merge_value_t *item = merge_parse(c, depth + 1);
+            if (!item) { free(key.data); break; }
+            if (ch == '{') {
+                item->key = key;
+                merge_put(v, item);
+            } else {
+                *tail = item;
+                tail = &item->next;
+            }
+            skip_ws(c);
+            if (c->p >= c->end) break;
+            char sep = *c->p++;
+            if (sep == close) return v;
+            if (sep != ',') break;
+        }
+        merge_free(v);
+        return NULL;
+    }
+    const char *start = c->p;
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
+        size_t len = strlen(words[i]);
+        if ((size_t)(c->end - c->p) >= len && memcmp(c->p, words[i], len) == 0) {
+            c->p += len;
+            break;
+        }
+    }
+    if (c->p == start && !serve_number(c)) return NULL;
+    merge_value_t *v = merge_new('v');
+    if (v && buf_init(&v->text, (size_t)(c->p - start) + 1) && buf_append(&v->text, start, (size_t)(c->p - start)))
+        return v;
+    merge_free(v);
+    return NULL;
+}
+
+static merge_value_t *merge_object(const buf_t *out) {
+    if (!out->len || !serve_utf8_ok(out->data, out->len)) return NULL;
+    cursor_t c = {out->data, out->data + out->len};
+    if (out->len >= 3 && memcmp(c.p, "\xEF\xBB\xBF", 3) == 0) c.p += 3;
+    merge_value_t *v = merge_parse(&c, 0);
+    skip_ws(&c);
+    if (v && v->kind == '{' && c.p == c.end) return v;
+    merge_free(v);
+    return NULL;
+}
+
+/* external-constraint: the Python launcher must write the same bytes, so this escapes exactly as
+ * `json.dumps(s, ensure_ascii=False)` does. */
+static int merge_write_text(buf_t *b, const buf_t *text) {
+    if (!buf_append_cstr(b, "\"")) return 0;
+    for (size_t at = 0; at < text->len;) {
+        size_t n = serve_utf8_char((const unsigned char *)text->data + at, text->len - at);
+        char ch = text->data[at];
+        int ok;
+        if (!n) ok = buf_append_cstr(b, "\xEF\xBF\xBD");
+        else if (ch == '\b') ok = buf_append_cstr(b, "\\b");
+        else if (ch == '\f') ok = buf_append_cstr(b, "\\f");
+        else if (n == 1) ok = buf_append_json_escaped(b, &ch, 1);
+        else ok = buf_append(b, text->data + at, n);
+        if (!ok) return 0;
+        at += n ? n : 1;
+    }
+    return buf_append_cstr(b, "\"");
+}
+
+static int merge_write(buf_t *b, const merge_value_t *v) {
+    if (v->kind == 'v') return buf_append(b, v->text.data, v->text.len);
+    if (v->kind == '"') return merge_write_text(b, &v->text);
+    if (!buf_append_cstr(b, v->kind == '{' ? "{" : "[")) return 0;
+    for (const merge_value_t *item = v->first; item; item = item->next) {
+        if (item != v->first && !buf_append_cstr(b, ",")) return 0;
+        if (v->kind == '{' && !(merge_write_text(b, &item->key) && buf_append_cstr(b, ":"))) return 0;
+        if (!merge_write(b, item)) return 0;
+    }
+    return buf_append_cstr(b, v->kind == '{' ? "}" : "]");
+}
+
+static int merge_line(buf_t *b, const char *data, size_t len) {
+    if (!len) return 1;
+    if (b->len && b->data[b->len - 1] != '\n' && !buf_append_cstr(b, "\n")) return 0;
+    return buf_append(b, data, len);
+}
+
+static int merge_field(buf_t *b, const merge_value_t *v) {
+    return !v || v->kind != '"' || merge_line(b, v->text.data, v->text.len);
+}
+
+static int merge_piece(buf_t *b, const char *data, size_t len) {
+    while (len && (data[len - 1] == '\n' || data[len - 1] == '\r')) len--;
+    return merge_line(b, data, len);
+}
+
+static int merge_answer_pieces(merge_value_t *answer, buf_t *context, buf_t *message) {
+    const merge_value_t *added = merge_get(merge_get(answer, "hookSpecificOutput"), "additionalContext");
+    const merge_value_t *said = merge_get(answer, "systemMessage");
+    return (!added || added->kind != '"' || merge_piece(context, added->text.data, added->text.len)) &&
+           (!said || said->kind != '"' || merge_piece(message, said->text.data, said->text.len));
+}
+
+typedef struct {
+    merge_value_t *json; /* the answer of a part that exited 0 and printed one object */
+    int refuses;
+} merge_part_t;
+
+static int merge_blocks(merge_value_t *answer) {
+    merge_value_t *specific = merge_get(answer, "hookSpecificOutput");
+    return merge_is(merge_get(answer, "decision"), '"', "block") ||
+           merge_is(merge_get(answer, "continue"), 'v', "false") ||
+           merge_is(merge_get(specific, "permissionDecision"), '"', "deny") ||
+           merge_is(merge_get(merge_get(specific, "decision"), "behavior"), '"', "deny");
+}
+
+static int merge_reasons(buf_t *err, merge_value_t *answer) {
+    merge_value_t *specific = merge_get(answer, "hookSpecificOutput");
+    merge_value_t *decision = merge_get(specific, "decision");
+    if (merge_is(merge_get(specific, "permissionDecision"), '"', "deny") &&
+        !merge_field(err, merge_get(specific, "permissionDecisionReason")))
+        return 0;
+    if (merge_is(merge_get(answer, "decision"), '"', "block") && !merge_field(err, merge_get(answer, "reason")))
+        return 0;
+    if (merge_is(merge_get(answer, "continue"), 'v', "false") && !merge_field(err, merge_get(answer, "stopReason")))
+        return 0;
+    return !merge_is(merge_get(decision, "behavior"), '"', "deny") ||
+           merge_field(err, merge_get(decision, "message"));
+}
+
+static merge_value_t *merge_shift(merge_value_t *object) {
+    merge_value_t *v = object->first;
+    if (v) {
+        object->first = v->next;
+        v->next = NULL;
+    }
+    return v;
+}
+
+static void merge_specific(merge_value_t *base, merge_value_t *from) {
+    merge_value_t *theirs = merge_get(from, "permissionDecision");
+    merge_value_t *ours = merge_get(base, "permissionDecision");
+    int decides = theirs != NULL;
+    int wins = decides && (!ours || (merge_is(theirs, '"', "ask") && merge_is(ours, '"', "allow")));
+    if (wins) {
+        merge_value_t **reason = merge_slot(base, "permissionDecisionReason", strlen("permissionDecisionReason"));
+        merge_value_t *old = *reason;
+        if (old) {
+            *reason = old->next;
+            old->next = NULL;
+            merge_free(old);
+        }
+    }
+    for (merge_value_t *v; (v = merge_shift(from)) != NULL;) {
+        int decision = merge_text_is(&v->key, "permissionDecision") ||
+                       merge_text_is(&v->key, "permissionDecisionReason");
+        int take = decides && decision ? wins
+                   : merge_text_is(&v->key, "updatedInput") || !*merge_slot(base, v->key.data, v->key.len);
+        if (take) merge_put(base, v);
+        else merge_free(v);
+    }
+}
+
+static void merge_answer(merge_value_t *base, merge_value_t *from) {
+    for (merge_value_t *v; (v = merge_shift(from)) != NULL;) {
+        merge_value_t *mine = *merge_slot(base, v->key.data, v->key.len);
+        if (!mine) {
+            merge_put(base, v);
+            continue;
+        }
+        if (merge_text_is(&v->key, "hookSpecificOutput") && mine->kind == '{' && v->kind == '{')
+            merge_specific(mine, v);
+        merge_free(v);
+    }
+}
+
+static int merge_refusal_text(const door_hook_part_t *parts, merge_part_t *seen, size_t n, size_t winner,
+                              door_hook_part_t *out) {
+    buf_t *err = &out->err;
+    out->code = 2;
+    if (!merge_line(err, parts[winner].err.data, parts[winner].err.len)) return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i == winner) continue;
+        if (seen[i].json) {
+            merge_value_t *specific = merge_get(seen[i].json, "hookSpecificOutput");
+            if (!merge_field(err, merge_get(specific, "additionalContext")) ||
+                !merge_field(err, merge_get(seen[i].json, "systemMessage")) || !merge_reasons(err, seen[i].json))
+                return 0;
+        } else if (!merge_line(err, parts[i].out.data, parts[i].out.len)) {
+            return 0;
+        }
+        if (!merge_line(err, parts[i].err.data, parts[i].err.len)) return 0;
+    }
+    return 1;
+}
+
+static int merge_joined(const char *event, const door_hook_part_t *parts, merge_part_t *seen, size_t n,
+                        size_t winner, door_hook_part_t *out, buf_t *context, buf_t *message) {
+    int to_context = !strcmp(event, "UserPromptSubmit") || !strcmp(event, "SessionStart");
+    size_t first = winner;
+    for (size_t i = 0; first == n && i < n; i++)
+        if (seen[i].json) first = i;
+    merge_value_t *base = first < n ? seen[first].json : NULL;
+
+    out->code = parts[winner < n ? winner : 0].code;
+    for (size_t i = 0; winner == n && i < n; i++)
+        if (parts[i].code == 0) out->code = 0;
+
+    if (winner < n && (!merge_answer_pieces(base, context, message) ||
+                       !merge_line(&out->err, parts[winner].err.data, parts[winner].err.len)))
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i == winner) continue;
+        const buf_t *said = &parts[i].out;
+        if (seen[i].json) {
+            if (!merge_answer_pieces(seen[i].json, context, message)) return 0;
+        } else if (parts[i].code != 0 || (base && !to_context)) {
+            if (!merge_line(&out->err, said->data, said->len)) return 0;
+        } else if (base) {
+            if (!merge_piece(context, said->data, said->len)) return 0;
+        } else if (!merge_line(&out->out, said->data, said->len)) {
+            return 0;
+        }
+        if (!merge_line(&out->err, parts[i].err.data, parts[i].err.len)) return 0;
+    }
+    if (!base) return 1;
+
+    for (size_t i = 0; winner == n && i < n; i++)
+        if (i != first && seen[i].json) merge_answer(base, seen[i].json);
+    if (context->len) {
+        merge_value_t *specific = merge_get(base, "hookSpecificOutput");
+        if (!specific || specific->kind != '{') {
+            specific = merge_new('{');
+            if (!merge_set(base, "hookSpecificOutput", specific) ||
+                !merge_set(specific, "hookEventName", merge_string(event, strlen(event))))
+                return 0;
+        }
+        if (!merge_set(specific, "additionalContext", merge_string(context->data, context->len))) return 0;
+    }
+    if (message->len && !merge_set(base, "systemMessage", merge_string(message->data, message->len))) return 0;
+    return merge_write(&out->out, base) && buf_append_cstr(&out->out, "\n");
+}
+
+int door_hook_merge(const char *event, const door_hook_part_t *parts, size_t n, door_hook_part_t *out) {
+    memset(out, 0, sizeof *out);
+    if (!n || !buf_init(&out->out, 256) || !buf_init(&out->err, 256)) return 0;
+    if (n == 1) {
+        out->code = parts[0].code;
+        return (!parts[0].out.len || buf_append(&out->out, parts[0].out.data, parts[0].out.len)) &&
+               (!parts[0].err.len || buf_append(&out->err, parts[0].err.data, parts[0].err.len));
+    }
+
+    merge_part_t *seen = (merge_part_t *)calloc(n, sizeof *seen);
+    buf_t context = {0, 0, 0}, message = {0, 0, 0};
+    int ok = seen && buf_init(&context, 64) && buf_init(&message, 64);
+    size_t winner = n;
+    for (size_t i = 0; ok && i < n; i++) {
+        seen[i].json = parts[i].code == 0 ? merge_object(&parts[i].out) : NULL;
+        seen[i].refuses = parts[i].code == 2 || (seen[i].json && merge_blocks(seen[i].json));
+        if (seen[i].refuses && winner == n) winner = i;
+    }
+    if (ok) {
+        ok = winner < n && parts[winner].code == 2
+                 ? merge_refusal_text(parts, seen, n, winner, out)
+                 : merge_joined(event ? event : "", parts, seen, n, winner, out, &context, &message);
+    }
+    for (size_t i = 0; seen && i < n; i++) merge_free(seen[i].json);
+    free(seen);
+    free(context.data);
+    free(message.data);
+    return ok;
 }
 
 
@@ -3232,6 +3703,7 @@ typedef struct {
     size_t nreads;
     pr_words_t roots;   /* `_scratch_roots` */
     int roots_known;    /* 0 not read, 1 read, -1 in doubt */
+    int finds, narrowed, follows; /* judging the starts of a deleting `find`, not an `rm`: see `pr_find_starts` */
 } pr_ctx_t;
 
 static char *pr_alloc(pr_ctx_t *x, size_t n) {
@@ -4295,8 +4767,45 @@ static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, in
     return "is the ROOT of a git repository";
 }
 
+/* `_FIND_ROOT_RE`: a drive root or the home directory, as the engine's guards spell them. */
+static int pr_find_root(const char *t) {
+    static const char *const homes[] = { "~", "$HOME", "${HOME}", NULL };
+    for (const char *const *h = homes; *h; h++) {
+        const char *r = t + strlen(*h);
+        if (pr_starts(t, *h) && (!*r || (*r == '/' && !r[1]))) return 1;
+    }
+    if (pr_alpha(t[0]) && t[1] == ':') return t[2 + strspn(t + 2, "/\\")] == '\0';
+    if (t[0] != '/') return 0;
+    if (pr_alpha(t[1])) t++;
+    return !t[1] || (t[1] == '/' && !t[2]);
+}
+
+/* `_find_reason`. */
+static const char *pr_find_reason(pr_ctx_t *x, const char *why, const char *canonical) {
+    size_t n = strlen(canonical);
+    if (!why && n >= 5 && di_eq(canonical + n - 5, "/.git")) {
+        char parent[PR_PATH];
+        int root = 0;
+        snprintf(parent, sizeof parent, "%.*s", (int)(n - 5), canonical);
+        if (n == 5 || parent[n - 6] == ':') { parent[n - 5] = '/'; parent[n - 4] = '\0'; }
+        const char *above = pr_judge(x, parent, 1, &root);
+        if (above && strstr(above, "repository")) why = "is the .git of a repository";
+    }
+    if (x->narrowed && why && (strstr(why, "repository") || strstr(why, "a folder directly inside"))) return NULL;
+    return why;
+}
+
+static int pr_find_refused(pr_ctx_t *x, const char *start, const char *why) {
+    if (x->reason && x->rcap)
+        snprintf(x->reason, x->rcap,
+                 "BLOCKED by runaway-find: this `find` deletes, and its start '%.300s' %s. Start it at a named folder "
+                 "inside instead%s.", start, why, strstr(why, "repository") ? ", or narrow it with -name" : "");
+    return 1;
+}
+
 /* One operand of a recursive removal run in `here` (NULL: unknown). */
 static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here) {
+    if (x->finds && pr_find_root(operand)) return pr_find_refused(x, operand, "is a whole drive or the home directory");
     char *shown = pr_dup(x, operand, strlen(operand));
     if (!shown) return 0;
     size_t n = strlen(shown), open = 0, shut = 0;
@@ -4340,11 +4849,15 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     char canonical[PR_PATH];
     if (!pr_canonical(target, here, canonical)) return 0;
     int repo_root = 0;
-    const char *why = pr_judge(x, canonical, contents, &repo_root);
+    const char *why = pr_judge(x, canonical, contents || x->finds, &repo_root);
+    if (x->finds) why = pr_find_reason(x, why, canonical);
     if (!why || x->failed) return 0;
     /* `_LINK_COUNTS`: these names are needed, link or not; any other link is only unlinked. */
-    int link_counts = di_eq(why, "is the coordinator settings home") || di_eq(why, "is a filesystem or drive root");
-    if (!contents && !link_counts && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
+    static const char *const counts[] = { "is the coordinator settings home", "is a filesystem or drive root",
+                                          "empties the coordinator settings home", "empties a filesystem or drive root", NULL };
+    int link_counts = dg_in(why, counts);
+    if (!contents && !x->follows && !link_counts && !pr_sep(raw[strlen(raw) - 1]) && pr_askable(canonical) && pr_stat(canonical) == PR_LINK) return 0;
+    if (x->finds) return pr_find_refused(x, operand, why);
     if (x->reason && x->rcap)
         snprintf(x->reason, x->rcap, "BLOCKED: %s'%.300s' %s. Delete a named folder inside it instead.",
                  repo_root ? "" : "recursive delete of ", operand, why);
@@ -4412,7 +4925,7 @@ static void pr_as_judged(char *t) {
                 }
             }
             if (write) {
-                if (w != t) *w++ = '\n';
+                if (line != t) *w++ = '\n';
                 memmove(w, line, n);
                 w += n;
             }
@@ -4423,6 +4936,121 @@ static void pr_as_judged(char *t) {
 }
 
 /* `protected_target`. `base` is the directory the text starts in, NULL when unknown. */
+static const char *pr_base(const char *t) {
+    const char *base = t;
+    for (; *t; t++) if (*t == '/') base = t + 1;
+    return base;
+}
+
+/* `_FIND_FLAG_RE`. */
+static int pr_find_flag(const char *t) {
+    return t[0] == '-' && t[1] && (t[1] == 'O' || t[1 + strspn(t + 1, "HLPEXdsx")] == '\0');
+}
+
+/* `_narrow`. */
+enum { PR_NARROWED = 1, PR_EMPTY = 2, PR_FOLDER = 4 };
+static int pr_narrow(int tested) {
+    return (tested & PR_NARROWED) || (tested & (PR_EMPTY | PR_FOLDER)) == (PR_EMPTY | PR_FOLDER);
+}
+
+/* `_removes`. */
+static int pr_removes(pr_ctx_t *x, pr_words_t w, int depth) {
+    static const char *const removes[] = { "rm", "rmdir", "unlink", NULL };
+    pr_words_t args = { NULL, 0 }, *segs = NULL;
+    size_t ns = 0;
+    if (w.n && di_eq(w.w[0], ")")) { w.w++; w.n--; }
+    const char *verb = pr_verb(x, w, &args);
+    if (dg_in(verb, removes)) return 1;
+    const char *nested = depth < PR_MAX_DEPTH && dg_in(verb, pr_shells) ? pr_nested(x, verb, args) : NULL;
+    if (!nested) return 0;
+    if (!pr_segments(x, nested, 1, &segs, &ns)) pr_segments(x, nested, 0, &segs, &ns);
+    for (size_t s = 0; s < ns && !x->failed; s++) if (pr_removes(x, segs[s], depth + 1)) return 1;
+    return 0;
+}
+
+/* `_find_starts`: the start folders of a `find` that deletes; sets `narrowed` and `follows`. `later` holds the `n`
+ * segments behind it. */
+static void pr_find_starts(pr_ctx_t *x, pr_words_t given, const pr_words_t *later, size_t n, pr_words_t *out) {
+    static const char *const narrows[] = {
+        "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", NULL };
+    static const char *const execs[] = { "-exec", "-execdir", "-ok", "-okdir", NULL };
+    struct { int entry, now, all, negated; } g[8] = { { 0, 0, 1, 0 } };
+    size_t at = 0, i = 0, top = 0;
+    pr_words_t a = { NULL, 0 }, starts = { NULL, 0 };
+    for (size_t k = 0; k < given.n; k++) pr_push(x, &a, given.w[k]);
+    while (a.n && di_eq(a.w[a.n - 1], "\\") && at < n && later[at].n && strchr("()", later[at].w[0][0]) && later[at].w[0][0] &&
+           !later[at].w[0][1] && !x->failed) {
+        a.n--;
+        for (size_t k = 0; k < later[at].n; k++) pr_push(x, &a, later[at].w[k]);
+        at++;
+    }
+    if (x->failed) return;
+    x->follows = 0;
+    while (i < a.n && (di_eq(a.w[i], "-D") || pr_find_flag(a.w[i]))) {
+        x->follows = di_eq(a.w[i], "-H") || di_eq(a.w[i], "-L") || (x->follows && !di_eq(a.w[i], "-P"));
+        i += di_eq(a.w[i], "-D") ? 2 : 1;
+    }
+    for (; i < a.n && a.w[i][0] != '-' && !di_eq(a.w[i], "!") && !di_eq(a.w[i], "\\!") && !di_eq(a.w[i], "("); i++) {
+        const char *r = a.w[i];
+        while (*r >= '0' && *r <= '9') r++;
+        if (*r != '<' && *r != '>') pr_push(x, &starts, a.w[i]);
+    }
+    int negated = 0, deletes = 0, narrowed = 1, prints = 0, printed = 1;
+    while (i < a.n) {
+        const char *t = a.w[i++];
+        if (di_eq(t, "!") || di_eq(t, "\\!") || di_eq(t, "-not")) { negated = !negated; continue; }
+        if (di_eq(t, "(")) {
+            if (top + 1 == sizeof g / sizeof g[0]) return;
+            g[top + 1].entry = g[top + 1].now = g[top].now;
+            g[top + 1].all = 1;
+            g[++top].negated = negated;
+        } else if (di_eq(t, ")") && top) {
+            int narrow = pr_narrow(g[top].now) && g[top].all && !g[top].negated;
+            top--;
+            if (narrow) g[top].now |= PR_NARROWED;
+        } else if (di_eq(t, "-o") || di_eq(t, "-or") || di_eq(t, ",")) {
+            g[top].all &= pr_narrow(g[top].now);
+            g[top].now = g[top].entry;
+        } else if (dg_in(t, narrows)) {
+            const char *v = i < a.n ? a.w[i] : "";
+            i++;
+            while (*v && !pr_word(*v) && (unsigned char)*v < 128) v++;
+            if (*v && !negated) g[top].now |= PR_NARROWED;
+        } else if (di_eq(t, "-type")) {
+            if (!negated && i < a.n && di_eq(a.w[i], "d")) g[top].now |= PR_FOLDER;
+            i++;
+        } else if (di_eq(t, "-empty")) {
+            if (!negated) g[top].now |= PR_EMPTY;
+        } else if (dg_in(t, execs)) {
+            pr_words_t run = { a.w + i, 0 };
+            for (; i < a.n && !di_eq(a.w[i], ";") && !di_eq(a.w[i], "+"); i++) run.n++;
+            if (run.n && pr_removes(x, run, 0)) { deletes = 1; narrowed &= pr_narrow(g[top].now); }
+        } else if (di_eq(t, "-delete")) {
+            deletes = 1;
+            narrowed &= pr_narrow(g[top].now);
+        } else if (di_eq(t, "-print") || di_eq(t, "-print0")) {
+            prints = 1;
+            printed &= pr_narrow(g[top].now);
+        } else if (di_eq(t, "-files0-from")) {
+            return;
+        }
+        negated = 0;
+    }
+    while (at < n && (!later[at].n || (later[at].n == 1 && di_eq(later[at].w[0], ")")))) at++;
+    if (at < n) {
+        int xargs = 0;
+        for (size_t k = 0; k < later[at].n; k++) xargs |= di_eq(pr_base(later[at].w[k]), "xargs");
+        if (xargs && pr_removes(x, later[at], 0)) {
+            deletes = 1;
+            narrowed &= prints ? printed : pr_narrow(g[0].now) && g[0].all;
+        }
+    }
+    x->narrowed = narrowed;
+    if (!deletes) return;
+    if (!starts.n) pr_push(x, &starts, ".");
+    *out = starts;
+}
+
 static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
     pr_words_t *segs = NULL;
     size_t ns = 0, sp = 0, pp = 0;
@@ -4470,9 +5098,13 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
             x->nreads = held;
             continue;
         }
-        if (!di_eq(verb, "rm") && !di_eq(verb, "remove-item") && !di_eq(verb, "ri") && !dg_in(verb, pr_switch_verbs)) continue;
         pr_words_t ops = { NULL, 0 };
-        if (!pr_operands(x, verb, args, &ops)) continue;
+        if (x->finds) {
+            if (di_eq(verb, "find")) pr_find_starts(x, args, segs + s + 1, ns - s - 1, &ops);
+        } else if ((!di_eq(verb, "rm") && !di_eq(verb, "remove-item") && !di_eq(verb, "ri") && !dg_in(verb, pr_switch_verbs)) ||
+                   !pr_operands(x, verb, args, &ops)) {
+            continue;
+        }
         for (size_t i = 0; i < ops.n && !x->failed; i++) {
             pr_block_t *mark = x->blocks;
             size_t used = x->used;
@@ -4495,17 +5127,18 @@ static int pr_delete_word(const char *t) {
     return 0;
 }
 
-static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
+static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap, int finds) {
     if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
     pr_ctx_t x;
     memset(&x, 0, sizeof x);
     x.cwd = cwd && *cwd ? cwd : NULL;
     x.reason = reason;
     x.rcap = rcap;
+    x.finds = finds;
     char *text = pr_dup(&x, cmd, len), base[PR_PATH];
     int r = 0;
     if (text) pr_as_judged(text);
-    if (text && pr_delete_word(text)) {
+    if (text && (finds || pr_delete_word(text))) {
         pr_look_around(&x);
         if (!x.failed) pr_guard_reads(&x, text, &x.reads[x.nreads++]);
         /* `_HERE_STRING_BODY_RE`: a PowerShell here-string body is data. */
@@ -4524,95 +5157,168 @@ static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *re
     return r;
 }
 
-/* `_FIND_ROOT_RE`: a drive root or the home directory, as the engine's guards spell them. */
-static int pr_find_root(const char *t) {
-    static const char *const homes[] = { "~", "$HOME", "${HOME}", NULL };
-    for (const char *const *h = homes; *h; h++) {
-        const char *r = t + strlen(*h);
-        if (pr_starts(t, *h) && (!*r || (*r == '/' && !r[1]))) return 1;
-    }
-    if (pr_alpha(t[0]) && t[1] == ':') return t[2 + strspn(t + 2, "/\\")] == '\0';
-    if (t[0] != '/') return 0;
-    if (pr_alpha(t[1])) t++;
-    return !t[1] || (t[1] == '/' && !t[2]);
-}
-
-static const char *pr_base(const char *t) {
-    const char *base = t;
-    for (; *t; t++) if (*t == '/') base = t + 1;
-    return base;
-}
-
-/* `_find_start`: the drive root or home directory a deleting `find` starts at, else NULL. */
-static const char *pr_find_start(pr_words_t a) {
-    static const char *const execs[] = { "-exec", "-execdir", "-ok", "-okdir", NULL };
-    static const char *const removes[] = { "rm", "rmdir", "unlink", NULL };
-    const char *start = NULL;
-    int deletes = 0, in_exec = 0;
-    size_t i = 0;
-    while (i < a.n && (di_eq(a.w[i], "-H") || di_eq(a.w[i], "-L") || di_eq(a.w[i], "-P"))) i++;
-    size_t tests = i;
-    while (tests < a.n && a.w[tests][0] != '-' && !di_eq(a.w[tests], "!")) tests++;
-    for (size_t k = tests; k < a.n; k++) {
-        const char *t = a.w[k];
-        if (in_exec && dg_in(pr_base(t), removes)) deletes = 1;
-        if (dg_in(t, execs)) in_exec = 1;
-        else if (di_eq(t, ";") || di_eq(t, "+")) in_exec = 0;
-        else if (!in_exec && di_eq(t, "-delete")) deletes = 1;
-    }
-    for (; i < tests && deletes && !start; i++) if (pr_find_root(a.w[i])) start = a.w[i];
-    return start;
-}
-
-static const char *pr_find_walk(pr_ctx_t *x, const char *cmd, int depth) {
-    static const char *const before[] = {
-        "sudo", "command", "time", "env", "nice", "nohup", "exec", "timeout", "stdbuf", NULL };
-    pr_words_t *segs = NULL;
-    size_t ns = 0;
-    char *text = pr_dup(x, cmd, strlen(cmd));
-    if (!text) return NULL;
-    pr_as_judged(text);
-    if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
-    for (size_t s = 0; s < ns && !x->failed; s++) {
-        pr_words_t w = segs[s];
-        const char *wrapped = NULL;
-        size_t i = w.n && di_eq(w.w[0], "(");
-        for (; i < w.n; i++) {
-            const char *t = w.w[i];
-            if (dg_in(t, before)) wrapped = t;
-            else if (wrapped && !di_eq(wrapped, "env") && pr_prefix_takes(wrapped, t)) i++;
-            else if (!di_eq(t, "{") && !(di_is_assignment(t) && !strpbrk(t, " \t\r\n")) &&
-                     !(wrapped && t[0] == '-' && !di_eq(wrapped, "time") && !di_eq(wrapped, "command")) &&
-                     !(wrapped && di_eq(wrapped, "timeout") && dg_is_duration(t))) break;
-        }
-        if (i >= w.n) continue;
-        const char *head = pr_base(w.w[i]), *start = NULL;
-        if (head != w.w[i] && w.w[i][0] != '/') continue;
-        pr_words_t args = { w.w + i + 1, w.n - i - 1 };
-        if (di_eq(head, "find")) start = pr_find_start(args);
-        else if (depth < PR_MAX_DEPTH && dg_in(head, pr_shells)) {
-            const char *nested = pr_nested(x, head, args);
-            if (nested) start = pr_find_walk(x, nested, depth + 1);
-        }
-        if (start) return start;
-    }
-    return NULL;
+static int pr_delete_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
+    return pr_protected(cmd, len, cwd, reason, rcap, 0);
 }
 
 /* `find_refusal`. */
 static int pr_find_deny(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap) {
-    (void)cwd;
-    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
-    pr_ctx_t x;
-    memset(&x, 0, sizeof x);
-    char *text = pr_dup(&x, cmd, len);
-    const char *start = text ? pr_find_walk(&x, text, 0) : NULL;
-    int r = start && !x.failed;
-    if (r && reason && rcap)
-        snprintf(reason, rcap, "BLOCKED by runaway-find: this `find` deletes, and it starts at '%.300s', a whole drive "
-                 "or the home directory. Start it at a named folder inside instead.", start);
-    pr_release(&x, NULL, 0);
-    return r;
+    return pr_protected(cmd, len, cwd, reason, rcap, 1);
+}
+
+/* Commands that destroy uncommitted work, for a call the engine took and never judged in time: the C twin of
+ * coordinator_core/hooks/_unjudged_work_loss.py `form_of`. Only a guard can see what is uncommitted, and asking
+ * again gets a real answer.
+ * external-constraint: DR-402 lets a call proceed without a verdict except where a guard against unrecoverable
+ * loss says so at its own site; this is that site, for `git reset --hard` and a forced `git clean`
+ * (state/apm-rulings/2026-12-23-git-reset-clean-without-verdict.md). Kept apart from
+ * `door_irreversible_command_shapes`, which also denies with the engine down. */
+enum { WL_HARD = 1, WL_FORCE = 2, WL_DRY = 4, WL_STAGED = 8, WL_WORKTREE = 16, WL_WHOLE = 32 };
+
+typedef struct { const char *refused, *counted; } wl_form_t;
+
+/* `_substituted`: the commands run inside `$(...)` or, in a POSIX shell, backticks. */
+static void wl_substituted(pr_ctx_t *x, const char *t, int ps, pr_words_t *out) {
+    size_t n = strlen(t);
+    char escape = ps ? '`' : '\\', quote = 0;
+    for (size_t i = 0; i < n && !x->failed; i++) {
+        char c = t[i];
+        if (quote == '\'') {
+            if (c == '\'') quote = 0;
+        } else if (c == escape) {
+            i++;
+        } else if (c == '`' || (c == '$' && t[i + 1] == '(')) {
+            size_t from = i + (c == '`' ? 1 : 2), end = from;
+            if (c == '`') {
+                const char *e = strchr(t + from, '`');
+                if (!e) return;
+                end = (size_t)(e - t);
+            } else {
+                int depth = 1;
+                char q = 0;
+                for (; end < n; end++) {
+                    char d = t[end];
+                    if (d == '\\' && q != '\'') end++;
+                    else if (q) { if (d == q) q = 0; }
+                    else if (d == '"' || d == '\'') q = d;
+                    else if (d == '(') depth++;
+                    else if (d == ')' && !--depth) break;
+                }
+                if (end > n) end = n;
+            }
+            pr_push(x, out, pr_dup(x, t + from, end - from));
+            i = end;
+        } else if (c == '"') {
+            quote = quote ? 0 : c;
+        } else if (c == '\'' && !quote) {
+            quote = c;
+        } else if (c == '#' && !quote && (i == 0 || strchr(" \t\n;&|(", t[i - 1]))) {
+            const char *e = strchr(t + i, '\n');
+            if (!e) return;
+            i = (size_t)(e - t);
+        }
+    }
+}
+
+/* A PowerShell here-string body is data; a backtick before a line end continues the line. In place. */
+static void wl_powershell_text(char *t) {
+    for (char *p = t; (p = strchr(p, '@')) != NULL; p++) {
+        if (p[1] != '"' && p[1] != '\'') continue;
+        char *b = p + 2 + strspn(p + 2, " \t"), end[4] = { '\n', p[1], '@', '\0' };
+        if (*b == '\r') b++;
+        char *e = *b == '\n' ? strstr(b + 1, end) : NULL;
+        if (!e) continue;
+        p[0] = p[1] = '\'';
+        memmove(p + 2, e + 3, strlen(e + 3) + 1);
+        p++;
+    }
+    char *w = t;
+    for (const char *r = t; *r; r++) {
+        if (r[0] == '`' && (r[1] == '\n' || (r[1] == '\r' && r[2] == '\n'))) { r += r[1] == '\r' ? 2 : 1; *w++ = ' '; }
+        else if (r[0] == '`' && r[1] == '"') r++;
+        else *w++ = *r;
+    }
+    *w = '\0';
+}
+
+/* git also takes an unambiguous start of a long option. */
+static int wl_long(const char *t, size_t n, const char *name) {
+    return n > 4 && n <= strlen(name) && memcmp(t, name, n) == 0;
+}
+
+/* `_flags` and `_has`: the options and the whole-tree operand given to a git subcommand. */
+static int wl_flags(pr_words_t a, int clean) {
+    int got = 0, value = 0, words_only = 0;
+    for (size_t i = 0; i < a.n; i++) {
+        const char *t = a.w[i];
+        if (value) { value = 0; continue; }
+        if (!words_only && di_eq(t, "--")) { words_only = 1; continue; }
+        if (words_only || t[0] != '-') {
+            if (t[0] == '.' && t[1 + strspn(t + 1, "/\\")] == '\0') got |= WL_WHOLE;
+            continue;
+        }
+        size_t n = strcspn(t, ">");
+        if (n > 1 && t[1] == '-') {
+            size_t l = strcspn(t, "=>");
+            if (wl_long(t, l, "--hard")) got |= WL_HARD;
+            if (wl_long(t, l, "--force")) got |= WL_FORCE;
+            if (wl_long(t, l, "--dry-run")) got |= WL_DRY;
+            if (wl_long(t, l, "--staged")) got |= WL_STAGED;
+            if (wl_long(t, l, "--worktree")) got |= WL_WORKTREE;
+            value = clean && n > 3 && n <= 9 && memcmp("--exclude", t, n) == 0;
+            continue;
+        }
+        for (size_t k = 1; k < n; k++) {
+            if (t[k] == 'f') got |= WL_FORCE;
+            else if (t[k] == 'n') got |= WL_DRY;
+            else if (t[k] == 'S') got |= WL_STAGED;
+            else if (t[k] == 'W') got |= WL_WORKTREE;
+            else if (t[k] == 'e' && clean) { value = k + 1 == n; break; }
+        }
+    }
+    return got;
+}
+
+static void wl_git(pr_words_t a, wl_form_t *form) {
+    static const char *const valued[] = {
+        "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", NULL };
+    size_t i = 0;
+    while (i < a.n && a.w[i][0] == '-') i += dg_in(a.w[i], valued) ? 2 : 1;
+    if (i >= a.n) return;
+    const char *sub = a.w[i];
+    pr_words_t rest = { a.w + i + 1, a.n - i - 1 };
+    int got = wl_flags(rest, di_eq(sub, "clean"));
+    if (di_eq(sub, "reset") && (got & WL_HARD)) form->refused = "git reset --hard";
+    else if (di_eq(sub, "clean") && (got & WL_FORCE) && !(got & WL_DRY)) form->refused = "git clean -f";
+    else if (di_eq(sub, "checkout") && (got & (WL_WHOLE | WL_FORCE)))
+        form->counted = got & WL_FORCE ? "git checkout -f" : "git checkout -- .";
+    else if (di_eq(sub, "restore") && (got & WL_WHOLE) && (!(got & WL_STAGED) || (got & WL_WORKTREE)))
+        form->counted = "git restore .";
+}
+
+/* `commands` and `form_of`: the first refused form ends the walk. */
+static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, wl_form_t *form) {
+    if (strlen(cmd) > PR_MAX_COMMAND) return;
+    char *text = pr_dup(x, cmd, strlen(cmd));
+    if (!text) return;
+    if (ps) wl_powershell_text(text);
+    pr_as_judged(text);
+    if (depth < 4) {
+        pr_words_t inner = { NULL, 0 };
+        wl_substituted(x, text, ps, &inner);
+        for (size_t i = 0; i < inner.n && !form->refused && !x->failed; i++) wl_walk(x, inner.w[i], ps, depth + 1, form);
+    }
+    pr_words_t *segs = NULL;
+    size_t ns = 0;
+    if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
+    for (size_t s = 0; s < ns && !form->refused && !x->failed; s++) {
+        pr_words_t args = { NULL, 0 };
+        const char *verb = pr_verb(x, segs[s], &args);
+        int host = dg_in(verb, pr_ps_hosts);
+        const char *nested = depth < 4 && (host || dg_in(verb, pr_shells)) ? pr_nested(x, verb, args) : NULL;
+        if (nested) wl_walk(x, nested, host, depth + 1, form);
+        if (!form->refused && di_eq(verb, "git")) wl_git(args, form);
+    }
 }
 
 typedef struct {
@@ -4659,7 +5365,31 @@ static int dg_override_set(const char *env_s, const char *env_e, const char *nam
     return set;
 }
 
-static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int judges_only) {
+/* 1 refused, 2 allowed but counted, 0 no such command; `form` receives its name. */
+static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, const char *env_e, char *form, size_t cap) {
+    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len) || !dg_has(cmd, len, "git")) return 0;
+    pr_ctx_t x;
+    memset(&x, 0, sizeof x);
+    wl_form_t found = { NULL, NULL };
+    char *text = pr_dup(&x, cmd, len);
+    if (text) wl_walk(&x, text, ps, 0, &found);
+    int failed = x.failed;
+    pr_release(&x, NULL, 0);
+    const char *name = found.refused ? found.refused : found.counted;
+    if (failed || !name) return 0;
+    if (form && cap) snprintf(form, cap, "%s", name);
+    if (!found.refused) return 2;
+    int off = di_eq(name, "git clean -f")
+                  ? dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_CLEAN")
+                  : dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_ORPHAN") ||
+                        dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT");
+    return off ? 2 : 1;
+}
+
+/* Which rows `dg_payload_verdict` asks. */
+enum { DG_ALL = 0, DG_JUDGES = 1, DG_WORK_LOSS = 2 };
+
+static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int which) {
     if (reason && rcap) reason[0] = '\0';
     if (!payload) return 0;
     cursor_t c = { payload, payload + plen };
@@ -4710,10 +5440,14 @@ static int dg_payload_verdict(const char *payload, size_t plen, char *reason, si
             }
         }
     }
+    if (which == DG_WORK_LOSS) {
+        if (event.len && cmd.len) r = wl_judge(cmd.data, cmd.len, ps, env_s, env_e, reason, rcap);
+        goto out;
+    }
     if (!buf_append(&cwd, "", 1)) goto out;
     for (size_t k = 0; k < sizeof door_native_guard_rows / sizeof door_native_guard_rows[0] && !r; k++) {
         const door_native_guard_row_t *row = &door_native_guard_rows[k];
-        if (judges_only && !row->judge) continue;
+        if (which == DG_JUDGES && !row->judge) continue;
         if (!cmd.len || !(dg_has(cmd.data, cmd.len, row->needle) ||
                           (row->needle2 && dg_has(cmd.data, cmd.len, row->needle2))))
             continue;
@@ -4734,11 +5468,25 @@ out:
 }
 
 int door_native_guard_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
-    return dg_payload_verdict(payload, plen, reason, rcap, 0);
+    return dg_payload_verdict(payload, plen, reason, rcap, DG_ALL);
 }
 
 int door_protected_delete_verdict(const char *payload, size_t plen, char *reason, size_t rcap) {
-    return dg_payload_verdict(payload, plen, reason, rcap, 1);
+    return dg_payload_verdict(payload, plen, reason, rcap, DG_JUDGES);
+}
+
+int door_work_loss_without_verdict(const char *payload, size_t plen, char *form, size_t cap) {
+    return dg_payload_verdict(payload, plen, form, cap, DG_WORK_LOSS);
+}
+
+int door_reply_ran_out_of_time(const char *out, size_t len) {
+    return out && dg_has(out, len, "coordinator: guard did not finish in time");
+}
+
+int door_error_no_verdict(long code, const char *detail) {
+    if (code == JSONRPC_WARM_DISPATCH_INDETERMINATE)
+        return detail && strstr(detail, "[worker_died:") ? DOOR_NO_VERDICT_WORKER_LOST : DOOR_NO_VERDICT_LATE;
+    return code == JSONRPC_POOL_NOT_STARTED ? DOOR_NO_VERDICT_LATE : 0;
 }
 
 int door_reply_says_guard_did_not_run(const char *out, size_t len) {

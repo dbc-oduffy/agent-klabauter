@@ -12,6 +12,7 @@ import yaml
 import coordinator_core.ops.dispatch_emit as _pkg
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.testing.node_host import host
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -75,7 +76,7 @@ def _fire(script: Path, args: Path | None, backend: str | None, tmp_path: Path) 
         command.append(str(args))
     if backend is not None:
         command += ["--backend", backend]
-    child = subprocess.Popen(
+    child = host().open(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", creationflags=_NOWIN, cwd=tmp_path,
     )

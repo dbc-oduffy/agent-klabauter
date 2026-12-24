@@ -1,0 +1,123 @@
+[
+  {
+    "name": "one part passes through untouched",
+    "event": "PreToolUse",
+    "parts": [{"code": 1, "stdout_b64": "Yf+AYg==", "stderr": "trailing\n\n"}],
+    "expected": {"code": 1, "stdout_b64": "Yf+AYg==", "stderr": "trailing\n\n"}
+  },
+  {
+    "name": "first exit 2 wins and keeps the other parts' advice, reason and text",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "{\"systemMessage\":\"advice\",\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"context\"}}", "stderr": "warn\n"},
+      {"code": 2, "stdout": "dropped", "stderr": "first"},
+      {"code": 2, "stdout": "plain", "stderr": "second"},
+      {"code": 0, "stdout": "{\"decision\":\"block\",\"reason\":\"why\"}", "stderr": ""}
+    ],
+    "expected": {"code": 2, "stdout": "", "stderr": "first\ncontext\nadvice\nwarn\nplain\nsecond\nwhy"}
+  },
+  {
+    "name": "a deny beside exit 1 does not beat a refusal",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 1, "stdout": "{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}", "stderr": "broke"},
+      {"code": 2, "stdout": "", "stderr": "no"}
+    ],
+    "expected": {"code": 2, "stdout": "", "stderr": "no\n{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}\nbroke"}
+  },
+  {
+    "name": "a JSON deny wins over a later exit 2 and takes the others' additions",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "note\n", "stderr": "e1"},
+      {"code": 0, "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no\"}}", "stderr": "e2"},
+      {"code": 0, "stdout": "{\"systemMessage\":\"also\",\"hookSpecificOutput\":{\"additionalContext\":\"more\",\"updatedInput\":{\"a\":1}}}", "stderr": ""},
+      {"code": 2, "stdout": "", "stderr": "e4"}
+    ],
+    "expected": {"code": 0, "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no\",\"additionalContext\":\"more\"},\"systemMessage\":\"also\"}\n", "stderr": "e2\nnote\ne1\ne4"}
+  },
+  {
+    "name": "continue false is a refusal",
+    "event": "Stop",
+    "parts": [
+      {"code": 0, "stdout": "{\"systemMessage\":\"one\"}", "stderr": ""},
+      {"code": 0, "stdout": "{\"continue\":false,\"stopReason\":\"halt\",\"systemMessage\":\"two\"}", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"continue\":false,\"stopReason\":\"halt\",\"systemMessage\":\"two\\none\"}\n", "stderr": ""}
+  },
+  {
+    "name": "a PermissionRequest deny is a refusal",
+    "event": "PermissionRequest",
+    "parts": [
+      {"code": 0, "stdout": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\",\"message\":\"m\"}}}", "stderr": ""},
+      {"code": 2, "stdout": "", "stderr": "x"}
+    ],
+    "expected": {"code": 0, "stdout": "{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\",\"message\":\"m\"}}}\n", "stderr": "x"}
+  },
+  {
+    "name": "ask beats allow, the last updatedInput wins, other keys keep the first",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "{\"suppressOutput\":true,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"fine\",\"updatedInput\":{\"n\":1.50}}}", "stderr": ""},
+      {"code": 0, "stdout": "{\"suppressOutput\":false,\"extra\":[1,{\"k\":null}],\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"updatedInput\":{\"n\":2}}}", "stderr": ""},
+      {"code": 0, "stdout": "{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"late\"}}", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"suppressOutput\":true,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"updatedInput\":{\"n\":2}},\"extra\":[1,{\"k\":null}]}\n", "stderr": ""}
+  },
+  {
+    "name": "plain text beside a JSON answer goes to stderr for PreToolUse",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "said", "stderr": "e1"},
+      {"code": 0, "stdout": "{\"systemMessage\":\"m\"}", "stderr": "e2"}
+    ],
+    "expected": {"code": 0, "stdout": "{\"systemMessage\":\"m\"}\n", "stderr": "said\ne1\ne2"}
+  },
+  {
+    "name": "plain text beside a JSON answer is context for UserPromptSubmit",
+    "event": "UserPromptSubmit",
+    "parts": [
+      {"code": 0, "stdout": "said\n", "stderr": ""},
+      {"code": 0, "stdout": "{\"systemMessage\":\"m\"}", "stderr": ""},
+      {"code": 1, "stdout": "{\"systemMessage\":\"failed\"}", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"systemMessage\":\"m\",\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"said\"}}\n", "stderr": "{\"systemMessage\":\"failed\"}"}
+  },
+  {
+    "name": "plain text alone is joined in order and a failed part keeps its stderr",
+    "event": "SessionStart",
+    "parts": [
+      {"code": 1, "stdout": "half", "stderr": "broke"},
+      {"code": 0, "stdout": "one\n", "stderr": ""},
+      {"code": 0, "stdout": "two", "stderr": "note"}
+    ],
+    "expected": {"code": 0, "stdout": "one\ntwo", "stderr": "half\nbroke\nnote"}
+  },
+  {
+    "name": "with no part exiting 0 the first code stands",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 1, "stdout": "", "stderr": "a"},
+      {"code": 3, "stdout": "", "stderr": "b"}
+    ],
+    "expected": {"code": 1, "stdout": "", "stderr": "a\nb"}
+  },
+  {
+    "name": "strings are rewritten raw and control characters escaped",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "{\"systemMessage\":\"\\u00e9\\t\\b\\f\\u0001\\u0000\\\"\\/\"}", "stderr": ""},
+      {"code": 0, "stdout": "", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"systemMessage\":\"é\\t\\b\\f\\u0001\\u0000\\\"/\"}\n", "stderr": ""}
+  },
+  {
+    "name": "output that is not one JSON object is plain text",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "{\"decision\":\"block\"} trailing", "stderr": ""},
+      {"code": 0, "stdout": "[1]", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"decision\":\"block\"} trailing\n[1]", "stderr": ""}
+  }
+]

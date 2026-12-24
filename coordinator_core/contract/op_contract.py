@@ -1,8 +1,8 @@
 """Derived per-op contract: one record per op, read from the registration quad.
 
 `build_contract(op)` reads OP_MODULE_MAP, authz classify(), the default timeout, the
-handler/module docstring and ipc._PARAMS_SCHEMA. Descriptive only: nothing here
-feeds dispatch.
+handler/module docstring and ipc.accepted_params_schema. Descriptive only:
+nothing here feeds dispatch.
 
 Traps: an unclassified op raises KeyError (never defaulted); the handler is read
 from `_REGISTRY` directly, not `get_op_handler`, so a suspended op's contract is
@@ -88,7 +88,7 @@ def build_contract(op: str) -> OpContract:
     if handler is None:
         raise LookupError(f"op {op!r}: module {module!r} did not register it")
     description = describe_doc(op, handler)
-    schema = ipc._PARAMS_SCHEMA.get(op)
+    schema = ipc.accepted_params_schema(op) or ipc._PARAMS_SCHEMA.get(op)
     return OpContract(
         name=op,
         summary=_summary(description),

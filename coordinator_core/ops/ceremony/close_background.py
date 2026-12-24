@@ -1666,9 +1666,11 @@ def _scratch_reap(ctx: JobContext) -> LegResult:
 def _sweep_run_scratch_roots() -> tuple[int, str]:
     """Claims `run_scratch.sweep` removed under the scratch and build roots (dead owner, excess keep)."""
     from coordinator_core import run_scratch
+    from coordinator_core.ops.deletion_journal import trigger_scope
 
     try:
-        return len(run_scratch.sweep_boxes()), ""
+        with trigger_scope("close-background"):
+            return len(run_scratch.sweep_boxes()), ""
     except Exception as exc:  # noqa: BLE001
         return 0, f"{type(exc).__name__}: {exc}"
 

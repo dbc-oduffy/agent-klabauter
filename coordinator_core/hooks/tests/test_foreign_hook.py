@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
@@ -31,19 +32,31 @@ def box(tmp_path, monkeypatch):
     calls: list = []
     answers = {"submit": foreign_hook_host.Answer("done", 2, b"out", b"no")}
 
-    def submit(*args):
+    kwargs_seen: list = []
+    results: list = []
+
+    def submit(*args, **kwargs):
         calls.append(args)
+        kwargs_seen.append(kwargs)
         return answers["submit"]
 
-    monkeypatch.setattr(foreign_hook_host, "submit", submit)
-    monkeypatch.setattr(foreign_hook_host, "result", lambda root, ticket: foreign_hook_host.Answer("running"))
+    def result(root, ticket, **kwargs):
+        results.append(kwargs)
+        return answers.get("result", foreign_hook_host.Answer("running"))
 
-    def plugin(version: str = "1.0.0") -> Path:
+    monkeypatch.setattr(foreign_hook_host, "submit", submit)
+    monkeypatch.setattr(foreign_hook_host, "result", result)
+
+    def plugin(version: str = "1.0.0", before: str = "", after: str = "", timeout: float = 7) -> Path:
         root = home / "plugins" / "cache" / "market" / "demo" / version
         _write(root / ".claude-plugin" / "plugin.json", {"name": "demo"})
         _write(root / "scripts" / "h.py", "pass\n")
-        command = '"/s/bin/hook-run" --stdin-hook hooks.foreign_hook "${CLAUDE_PLUGIN_ROOT}/scripts/h.py"'
-        hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 7}]}]}
+        command = (
+            f'"/s/bin/hook-run" {before} --stdin-hook hooks.foreign_hook '
+            f'"${{CLAUDE_PLUGIN_ROOT}}/scripts/h.py" {after}'
+        )
+        entry = {"type": "command", "command": command, "timeout": timeout}
+        hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [entry]}]}
         _write(root / "hooks" / "hooks.json", {"hooks": hooks})
         _write(home / "settings.json", {"enabledPlugins": {"demo@market": True}})
         _write(home / "plugins" / "installed_plugins.json", {"plugins": {"demo@market": [{"installPath": str(root)}]}})
@@ -63,6 +76,7 @@ def box(tmp_path, monkeypatch):
 
     return type("Box", (), {
         "home": home, "project": project, "server": server, "calls": calls, "answers": answers,
+        "kwargs": kwargs_seen, "results": results,
         "plugin": staticmethod(plugin), "ask": staticmethod(ask),
     })
 
@@ -138,6 +152,95 @@ def test_outside_a_warm_engine_nothing_is_submitted(box, monkeypatch):
     assert box.calls == []
 
 
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def test_a_guard_is_submitted_in_its_own_lane_and_answered_byte_for_byte(box) -> None:
+    script = box.plugin(after="--repeatable") / "scripts" / "h.py"
+    box.answers["submit"] = foreign_hook_host.Answer("done", 2, b"\xffout", b"\xfeno")
+    reply = box.ask(script, guard=True)
+    assert box.kwargs == [{"lane": "hook-guard", "guard": True}]
+    assert (reply["state"], reply["exit_code"]) == ("done", 2)
+    assert (reply["stdout_b64"], reply["stderr_b64"]) == (_b64(b"\xffout"), _b64(b"\xfeno"))
+    assert "queued" not in reply
+
+
+def test_an_advisory_call_and_its_reply_keep_their_shape(box) -> None:
+    script = box.plugin(before="--advisory") / "scripts" / "h.py"
+    reply = box.ask(script, guard=False)
+    assert box.kwargs == [{}]
+    assert set(reply) == {"state", "exit_code", "stdout", "stderr"}
+
+
+@pytest.mark.parametrize(
+    "why,queued",
+    [(foreign_hook_host.NO_ANSWER_QUEUED, True), (foreign_hook_host.NO_ANSWER, False), (b"direct only", False)],
+)
+def test_only_a_call_that_waited_out_the_queue_is_queued(box, why, queued) -> None:
+    script = box.plugin(after="--repeatable") / "scripts" / "h.py"
+    box.answers["submit"] = foreign_hook_host.Answer("not_started", stderr=why)
+    for reply in (box.ask(script, guard=True), box.ask(script, guard=True)):
+        assert reply["state"] == "not_started"
+        assert reply.get("queued", False) is queued
+    assert len(box.calls) == 1
+    other = box.ask(script, ticket="b" * 32)
+    assert "queued" not in other and "stdout_b64" not in other
+
+
+def test_a_repeated_guard_ask_asks_the_same_lane_and_passes_overdue_through(box) -> None:
+    script = box.plugin(after="--repeatable") / "scripts" / "h.py"
+    box.answers["submit"] = foreign_hook_host.Answer("running")
+    assert box.ask(script, guard=True)["state"] == "running"
+    box.answers["result"] = foreign_hook_host.Answer("overdue")
+    reply = box.ask(script, guard=True)
+    assert reply["state"] == "overdue" and reply["stdout_b64"] == ""
+    assert box.results == [{"lane": "hook-guard", "guard": True}]
+    assert len(box.calls) == 1
+
+
+def test_a_repeated_advisory_ask_names_no_lane(box) -> None:
+    script = box.plugin(before="--advisory") / "scripts" / "h.py"
+    box.answers["submit"] = foreign_hook_host.Answer("running")
+    box.ask(script)
+    box.ask(script)
+    assert box.results == [{}]
+
+
+def test_a_removed_guard_registration_is_left_to_the_door(box) -> None:
+    root = box.plugin(after="--repeatable")
+    box.ask(root / "scripts" / "h.py", guard=True)
+    _write(root / "hooks" / "hooks.json", {"hooks": {}})
+    reply = box.ask(root / "scripts" / "h.py", ticket="b" * 32, guard=True)
+    assert reply["state"] == "not_started" and reply["stdout"] == "" and "queued" not in reply
+    assert len(box.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "before,after,timeout,lanes",
+    [
+        ("", "--repeatable", 7, ["hook-guard"]),
+        ("", "--repeatable", 4, ["hook-guard"]),
+        ("", "--repeatable", 3.9, []),
+        ("--advisory", "", 7, [""]),
+        ("--advisory", "--repeatable", 3, [""]),
+        ("", "", 7, []),
+        ("", "strict --repeatable", 7, []),
+    ],
+)
+def test_warm_starts_the_lane_a_line_is_hosted_in(box, monkeypatch, before, after, timeout, lanes) -> None:
+    box.plugin(before=before, after=after, timeout=timeout)
+    started: list = []
+
+    def start_host(root, interpreter, env, scripts, lane=""):
+        started.append(lane)
+        return True
+
+    monkeypatch.setattr(foreign_hook_host, "start_host", start_host)
+    foreign_hook.warm_hosts({"cwd": str(box.project), "env": {"CLAUDE_CONFIG_DIR": str(box.home)}})
+    assert started == lanes
+
+
 def test_the_server_refuses_to_relay_hook_run_for_this_op_only():
     def params(op, entrypoint="hook-run"):
         return {"entrypoint": entrypoint, "argv": ["--stdin-hook", op, "s.py"]}
@@ -149,11 +252,11 @@ def test_the_server_refuses_to_relay_hook_run_for_this_op_only():
 
 
 def test_prompt_after_an_idle_exit_brings_the_host_back_before_the_next_call(box, monkeypatch):
-    root = box.plugin()
+    root = box.plugin(before="--advisory")
     running: set = set()
     starts: list = []
 
-    def start_host(wanted, interpreter, env, scripts):
+    def start_host(wanted, interpreter, env, scripts, lane=""):
         if wanted in running:
             return False
         running.add(wanted)

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo  # noqa: F401
+from coordinator_core.testing.node_host import host
 
 NODE = shutil.which("node")
 RUNTIME = Path(__file__).parents[1] / "runtime.mjs"
@@ -31,7 +32,7 @@ def run_script(tmp_path, source, answer=lambda request: request["prompt"], args=
         argfile.write_text(json.dumps(args), encoding="utf-8")
         command.append(str(argfile))
     command.extend(flags)
-    child = subprocess.Popen(
+    child = host().open(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -115,9 +116,9 @@ def test_runtime_errors_are_terminal_failures(tmp_path, source, expected):
 def test_broker_error_propagates_without_success(tmp_path):
     script = tmp_path / "fail.mjs"
     script.write_text("export const meta = {}; return await agent('fail');", encoding="utf-8")
-    child = subprocess.Popen([NODE, str(RUNTIME), str(script)], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    child = host().open([NODE, str(RUNTIME), str(script)], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     events = []
     try:
         for line in child.stdout:
@@ -483,9 +484,9 @@ def test_plain_agent_failure_is_not_typed_as_policy_denial(tmp_path):
 
 
 def run_script_reply(tmp_path, script, reply):
-    child = subprocess.Popen([NODE, str(RUNTIME), str(script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    child = host().open([NODE, str(RUNTIME), str(script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     events = []
     try:
         for line in child.stdout:
@@ -675,7 +676,10 @@ def test_headless_verify_host_overlay_unrestricted_and_restricted(tmp_path, monk
     assert kwargs["env"]["PYTHONPATH"] == str(headless._executor_root())
     expected_no_console = no_console_creationflags()
     for k, v in expected_no_console.items():
-        assert kwargs[k] == v
+        if k == "startupinfo":  # STARTUPINFO compares by identity
+            assert (kwargs[k].dwFlags, kwargs[k].wShowWindow) == (v.dwFlags, v.wShowWindow)
+        else:
+            assert kwargs[k] == v
     if not expected_no_console:
         assert "creationflags" not in kwargs
     assert kwargs["timeout"] > 0

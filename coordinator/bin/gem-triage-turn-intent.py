@@ -31,9 +31,12 @@ def _place_engine_on_path() -> str:
         spec = importlib.util.spec_from_file_location("_engine_root", seam)
         engine_root = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(engine_root)
-        # Trap: the publish stem rewrite renames the engine stem in identifiers AND string literals,
-        # but the mirror's seam keeps the unrewritten name; the split literal is rewrite-stable.
-        root = getattr(engine_root, "resolve_" + "mak" + "ima" + "_root")()
+        # Trap: the publish stem rewrite renames the engine stem in identifiers AND string literals. A
+        # mirror's seam may be renamed too or keep the original name; the first literal follows the
+        # rewrite and the split one survives it.
+        resolvers = ("resolve_agent_klabauter_root", "resolve_" + "mak" + "ima" + "_root")
+        name = next((n for n in resolvers if hasattr(engine_root, n)), resolvers[0])
+        root = getattr(engine_root, name)()
         if not root:
             unresolved = RuntimeError("engine root unresolved")
             unresolved.cause = "not_found"

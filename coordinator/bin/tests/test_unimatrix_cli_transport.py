@@ -77,8 +77,7 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
             assert received[0]["provenance"]["vendor"] == "transport"
             assert source in received[0]["message"]["content"]
             if source != "cli":
-                # The transport face is released once its send is delivered; the reply rebinds it.
-                assert transport in r.transport_released and transport not in r.transport_servers
+                assert transport not in r.transport_released and transport in r.transport_servers
                 answer = await asyncio.to_thread(router.request_line, r.ctl,
                     {"op": "send", "as": "mac-peer", "to": source, "text": "coordination reply"})
                 assert answer["ok"] and answer["sender"] == transport, answer

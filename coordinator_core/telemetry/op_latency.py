@@ -128,7 +128,9 @@ from __future__ import annotations
 import collections
 import json
 import os
+import queue
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -529,6 +531,29 @@ def _ensure_parent(parent: Path) -> bool:
     return True
 
 
+#: Rows waiting for this process's writer thread; None where a row is written before the call returns.
+_DEFERRED: "Optional[queue.Queue]" = None
+_DEFERRED_MAX = 1000
+
+
+def defer_writes() -> None:
+    """From now on a thread of its own looks up the sink and writes this process's rows. For a resident
+    process that owes a caller an answer: the lookup has no time limit, and a stalled drive held finished
+    guard verdicts back until their callers gave up. Rows past `_DEFERRED_MAX`, and those left when the process
+    ends, are lost: rows only wait there while the drive stalls, and a restart must not wait for that drive."""
+    global _DEFERRED
+    if _DEFERRED is not None:
+        return
+    rows: queue.Queue = queue.Queue(maxsize=_DEFERRED_MAX)
+
+    def _write() -> None:
+        while True:
+            _store_entry(*rows.get())
+
+    threading.Thread(target=_write, name="op-latency-writer", daemon=True).start()
+    _DEFERRED = rows
+
+
 def _write_entry(entry: dict, repo_root: Optional[Path]) -> None:
     try:
         if os.environ.get(_DISABLE_ENV) == "1":
@@ -556,7 +581,16 @@ def _write_entry(entry: dict, repo_root: Optional[Path]) -> None:
             except OSError:
                 return
             key_source = "cwd"
+        if _DEFERRED is None:
+            _store_entry(entry, repo_root, key_source)
+        else:
+            _DEFERRED.put_nowait((entry, repo_root, key_source))
+    except Exception:  # noqa: BLE001 -- a full queue drops the row
+        pass
 
+
+def _store_entry(entry: dict, repo_root: Path, key_source: str) -> None:
+    try:
         from coordinator_core.lifecycle import git_common_dir
 
         try:

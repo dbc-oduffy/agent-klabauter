@@ -2,7 +2,11 @@
 """check-dispatch-event-parity.py: do hook-run's hooks.dispatch_event and production hook-dispatch.py agree on one payload.
 
 Usage: check-dispatch-event-parity.py --event <Event> --fixture <json>
-       check-dispatch-event-parity.py --corpus [--tree]
+       check-dispatch-event-parity.py --corpus [--event <Event>] [--tree]
+
+A fixture's top-level `_parity` object is never sent: `git` makes each side's cwd a git repo (and
+compares the files each side writes there), `omit_session` sends no session_id, `dispatched_type`
+records the agent as dispatched with that type. Both sides run with CLAUDE_PLUGIN_ROOT set.
 
 `--tree` answers the native side from this checkout's `dispatch_event` in a child interpreter instead
 of the installed hook-run, so drift shows before a publish; no hook-run binary is needed.
@@ -18,6 +22,8 @@ fails the check, so silence on both sides never reads as parity.
 A fixture's optional `_parity` object is not sent: `cwd: "git"` makes each side's cwd a fresh git
 repo, runs both sides without CLAUDE_PROJECT_DIR and also compares the files each side left there;
 `cut_after: <text>` ends the sent body right after the first occurrence of that text.
+`git` makes each side's cwd a committed git repo and compares the names of the files each side left,
+`omit_session` sends no session_id, `dispatched_type` records the agent as dispatched with that type.
 The plugin root is CLAUDE_PLUGIN_ROOT, else installed_plugins.json, else `repos.content_root`.
 Prints `parity: equal` and exits 0, `recorded: <leg>: <reason>` and exits 0 for a diff the ledger's
 RECORDED_DIVERGENCES explains, else a unified diff and exit 1. Exit 2 is a typed refusal.
@@ -39,6 +45,15 @@ postuse-sendmessage-unimatrix-route, whose script sends outside the temp dir, ar
 Prints one line per wrong case,
 then `applicability: <N> checks, <S> skipped, <W> wrong`; exit 1 when W is not 0, exit 2 when hook-run
 does not know the mode.
+
+Usage: check-dispatch-event-parity.py --script-legs
+Runs each hosted plugin script (plugin_script_legs.SCRIPT_LEGS) directly and through the installed
+hook-run on every script_leg_cases.json case and every saved_corpus payload the leg's rule admits,
+twice each, after one unmeasured call per host lane. The script's deny reason, context or thread caps
+must appear in the engine answer, and the engine's request row must say `script_leg_<leg>=done` with
+no `script_leg_miss`, unless another leg denied first. A row with `started_host`, or none, is a start.
+Ends `script-legs: <N> cases, <M> unexplained, <P> starts`; exit 1 when M or P is not 0.
+Under `--corpus --tree` a hosted leg has no host, so a diff on a payload its rule admits is recorded.
 """
 
 from __future__ import annotations
@@ -54,7 +69,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -74,6 +91,9 @@ _OTHER_SESSION_ENV = (
     "GROK_SESSION_ID", "VIBE_SESSION_ID", "MUSE_SESSION_ID", "COORDINATOR_AGENT_SESSION",
 )
 _AGENT_TOKEN = "<AGENT>"
+_HEX_TOKEN = "<HEX>"
+_PATH_TOKEN_RE = re.compile(r"[\w.\-<>]*[/\\][\w./\\\-<>]*")
+_HEX_NAME_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{8,}(?![0-9A-Za-z])")
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ENV_SET_REL = ("coordinator_core", "warm", "door", "door_env_set.h")
 _PARENT_TRANSCRIPT_TOKEN = "/placeholder-parent-transcript.jsonl"
@@ -85,8 +105,13 @@ _TREE_CHILD = f"""
 import json, sys
 sys.path.insert(0, sys.argv[1])
 try:
+    from coordinator_core._hook_envelope import render_stdout
     from coordinator_core.hooks.event_dispatch import dispatch_event
-    print(json.dumps(dispatch_event(json.load(sys.stdin))))
+    from coordinator_core.ipc import allow_unstamped_dispatch
+    # --tree names an unpublished checkout on purpose; SubagentStart dispatches through the stamp gate.
+    allow_unstamped_dispatch()
+    event = json.load(sys.stdin)
+    sys.stdout.write(render_stdout(dispatch_event(event), event.get("hook_event_name")))
 except Exception as exc:
     print("{_TREE_FAILED_MARKER}: " + repr(exc), file=sys.stderr)
 """
@@ -190,16 +215,21 @@ def _leg_key(script: str) -> str:
     return script[:-3] if script.endswith(".py") else script
 
 
-def production_only_legs(plugin_root: Path, event: str, subject: str, ledger: dict | None = None) -> list[str]:
+def production_only_legs(plugin_root: Path, event: str, subject: str, ledger: dict | None = None,
+                         tree: bool = False) -> list[str]:
     """Manifest script legs matching `subject` with no native op in the ledger; aggregators are not listed.
 
     `subject` is what the harness matches the event on (see `matcher_subject`).
-    A leg the ledger maps to a native op is dropped; a leg with a reason or no entry stays listed.
+    A leg the ledger maps to a native op is dropped, and so is one with a `hosted_op` unless `tree`
+    (no host runs it there); a leg with only a reason, or no entry, stays listed.
     """
     legs = _manifest_legs(plugin_root, event, subject)
     if ledger is None:
         return legs
-    return [leg for leg in legs if not getattr(_ledger_entry(ledger, _leg_key(leg)), "native_op", None)]
+    def dropped(entry: object) -> bool:
+        return bool(getattr(entry, "native_op", None) or (getattr(entry, "hosted_op", None) and not tree))
+
+    return [leg for leg in legs if not dropped(_ledger_entry(ledger, _leg_key(leg)))]
 
 
 def leg_descriptions(legs: list[str], ledger: dict) -> tuple[list[str], list[str]]:
@@ -285,10 +315,12 @@ def _run(argv: list[str], payload: str, cwd: Path, env: dict | None = None) -> t
 
 
 def _mask(text: str, cwd: Path, session_id: str) -> str:
-    """`text` with the side's cwd (plain and JSON-escaped) and session id replaced by fixed tokens."""
-    for raw in (str(cwd), json.dumps(str(cwd))[1:-1]):
+    """`text` with the side's cwd (plain, posix and JSON-escaped), session id and the generated hex
+    names inside file paths replaced by fixed tokens."""
+    for raw in (str(cwd), json.dumps(str(cwd))[1:-1], cwd.as_posix()):
         text = text.replace(raw, _CWD_TOKEN)
-    return text.replace(session_id, _SID_TOKEN)
+    text = text.replace(session_id, _SID_TOKEN)
+    return _PATH_TOKEN_RE.sub(lambda m: _HEX_NAME_RE.sub(_HEX_TOKEN, m.group(0)), text)
 
 
 def _expand_home(value: object) -> object:
@@ -335,6 +367,18 @@ _MINTED_TAIL_RE = re.compile(r'^((?:plan_id|deliverable_id): *"?(?:pln|dlv)-[a-z
 _FRONTMATTER_RE = re.compile(r"\A---\n.*?\n---$", re.MULTILINE | re.DOTALL)
 _UNCOMPARED_DIRS = (".git", ".coordinator-local")
 _GIT_CWD_NAME = "parity-repo"
+_PARITY_KEY = "_parity"
+_DISPATCHED_NAME = "dispatched-agents.txt"
+
+
+def split_parity(payload: dict) -> tuple[dict, dict]:
+    """(the payload that may be sent, the fixture's `_parity` settings)."""
+    sent = dict(payload)
+    parity = sent.pop(_PARITY_KEY, None) or {}
+    agent_id = sent.get("agent_id")
+    if parity.get("dispatched_type") and agent_id and not re.fullmatch(r"[A-Za-z0-9_-]+", str(agent_id)):
+        raise Refusal(f"refused: agent_id {agent_id!r} is not a plain directory name")
+    return sent, parity
 
 
 def _init_git_cwd(repo: Path) -> None:
@@ -346,6 +390,23 @@ def _init_git_cwd(repo: Path) -> None:
     _git(["commit", "-qm", "init"], repo)
 
 
+def _setup_cwd(cwd: Path, parity: dict, agent_id: object, session_id: str) -> None:
+    """Builds what the fixture's `_parity` `git` and `dispatched_type` ask for in one side's cwd."""
+    if parity.get("git"):
+        (cwd / "tracked.txt").write_text("a\n", encoding="utf-8")
+        _git(["init", "-q"], cwd)
+        _git(["add", "tracked.txt"], cwd)
+        _git(["commit", "-qm", "init"], cwd)
+    agent_type = parity.get("dispatched_type")
+    if agent_type and agent_id:
+        hub = cwd / ".coordinator-local" / "coordinator-sessions"
+        (hub / ".agents" / str(agent_id)).mkdir(parents=True)
+        (hub / ".agents" / str(agent_id) / "em-session-id.txt").write_text(session_id + "\n", encoding="utf-8")
+        (hub / session_id).mkdir(parents=True)
+        (hub / session_id / _DISPATCHED_NAME).write_text(
+            f"{agent_id}\tunknown\t{agent_type}\t1\n", encoding="utf-8")
+
+
 def _mask_minted_tails(text: str) -> str:
     """`text` with the random tail of the frontmatter plan_id and deliverable_id lines masked."""
     block = _FRONTMATTER_RE.match(text)
@@ -354,15 +415,27 @@ def _mask_minted_tails(text: str) -> str:
     return _MINTED_TAIL_RE.sub(r"\g<1><TAIL>\g<2>", block.group(0)) + text[block.end():]
 
 
-def _side_files(repo: Path, session_id: str) -> dict:
-    """{relative path: masked content} of every file in a side's repo."""
+def _side_files(repo: Path, mask, contents: bool) -> dict:
+    """The files a side left in its repo, outside .git.
+
+    With `contents`: {relative path: masked content}, .coordinator-local left out. Without: {masked
+    path: masked path} of every file, a dispatched-agents.txt adding its rows' first three columns.
+    """
     files = {}
     for path in sorted(repo.rglob("*")):
         rel = path.relative_to(repo)
-        if rel.parts[0] in _UNCOMPARED_DIRS or not path.is_file():
+        if rel.parts[0] in (_UNCOMPARED_DIRS if contents else (".git",)) or not path.is_file():
             continue
-        text = path.read_bytes().decode("utf-8", errors="backslashreplace").replace("\r\n", "\n")
-        files[rel.as_posix()] = _mask_minted_tails(_mask(text, repo, session_id))
+        if contents:
+            text = path.read_bytes().decode("utf-8", errors="backslashreplace").replace("\r\n", "\n")
+            files[rel.as_posix()] = _mask_minted_tails(mask(text))
+            continue
+        name = mask("./" + rel.as_posix())
+        lines = [name]
+        if path.name == _DISPATCHED_NAME:
+            lines += [mask(" | ".join(row.split("\t")[:3]))
+                      for row in path.read_text(encoding="utf-8").splitlines()]
+        files[name] = "\n".join(lines)
     return files
 
 
@@ -387,36 +460,59 @@ def _side_env(session_id: str, git_cwd: bool) -> dict:
     return env
 
 
-def _run_side(argv: list[str], payload: dict, side: str, tree: bool = False) -> tuple[object, str, dict]:
+def _run_side(argv: list[str], payload: dict, side: str, parity: dict | None = None, env: dict | None = None, *,
+              tree: bool = False, session_env: str | None = None, before=None,
+              after=None, plugin_root: Path | None = None) -> tuple[object, str, dict]:
     """(normalised masked stdout, stderr, files) of one side run with its own cwd and session id.
 
-    `files` is filled only for a `_parity.cwd` of `git`. `tree` puts the side's door-forwarded env in the
-    payload, as the door does.
+    `parity` adds to the payload's own `_parity`. `env` None builds the harness environment
+    (`_side_env`), naming `plugin_root` as CLAUDE_PLUGIN_ROOT when given. `files` is filled only for a `_parity` `cwd: "git"` (contents) or `git` (names).
+    `tree` puts the side's door-forwarded env in the payload, as the door does. `session_env` names a
+    variable set to the session id, then a UUID: the engine records no other shape. `before(cwd)` runs
+    on the built cwd and `after(cwd, session_id)` once the call returned, both while the cwd exists.
     """
-    control = payload.get("_parity") or {}
-    payload = {key: value for key, value in payload.items() if key != "_parity"}
+    payload, control = split_parity(payload)
+    control = {**control, **(parity or {})}
     git_cwd = control.get("cwd") == "git"
     tmp = make_foreign_cwd()
     # trap: the scaffolder writes the repo's folder name into a plan, so both sides' repos share one.
     cwd = tmp / _GIT_CWD_NAME if git_cwd else tmp
-    session_id = _session_id(side)
+    session_id = str(uuid.uuid4()) if session_env else _session_id(side)
     files: dict = {}
     try:
         if git_cwd:
             _init_git_cwd(cwd)
-        env = _side_env(session_id, git_cwd)
-        sent = side_payload(payload, cwd, session_id)
+        if env is None:
+            env = _side_env(session_id, git_cwd)
+            if plugin_root:
+                env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
+        sent = side_payload(_fill_cwd(payload, cwd), cwd, session_id)
+        if session_env:
+            env = {**env, session_env: session_id}
+        if control.get("omit_session"):
+            del sent["session_id"]
         if tree:
             sent["env"] = {**forwarded_env(env), **sent.get("env", {})}
+
+        def mask(text: str) -> str:
+            text = _mask(text, cwd, session_id)
+            if sent.get("agent_id") != payload.get("agent_id"):
+                text = text.replace(sent["agent_id"], _AGENT_TOKEN)
+            return text
+
+        _setup_cwd(cwd, control, sent.get("agent_id"), session_id)
+        if before:
+            before(cwd)
         stdout, stderr = _run(argv, _body(sent, control.get("cut_after")), cwd, env)
-        if git_cwd:
-            files = _side_files(cwd, session_id)
+        if after:
+            after(cwd, session_id)
+        if git_cwd or control.get("git"):
+            files = _side_files(cwd, mask, contents=git_cwd)
     finally:
         _remove_tree(tmp)
-    masked = _mask(stdout, cwd, session_id)
-    if sent.get("agent_id") != payload.get("agent_id"):
-        masked = masked.replace(sent["agent_id"], _AGENT_TOKEN)
-    return normalise(masked), stderr, files
+    return normalise(mask(stdout)), stderr, files
+
+
 
 
 def forwarded_env(env=None) -> dict:
@@ -521,10 +617,10 @@ def evaluate(event: str, payload: dict, plugin_root: Path, tree: bool = False) -
     `summary` is the one-line verdict the corpus mode prints: `equal`, `recorded: <leg>: <reason>`
     or the first line of the failure.
     """
-    payload = _expand_home(payload)
+    payload, parity = split_parity(_expand_home(payload))
     tool_name = payload.get("tool_name") or ""
     ledger = load_ledger()
-    legs = production_only_legs(plugin_root, event, matcher_subject(event, payload), ledger)
+    legs = production_only_legs(plugin_root, event, matcher_subject(event, payload), ledger, tree)
     shown, missing = leg_descriptions(legs, ledger)
     header = f"event={event} tool={tool_name} plugin_root={plugin_root}\nPRODUCTION_ONLY_LEGS: {', '.join(shown) or '(none)'}"
     if missing:
@@ -532,12 +628,18 @@ def evaluate(event: str, payload: dict, plugin_root: Path, tree: bool = False) -
         return "unexplained", f"{header}\n{line}", line
     hook_run = None if tree else hook_run_argv()
     production, _, production_files = _run_side(
-        [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod")
-    native, native_err, native_files = _run_side(tree_argv() if tree else hook_run, payload, "nati", tree)
+        [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod",
+        parity, plugin_root=plugin_root)
+    native, native_err, native_files = _run_side(
+        tree_argv() if tree else hook_run, payload, "nati", parity, tree=tree, plugin_root=plugin_root)
     if _NO_DISPATCH_MARKER in native_err or (tree and _TREE_FAILED_MARKER in native_err):
         line = f"native did not dispatch: {native_err.strip().splitlines()[-1]}"
         return "unexplained", f"{header}\n{line}", line
+    hostless = _hostless_leg(payload, event) if tree else None
+    hostless_line = f"recorded: {hostless}: no host under --tree"
     if production_files != native_files:
+        if hostless:
+            return "recorded", f"{header}\n{hostless_line}", hostless_line
         names = sorted(
             name for name in {*production_files, *native_files}
             if production_files.get(name) != native_files.get(name))
@@ -554,9 +656,12 @@ def evaluate(event: str, payload: dict, plugin_root: Path, tree: bool = False) -
     if row is not None:
         line = f"recorded: {row.leg}: {row.reason}"
         return "recorded", f"{header}\n{line}", line
+    if hostless:
+        return "recorded", f"{header}\n{hostless_line}", hostless_line
+    native_name = f"{'tree' if tree else 'hook-run'} {_DOOR_OP}"
     diff = "\n".join(difflib.unified_diff(
         render(production), render(native), fromfile="production hook-dispatch.py",
-        tofile=f"{'tree' if tree else 'hook-run'} {_DOOR_OP}", lineterm=""))
+        tofile=native_name, lineterm=""))
     return "unexplained", f"{header}\n{diff}", "unexplained diff"
 
 
@@ -567,12 +672,17 @@ def check(event: str, fixture: Path, plugin_root: Path) -> tuple[bool, str]:
     return kind != "unexplained", report
 
 
-def check_corpus(plugin_root: Path, corpus_dir: Path | None = None, tree: bool = False) -> tuple[int, str]:
-    """(unexplained count, report) over every payload in the saved corpus."""
+def check_corpus(plugin_root: Path, corpus_dir: Path | None = None, tree: bool = False,
+                 only_event: str | None = None) -> tuple[int, str]:
+    """(unexplained count, report) over every payload in the saved corpus, or those of `only_event`."""
     corpus_dir = CORPUS_DIR if corpus_dir is None else corpus_dir
     files = sorted(corpus_dir.glob("*.json"))
+    if only_event:
+        files = [p for p in files
+                 if json.loads(p.read_text(encoding="utf-8")).get("hook_event_name") == only_event]
     if not files:
-        raise Refusal(f"refused: no saved payloads under {corpus_dir}")
+        raise Refusal(f"refused: no saved payloads under {corpus_dir}"
+                      + (f" for event {only_event}" if only_event else ""))
     lines: list[str] = []
     unexplained = 0
     for path in files:
@@ -705,8 +815,7 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
         registered = _registered_events(plugin_root) if files else {}
         rule_events = {rule.leg: rule.events.split("|") for rule in _ledger_module().PRODUCTION_LEG_RULES}
         for path in files:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            payload.pop("_parity", None)
+            payload, _ = split_parity(json.loads(path.read_text(encoding="utf-8")))
             event = payload.get("hook_event_name")
             work_items.extend((leg, path.name, payload, None, {}, False, event) for leg in legs)
         for leg, name, payload, expect, setup, control, saved_event in work_items:
@@ -749,26 +858,333 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
     return wrong, "\n".join(lines)
 
 
+SCRIPT_CASES_PATH = Path(__file__).resolve().parent / "tests" / "fixtures" / "dispatch_event_parity" / "script_leg_cases.json"
+_SESSION_VAR = "COORDINATOR_SESSION_ID"
+_ROW_LOG_REL = (".coordinator-local", "coordinator-sessions", "logs", "op-latency.jsonl")
+_ROW_WAIT_S = 3.0
+_CAP_RE = re.compile(r"(?:\$env:)?\b[A-Z_]+_THREADS=(?:'\d+'|\d+)")
+_SPLIT_FILES = {
+    "_preamble.md": "# Parity split\n\nPreamble.\n",
+    "alpha.md": "## Alpha\n\nFirst body.\n",
+    "README.md": "stale\n",
+}
+_WARMUP = (
+    {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "python x.py"}},
+    {"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": "__CWD__/docs/a.md"}},
+)
+
+
+def _plugin_script_legs() -> object:
+    """This checkout's `plugin_script_legs`, imported only by the modes that need its leg table."""
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core.hooks import plugin_script_legs
+
+    return plugin_script_legs
+
+
+def _leg_names() -> tuple:
+    return tuple(leg for leg, _, _ in _plugin_script_legs().SCRIPT_LEGS.values())
+
+
+def _hostless_leg(payload: dict, event: str) -> str | None:
+    """The first hosted leg whose rule admits `payload`, or None. The manifest listing is not
+    consulted: it leaves out the hosted write dispatcher as an engine aggregator."""
+    for leg in _leg_names():
+        if _plugin_script_legs().could_act(leg, {"hook_event_name": event, **payload}):
+            return leg
+    return None
+
+
+def _request_row(cwd: Path, session_id: str) -> dict | None:
+    """The engine's handler row for `session_id` under `cwd`, waiting up to `_ROW_WAIT_S` for it."""
+    log = cwd.joinpath(*_ROW_LOG_REL)
+    end = time.monotonic() + _ROW_WAIT_S
+    while True:
+        try:
+            lines = log.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (row.get("kind"), row.get("op"), row.get("measurement_scope"), row.get("sid")) == (
+                    "process_time", _DOOR_OP, "per_op_handler", session_id):
+                return row
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.1)
+
+
+def _specific(answer: object) -> dict:
+    hso = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
+    return hso if isinstance(hso, dict) else {}
+
+
+def _denial(answer: object) -> str | None:
+    hso = _specific(answer)
+    if hso.get("permissionDecision") == "deny":
+        return str(hso.get("permissionDecisionReason") or "")
+    if isinstance(answer, dict) and answer.get("decision") == "block":
+        return str(answer.get("reason") or "")
+    return None
+
+
+def _command_of(answer: object) -> str:
+    updated = _specific(answer).get("updatedInput")
+    return str(updated.get("command") or "") if isinstance(updated, dict) else ""
+
+
+def judge_script_leg(leg: str, case: dict, script: object, engine: object, row: dict | None) -> tuple[str | None, str]:
+    """(why the case is unexplained or None, how it was answered).
+
+    The second part is `deny`, `context`, `rewrite` or `silent` for the script's own answer, or
+    `denied first by <reason head>` when another leg's deny ended the chain.
+    """
+    field = f"script_leg_{leg.replace('-', '_')}"
+    ran = bool(row) and row.get(field) == "done"
+    script_deny, engine_deny = _denial(script), _denial(engine)
+    context = _specific(script).get("additionalContext")
+    original = str((case["payload"].get("tool_input") or {}).get("command") or "")
+    command = _command_of(script)
+    kind = "deny" if script_deny is not None else "rewrite" if command else "context" if context else "silent"
+    expect = case.get("expect")
+    if expect and expect != kind:
+        return f"the script answered {kind}, the case expects {expect}: {json.dumps(script)[:200]}", kind
+    if kind == "silent" and script != {}:
+        return f"the script printed an answer that is no deny, context or rewrite: {json.dumps(script)[:200]}", kind
+    forbidden = case.get("engine_must_not")
+    if forbidden and forbidden in json.dumps(engine):
+        return f"the engine answer holds {forbidden}", kind
+    if engine_deny is not None and (script_deny is None or script_deny not in engine_deny) and not ran:
+        return None, "denied first by " + (engine_deny.strip().splitlines() or ["(no reason)"])[0][:100]
+    if kind == "deny" and (engine_deny is None or script_deny not in engine_deny):
+        return f"deny reason differs or is missing: {script_deny[:200]!r} vs {str(engine_deny)[:200]!r}", kind
+    if engine_deny is None:
+        if context and str(context) not in str(_specific(engine).get("additionalContext") or ""):
+            return f"context differs or is missing: {str(context)[:200]!r}", kind
+        if kind == "rewrite":
+            # The plugin's row drops the script's rewrite (`--no-rewrite`); the engine's own cap op may add its caps.
+            caps = [cap for cap in _CAP_RE.findall(command) if cap not in original]
+            wrong = [cap for cap in caps if _command_of(engine).count(cap) > 1]
+            if wrong or not caps:
+                return f"thread caps doubled in the engine command: {wrong or 'script added none'}", kind
+    if row is None:
+        return "no request row", kind
+    if not ran:
+        return f"request row lacks {field}=done (got {row.get(field)!r}, miss {row.get('script_leg_miss')!r})", kind
+    if row.get("script_leg_miss"):
+        return f"request row carries script_leg_miss={row['script_leg_miss']}", kind
+    if engine_deny is not None and kind != "deny":
+        return None, "denied first by " + (engine_deny.strip().splitlines() or ["(no reason)"])[0][:100]
+    return None, kind
+
+
+def _ran_direct(leg: str, row: dict | None) -> bool:
+    """Whether the leg's host gave no answer and the engine started the script itself."""
+    return str((row or {}).get(f"script_leg_{leg.replace('-', '_')}")).startswith("direct:")
+
+
+def _not_started(leg: str, row: dict | None) -> bool:
+    if not row:
+        return False
+    return (_ran_direct(leg, row) or row.get(f"script_leg_{leg.replace('-', '_')}") == "not_started"
+            or "not_started" in str(row.get("script_leg_miss") or ""))
+
+
+def _engine_call(payload: dict, env: dict, before=None) -> tuple[object, str, dict | None]:
+    """(engine answer, its stderr, its request row) of one hook-run call in its own temp repo."""
+    seen: dict = {}
+
+    def after(cwd: Path, session_id: str) -> None:
+        seen["row"] = _request_row(cwd, session_id)
+
+    answer, stderr, _ = _run_side(hook_run_argv(), payload, "nati", {"git": True}, env,
+                                  session_env=_SESSION_VAR, before=before, after=after)
+    return answer, stderr, seen.get("row")
+
+
+def _plain_case(script_argv: list[str], case: dict, env: dict) -> tuple[object, object, str, dict | None]:
+    """(script answer, engine answer, engine stderr, request row), each side in its own temp repo."""
+    setup = case.get("setup") or {}
+    before = (lambda cwd: _prepare(cwd, setup)) if setup else None
+    script, _, _ = _run_side(script_argv, case["payload"], "prod", {"git": True}, env,
+                             session_env=_SESSION_VAR, before=before)
+    engine, stderr, row = _engine_call(case["payload"], env, before)
+    return script, engine, stderr, row
+
+
+def _build_split(cwd: Path) -> None:
+    """A committed split directory `docs/` under `cwd` whose README is stale."""
+    (cwd / "docs").mkdir(parents=True, exist_ok=True)
+    for name, text in _SPLIT_FILES.items():
+        (cwd / "docs" / name).write_text(text, encoding="utf-8", newline="\n")
+    _git(["add", "docs"], cwd)
+    _git(["commit", "-qm", "split"], cwd)
+
+
+def _readme(cwd: Path) -> str:
+    """The split README with `cwd` masked: the generator writes its directory into the text."""
+    return (cwd / "docs" / "README.md").read_text(encoding="utf-8").replace(str(cwd), _CWD_TOKEN)
+
+
+def _regenerated_readme(script_argv: list[str], case: dict, env: dict) -> str:
+    """The README the script itself writes on a fresh stale split directory."""
+    seen: dict = {}
+    _run_side(script_argv, case["payload"], "prod", {"git": True}, env, before=_build_split,
+              after=lambda cwd, _: seen.update(readme=_readme(cwd)))
+    return seen["readme"]
+
+
+def _autosync_case(script_argv: list[str], case: dict, env: dict) -> tuple[str | None, str, str, dict | None]:
+    """(why unexplained or None, how answered, engine stderr, request row) of an autosync case.
+
+    `mode` `autosync-engine` runs the engine alone on a stale directory; `autosync-both` runs both
+    sides at once in one shared directory, then the script once more, which must write nothing.
+    """
+    expected = _regenerated_readme(script_argv, case, env)
+    if expected == _SPLIT_FILES["README.md"]:
+        return "the script left the stale README as it was", "silent", "", None
+    seen: dict = {}
+    if case["mode"] == "autosync-engine":
+        def after(cwd: Path, session_id: str) -> None:
+            seen.update(row=_request_row(cwd, session_id), readme=_readme(cwd))
+
+        engine, stderr, _ = _run_side(hook_run_argv(), case["payload"], "nati", {"git": True}, env,
+                                      session_env=_SESSION_VAR, before=_build_split, after=after)
+        further = False
+    else:
+        cwd = make_foreign_cwd()
+        try:
+            _setup_cwd(cwd, {"git": True}, None, "")
+            _build_split(cwd)
+            session_id = str(uuid.uuid4())
+            body = json.dumps(side_payload(_fill_cwd(case["payload"], cwd), cwd, session_id))
+            side_env = {**env, _SESSION_VAR: session_id}
+            with ThreadPoolExecutor(2) as pool:
+                direct = pool.submit(_run, script_argv, body, cwd, side_env)
+                hosted = pool.submit(_run, hook_run_argv(), body, cwd, side_env)
+                direct.result()
+                stdout, stderr = hosted.result()
+            engine = normalise(stdout)
+            seen.update(row=_request_row(cwd, session_id), readme=_readme(cwd))
+            target = cwd / "docs" / "README.md"
+            stamp = target.stat().st_mtime_ns
+            _run(script_argv, body, cwd, side_env)
+            further = target.stat().st_mtime_ns != stamp or _readme(cwd) != seen["readme"]
+        finally:
+            _remove_tree(cwd)
+    why, how = judge_script_leg("postuse-split-readme-autosync", {"payload": case["payload"]}, {}, engine, seen["row"])
+    if seen["readme"] != expected:
+        why = "README differs from the script's own regeneration"
+    elif further:
+        why = "a further pass wrote the README again"
+    return why, how if how.startswith("denied first") else "readme", stderr, seen["row"]
+
+
+def script_leg_cases(corpus_dir: Path, cases_path: Path, legs: tuple) -> tuple[list[dict], set]:
+    """(cases, legs whose script never answers): the declared cases, then one case per saved payload
+    and leg whose rule admits it. A row with `never_answers` is that leg's reason, not a case."""
+    rows = json.loads(cases_path.read_text(encoding="utf-8")) if cases_path.is_file() else []
+    declared = [row for row in rows if "never_answers" not in row]
+    if not declared:
+        raise Refusal(f"refused: no script-leg cases in {cases_path}")
+    cases = [dict(row, name=f"{row['leg']} {row['why']}") for row in declared]
+    for path in sorted(corpus_dir.glob("*.json")):
+        payload, _ = split_parity(json.loads(path.read_text(encoding="utf-8")))
+        cases.extend({"leg": leg, "name": f"{leg} {path.name}", "payload": payload}
+                     for leg in legs if _plugin_script_legs().could_act(leg, payload))
+    return cases, {row["leg"] for row in rows if "never_answers" in row}
+
+
+def check_script_legs(plugin_root: Path, corpus_dir: Path | None = None,
+                      cases_path: Path | None = None) -> tuple[int, int, str]:
+    """(unexplained count, starts, report) of the `--script-legs` mode."""
+    corpus_dir = CORPUS_DIR if corpus_dir is None else corpus_dir
+    cases_path = SCRIPT_CASES_PATH if cases_path is None else cases_path
+    legs = _leg_names()
+    hook_run_argv()
+    cases, mute = script_leg_cases(corpus_dir, cases_path, legs)
+    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(plugin_root)}
+    for payload in _WARMUP:
+        _engine_call(_expand_home(payload), env)
+    lines: list[str] = []
+    answered: set = set()
+    total = unexplained = starts = 0
+    calls = {leg: [0, 0] for leg in legs}
+    for turn in (1, 2):
+        for case in cases:
+            leg, name = case["leg"], f"{case['name']} [{turn}]"
+            case = {**case, "payload": _expand_home(case["payload"])}
+            case_env = {**env, **case.get("env", {})}
+            script = plugin_root / "hooks" / "scripts" / f"{leg}.py"
+            argv = [sys.executable, str(script)]
+            total += 1
+            if not script.is_file():
+                unexplained += 1
+                lines.append(f"{name}: unexplained: no script at {script}")
+                continue
+            for attempt in (1, 2):
+                if case.get("mode"):
+                    why, how, stderr, row = _autosync_case(argv, case, case_env)
+                else:
+                    said, engine, stderr, row = _plain_case(argv, case, case_env)
+                    why, how = judge_script_leg(leg, case, said, engine, row)
+                if _NO_DISPATCH_MARKER in stderr:
+                    why = f"native did not dispatch: {stderr.strip().splitlines()[-1]}"
+                started = int(row is None or bool(row.get("started_host")) or _ran_direct(leg, row))
+                starts += started
+                calls[leg][0] += 1
+                calls[leg][1] += started
+                if attempt == 2 or not _not_started(leg, row):
+                    break
+                lines.append(f"{name}: rerun: the leg's host did not answer")
+            if why:
+                unexplained += 1
+                lines.append(f"{name}: unexplained: {why}")
+            else:
+                lines.append(f"{name}: {how}")
+                if how in ("deny", "context", "rewrite", "readme"):
+                    answered.add(leg)
+    for leg in legs:
+        if leg in mute and leg in answered:
+            unexplained += 1
+            lines.append(f"{leg}: unexplained: the case file says its script never answers, and it did")
+        elif leg not in mute and leg not in answered:
+            unexplained += 1
+            lines.append(f"{leg}: unexplained: no deny, context, rewrite or README case its own script answered")
+    lines.extend(f"{leg}: {ran} calls, {started} starts" for leg, (ran, started) in calls.items())
+    lines.append(f"script-legs: {total} cases, {unexplained} unexplained, {starts} starts")
+    return unexplained, starts, "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corpus", action="store_true")
     parser.add_argument("--applicability", action="store_true")
     parser.add_argument("--tree", action="store_true")
+    parser.add_argument("--script-legs", action="store_true")
     parser.add_argument("--event")
     parser.add_argument("--fixture", type=Path)
     args = parser.parse_args(argv)
-    if not args.corpus and not args.applicability and not (args.event and args.fixture):
-        parser.error("give --corpus, --applicability, or --event and --fixture")
+    if not (args.corpus or args.applicability or args.script_legs or (args.event and args.fixture)):
+        parser.error("give --corpus, --applicability, --script-legs, or --event and --fixture")
     if args.tree and (args.applicability or not args.corpus):
         parser.error("--tree applies to --corpus")
     try:
         plugin_root = resolve_plugin_root()
+        if args.script_legs:
+            unexplained, starts, report = check_script_legs(plugin_root)
+            print(report)
+            return 1 if unexplained or starts else 0
         if args.applicability:
             wrong, report = check_applicability(plugin_root)
             print(report)
             return 1 if wrong else 0
         if args.corpus:
-            unexplained, report = check_corpus(plugin_root, tree=args.tree)
+            unexplained, report = check_corpus(plugin_root, tree=args.tree, only_event=args.event)
             print(report)
             return 1 if unexplained else 0
         passed, report = check(args.event, args.fixture, plugin_root)

@@ -165,6 +165,7 @@ Negative-spec:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -173,9 +174,10 @@ import stat
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from coordinator_core.bash_guards._unborn_scratch_repo import scratch_clone_failures
 from coordinator_core.git.repo_root import git_dir, show_toplevel
@@ -183,6 +185,7 @@ from coordinator_core.git.run import LOCAL_PLUMBING_BUDGET_SECS, run_git
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._distill_containment import unsafe_path
 from coordinator_core.ops.claude_home_census import DEFAULT_MAX_AGE_HOURS as _CENSUS_DEFAULT_MAX_AGE_HOURS
+from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch_in_use
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.machinery_paths import ledgers_dir
 from coordinator_core.session.output_tree_layout import iter_dir_entries
@@ -628,7 +631,74 @@ def _unlink_links_in(root: Path) -> int:
     return removed
 
 
-def _delete_path(target: Path) -> bool:
+_CODEX_SCRATCH_DIRS = ("codex-home", "codex-tmp")
+_NOT_REMOVED = "still on disk after delete"
+
+_UNWRITABLE: ContextVar[Optional[list]] = ContextVar("cruft_sweep_unwritable", default=None)
+
+
+@contextlib.contextmanager
+def collect_unwritable() -> Iterator[list]:
+    """Yield the list that fills with deleted paths whose log rows could not be written."""
+    sink: list = []
+    token = _UNWRITABLE.set(sink)
+    try:
+        yield sink
+    finally:
+        _UNWRITABLE.reset(token)
+
+
+def _journal(repo_root: Optional[Path] = None, paths: Iterable[Path] = ()) -> DeletionJournal:
+    if repo_root is None or not (repo_root / ".git").exists():
+        return DeletionJournal(None, "cruft_sweep")
+    roots = [p.relative_to(repo_root).as_posix() for p in paths if p.is_relative_to(repo_root)]
+    return DeletionJournal(repo_root, "cruft_sweep", roots=roots)
+
+
+def _finish(journal: Optional[DeletionJournal]) -> None:
+    if journal is None:
+        return
+    unwritable = journal.finish()["log_unwritable"]
+    if not unwritable:
+        return
+    print(f"[cruft-sweep] deletion log unwritable for: {', '.join(unwritable)}", file=sys.stderr)
+    sink = _UNWRITABLE.get()
+    if sink is not None:
+        sink.extend(unwritable)
+
+
+def _after(journal: Optional[DeletionJournal], target: Path) -> None:
+    if journal is not None:
+        journal.after(target, error=_NOT_REMOVED if os.path.lexists(target) else None)
+
+
+def _codex_held(repo_root: Path, paths: Iterable[Path]) -> set:
+    """Those of ``paths`` that a live Codex worker or ``state/scratch-keep.yaml`` keeps."""
+    paths = list(paths)
+    return _codex_homes_held(repo_root, paths) | _manifest_held(repo_root, paths)
+
+
+def _manifest_held(repo_root: Path, paths: "list[Path]") -> set:
+    from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
+
+    rels = {str(p): p.relative_to(repo_root).as_posix() for p in paths if p.is_relative_to(repo_root)}
+    if not rels:
+        return set()
+    kept = kept_scratch_paths(repo_root)
+    if kept is None:
+        return set(rels)
+    return {path for path, rel in rels.items() if any(manifest_covers(k, rel) for k in kept)}
+
+
+def _codex_homes_held(repo_root: Path, paths: Iterable[Path]) -> set:
+    homes = [repo_root / "scratch" / name for name in _CODEX_SCRATCH_DIRS]
+    hits = {str(p) for p in paths if any(p == h or p.is_relative_to(h) for h in homes)}
+    return hits if hits and codex_scratch_in_use(repo_root) else set()
+
+
+def _delete_path(
+    target: Path, *, journal: Optional[DeletionJournal] = None, size: Optional[int] = None
+) -> bool:
     """Best-effort `rm -rf` with a 60s timeout. Returns True iff `target` is
     confirmed gone afterward — callers MUST gate prune counting/logging on
     this return value rather than assuming success from a non-raising call.
@@ -640,7 +710,10 @@ def _delete_path(target: Path) -> bool:
     pruned. Now returncode is checked and existence is confirmed.
     --- end Tier 2 ---
     """
+    if journal is not None:
+        journal.before([(target, size)])
     _unlink_links_in(target)
+    removed = False
     try:
         result = subprocess.run(
             ["rm", "-rf", str(target)],
@@ -648,16 +721,20 @@ def _delete_path(target: Path) -> bool:
             capture_output=True,
             **leaf_spawn_creationflags(),
         )
-        if result.returncode != 0:
-            return False
+        removed = result.returncode == 0 and not target.exists()
     except (subprocess.TimeoutExpired, OSError):
         print(f"_delete_path: rm -rf failed for {target}: {sys.exc_info()[1]}", file=sys.stderr)
-        return False
-    return not target.exists()
+    _after(journal, target)
+    return removed
 
 
 def _delete_paths_batch(
-    targets: Sequence[Path], *, watchdog: Optional["_Watchdog"] = None, root: Optional[Path] = None
+    targets: Sequence[Path],
+    *,
+    watchdog: Optional["_Watchdog"] = None,
+    root: Optional[Path] = None,
+    journal: Optional[DeletionJournal] = None,
+    sizes: Optional[dict] = None,
 ) -> dict:
     """Batched replacement for a per-item `_delete_path` loop: one `rm -rf`
     subprocess call removing every target, rather than one call per target.
@@ -720,7 +797,11 @@ def _delete_paths_batch(
         # than constructing a one-element batch argv -- identical outcome,
         # identical stderr message on failure, and keeps `_delete_path`
         # itself as the seam a caller/test mocks for the N==1 case.
-        return {**results, str(targets[0]): _delete_path(targets[0])}
+        if journal is not None:
+            journal.before([(targets[0], (sizes or {}).get(str(targets[0])))])
+        removed = _delete_path(targets[0])
+        _after(journal, targets[0])
+        return {**results, str(targets[0]): removed}
     for start in range(0, len(targets), _DELETE_BATCH_CHUNK_SIZE):
         chunk = targets[start:start + _DELETE_BATCH_CHUNK_SIZE]
         chunk_timeout = float(_DELETE_TIMEOUT_SECS)
@@ -734,6 +815,8 @@ def _delete_paths_batch(
             )
             results.update({str(t): not t.exists() for t in chunk})
             continue
+        if journal is not None:
+            journal.before([(t, (sizes or {}).get(str(t))) for t in chunk])
         for t in chunk:
             _unlink_links_in(t)
         try:
@@ -749,10 +832,14 @@ def _delete_paths_batch(
         # chunk subprocess's aggregate returncode or whether it raised --
         # same contract as `_delete_path`, applied per chunk member.
         results.update({str(t): not t.exists() for t in chunk})
+        for t in chunk:
+            _after(journal, t)
     return results
 
 
-def _delete_file(target: Path) -> bool:
+def _delete_file(
+    target: Path, *, journal: Optional[DeletionJournal] = None, size: Optional[int] = None
+) -> bool:
     """Best-effort file delete. Returns True iff `target` is confirmed gone
     afterward.
 
@@ -760,11 +847,16 @@ def _delete_file(target: Path) -> bool:
     See _delete_path docstring for the same behaviour-change note.
     --- end Tier 2 ---
     """
+    if journal is not None:
+        journal.before([(target, size)])
     try:
         target.unlink()
-    except OSError:
-        print(f"_delete_file: unlink failed for {target}: {sys.exc_info()[1]}", file=sys.stderr)
+    except OSError as exc:
+        print(f"_delete_file: unlink failed for {target}: {exc}", file=sys.stderr)
+        if journal is not None:
+            journal.after(target, error=exc)
         return False
+    _after(journal, target)
     return not target.exists()
 
 
@@ -1407,6 +1499,7 @@ def _sweep_subtier_age(
 
     total_bytes = 0
     total_items = 0
+    journal = _journal() if apply else None
 
     for path, _uuid, artifact_class, size, mtime in candidates:
         if not watchdog.check():
@@ -1422,7 +1515,7 @@ def _sweep_subtier_age(
         evidence = f"subtier {artifact_class} mtime {age_sec}s > threshold {threshold_sec}s"
 
         if apply:
-            if not _delete_file(path):
+            if not _delete_file(path, journal=journal, size=size):
                 _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {path}", quiet=quiet)
                 if json_mode:
                     emit_jsonl("harness", str(path), path.name, size, mtime,
@@ -1436,6 +1529,7 @@ def _sweep_subtier_age(
         if json_mode:
             emit_jsonl("harness", str(path), path.name, size, mtime, "auto-prune", evidence, emit_fn=emit_fn)
 
+    _finish(journal)
     if not json_mode and not quiet and total_items > 0:
         mode_label = "APPLY" if apply else "DRY-RUN"
         _banner(f"[cruft-sweep] subtier ({mode_label}): {total_items} items reclaimed", quiet=False)
@@ -1508,6 +1602,7 @@ def _sweep_transcript_retention(
     predecessor blocklist is deliberately not consulted: only liveness exempts."""
     total_bytes = 0
     total_items = 0
+    journal = _journal() if apply else None
     for path, _uuid, artifact_class, size, mtime in sorted(candidates, key=lambda t: (t[4], str(t[0]))):
         if not watchdog.check():
             _banner(
@@ -1521,7 +1616,7 @@ def _sweep_transcript_retention(
             f"transcript retention {artifact_class} size {size} / age {age_sec}s "
             f"vs max {max_bytes} bytes / {max_age_secs}s, session not live"
         )
-        if apply and not _delete_file(path):
+        if apply and not _delete_file(path, journal=journal, size=size):
             _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {path}", quiet=quiet)
             if json_mode:
                 emit_jsonl("harness", str(path), path.name, size, mtime,
@@ -1532,6 +1627,7 @@ def _sweep_transcript_retention(
         total_items += 1
         if json_mode:
             emit_jsonl("harness", str(path), path.name, size, mtime, "auto-prune", evidence, emit_fn=emit_fn)
+    _finish(journal)
     if not json_mode and not quiet and total_items > 0:
         mode_label = "APPLY" if apply else "DRY-RUN"
         _banner(f"[cruft-sweep] transcript retention ({mode_label}): {total_items} files reclaimed", quiet=False)
@@ -1580,6 +1676,7 @@ def _sweep_projects_size_cap(
     total_items = 0
     floor_skipped: List[_UuidArtifactTuple] = []
     bailed = False
+    journal = _journal() if apply else None
 
     for path, _uuid, _artifact_class, size, mtime in ordered:
         if total <= size_cap_bytes:
@@ -1601,7 +1698,7 @@ def _sweep_projects_size_cap(
         evidence = f"size-cap oldest-first mtime {age_sec}s, total {total} > cap {size_cap_bytes}"
 
         if apply:
-            if not _delete_file(path):
+            if not _delete_file(path, journal=journal, size=size):
                 _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {path}", quiet=quiet)
                 if json_mode:
                     emit_jsonl("harness", str(path), path.name, size, mtime,
@@ -1616,6 +1713,7 @@ def _sweep_projects_size_cap(
         if json_mode:
             emit_jsonl("harness", str(path), path.name, size, mtime, "auto-prune", evidence, emit_fn=emit_fn)
 
+    _finish(journal)
     if not bailed and total > size_cap_bytes and floor_skipped:
         if json_mode:
             for path, _uuid, _artifact_class, size, mtime in floor_skipped:
@@ -1710,6 +1808,7 @@ def sweep_harness(
     wd = _Watchdog(watchdog_ceiling_secs)
     wd_uuid_bail = False
     wd_uuid_cnt = 0
+    journal = _journal() if apply else None
 
     # uuid_dir deletion is deferred into one batched call across every
     # repo_dir (after the whole projects_root walk below), not per-item and
@@ -1783,7 +1882,7 @@ def sweep_harness(
                     fsize = _file_size(jsonl_file)
 
                     if apply:
-                        if not _delete_file(jsonl_file):
+                        if not _delete_file(jsonl_file, journal=journal, size=fsize):
                             _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {jsonl_file}", quiet=quiet)
                             if json_mode:
                                 emit_jsonl("harness", str(jsonl_file), f"{file_name}.jsonl", fsize, mtime,
@@ -1800,7 +1899,10 @@ def sweep_harness(
                                    emit_fn=emit_fn)
 
     uuid_delete_results = (
-        _delete_paths_batch([c[0] for c in uuid_candidates], watchdog=wd) if apply else {}
+        _delete_paths_batch(
+            [c[0] for c in uuid_candidates], watchdog=wd,
+            journal=journal, sizes={str(c[0]): c[4] for c in uuid_candidates},
+        ) if apply else {}
     )
 
     # BEHAVIOUR CHANGE (2026-07-22): only count/log as pruned once
@@ -1910,8 +2012,12 @@ def sweep_harness(
             fh_candidates.append((fh_dir, dir_name, mtime, age_sec, _dir_size_bytes(fh_dir)))
 
     fh_delete_results = (
-        _delete_paths_batch([c[0] for c in fh_candidates], watchdog=wd2) if apply else {}
+        _delete_paths_batch(
+            [c[0] for c in fh_candidates], watchdog=wd2,
+            journal=journal, sizes={str(c[0]): c[4] for c in fh_candidates},
+        ) if apply else {}
     )
+    _finish(journal)
 
     for fh_dir, dir_name, mtime, age_sec, size_bytes in fh_candidates:
         if apply:
@@ -2112,7 +2218,11 @@ def sweep_warp_prompts(
         return sum(s for _, s in due), len(due)
     if not due:
         return 0, 0
-    results = _delete_paths_batch([p for p, _ in due], watchdog=wd, root=repo_root)
+    journal = _journal(repo_root, [warp_root])
+    results = _delete_paths_batch(
+        [p for p, _ in due], watchdog=wd, root=repo_root, journal=journal, sizes={str(p): s for p, s in due}
+    )
+    _finish(journal)
     for prompts, size in due:
         if not results.get(str(prompts), False):
             _banner(f"[cruft-sweep] WARNING: delete failed, not counted as pruned: {prompts}", quiet=quiet)
@@ -2255,7 +2365,12 @@ def sweep_warp_runs(
         return sum(s for _, _, s in targets), len(targets)
     if not targets:
         return 0, 0
-    results = _delete_paths_batch([p for _, paths, _ in targets for p in paths], watchdog=wd, root=repo_root)
+    journal = _journal(repo_root, [warp_root])
+    results = _delete_paths_batch(
+        [p for _, paths, _ in targets for p in paths], watchdog=wd, root=repo_root,
+        journal=journal, sizes={str(paths[0]): size for _, paths, size in targets},
+    )
+    _finish(journal)
     total_bytes = total_items = 0
     for run_dir, paths, size in targets:
         if not all(results.get(str(p), False) for p in paths):
@@ -2268,6 +2383,7 @@ def sweep_warp_runs(
 
 _EXPORT_TREE_KEEP_NAMES = frozenset({"unit4", "warp"})
 _EXPORT_TREE_PID_RE = re.compile(r"(?:^|[-_.])(\d+)$")
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _export_tree_mtime(tree: Path) -> Optional[int]:
@@ -2287,28 +2403,32 @@ def _export_tree_mtime(tree: Path) -> Optional[int]:
 
 def _export_tree_owner_alive(name: str) -> bool:
     """True when a pid is encoded at the end of `name` and may be alive (unknown counts as alive)."""
-    from coordinator_core.testing import suite_mutex
+    from coordinator_core.testing import baseline_cache
 
     m = _EXPORT_TREE_PID_RE.search(name)
-    return m is not None and suite_mutex._pid_alive(int(m.group(1))) is not False
+    return m is not None and baseline_cache._pid_alive(int(m.group(1))) is not False
 
 
 def _stale_export_trees(
     scratch_root: Path, now: int, threshold_sec: int
-) -> Tuple[List[Tuple[Path, int]], set]:
+) -> Tuple[List[Tuple[Path, int]], List[Tuple[Path, int, str]], set]:
     """Shape-keyed scan of the direct children of `scratch_root`.
 
-    Returns (stale trees, paths the scratch walk must not enter). A tree qualifies when it
-    holds its own `coordinator_core/` and `pyproject.toml`, has no `.git` (clones keep their
-    own recoverability proof), is past the age bound, and has no live owner (pid at the end
-    of its name). `unit4` and `warp` are never touched; links are never followed.
+    Returns (stale trees, stale baseline-cache entries, paths the scratch walk must not
+    enter). A tree qualifies when it holds its own `coordinator_core/` and `pyproject.toml`,
+    has no `.git` (clones keep their own recoverability proof), is past the age bound, and
+    has no live owner (pid at the end of its name; for a cache entry, a live lease).
+    `unit4` and `warp` are never touched; links are never followed.
     """
+    from coordinator_core.testing import baseline_cache
+
     trees: List[Tuple[Path, int]] = []
+    entries: List[Tuple[Path, int, str]] = []
     walk_skip: set = set()
     try:
         names = sorted(os.listdir(scratch_root))
     except OSError:
-        return trees, walk_skip
+        return trees, entries, walk_skip
     bound = max(threshold_sec, _MTIME_FLOOR_SECS)
     is_junction = getattr(os.path, "isjunction", lambda _p: False)
 
@@ -2321,6 +2441,20 @@ def _stale_export_trees(
         child = scratch_root / name
         if _linked(child):
             continue
+        if name == baseline_cache.CACHE_DIRNAME:
+            for sha in sorted(baseline_cache._listdir(child)):
+                entry = child / sha
+                if not _SHA40_RE.fullmatch(sha) or _linked(entry):
+                    continue
+                walk_skip.add(str(entry))
+                mtime = _export_tree_mtime(entry)
+                if mtime is None:
+                    continue
+                mtime = max(mtime, baseline_cache._used_ns(child, sha) // 1_000_000_000)
+                if now - mtime <= bound or baseline_cache._live_leases(child, sha):
+                    continue
+                entries.append((entry, mtime, sha))
+            continue
         if (child / ".git").exists():
             continue
         mtime = _export_tree_mtime(child)
@@ -2328,7 +2462,7 @@ def _stale_export_trees(
             continue
         trees.append((child, mtime))
         walk_skip.add(str(child))
-    return trees, walk_skip
+    return trees, entries, walk_skip
 
 
 def sweep_scratch(
@@ -2368,7 +2502,7 @@ def sweep_scratch(
         walk_errors.append(f"{getattr(exc, 'filename', repo_root)}: {exc}")
 
     scratch_root = repo_root / "scratch"
-    stale_trees, walk_skip =_stale_export_trees(scratch_root, now, threshold_sec)
+    stale_trees, stale_cache_entries, walk_skip = _stale_export_trees(scratch_root, now, threshold_sec)
 
     for root, dirs, _files in os.walk(repo_root, onerror=_onerror):
         for d in dirs:
@@ -2404,11 +2538,17 @@ def sweep_scratch(
     )
     clone_candidates: set = set()
     export_candidates: set = set()
+    cache_entry_shas: dict = {}
 
     for tree, tree_mtime in stale_trees:
         scratch_candidates.append((tree, tree.name, tree_mtime, now - tree_mtime, 0, max(threshold_sec, _MTIME_FLOOR_SECS)))
         pruned_parents.append(str(tree))
         export_candidates.add(str(tree))
+    for entry, entry_mtime, sha in stale_cache_entries:
+        scratch_candidates.append((entry, entry.name, entry_mtime, now - entry_mtime, 0, max(threshold_sec, _MTIME_FLOOR_SECS)))
+        pruned_parents.append(str(entry))
+        export_candidates.add(str(entry))
+        cache_entry_shas[str(entry)] = sha
 
     for dir_path in all_dirs:
         if not wd.check():
@@ -2531,9 +2671,42 @@ def sweep_scratch(
             scratch_candidates.append((dir_path, dir_name, mtime, age_sec, size_bytes, effective_threshold))
             pruned_parents.append(dir_str)
 
+    held = _codex_held(repo_root, [c[0] for c in scratch_candidates])
+    if held:
+        if json_mode:
+            for c in scratch_candidates:
+                if str(c[0]) in held:
+                    emit_jsonl("scratch", str(c[0]), c[1], c[4], c[2], "skip", "kept: live codex worker or state/scratch-keep.yaml", emit_fn=emit_fn)
+        scratch_candidates = [c for c in scratch_candidates if str(c[0]) not in held]
+
     scratch_delete_results: dict = {}
     if apply:
-        scratch_delete_results = _delete_paths_batch([c[0] for c in scratch_candidates], watchdog=wd)
+        from coordinator_core.testing import baseline_cache
+
+        sizes = {str(c[0]): c[4] for c in scratch_candidates}
+        journal = _journal(repo_root, [c[0] for c in scratch_candidates])
+        scratch_delete_results = _delete_paths_batch(
+            [c[0] for c in scratch_candidates if str(c[0]) not in cache_entry_shas],
+            watchdog=wd, journal=journal, sizes=sizes,
+        )
+        # Sealed cache entries need unsealing and a lease re-check; baseline_cache owns that. Read off the
+        # candidates, so an entry the keep check dropped stays.
+        for entry in [c[0] for c in scratch_candidates if str(c[0]) in cache_entry_shas]:
+            scratch_delete_results[str(entry)] = False
+            bad = unsafe_path(scratch_root, entry)
+            if bad:
+                print(f"sweep_scratch: refused, {bad} is a link or outside {scratch_root}", file=sys.stderr)
+                continue
+            if wd.remaining() <= 0.0:
+                continue
+            journal.before([(entry, sizes[str(entry)])])
+            try:
+                baseline_cache._evict_one(entry.parent, cache_entry_shas[str(entry)])
+            except OSError as exc:
+                print(f"sweep_scratch: eviction failed for {entry}: {exc}", file=sys.stderr)
+            _after(journal, entry)
+            scratch_delete_results[str(entry)] = not os.path.lexists(entry)
+        _finish(journal)
 
     for cand_path, cand_name, cand_mtime, cand_age_sec, cand_size_bytes, cand_threshold in scratch_candidates:
         cand_str = str(cand_path)
@@ -2631,10 +2804,13 @@ def sweep_run_scratch(*, apply: bool) -> Tuple[int, int]:
         return 0, 0
     from coordinator_core import run_scratch
 
+    journal = _journal()
     try:
-        return 0, len(run_scratch.sweep_boxes())
+        return 0, len(run_scratch.sweep_boxes(journal=journal))
     except Exception:  # noqa: BLE001
         return 0, 0
+    finally:
+        _finish(journal)
 
 
 def sweep_owner_dead_scratch(
@@ -2708,12 +2884,18 @@ def sweep_owner_dead_scratch(
     if tracked is None:
         _banner("[cruft-sweep] owner-dead scratch sweep skipped: tracked-path index unreadable", quiet=quiet)
         return 0, 0
-    due = [(p, s) for p, s in due if rels[p] not in tracked]
+    codex = _codex_held(repo_root, [p for p, _ in due])
+    due = [(p, s) for p, s in due if rels[p] not in tracked and str(p) not in codex]
     wd = _Watchdog(watchdog_ceiling_secs)
     sizes = {p: _dir_size_bytes(p) if p.is_dir() else _file_size(p) for p, _ in due}
     if not apply or not due:
         return sum(sizes.values()), len(due)
-    results = _delete_paths_batch([p for p, _ in due] + [s for _, s in due if s is not None], watchdog=wd)
+    journal = _journal(repo_root, [scratch_root])
+    results = _delete_paths_batch(
+        [p for p, _ in due] + [s for _, s in due if s is not None], watchdog=wd,
+        journal=journal, sizes={str(p): s for p, s in sizes.items()},
+    )
+    _finish(journal)
     total_bytes = total_items = 0
     for path, _sidecar in due:
         if not results.get(str(path), False):
@@ -2777,7 +2959,11 @@ def sweep_subagent_sandbox_files(
         # on a confirmed-gone file would read back 0, corrupting the total.
         candidates.append((file_path, file_name, mtime, age_sec, _file_size(file_path)))
 
-    delete_results = _delete_paths_batch([c[0] for c in candidates]) if apply else {}
+    journal = _journal(repo_root, [sandbox_dir]) if apply else None
+    delete_results = _delete_paths_batch(
+        [c[0] for c in candidates], journal=journal, sizes={str(c[0]): c[4] for c in candidates}
+    ) if apply else {}
+    _finish(journal)
 
     for file_path, file_name, mtime, age_sec, size_bytes in candidates:
         if apply:
@@ -2914,9 +3100,14 @@ def sweep_orphans(
 
             candidates.append((child_path, child_name, size_bytes, mtime))
 
+    journal = _journal() if apply else None
     delete_results = (
-        _delete_paths_batch([c[0] for c in candidates], watchdog=wd) if apply else {}
+        _delete_paths_batch(
+            [c[0] for c in candidates], watchdog=wd,
+            journal=journal, sizes={str(c[0]): c[2] for c in candidates},
+        ) if apply else {}
     )
+    _finish(journal)
 
     for child_path, child_name, size_bytes, mtime in candidates:
         if apply:
@@ -3068,9 +3259,14 @@ def sweep_empty_toplevel_dirs(
 
         candidates.append((child, name, max_mtime, age_sec))
 
+    journal = _journal(repo_root, [c[0] for c in candidates]) if apply else None
     delete_results = (
-        _delete_paths_batch([c[0] for c in candidates], watchdog=wd) if apply else {}
+        _delete_paths_batch(
+            [c[0] for c in candidates], watchdog=wd,
+            journal=journal, sizes={str(c[0]): 0 for c in candidates},
+        ) if apply else {}
     )
+    _finish(journal)
 
     for child, name, max_mtime, age_sec in candidates:
         if apply:
@@ -3695,13 +3891,14 @@ async def _run_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         # through this single `asyncio.to_thread` hop, never via a closure the
         # gate's one-level indirection scan would otherwise walk into as if it
         # were still directly in `_run_handler`'s body.
-        totals = await asyncio.to_thread(
-            _run_all_phases,
-            class_, apply, json_mode, quiet, days, scratch_age_days,
-            projects_root, file_history_root, handoffs_dir, log_path,
-            repo_root_override, parent_roots, whitelist, settings_home,
-            emit_fn, projects_size_cap_gib, size_cap_mtime_floor_hours,
-        )
+        with collect_unwritable() as unwritable:
+            totals = await asyncio.to_thread(
+                _run_all_phases,
+                class_, apply, json_mode, quiet, days, scratch_age_days,
+                projects_root, file_history_root, handoffs_dir, log_path,
+                repo_root_override, parent_roots, whitelist, settings_home,
+                emit_fn, projects_size_cap_gib, size_cap_mtime_floor_hours,
+            )
     finally:
         release_lock(lock_dir)
 
@@ -3715,4 +3912,6 @@ async def _run_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     }
     if json_mode:
         result["records"] = records
+    if unwritable:
+        result["log_unwritable"] = unwritable
     return result

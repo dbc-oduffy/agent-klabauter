@@ -26,6 +26,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     StageManifest,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.own_edit_journal import JOURNAL_FILE
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_met_judge_reaches_close_legs_e2e import _run_close_job
 from coordinator_core.testing.git_write import write_seen_by_git
 from coordinator_core.win_portability import no_console_creationflags
@@ -99,8 +101,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
-    _write(root, "a.py", "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
+    journaled_write(root, RUN, "a.py", "a\n")
     rl.bind(root, RUN, SIZING)
     monkeypatch.setattr(cr, "_actual_loe", lambda r, s: "S")
     monkeypatch.setattr(land_run, "_launch_close_job", lambda *a, **k: True)
@@ -156,7 +158,7 @@ def _product(repo: Path, rev: str) -> set:
 
 def test_ask_run_lands_its_note_with_the_product_and_the_close_job_stamps_the_plan_in_one_close_commit(repo) -> None:
     _closable_plan(repo, PLAN)
-    _write(repo, "docs/delivery/run1.md", "# delivered\n")
+    journaled_write(repo, RUN, "docs/delivery/run1.md", "# delivered\n")
     _write(repo, "docs/reference/x.md", "# ref\n")
     _request(repo, docs=("docs/delivery/run1.md",))
     out = _call(repo, inline_review=_MINTING_REVIEW)
@@ -300,6 +302,7 @@ def test_a_post_commit_item_naming_no_act_is_refused_unmet(repo) -> None:
 
 def test_a_run_emitted_before_the_ledger_is_not_gated(repo) -> None:
     (repo / RUN_DIR_ROOT / RUN / rl.RUN_FILE).unlink()
+    journaled_write(repo, RUN, "a.py", "a\n")
     assert _call(repo, ledger_verdict=None)["committed"] is True
 
 
@@ -317,9 +320,11 @@ def test_the_sizings_doc_consumers_and_ask_conflicts_ride_the_product_commit(rep
         text + 'doc_consumers: ["docs/reference/x.md:3", "state/sizings/other.yaml"]\n'
         'ask_conflicts: [{"path": "docs/decisions/DR-1.md#rule", "conflict": "says the opposite"}]\n',
     )
-    for rel in ("docs/reference/x.md", "docs/decisions/DR-1.md", "docs/reference/y.md", "state/sizings/other.yaml"):
-        _write(repo, rel, "# doc\n")
     every = ["docs/reference/x.md", "docs/decisions/DR-1.md", "docs/reference/y.md", "state/sizings/other.yaml"]
+    for rel in every[:2]:
+        journaled_write(repo, RUN, rel, "# doc\n")
+    for rel in every[2:]:
+        _write(repo, rel, "# doc\n")
     _request(repo, docs=tuple(every[:2]))
     out = _call(repo)
     assert out["committed"] is True, out
@@ -340,7 +345,7 @@ def _size_l(repo) -> None:
 
 
 def test_an_xs_run_with_an_empty_review_wave_commits_without_a_review_verdict(repo) -> None:
-    _write(repo, "docs/reference/x.md", "x\n")
+    journaled_write(repo, RUN, "docs/reference/x.md", "x\n")
     docs_only = CommitRequest(
         chunks=(ChunkCommit(id="C1", title="t", paths=("docs/reference/x.md",)),), deliverable_id=DLV, plan_path=PLAN
     )
@@ -378,7 +383,7 @@ def test_an_l_run_with_ledger_delivery_and_criterion_passing_commits(repo) -> No
 
 
 def test_a_peer_dirty_wiki_page_outside_the_declared_docs_is_not_committed(repo) -> None:
-    _write(repo, "docs/delivery/run1.md", "# delivered\n")
+    journaled_write(repo, RUN, "docs/delivery/run1.md", "# delivered\n")
     _write(repo, "docs/" "wiki/peer.md", "# peer wip\n")
     _request(repo, docs=("docs/delivery/run1.md",))
     out = _call(repo)
@@ -387,7 +392,7 @@ def test_a_peer_dirty_wiki_page_outside_the_declared_docs_is_not_committed(repo)
 
 
 def test_the_runs_own_delivery_note_lands_without_a_docs_chunk_and_other_docs_stay_out(repo) -> None:
-    _write(repo, "docs/delivery/run1.md", "# delivered\n")
+    journaled_write(repo, RUN, "docs/delivery/run1.md", "# delivered\n")
     _write(repo, "docs/reference/x.md", "# ref\n")
     out = _call(repo)
     assert out["committed"] is True, out
@@ -415,7 +420,7 @@ def _into_record_dir(repo: Path) -> str:
     )
     _write(repo, f"{rel}/manifest.json", json.dumps(manifest.to_json()))
     _write(repo, f"{rel}/pm-intent.md", "intent\n")
-    for name in (rl.RUN_FILE, "requirements.md"):
+    for name in (rl.RUN_FILE, "requirements.md", JOURNAL_FILE):
         src = repo / RUN_DIR_ROOT / RUN / name
         if src.is_file():
             _write(repo, f"{rel}/{name}", src.read_text(encoding="utf-8"))

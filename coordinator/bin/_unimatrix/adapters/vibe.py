@@ -448,32 +448,6 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
     return {"written": True, "msg_id": msg_id}
 
 
-def journal_path(session_id, settings_home=None) -> Path:
-    """The read-evidence journal: one line per drained message, appended by drain()."""
-    return _leg_dir(settings_home) / f"{_safe_session_id(session_id)}.drained.jsonl"
-
-
-JOURNAL_MAX_BYTES = 1 << 20
-
-
-def _journal_append(session_id, recs, settings_home=None) -> None:
-    """Append drained records to the journal, dropping the oldest lines past JOURNAL_MAX_BYTES."""
-    if not recs:
-        return
-    path = journal_path(session_id, settings_home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stamped = [(json.dumps({**rec, "drained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
-                           ensure_ascii=False) + "\n").encode() for rec in recs]
-    with _spool_lock(path):
-        lines = _read_lines(path)
-        lines.extend(stamped)
-        size = sum(len(l) for l in lines)
-        while len(lines) > 1 and size > JOURNAL_MAX_BYTES:
-            size -= len(lines[0])
-            lines.pop(0)
-        _rewrite(path, lines)
-
-
 def pending(session_id, settings_home=None) -> dict:
     """Read-only unread summary: {"unread": n, "oldest_ts": str|None}. Best-effort, never raises."""
     try:
@@ -606,10 +580,19 @@ def _journal_receipts(complete: bytes) -> list:
     return found
 
 
+def _store_file_id(value: int) -> int | str:
+    # SQLite INTEGER affinity keeps hexadecimal strings as TEXT.
+    return value if -(1 << 63) <= value < (1 << 63) else hex(value)
+
+
+def _load_file_id(value: int | str) -> int:
+    return int(value, 16) if isinstance(value, str) else value
+
+
 def _set_watermark(conn, sid, st, off, tail, gen) -> None:
     """Write the session's checkpoint row; the caller holds the open write transaction."""
     conn.execute("INSERT OR REPLACE INTO watermark (sid, dev, ino, off, tail, gen) VALUES (?, ?, ?, ?, ?, ?)",
-                 (sid, st.st_dev, st.st_ino, off, tail, gen))
+                 (sid, _store_file_id(st.st_dev), _store_file_id(st.st_ino), off, tail, gen))
 
 
 def _journal_sync(conn, sid, marks, settings_home=None) -> None:
@@ -677,7 +660,7 @@ def _journal_sync(conn, sid, marks, settings_home=None) -> None:
 
 def _read_marks(conn) -> dict:
     """{sid: (dev, ino, off, tail, gen)} for every stored checkpoint."""
-    return {sid: (dev, ino, off, bytes(tail or b""), gen)
+    return {sid: (_load_file_id(dev), _load_file_id(ino), off, bytes(tail or b""), gen)
             for sid, dev, ino, off, tail, gen in conn.execute("SELECT sid, dev, ino, off, tail, gen FROM watermark")}
 
 
@@ -758,14 +741,22 @@ def message_status(msg_id, settings_home=None) -> dict:
     return queued or {"state": "not found"}
 
 
+HOOK_ERROR_MAX_BYTES = 1 << 20
+
+
 def log_hook_error(hook, exc, settings_home=None) -> None:
-    """Append a row to unimatrix/vibe-hook-errors.jsonl and write one stderr line; never raises."""
+    """Append a row to unimatrix/vibe-hook-errors.jsonl (rotating past HOOK_ERROR_MAX_BYTES) and write one stderr line; never raises."""
     line = f"[unimatrix] {hook}: {type(exc).__name__}: {exc}".replace("\n", " ")
     try:
         row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "hook": str(hook),
                "type": type(exc).__name__, "message": str(exc)}
         path = _paths.state_dir(settings_home) / "vibe-hook-errors.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size > HOOK_ERROR_MAX_BYTES:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except OSError:
+            pass
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
         try:
             os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))

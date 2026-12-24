@@ -742,3 +742,11 @@ def test_the_saved_workflow_script_is_complete_without_a_node_runtime() -> None:
     assert "__FOLLOW__" not in script
     assert json.dumps(him.follow_command()) in script
     assert "export default" in script
+
+
+def test_guard_and_registry_ownership_recognize_quoted_args_and_legacy_marker() -> None:
+    assert him._guard_owned({"command": '"python" "/opt/bin/unimatrix-host-guard.py" "--host" "muse"'}) is True
+    assert him._guard_owned({"command": "'python3' '/opt/bin/unimatrix-host-guard.py' '--host' 'codex'"}) is False
+    assert him._registry_owned(
+        {"command": "python3 -c \"from coordinator_core.session import external_registry as r; r.main(['--provider','muse'])\""}
+    ) is True

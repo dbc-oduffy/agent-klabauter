@@ -82,15 +82,23 @@ class RunInvariants:
         return self._once("baseline", build)
 
     def foreign_at_baseline(self) -> dict:
-        """`{path: blob sha}` the first stage found dirty against HEAD (manifest `foreign_at_baseline`)."""
+        """`{path: blob sha}` the first stage found dirty against HEAD (manifest `foreign_at_baseline`), less the bytes
+        the run's own chain recorded writing (`write_baseline.chain_recorded`)."""
         from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
 
         def build() -> dict:
             raw = self.manifest().get("foreign_at_baseline")
-            return {
+            found = {
                 hha._norm(p): s for p, s in (raw.items() if isinstance(raw, dict) else ())
                 if isinstance(p, str) and isinstance(s, str)
             }
+            if not found:
+                return found
+            from coordinator_core.ops.dispatch_emit import write_baseline
+            from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+            own = write_baseline.chain_recorded(self.root, record_dir(self.root, self.run_id), found)
+            return {p: s for p, s in found.items() if p not in own}
 
         return self._once("foreign", build)
 
@@ -1124,12 +1132,18 @@ def _resumed_holder(root: Path, run_id: str, path: str) -> Optional[str]:
     """A peer re-armed after a halt and not landed whose declared writes name `path` and whose kept record
     still carries it, else None (never `run_id`'s chain kin; never raises)."""
     try:
-        from coordinator_core.ops.dispatch_emit import closure_recovery, co_tenant_kept, halted_run, live_run_writes
+        from coordinator_core.ops.dispatch_emit import (
+            closure_recovery, co_tenant_kept, halted_hold_release, halted_holder_lookup, halted_run, live_run_writes,
+        )
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         base = record_dir(root, "x").parent
-        for entry in sorted(base.iterdir()) if base.is_dir() else ():
-            rid = entry.name
+        named = halted_holder_lookup.candidates(root, [path])
+        if named is None:
+            rids = [entry.name for entry in sorted(base.iterdir())] if base.is_dir() else []
+        else:
+            rids = [rid for rid in sorted(named) if (base / rid).is_dir()]
+        for rid in rids:
             if rid == run_id or path not in co_tenant_kept.kept_paths(root, rid):
                 continue
             marker = halted_run.read_strict(record_dir(root, rid))
@@ -1139,7 +1153,7 @@ def _resumed_holder(root: Path, run_id: str, path: str) -> Optional[str]:
             footprint = live_run_writes.manifest_footprint(manifest) if isinstance(manifest, dict) else None
             if footprint is None or path not in footprint or closure_recovery.run_landed_sha(root, rid) is not None:
                 continue
-            if not _own_chain(root, run_id, rid):
+            if not _own_chain(root, run_id, rid) and halted_hold_release.supersession_reason(root, rid) is None:
                 return rid
         return None
     except Exception as exc:  # noqa: BLE001 -- an unreadable record names no holder

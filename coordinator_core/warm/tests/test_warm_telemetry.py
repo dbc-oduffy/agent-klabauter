@@ -587,3 +587,18 @@ def test_best_effort_writer_gives_up_within_its_deadline(
 def test_best_effort_writer_still_writes_when_lock_is_free(tmp_path):
     telemetry.record_client_cold_fallback(engine_root=tmp_path)
     assert telemetry.client_cold_count(tmp_path) == 1
+
+
+def test_worker_pool_depth_appends_even_when_rotation_raises_permission_error(tmp_path, monkeypatch):
+    telemetry._LAST_DEPTH_WRITE.clear()
+    path = telemetry.worker_pool_depth_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * (telemetry.WORKER_POOL_DEPTH_MAX_BYTES + 16) + b"\n")
+
+    def deny_replace(src, dst):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(telemetry.os, "replace", deny_replace)
+    telemetry.record_worker_pool_depth(depth=29, pid=777, engine_root=tmp_path)
+    last_line = path.read_text(encoding="utf-8").splitlines()[-1]
+    assert json.loads(last_line)["depth"] == 29

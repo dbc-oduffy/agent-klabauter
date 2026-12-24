@@ -463,8 +463,8 @@ def _rollout_events(raw: bytes, session_id: str) -> list[dict]:
 def read_codex_rollout(path: Path, session_id: str) -> tuple[dict | None, str | None]:
     """`(worker row, None)` of one Codex rollout transcript (`rollout-*-<session_id>.jsonl`), else `(None, reason)`.
 
-    Counts the example-retrieval-repo calls the rollout records (`tools.mcp__example_retrieval_repo__*` in an exec call, or an
-    `mcp__example_retrieval_repo__*` function call). A rollout that cannot be read whole is unknown, never zero calls.
+    Counts the example-retrieval-repo calls the rollout records (`tools.mcp__project_rag__*` in an exec call, or an
+    `mcp__project_rag__*` function call). A rollout that cannot be read whole is unknown, never zero calls.
     """
     try:
         raw = _ReadBudget(_ROLLOUT_BYTES).read(path.resolve(strict=True), _ROLLOUT_BYTES)

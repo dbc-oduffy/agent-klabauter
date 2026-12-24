@@ -34,6 +34,14 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 @pytest.fixture(autouse=True)
+def _literal_script(monkeypatch):
+    """These tests cut named pieces out of the composed text, so it is composed unminified."""
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def _no_runner_byte_cap(monkeypatch):
     from coordinator_core.ops.dispatch_emit import ask_compose
 

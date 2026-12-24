@@ -1,6 +1,6 @@
 """Live path: `dispatch.land_run` lands a run whose only register row is `post_landing` with the row owed on
-the landed sha, and `ledger.post_serve_verdict` is the only thing that discharges or reopens it. Both ops
-run as `coordinator/bin/coordinator-invoke.py` subprocesses against a tmp git repo."""
+the landed sha, and `ledger.post_serve_verdict` reopens it, or refuses to discharge it from an unpublished
+engine. Both ops run as `coordinator/bin/coordinator-invoke.py` subprocesses against a tmp git repo."""
 
 from __future__ import annotations
 
@@ -166,19 +166,17 @@ def test_a_row_served_by_a_plan_proof_row_is_owed_once_under_the_proof_row(repo)
     assert _row(repo)["owed"]["sha"] == out["sha"]
 
 
-def test_a_discharged_post_serve_verdict_is_the_only_thing_that_marks_it_met(repo):
+def test_a_discharged_verdict_from_an_unpublished_engine_is_refused_and_writes_nothing(repo):
     sha = _land(repo)["sha"]
+    before = (repo / SIZING).read_bytes()
     out = _invoke(repo, "ledger.post_serve_verdict", {
         "sizing": SIZING, "row_id": "R1", "verdict": "discharged", "sha": sha, "evidence": "canary green on the served build",
     })
 
-    assert out == {"status": "discharged", "row_id": "R1", "sha": sha}, out
-    row = _row(repo)
-    assert row["status"] == "met"
-    assert f"post-serve:{sha}" in row["met_by"]
-    assert "owed" not in row
-    assert row["post_serve"]["verdict"] == "discharged"
-    assert _open_proof_items(repo) == []
+    assert "status" not in out, out
+    assert "served build contains" in out["error"] and sha in out["error"], out
+    assert (repo / SIZING).read_bytes() == before
+    assert len(_open_proof_items(repo)) == 1
 
 
 def test_a_reopened_post_serve_verdict_reopens_the_row_and_clears_owed(repo):

@@ -13,7 +13,9 @@ import pytest
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops import review_prep
 from coordinator_core.ops.dispatch_emit import land_run, run_token
+from coordinator_core.ops.dispatch_emit import own_edit_journal
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
@@ -138,6 +140,8 @@ def _land(root: Path, *, strays: bool = False, drift: bool = False) -> dict:
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
+    own_edit_journal.append(record_dir(root, RUN), GROWTH, "write", "", "growth\n")
+    own_edit_journal.append(record_dir(root, RUN), CUT, "write", "", CUT_AFTER + ("edited after review\n" if drift else ""))
     token = run_token.mint(root, RUN, f"{RUN}.mjs", session_id=SELF)
     return land_run._handler(
         {

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
-from coordinator_core.ops.dispatch_emit import land_run, land_run_contract, run_token
+from coordinator_core.ops.dispatch_emit import hand_edit_record, land_run, land_run_contract, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -215,7 +215,7 @@ def test_blob_drift_refuses_and_leaves_the_token_redeemable(repo) -> None:
 
     out = _land(repo, run_token=token)
 
-    assert out["committed"] is False and out["refused"] == "blob-drift", out
+    assert out["committed"] is False and out["refused"] == "no-record-of-a-run-write", out
     assert _git(["rev-parse", "HEAD"], repo).strip() == head
     assert run_token.admits(repo, RUN, token, SCRIPT)
 
@@ -309,6 +309,7 @@ def test_an_undeclared_deletion_of_a_tracked_prefix_claim_refuses_the_whole_comm
     )
     _write(repo, SCRIPT, "// emitted\n" + render_marker(request) + "\n")
     _record_dir(repo)
+    hand_edit_record.record_deletion(repo / RECORD_DIR_ROOT / RUN, "pre/keep.py")
 
     out = _land(repo)
 
@@ -323,6 +324,7 @@ def test_a_declared_deletion_lands_as_a_removal(repo) -> None:
     (repo / "src" / "old.py").unlink()
     _declare(repo, "src/old.py")
     _record_dir(repo)
+    hand_edit_record.record_deletion(repo / RECORD_DIR_ROOT / RUN, "src/old.py")
 
     out = _land(repo)
 

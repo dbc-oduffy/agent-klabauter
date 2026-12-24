@@ -247,19 +247,94 @@ def _split_stages(tokens: List[str]) -> List[List[str]]:
     return [stage for stage, _sep in _stages_with_separator(tokens)]
 
 
-def _stages_with_separator(tokens: List[str]) -> List[tuple]:
-    """(stage tokens, the separator token that ends it or '') in order."""
+_PS_CALL = "\ue010"
+_PS_MASK_BRACES = str.maketrans("{}", "\ue011\ue012")
+_PS_UNMASK_BRACES = str.maketrans("\ue011\ue012", "{}")
+_PS_LEXEME_RE = re.compile(
+    r"""(?P<skip>`\r?\n|<\#.*?\#>|\#[^\n]*|[ \t\r]+)
+    |(?P<string>'[^']*(?:''[^']*)*'|"[^"`]*(?:(?:`.|"")[^"`]*)*")
+    |(?P<word>(?:`.|[^\s'"`;|&(){}=\#])(?:`.|[^\s'"`;|&(){}=])*)
+    |(?P<punct>.)""",
+    re.VERBOSE | re.DOTALL,
+)
+_PS_CONDITION_KEYWORDS = frozenset({"if", "elseif", "while", "for", "foreach", "switch"})
+_PS_BLOCK_KEYWORDS = frozenset({"else", "try", "catch", "finally"})
+_PS_KEYWORDS = _PS_CONDITION_KEYWORDS | _PS_BLOCK_KEYWORDS | {"param", "return"}
+_PS_STATEMENT_STARTS = frozenset({"", "\n", ";", "{", "(", "=", "}stmt"})
+_PS_CALL_AFTER = _PS_STATEMENT_STARTS | {"|", "return", "cond)", "param)"}
+_PS_OPERAND_RE = re.compile(r"[ \t]*[^ \t\r\n;|&)}]")
+
+
+def _mark_ps_call_operators(command: str) -> str:
+    """trap: runs on raw text because tokenizing drops quoting. Marks each PowerShell call operator as
+    `_PS_CALL` and masks quoted braces, so later brace counting sees block braces only."""
+    out: List[str] = []
+    prev = ""
+    parens: List[str] = []
+    blocks: List[bool] = []
+    for match in _PS_LEXEME_RE.finditer(command):
+        kind, text = match.lastgroup, match.group()
+        if kind == "string":
+            text, prev = text.translate(_PS_MASK_BRACES), "string"
+        elif kind == "word":
+            word = text.lower()
+            prev = word if prev in _PS_STATEMENT_STARTS and word in _PS_KEYWORDS else "word"
+        elif kind == "punct":
+            if text == "{":
+                blocks.append(prev == "cond)" or prev in _PS_BLOCK_KEYWORDS)
+                prev = text
+            elif text == "}":
+                prev = "}stmt" if blocks and blocks.pop() else text
+            elif text == "(":
+                parens.append(prev)
+                prev = text
+            elif text == ")":
+                owner = parens.pop() if parens else ""
+                prev = "cond)" if owner in _PS_CONDITION_KEYWORDS else "param)" if owner == "param" else text
+            elif text == "&":
+                doubled = "&" in (command[match.start() - 1 : match.start()], command[match.end() : match.end() + 1])
+                if not doubled and prev in _PS_CALL_AFTER and _PS_OPERAND_RE.match(command, match.end()):
+                    text = f" {_PS_CALL} "
+                prev = "&"
+            elif not (text == "\n" and prev in _PS_BLOCK_KEYWORDS | {"cond)"}):
+                prev = text
+        out.append(text)
+    return "".join(out)
+
+
+def _stages_with_separator(tokens: List[str], powershell: bool = False) -> List[tuple]:
+    """(stage tokens, the separator token that ends it or '') in order. `powershell` expects
+    `_mark_ps_call_operators` input: a marked call operator inside a stage ends it with separator ''."""
     out: List[tuple] = []
     cur: List[str] = []
+    call_stages: List[int] = []
+    closed = 0  # net `}` since the last `;` or call-operator split
     for i, tok in enumerate(tokens):
-        if tok == "&" and i + 1 < len(tokens) and (not cur or cur[-1].endswith(("=", "("))):
+        if powershell and tok == _PS_CALL:
+            if not cur or cur[-1].endswith(("=", "(")):
+                cur.append("&")
+            else:
+                # trap: the stage still ends here, so a launch word after the call operator stays at a stage head.
+                call_stages.append(len(out))
+                out.append((cur, ""))
+                cur = []
+                closed = 0
+            continue
+        if not powershell and tok == "&" and i + 1 < len(tokens) and (not cur or cur[-1].endswith(("=", "("))):
             cur.append(tok)
             continue
         if re.fullmatch(r"[;&|]+", tok):
+            if tok == "&" and closed > 0:
+                # trap: a `&` after a closing brace backgrounds the whole block, its opener included.
+                for j in call_stages:
+                    out[j] = (out[j][0], "&")
+            if ";" in tok:
+                closed = 0
             if cur:
                 out.append((cur, tok))
                 cur = []
             continue
+        closed += tok.count("}") - tok.count("{")
         cur.append(tok)
     if cur:
         out.append((cur, ""))
@@ -362,10 +437,22 @@ def _heredoc_end(command: str, start: int, tag: str, strip_tabs: bool) -> Option
     return None
 
 
-def detach_shape(command: str, run_in_background: bool = False) -> DetachShape:
+def command_stages(command: str, powershell: bool = False) -> Optional[List[tuple]]:
+    """(stage tokens, ending separator) of `command` in order; None when it cannot be tokenized."""
+    tokens = tokenize_full_command(_mark_ps_call_operators(command) if powershell else command)
+    if tokens is None:
+        return None
+    stages = _stages_with_separator(tokens, powershell)
+    if powershell:
+        stages = [([t.translate(_PS_UNMASK_BRACES) for t in stage], sep) for stage, sep in stages]
+    return stages
+
+
+def detach_shape(command: str, run_in_background: bool = False, powershell: bool = False) -> DetachShape:
     """Classify `command`: "none" (nothing detaches), "recordable" (a literal detached stage whose argv
     the recorder can corroborate), or "opaque" (a detached stage headed by eval, a $VAR/$(...) expansion,
     or a `-c` body that is not literal). `run_in_background` marks the whole command as the detached stage.
+    `powershell` reads `&` by PowerShell's call-operator grammar; unset keeps the Bash reading.
     Heredoc bodies and quoted text are data, never stages; a command that cannot be tokenized is opaque
     only when a detach wrapper heads a command position or the command ends in a bare `&`."""
     if not isinstance(command, str):
@@ -373,12 +460,11 @@ def detach_shape(command: str, run_in_background: bool = False) -> DetachShape:
     command = _strip_heredoc_bodies(_strip_here_string_bodies(command))
     if not run_in_background and _DETACH_WORD_RE.search(command) is None:
         return "none"
-    tokens = tokenize_full_command(command)
-    if tokens is None:
+    stages = command_stages(command, powershell)
+    if stages is None:
         if run_in_background or _UNTOKENIZABLE_DETACH_RE.search(command):
             return "opaque"
         return "none"
-    stages = _stages_with_separator(tokens)
     detached: List[List[str]] = []
     for i, (stage, sep) in enumerate(stages):
         head_base = normalize_executable_basename(stage[0])

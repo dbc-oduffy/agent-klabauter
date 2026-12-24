@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks import _preuse_phases
 from coordinator_core.hooks._envelope import no_advisory, payload_of
-from coordinator_core.hooks._preuse_phases import check_deadline, run_phased
+from coordinator_core.hooks._preuse_phases import check_deadline, run_phased, told_unjudged
 from coordinator_core.ipc import register_op
 
 OP_NAME = "hooks.preuse_workflow_dispatch"
@@ -288,7 +288,7 @@ def _args_inline(payload: dict) -> Optional[dict]:
 def _handler(params: dict, repo_root=None) -> dict:
     """Merged PreToolUse(Workflow) verdict: first deny verbatim, else one composed envelope."""
     params = payload_of(params)
-    return run_phased(OP_NAME, params, _chain)
+    return run_phased(OP_NAME, params, _chain, told_unjudged)
 
 
 def _chain(params: dict) -> dict:

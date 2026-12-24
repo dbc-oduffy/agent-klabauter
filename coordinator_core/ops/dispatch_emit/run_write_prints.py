@@ -311,6 +311,7 @@ def rebuild_binding_log(root: Path) -> list:
 def _bind(root: Path, run_id: str, agent_id: str) -> None:
     """Add `agent_id` to the run's `agent_runs.json`; atomic replace. A new binding is appended to the binding
     log first, and a failed append leaves a dirty marker once the file is written."""
+    from coordinator_core.locked_write import replace_with_retry
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     target = record_dir(root, run_id) / AGENT_RUNS_FILE
@@ -330,7 +331,9 @@ def _bind(root: Path, run_id: str, agent_id: str) -> None:
         merged[agent_id] = True
         tmp = target.with_name(f"{AGENT_RUNS_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(merged, sort_keys=True), encoding="utf-8", newline="\n")
-        os.replace(tmp, target)
+        if not replace_with_retry(str(tmp), str(target)):
+            tmp.unlink(missing_ok=True)
+            raise PermissionError(f"binding not written, {target} stayed open")
         if not logged and folder is not None:
             _mark_dirty(folder)
     finally:
@@ -356,6 +359,8 @@ def _take_lock(lock: Path, wait: float = 1.0) -> bool:
                     continue
             except OSError:
                 continue
+        except PermissionError:
+            pass  # invariant: Windows refuses the create while a released lock is still being deleted.
         except OSError:
             return False
         if time.monotonic() > deadline:
@@ -411,7 +416,7 @@ def bind_leg(root: Path, run_id: str, agent_id: str) -> bool:
             return False
         _bind(Path(root), run_id, agent_id)
         return True
-    except Exception:  # noqa: BLE001 -- the first write then resolves by the tiers below
+    except Exception:  # noqa: BLE001 -- the first write then resolves from the other evidence
         return False
 
 
@@ -439,8 +444,8 @@ def _resumed_marker(root: Path, run_id: str) -> dict:
 def register_resumed(root: Path, run_id: str, session_id: str = "") -> bool:
     """Mark `run_id` as resumed-live for the recorder: stamp `resumed_live.json` (resume time and the resuming
     session) in its record dir, which supersedes the halt marker for run lookup, and report whether the run's token
-    record is live. The agents a resume dispatches are unknown here; `resolve_run` binds each at its first write.
-    The marker never makes `resolve_run` accept a run whose token is not live. Never raises."""
+    record is live. The agents a resume dispatches are unknown here; `attribute` binds each at its first write that
+    evidence ties to the run. The marker makes `session_id` an owner of the run. Never raises."""
     try:
         from coordinator_core.ops.dispatch_emit import run_token
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -538,12 +543,6 @@ def _owned_by(root: Path, run_id: str, session_id: str) -> bool:
     return session_id in _owners(read_run_stage(root, run_id) or {})
 
 
-def _workflow_run(root: Path, session_id: str, agent_id: str, runs: list) -> Optional[str]:
-    """The run of `runs` whose workflow dispatched `agent_id` (`workflow_owner`), else None."""
-    found = workflow_owner(root, session_id, agent_id, runs)
-    return found[0] if found and found[0] in runs else None
-
-
 def _prompt_runs(root: Path, transcript: str, session_id: str, runs: Sequence[str]) -> list:
     """The runs of `session_id` named by the prompt that opens `transcript`."""
     with open(transcript, "rb") as handle:
@@ -598,76 +597,176 @@ def workflow_owner(root: Path, session_id: str, agent_id: str, runs: Sequence[st
         return None
 
 
-def resolve_run(
+#: the agent id of an edit made in the session itself; it needs no evidence.
+SESSION_AGENT = "em"
+
+
+def _agent_prompt(root: Path, session_id: str, agent_id: str) -> Optional[str]:
+    """The task prompt of `agent_id`'s own transcript (Agent-tool or workflow agent), else None when unreadable."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+    if not (safe_id(session_id) and safe_id(agent_id)):
+        return None
+    name = f"agent-{agent_id}.jsonl"
+    workflows = _session_workflows_dir(root, session_id)
+    try:
+        path = workflows.parent / name
+        if not path.is_file():
+            path = next((Path(e.path) / name for e in os.scandir(workflows) if os.path.isfile(os.path.join(e.path, name))), None)
+        if path is None:
+            return None
+        with open(path, "rb") as handle:
+            for _ in range(chan.MAX_PROMPT_RECORDS):
+                more, content = chan._read_record_content(handle)
+                if not more:
+                    return None
+                if content is not None and not content.startswith(chan.RELAY_HEADER):
+                    return content
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _owns_run(root: Path, run_id: str, session_id: str) -> bool:
+    """True when `session_id` owns `run_id`, live or not."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    record = next((r for r in run_token.live_records(root) if r["run_id"] == run_id), None)
+    if record is not None:
+        return _session_owns(root, record, session_id)
+    return _owned_by(root, run_id, session_id) or session_id in _resumed_marker(root, run_id).get("sessions", [])
+
+
+def _is_terminal(root: Path, run_id: str) -> bool:
+    """True when the run's `halted.json` says it ended (landed, superseded or closed)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id))
+        return marker is not None and halted_run.payload_is_terminal(marker)
+    except (OSError, ValueError):
+        return False
+
+
+def _bound_to(root: Path, agent_id: str, runs: Sequence[str]) -> list:
+    """Runs whose `agent_runs.json` binds `agent_id`: the live `runs` and the binding log's."""
+    logged = _logged_runs(root, agent_id)
+    if logged is None:
+        logged = [run_id for run_id, agents in rebuild_binding_log(root) if agent_id in agents]
+    from coordinator_core.ops._path_guard import safe_id
+
+    return sorted(r for r in {*runs, *logged} if safe_id(r) and agent_id in _bound_agents(root, r))
+
+
+def _decide(root: Path, session_id: str, agent_id: str, run_id: str, *, bind: bool = True) -> Tuple[Optional[str], list]:
+    """The verdict for a run that evidence names: it, or one miss to it when it is terminal."""
+    if _is_terminal(root, run_id):
+        return None, [(run_id, "terminal")]
+    if bind:
+        _bind(root, run_id, agent_id)
+    return run_id, []
+
+
+def _path_tiers(root: Path, runs: list, rel: str) -> Optional[str]:
+    """The run of `runs` the path alone picks, else None. Choosing among runs only; never evidence."""
+    inside = _record_dir_owner(runs, rel)
+    if inside is not None:
+        return inside
+    dispatched_now = [r for r in runs if _in_flight_row_holds(root, r, rel)]
+    if len(dispatched_now) > 1:
+        from coordinator_core.ops.dispatch_emit.run_hunk_claims import own_lineage
+
+        # A run's earlier attempt keeps its un-returned rows: the newest attempt of one lineage is the writer.
+        newest = max(dispatched_now, key=lambda r: ((_RUN_STAMP_RE.findall(r) or [""])[-1], r))
+        if set(dispatched_now) - {newest} <= own_lineage(root, newest, dict.fromkeys(dispatched_now, True)):
+            dispatched_now = [newest]
+    if len(dispatched_now) == 1:
+        return dispatched_now[0]
+    holders = [r for r in runs if _run_holds(root, r, rel)]
+    if len(holders) == 1:
+        return holders[0]
+    owners = [r for r in runs if _footprint_holds(root, r, rel)]
+    if len(owners) == 1:
+        return owners[0]
+    if not owners:
+        return runs[0] if len(runs) == 1 else None
+    resumed = [r for r in owners if _resumed_marker(root, r)]
+    if len(resumed) == 1:
+        return resumed[0]
+    dispatched = [r for r in owners if _in_flight_row_holds(root, r, rel)]
+    return dispatched[0] if len(dispatched) == 1 else None
+
+
+def attribute(
     root: Path, session_id: str, agent_id: str, rel: str, run_link: Optional[str] = None
-) -> Optional[str]:
-    """The live run of `session_id` (minter or recorded driver) that owns a subagent write of `rel`, else None.
+) -> Tuple[Optional[str], list]:
+    """`(run, misses)` for a write of `rel` by `agent_id`; `misses` is `[(run_id, why)]` and empty when `run` is
+    set or the agent belongs to no run.
 
-    `run_link` is the run id the leg was dispatched with: a live run it names owns the write even when
-    `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
-    A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
-
-    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id` (None when,
-    with several live runs, the workflow dispatched the agent for a different run); else, with several live runs, the run whose workflow dispatched the agent (`_workflow_run`); else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
-    prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
-    manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
-    `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
-    A tie neither settles stays None (never a guess). The last six bind `agent_id` to the run found.
-    Zero spawn; never raises.
+    Evidence decides, in order: a live `run_link`; the run binding the agent; the one run the agent's own spawn
+    prompt names; the run its workflow folder names. A named run the session owns need not be live, but a
+    terminal one takes only a miss. A binding that contradicts the workflow is a miss to both. A readable
+    agent with no evidence gets nothing; an unreadable one a miss. The session itself (`SESSION_AGENT`) is
+    resolved by the path tiers over its live runs. Binds the agent to the run found. Zero spawn; never raises.
     """
+    root = Path(root)
     try:
         from coordinator_core.ops.dispatch_emit import run_token
 
-        linked = _linked_live_run(Path(root), run_link)
+        linked = _linked_live_run(root, run_link)
         if linked is not None:
-            _bind(Path(root), linked, agent_id)
-            return linked
-        runs = sorted(
-            {r["run_id"] for r in run_token.live_records(Path(root)) if _session_owns(Path(root), r, session_id)}
-        )
-        if not runs:
-            return None
-        inside = _record_dir_owner(runs, _norm(rel))
-        if inside is not None:
-            _bind(Path(root), inside, agent_id)
-            return inside
-        bound = [r for r in runs if agent_id in _bound_agents(Path(root), r)]
-        launched = _workflow_run(Path(root), session_id, agent_id, runs) if len(runs) > 1 else None
+            _bind(root, linked, agent_id)
+            return linked, []
+        runs = sorted({r["run_id"] for r in run_token.live_records(root) if _session_owns(root, r, session_id)})
+        rel = _norm(rel)
+        bound = [r for r in _bound_to(root, agent_id, runs) if _owns_run(root, r, session_id)]
+        if agent_id == SESSION_AGENT:
+            found = bound[0] if len(bound) == 1 and bound[0] in runs else (_path_tiers(root, runs, rel) if runs else None)
+            if found is None:
+                return None, candidate_runs(root, session_id, agent_id, run_link)
+            _bind(root, found, agent_id)
+            return found, []
+        owned = workflow_owner(root, session_id, agent_id, runs)
+        launched = owned[0] if owned and _owns_run(root, owned[0], session_id) else None
+        live_bound = [r for r in bound if not _is_terminal(root, r)]
+        bound = live_bound or bound
+        prompt = _agent_prompt(root, session_id, agent_id)
+        named = set()
+        if prompt:
+            named = {r for r in runs if r in prompt}
+            named |= {r for r in _NAMED_RUN_RE.findall(prompt) if _owns_run(root, r, session_id)}
         if len(bound) == 1:
-            return bound[0] if launched in (None, bound[0]) else None
+            # invariant: the folder's owner does not overrule an own prompt that names the bound run.
+            if launched not in (None, bound[0]) and named != {bound[0]}:
+                return None, sorted((r, "contradicted") for r in {bound[0], launched})
+            return _decide(root, session_id, agent_id, bound[0], bind=False)
         if bound:
-            return None
+            tied = _path_tiers(root, bound, rel)
+            if tied is None or launched not in (None, tied):
+                return None, [(r, "ambiguous") for r in bound]
+            return _decide(root, session_id, agent_id, tied, bind=False)
+        if len(named) == 1:
+            return _decide(root, session_id, agent_id, next(iter(named)))
         if launched is not None:
-            _bind(Path(root), launched, agent_id)
-            return launched
-        dispatched_now = [r for r in runs if _in_flight_row_holds(Path(root), r, _norm(rel))]
-        if len(dispatched_now) > 1:
-            from coordinator_core.ops.dispatch_emit.run_hunk_claims import own_lineage
-
-            # A run's earlier attempt keeps its un-returned rows: the newest attempt of one lineage is the writer.
-            newest = max(dispatched_now, key=lambda r: ((_RUN_STAMP_RE.findall(r) or [""])[-1], r))
-            if set(dispatched_now) - {newest} <= own_lineage(Path(root), newest, dict.fromkeys(dispatched_now, True)):
-                dispatched_now = [newest]
-        if len(dispatched_now) == 1:
-            _bind(Path(root), dispatched_now[0], agent_id)
-            return dispatched_now[0]
-        holders = [r for r in runs if _run_holds(Path(root), r, _norm(rel))]
-        if len(holders) == 1:
-            _bind(Path(root), holders[0], agent_id)
-            return holders[0]
-        owners = [r for r in runs if _footprint_holds(Path(root), r, _norm(rel))]
-        found = owners[0] if len(owners) == 1 else (runs[0] if not owners and len(runs) == 1 else None)
-        if found is None:
-            resumed = [r for r in owners if _resumed_marker(Path(root), r)] if len(owners) > 1 else []
-            found = resumed[0] if len(resumed) == 1 else None
-        if found is None and len(owners) > 1:
-            dispatched = [r for r in owners if _in_flight_row_holds(Path(root), r, _norm(rel))]
-            found = dispatched[0] if len(dispatched) == 1 else None
-        if found is not None:
-            _bind(Path(root), found, agent_id)
-        return found
+            return _decide(root, session_id, agent_id, launched)
+        if isinstance(run_link, str) and _owns_run(root, run_link, session_id):
+            return _decide(root, session_id, agent_id, run_link)
+        if prompt is None:
+            return None, candidate_runs(root, session_id, agent_id, run_link)
+        if isinstance(run_link, str):
+            return None, [m for m in candidate_runs(root, session_id, agent_id, run_link) if m[0] == run_link]
+        return None, []
     except Exception:  # noqa: BLE001 -- unresolved: the checkpoint withholds
-        return None
+        return None, []
+
+
+def resolve_run(
+    root: Path, session_id: str, agent_id: str, rel: str, run_link: Optional[str] = None
+) -> Optional[str]:
+    """The run that owns a write of `rel` by `agent_id`, else None; see `attribute`."""
+    return attribute(root, session_id, agent_id, rel, run_link)[0]
 
 
 def _ignored_untracked(root: Path, rel: str) -> bool:
@@ -755,7 +854,7 @@ def _log_path(root: Path, run_id: str) -> Path:
     return record_dir(Path(root), run_id) / PRINT_LOG_FILE
 
 
-_STAT_CACHE: dict[str, tuple[tuple[int, int], object]] = {}
+_STAT_CACHE: dict[tuple, tuple[tuple[int, int], object]] = {}
 _STAT_CACHE_MAX = 512
 _STAT_SETTLE_NS = 2_000_000_000
 
@@ -763,8 +862,9 @@ _STAT_SETTLE_NS = 2_000_000_000
 def stat_cached(path: Path, parse: Callable[[bytes], object]) -> Optional[object]:
     """`parse(raw bytes)` of `path`, reused across calls while its (mtime_ns, size) is unchanged; None when
     unreadable. invariant: a file modified within `_STAT_SETTLE_NS` is never cached, so a same-size rewrite
-    inside one mtime tick cannot serve stale bytes. Callers never mutate the result."""
-    key = str(path)
+    inside one mtime tick cannot serve stale bytes. invariant: an entry belongs to the parser that made it, and `parse`
+    depends on the bytes alone. Callers never mutate the result."""
+    key = (str(path), getattr(parse, "__code__", parse))
     try:
         st = os.stat(path)
     except OSError:
@@ -892,16 +992,16 @@ def _index_prints(root: Path, run_id: str, shas: dict[str, Optional[str]]) -> No
         pass
 
 
-def _completed_change_paths(raw: str) -> list[str]:
-    """Paths of the completed `file_change` item on one codex event line; [] for any other line."""
+def _completed_changes(raw: str) -> list[tuple[str, str]]:
+    """`(path, kind)` of the completed `file_change` item on one codex event line; [] for any other line."""
     try:
         item = json.loads(raw).get("item")
     except (ValueError, AttributeError):
         return []
     if not isinstance(item, dict) or item.get("type") != "file_change" or item.get("status") != "completed":
         return []
-    paths = (change.get("path") if isinstance(change, dict) else None for change in item.get("changes") or ())
-    return [p for p in paths if isinstance(p, str) and p]
+    changes = (c for c in item.get("changes") or () if isinstance(c, dict))
+    return [(c["path"], str(c.get("kind") or "")) for c in changes if isinstance(c.get("path"), str) and c["path"]]
 
 
 def codex_written_paths(stdout_path: Path) -> list[str]:
@@ -914,9 +1014,22 @@ def codex_written_paths(stdout_path: Path) -> list[str]:
     except OSError:
         return []
     for raw in lines:
-        for path in _completed_change_paths(raw):
+        for path, _kind in _completed_changes(raw):
             seen.setdefault(path)
     return list(seen)
+
+
+def codex_deleted_paths(stdout_path: Path) -> list[str]:
+    """Paths whose last completed `file_change` in a codex event stream is a deletion."""
+    last: dict[str, bool] = {}
+    try:
+        lines = Path(stdout_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for raw in lines:
+        for path, kind in _completed_changes(raw):
+            last[path] = kind == "delete"
+    return [path for path, gone in last.items() if gone]
 
 
 def record_codex_writes(
@@ -924,68 +1037,28 @@ def record_codex_writes(
 ) -> list[str]:
     """Print each path a codex row's `file_change` events wrote, for `run_id`, so the checkpoint reads
     them as the run's own bytes; `window_start` is the leg's start when the stream was not tailed.
-    Each path whose last own-edit journal entry is absent or codex's is also journaled as a `write` of its
-    current text (agent `codex`) when that text differs; an absent or non-UTF-8 path is printed only.
+    What a tailer did not journal is journaled here by the same rule (``codex_steps.settle_leg``).
     Returns the repo-relative paths printed. Zero spawn; never raises."""
     try:
         rels = [r for r in (_repo_relative(Path(root), p) for p in codex_written_paths(stdout_path)) if r]
         if rels:
+            from coordinator_core.ops.dispatch_emit import codex_steps
+
+            gone = (_repo_relative(Path(root), p) for p in codex_deleted_paths(stdout_path))
+            codex_steps.settle_leg(Path(root), run_id, [_norm(r) for r in rels], {_norm(r) for r in gone if r})
             record(Path(root), run_id, rels, window_start=window_start)
-            _journal_codex_writes(Path(root), run_id, rels)
         return rels
     except Exception:  # noqa: BLE001 -- no print: the checkpoint withholds the file
         return []
 
 
-def _peer_run_holds(root: Path, run_id: str, rel: str) -> bool:
-    """True when a live run other than `run_id` holds `rel` in its prints or journal, and `rel` is tracked at HEAD."""
-    from coordinator_core.authoring_leaks import HeadView
-    from coordinator_core.ops.dispatch_emit import run_token
-
-    peers = {r["run_id"] for r in run_token.live_records(root)} - {run_id}
-    if not any(_run_holds(root, peer, rel) for peer in sorted(peers)):
-        return False
-    return HeadView(root, [rel]).entry(rel) is not None
-
-
-def _journal_codex_writes(root: Path, run_id: str, rels: Iterable[str]) -> None:
-    """Journal each of `rels` as a whole-file `write` unless another agent's entry is last or the text is unchanged.
-
-    trap: `own_edit_journal.replay` rejects a `write` that follows another entry of a HEAD-tracked path,
-    so a second codex write there fails replay and the path is withheld. The text is read at call time, so a
-    HEAD-tracked path another live run's prints or journal also hold is left print-only: the whole file may
-    carry that peer's hunks. Never raises."""
-    try:
-        from coordinator_core.ops.dispatch_emit import own_edit_journal
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-        directory = record_dir(root, run_id)
-        journaled = {k: v[-1] for k, v in own_edit_journal.entries(directory).items() if v}
-        for rel in rels:
-            key = _norm(rel)
-            last = journaled.get(key)
-            if last is not None and last.get("agent_id") != "codex":
-                continue
-            if _peer_run_holds(root, run_id, key):
-                continue
-            try:
-                text = (root / key).read_bytes().decode("utf-8")
-            except (OSError, ValueError):
-                continue
-            if last is not None and last.get("new") == text:
-                continue
-            own_edit_journal.append(directory, key, "write", "", text, False, run_id=run_id, agent_id="codex")
-            journaled[key] = {"agent_id": "codex", "new": text}
-    except Exception:  # noqa: BLE001 -- the print stands without the journal entry
-        pass
-
-
 class CodexWriteTailer:
     """Daemon thread logging each completed `file_change` of a growing codex `stdout.jsonl` to the
-    ledger as it arrives, with `window_start` the time it was seen less `WINDOW_SLACK_S`.
+    ledger as it arrives, with `window_start` the time it was seen less `WINDOW_SLACK_S`, and journaling what it
+    changed (``codex_steps``).
 
     Reads only new bytes, whole lines, every `TAIL_POLL_S`; `stop()` drains once more, then joins.
-    Appends to `print_log.jsonl` only, never `write_prints.json`. Any failure ends the thread and
+    Never writes `write_prints.json`. Any failure ends the thread and
     changes nothing else; zero spawn.
     """
 
@@ -995,6 +1068,9 @@ class CodexWriteTailer:
         self._offset, self._pending = 0, b""
         self._stop = threading.Event()
         self.error: Optional[BaseException] = None
+        from coordinator_core.ops.dispatch_emit import codex_steps
+
+        self._steps = codex_steps.StepJournal(self.root, run_id, self.path.parent.name)
         self._thread = threading.Thread(target=self._run, daemon=True, name="codex-write-print-tailer")
 
     def start(self) -> "CodexWriteTailer":
@@ -1015,12 +1091,14 @@ class CodexWriteTailer:
                 stopping = self._stop.is_set()
                 self._drain()
                 if stopping:
+                    self._steps.close()
                     return
                 self._stop.wait(self._poll_s)
         except Exception as exc:  # noqa: BLE001 -- the end-of-leg print is the fallback
             self.error = exc
 
     def _drain(self) -> None:
+        data = b""
         try:
             if self.path.stat().st_size < self._offset:
                 self._offset, self._pending = 0, b""
@@ -1028,18 +1106,23 @@ class CodexWriteTailer:
                 stream.seek(self._offset)
                 data = stream.read()
         except OSError:
-            return
+            pass
         self._offset += len(data)
         *whole, self._pending = (self._pending + data).split(b"\n")
         seen = self._clock()
-        for line in whole:
-            for path in _completed_change_paths(line.decode("utf-8", errors="replace")):
+        for raw in whole:
+            line = raw.decode("utf-8", errors="replace")
+            self._steps.note_command(line)
+            for path, kind in _completed_changes(line):
                 rel = _repo_relative(self.root, path)
                 if rel:
+                    # invariant: journaled first; the end of the leg skips a path whose last print is the file as it is.
+                    self._steps.step(_norm(rel), kind)
                     log_prints(
                         self.root, self.run_id, {rel: _print_and_store(self.root, rel)},
                         window_start=seen - WINDOW_SLACK_S,
                     )
+        self._steps.look()
 
 
 def tail_codex_writes(root: Path, run_id: str, stdout_path: Path) -> Optional[CodexWriteTailer]:

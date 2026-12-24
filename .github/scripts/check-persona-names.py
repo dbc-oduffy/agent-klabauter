@@ -396,6 +396,15 @@ PROTECTED_LITERALS = (
     "project-rag server was unreachable",
     "project-rag is down",
     "project-rag outage:",
+    "project-rag unreachable",
+    "workflow_project_rag",
+    "project_rag_prime_tenant",
+    "from project_rag_ue_addon.",
+    "mcp__project_rag",
+    '"mcp__project-rag"',
+    '"project-rag:*"',
+    "-m project_rag*",
+    "klabauter|project-rag|uhura",
 )
 PROTECTED_LITERAL_RE = re.compile(
     "|".join(re.escape(literal) for literal in PROTECTED_LITERALS)

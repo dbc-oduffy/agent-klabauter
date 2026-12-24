@@ -151,3 +151,15 @@ def test_op_is_listed_in_the_op_catalog():
     catalog = Path(__file__).resolve().parents[3] / "contract" / "op-catalog.json"
     ops = {o["name"]: o for o in json.loads(catalog.read_text(encoding="utf-8"))["ops"]}
     assert ops[reuse.OP_NAME]["module"] == "coordinator_core.ops.dispatch_emit.test_result_reuse"
+
+
+def test_legacy_node_pass_is_a_miss_for_cli_and_store_reader(repo, tmp_path, monkeypatch):
+    node = ["tests/test_a.py::test_one"]
+    key = reuse.key_for(repo, RUN, node)
+    assert reuse.record(repo, RUN, key, GREEN)
+    assert reuse._handler({"run_id": RUN, "repo_root": str(repo), "targets": node}) == {"hit": False}
+    first, calls = _run_leg(repo, tmp_path, monkeypatch, GREEN, targets=node)
+    assert len(calls) == 1 and not first.get("reused")
+    assert first["pytest_node_evidence"] is None
+    second, calls = _run_leg(repo, tmp_path, monkeypatch, GREEN, targets=node)
+    assert len(calls) == 1 and not second.get("reused")

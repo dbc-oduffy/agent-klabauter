@@ -321,6 +321,36 @@ def read_psi_memory(psi_text: str | None = None) -> dict[str, float] | None:
     return out or None
 
 
+_TOP_MEM = re.compile(r"^\s*\d+\s+(\d+)([BKMGT])[+-]?\s+fseventsd\s*$", re.MULTILINE)
+_TOP_MB = {"B": 1 / (1024 * 1024), "K": 1 / 1024, "M": 1.0, "G": 1024.0, "T": 1024.0 * 1024}
+
+
+def _top_fseventsd() -> str:
+    """`top`'s one sample of the fseventsd process, or "" when it is not running."""
+    import subprocess
+
+    psutil = _load_psutil()
+    pid = next((p.pid for p in psutil.process_iter(["name"]) if p.info["name"] == "fseventsd"), None)
+    if pid is None:
+        return ""
+    return subprocess.run(
+        ["/usr/bin/top", "-l", "1", "-stats", "pid,mem,command", "-pid", str(pid)],
+        capture_output=True, text=True, timeout=2.0, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
+def fseventsd_mb_darwin(top_text: str | None = None) -> float | None:
+    """macOS memory held by fseventsd in MB, compressed and swapped pages included; None on any failure.
+
+    Read through `top` because fseventsd runs as root."""
+    try:
+        match = _TOP_MEM.search(_top_fseventsd() if top_text is None else top_text)
+    except Exception:  # noqa: BLE001 -- an advisory read never fails the snapshot
+        return None
+    return int(match.group(1)) * _TOP_MB[match.group(2)] if match else None
+
+
 def read_memory_status() -> MemoryStatus:
     """Read GlobalMemoryStatusEx (Windows), /proc/meminfo (Linux) or the macOS equivalent; raises OSError on failure."""
     if sys.platform == "darwin":

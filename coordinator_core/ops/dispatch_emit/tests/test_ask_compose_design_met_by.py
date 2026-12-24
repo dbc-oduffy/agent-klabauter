@@ -22,7 +22,7 @@ def test_ledger_rules_tell_the_checker_to_set_met_by_on_design_items():
 
 
 def test_ledger_verdict_relay_copies_met_by():
-    assert "...(i.met_by ? { met_by: i.met_by } : {})" in _compose(in_run_commit=True)
+    assert 'Object.fromEntries(["superseded_by","withheld_by","post_commit_acts","met_by",' in _compose(in_run_commit=True)
 
 
 def test_wave_reviews_sidecar_paths_are_relativised():

@@ -21,11 +21,11 @@ def _bind(root, rid, **fields) -> None:
 
 @pytest.fixture
 def split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def run(halted_by: str, **kw):
+    def run(halted_by: str, declared_by: str = "", **kw):
         monkeypatch.setattr(halted_withheld_index, "withheld_by_path", lambda root: {TARGET: halted_by})
         monkeypatch.setattr(halted_hold_release, "still_held_by_index", lambda root, holders, *a, **k: dict(holders))
         monkeypatch.setattr(land_run, "_peer_held", lambda *a, **k: {})
-        monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
+        monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [(TARGET, declared_by)] if declared_by else [])
         return land_run._split_free_targets(
             tmp_path, {TARGET}, barred=(), session_id="s", rid="r-new", script_path=None, plan_rel=None,
             run_base=None, minted_before=None, own_run_ids=("r-new", None), **kw,
@@ -67,3 +67,12 @@ def test_kin_is_not_advisory_but_unrelated_is(tmp_path: Path, split) -> None:
     advisory = {}
     assert split("r-old", halted_advisory=advisory) == ([TARGET], {})
     assert advisory == {}
+
+
+def test_an_advisory_halted_holder_is_not_a_hold_through_its_own_declaration(tmp_path: Path, split) -> None:
+    _bind(tmp_path, "r-new", sizing_rel=SIZING)
+    _bind(tmp_path, "r-other", sizing_rel="state/sizings/2026-11/b.yaml")
+    advisory: dict = {}
+    assert split("r-other", "r-other", halted_advisory=advisory) == ([TARGET], {})
+    assert advisory == {TARGET: "r-other"}
+    assert split("r-other", "r-live", halted_advisory={}) == ([], {TARGET: "r-live"})

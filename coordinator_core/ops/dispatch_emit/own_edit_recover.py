@@ -110,6 +110,7 @@ def recover(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, int]:
                 path, kind, old, new, replace_all = edit
                 journal.append(directory, path, kind, old, new, replace_all, run_id=owner, agent_id=agent)
                 call_io_scope.invalidate(path=journal.journal_path(directory))
+                call_io_scope.invalidate("own-hunk-journal")
                 added[owner] += 1
     except Exception:  # noqa: BLE001 -- recovery adds evidence; without it attribution refuses as before
         pass

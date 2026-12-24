@@ -3,13 +3,18 @@ from __future__ import annotations
 
 from coordinator_core.session_hub_path import HUB_NAME
 
+import asyncio
+import json
 import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.hooks import sweep_boot
+from coordinator_core.ops import deletion_log
 from coordinator_core.ops.session import reap
 from coordinator_core.session import core, liveness as session_liveness
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -332,6 +337,144 @@ class TestPurgeTestResidue:
 
         assert result["purged_test_residue"] == ["probe-y"]
         assert not (hub / "probe-y").exists()
+
+
+def _log_rows(repo):
+    log = repo / ".coordinator-local" / "deletions.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+class TestReapWritesDeletionRecord:
+
+    def _stale_archives(self, repo):
+        hub = Path(reap._sessions_dir(repo / ".git"))
+        archive = hub / ".archive"
+        archive.mkdir(parents=True)
+        age = reap._SESSION_ARCHIVE_RETENTION_SECONDS + 3600
+        _make_archive_entry(archive, "gone-2026-01-01", age_seconds=age)
+        _make_archive_entry(archive, "_agents-gone-20260101", age_seconds=age)
+        (hub / "sess-residue").mkdir()
+        return hub
+
+    def _stale_agent(self, hub):
+        adir = hub / ".agents" / "agent-gone"
+        adir.mkdir(parents=True)
+        (adir / "em-session-id.txt").write_text("x", encoding="utf-8")
+        stamp = time.time() - (reap._AGENT_STALE_SECONDS + 3600)
+        os.utime(adir / "em-session-id.txt", (stamp, stamp))
+        return adir
+
+    def _refuse_agent_move(self, monkeypatch):
+        real_rename = Path.rename
+
+        def rename(self, target):
+            if self.name == "agent-gone":
+                raise OSError("no move")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", rename)
+
+    def test_each_removal_leaves_a_row_before_it_happens(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        hub = self._stale_archives(repo)
+        self._stale_agent(hub)
+        self._refuse_agent_move(monkeypatch)
+        monkeypatch.setattr(reap, "resolve_live_session_ids", lambda: frozenset())
+        real_rmtree = reap.shutil.rmtree
+        logged_at_removal = {}
+
+        def rmtree(path, *args, **kwargs):
+            rel = Path(path).relative_to(repo).as_posix()
+            logged_at_removal[Path(path).name] = [
+                r["event"] for r in _log_rows(repo) if r["path"] == rel
+            ]
+            return real_rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr(reap, "shutil", SimpleNamespace(rmtree=rmtree))
+
+        result = asyncio.run(reap._handler({"force": True}, repo_root=repo / ".git"))
+
+        assert logged_at_removal == {
+            name: ["deleting"]
+            for name in ("agent-gone", "gone-2026-01-01", "_agents-gone-20260101", "sess-residue")
+        }
+        assert {(r["deleter"], r["trigger"], r["bytes"]) for r in _log_rows(repo)} == {
+            ("session.reap", "unlabelled:session.reap", None)
+        }
+        assert "log_unwritable" not in result
+
+    def test_failed_removal_adds_a_failed_row(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        hub = Path(reap._sessions_dir(repo / ".git"))
+        (hub / "sess-stuck").mkdir(parents=True)
+        monkeypatch.setattr(reap, "resolve_live_session_ids", lambda: frozenset())
+
+        def rmtree(path, *args, **kwargs):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(reap, "shutil", SimpleNamespace(rmtree=rmtree))
+
+        result = asyncio.run(reap._handler({"force": True}, repo_root=repo / ".git"))
+
+        assert [(r["event"], r.get("errno")) for r in _log_rows(repo)] == [
+            ("deleting", None),
+            ("failed", 13),
+        ]
+        assert result["exit_code"] == 2
+
+    def test_archiving_a_session_writes_no_row(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        core.init(_SID_DEAD, cwd=str(repo))
+        _make_stale(_sdir(repo, _SID_DEAD))
+        monkeypatch.setattr(reap, "resolve_live_session_ids", lambda: frozenset())
+
+        result = asyncio.run(reap._handler({"force": True}, repo_root=repo / ".git"))
+
+        assert result["reaped_sessions"] == [_SID_DEAD]
+        assert _log_rows(repo) == []
+
+    def test_unwritable_log_still_deletes_and_is_reported(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        hub = Path(reap._sessions_dir(repo / ".git"))
+        (hub / "sess-full-disk").mkdir(parents=True)
+        monkeypatch.setattr(reap, "resolve_live_session_ids", lambda: frozenset())
+
+        def append_rows(repo_root, rows):
+            raise OSError(28, "no space")
+
+        monkeypatch.setattr(deletion_log, "append_rows", append_rows)
+
+        result = asyncio.run(reap._handler({"force": True}, repo_root=repo / ".git"))
+
+        assert not (hub / "sess-full-disk").exists()
+        assert result["log_unwritable"] == [
+            (hub / "sess-full-disk").relative_to(repo).as_posix()
+        ]
+
+    @pytest.mark.parametrize(
+        "payload, trigger",
+        [({"source": "compact"}, "session-start:compact"), ({}, "session-start:unknown")],
+    )
+    def test_session_start_names_the_trigger(self, tmp_path, monkeypatch, payload, trigger):
+        repo = _make_repo(tmp_path)
+        hub = Path(reap._sessions_dir(repo / ".git"))
+        (hub / "sess-boot").mkdir(parents=True)
+        monkeypatch.setattr(reap, "resolve_live_session_ids", lambda: frozenset())
+        monkeypatch.delenv("COORDINATOR_SESSION_REAP_OFF", raising=False)
+        for name in (
+            "COORDINATOR_FORWARDER_SELFHEAL_OFF",
+            "COORDINATOR_ORIENTATION_SELFHEAL_OFF",
+            "COORDINATOR_INDEX_RESYNC_DRAIN_OFF",
+        ):
+            monkeypatch.setenv(name, "1")
+        monkeypatch.setattr(sweep_boot, "_resolve_this_repo_root", lambda: str(repo))
+        monkeypatch.setattr(sweep_boot, "_quiet_window_holds_reap", lambda: False)
+
+        asyncio.run(sweep_boot._handler({"payload": payload}))
+
+        assert [r["trigger"] for r in _log_rows(repo)] == [trigger]
 
 
 class TestLiveHubIsNeverResolvedByTests:

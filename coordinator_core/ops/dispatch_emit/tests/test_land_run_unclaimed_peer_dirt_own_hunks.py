@@ -13,8 +13,11 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
+from coordinator_core.ops.dispatch_emit.ask_contract import (
+    ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest,
+)
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -46,8 +49,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _author(root: Path, rel: str, text: str) -> None:
+def _unjournaled(root: Path, _run_id: str, rel: str, text: str) -> None:
     _write(root, rel, text)
+
+
+def _author(root: Path, rel: str, text: str, *, journal: bool = True) -> None:
+    (journaled_write if journal else _unjournaled)(root, RUN, rel, text)
     session_scope.touch(SELF, rel, cwd=str(root))
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)),
@@ -65,7 +72,7 @@ def repo(tmp_path, monkeypatch):
     _git(root, "config", "user.name", "t")
     _git(root, "config", "commit.gpgsign", "false")
     _git(root, "config", "core.autocrlf", "false")
-    _write(root, ".gitignore", "scratch/\n.coordinator-local/\n")
+    _write(root, ".gitignore", "scratch/\nstate/warp/\n.coordinator-local/\n")
     _write(root, "README.md", "seed\n")
     _write(root, TARGET, SEED)
     _write(
@@ -102,6 +109,8 @@ def _declare(root: Path, baseline: dict) -> str:
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", write_baseline=baseline,
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
+    kept = {**manifest.to_json(), "head_sha": _git(root, "rev-parse", "HEAD").strip()}
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(kept))
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
@@ -148,23 +157,27 @@ def test_unclaimed_peer_hunk_stays_out_of_the_commit_and_in_the_worktree(repo):
     assert TARGET in {ln[3:] for ln in _git(repo, "status", "--porcelain").splitlines()}
 
 
-def test_unclaimed_peer_hunk_the_run_rewrote_lands_as_the_runs_own(repo):
+def test_a_rewrite_of_an_unclaimed_peer_hunk_does_not_land_the_peers_change_of_heads_line(repo):
     rewritten = PEER.replace("peer1\n", "own1\n")
     token = _stage(repo, PEER, rewritten)
 
     out = _land(repo, token)
 
-    assert out.get("committed") is True, out
-    assert _git(repo, "show", f"HEAD:{TARGET}") == rewritten
+    assert out.get("committed") is not True, out
+    assert _git(repo, "show", f"HEAD:{TARGET}") == SEED
+    assert (repo / TARGET).read_text(encoding="utf-8") == rewritten
+    assert out.get("unlanded_paths") == [TARGET], out
+    assert TARGET in out["unlanded_remedy"] and "dispatch.restore_evicted" in out["unlanded_remedy"], out
 
 
-def test_a_path_with_no_recorded_baseline_lands_whole(repo):
+def test_a_path_with_no_recorded_baseline_lands_the_journaled_hunk_only(repo):
     token = _stage(repo, PEER, BOTH, baselined=False)
 
     out = _land(repo, token)
 
     assert out.get("committed") is True, out
-    assert _git(repo, "show", f"HEAD:{TARGET}") == BOTH
+    assert _git(repo, "show", f"HEAD:{TARGET}") == SEED.replace("line10\n", "own10\n")
+    assert (repo / TARGET).read_text(encoding="utf-8") == BOTH
 
 
 def test_a_wholly_own_path_lands_whole(repo):

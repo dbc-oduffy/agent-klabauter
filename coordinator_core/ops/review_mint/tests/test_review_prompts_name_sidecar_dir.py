@@ -12,7 +12,8 @@ from pathlib import Path
 
 
 def _assert_one_clause_per_call(script: str) -> None:
-    calls = len(lr.emitted_legs(script))
+    # An op-relay leg runs one command and writes no sidecar.
+    calls = sum(leg.agent_type != "coordinator:op-relay" for leg in lr.emitted_legs(script))
     assert calls > 0
     assert script.count(agent_sidecar.SIDECAR_DIR_MARKER_PREFIX) == calls
 
@@ -29,7 +30,8 @@ def test_reverify_scripts_carry_one_clause_per_call(tmp_path: Path) -> None:
         assert ".coordinator-local/workflow-sidecars/re" in script
 
 
-def test_clause_names_heredoc_fallback() -> None:
+def test_clause_names_heredoc_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_sidecar, "_host_is_windows", lambda: False)  # the Windows clause names no heredoc
     script = _review_scripts()["review"][0]
     assert "Bash heredoc" in script and "never skip it" in script
 
@@ -44,3 +46,5 @@ def test_with_sidecar_clause_lands_before_opts() -> None:
     out = with_sidecar_clause(call, "review", "plan", "prep-x")
     assert out.endswith(", { label: 'review:x', phase: 'p' })")
     assert "sidecar_dir: .coordinator-local/workflow-sidecars/review/plan/prep-x/" in out
+    assert with_sidecar_clause(call, "review", "plan", "prep-x", agent_type="coordinator:op-relay") == call
+    assert with_sidecar_clause(call, "review", "plan", "prep-x", read_only=True) == call

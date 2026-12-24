@@ -73,11 +73,11 @@ def receive_key_pin(box_id: object, key_b64: object, peer: object, home: Optiona
         return _refuse(f"keypin_failed:{type(exc).__name__}")
 
 
-def _revoke_checks(envelope: dict, home: Path) -> Optional[str]:
+def _revoke_checks(envelope: dict, home: Path, member: Optional[str]) -> Optional[str]:
     issuer_box = envelope.get("issuer_box_id")
     if not box_registry._valid_id(issuer_box):
         return "bad_issuer_box"
-    why = box_key.diagnose(envelope, member_box.issuer_pin_name(issuer_box, home), home)
+    why = box_key.diagnose(envelope, member or member_box.issuer_pin_name(issuer_box, home), home)
     if why is not None:
         return suite_grant._bad_signature_reason(why)
     if (
@@ -91,10 +91,20 @@ def _revoke_checks(envelope: dict, home: Path) -> Optional[str]:
     return None
 
 
-def receive_relayed_revoke(envelope: object, home: Optional[Path] = None) -> dict:
+def _same_issuer(body: dict, stored: dict, envelope: dict, member: Optional[str], home: Path) -> bool:
+    """True when the stored grant came from the box revoking it: the same proven member, or without one the same
+    ``issuer_box_id``. A grant stored before ``issuer_member`` existed resolves its id through the signed membership."""
+    if member is None:
+        return stored.get("issuer_box_id") == envelope["issuer_box_id"]
+    held = body.get("issuer_member") or member_box.member_for_issuer(stored.get("issuer_box_id"), home)
+    return box_registry.same_box(held, member)
+
+
+def receive_relayed_revoke(envelope: object, home: Optional[Path] = None, peer: Optional[str] = None) -> dict:
     """Withdraw the relayed grant a signed ``suite-grant-revoke`` names; ``{"ok": True, "reason": "revoked"}``.
 
-    The tag must verify under the issuer box's pinned key and the stored grant must be that issuer's
+    ``peer`` is the member the relay proved, as in ``suite_grant.receive_relayed_grant``. The tag must verify
+    under that member's pinned key (without ``peer``: the issuer box's) and the stored grant must be that issuer's
     (``issuer_mismatch``); none stored is ``no_grant``. The grant file is replaced by
     ``relayed/<sid>.revoked.json``.
     """
@@ -102,19 +112,25 @@ def receive_relayed_revoke(envelope: object, home: Optional[Path] = None) -> dic
         if not isinstance(envelope, dict):
             return _refuse("bad_envelope")
         home_path = Path(home) if home is not None else box_registry.settings_home()
-        bad = _revoke_checks(envelope, home_path)
+        member = None
+        if peer is not None:
+            member, unproven = member_box.peer_member(peer, home_path)
+            if member is None:
+                return _refuse(unproven or "not_member")
+        bad = _revoke_checks(envelope, home_path, member)
         if bad is not None:
             return _refuse(bad)
         sid = envelope["grantee_session_id"]
         grant_path = suite_grant._relayed_path(sid, None, home_path)
         try:
-            stored = json.loads(grant_path.read_text(encoding="utf-8")).get("envelope")
+            body = json.loads(grant_path.read_text(encoding="utf-8"))
+            stored = body.get("envelope")
         except (OSError, ValueError, AttributeError):
             return _refuse("no_grant")
         if not isinstance(stored, dict):
             return _refuse("no_grant")
         if (
-            stored.get("issuer_box_id") != envelope["issuer_box_id"]
+            not _same_issuer(body, stored, envelope, member, home_path)
             or stored.get("issuer_session_id") != envelope["issuer_session_id"]
         ):
             return _refuse("issuer_mismatch")

@@ -105,6 +105,7 @@ from coordinator_core.housekeeping.terminal import (
 )
 from coordinator_core.git_lock_retry import is_lock_contention
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.deletion_journal import trigger_scope
 from coordinator_core.lifecycle import git_common_dir, main_worktree_root
 from coordinator_core.locked_write import MutateAbort, locked_rmw
 from coordinator_core.memo_corpus import memo_corpus_root
@@ -576,7 +577,8 @@ def run(
     emitted_retained_count = 0
     emitted_prune_error: Optional[str] = None
     try:
-        prune_result = prune_emitted_output(worktree_root, common_dir, dry_run=False)
+        with trigger_scope("housekeeping-cycle"):
+            prune_result = prune_emitted_output(worktree_root, common_dir, dry_run=False)
         emitted_pruned = list(prune_result["pruned"])
         emitted_retained_count = len(prune_result["retained"])
     except Exception as exc:  # noqa: BLE001 -- the prune leg never fails the cycle
@@ -585,7 +587,8 @@ def run(
     scratch_swept: Optional[dict] = None
     scratch_sweep_error: Optional[str] = None
     try:
-        scratch_swept = sweep_repo_scratch(worktree_root)
+        with trigger_scope("housekeeping-cycle"):
+            scratch_swept = sweep_repo_scratch(worktree_root)
     except Exception as exc:  # noqa: BLE001 -- the scratch sweep never fails the cycle
         scratch_sweep_error = f"{type(exc).__name__}: {exc}"
 
@@ -772,4 +775,13 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
     return result
 
 
-register_op(OP_KEY, _handler)
+register_op(
+    OP_KEY,
+    _handler,
+    params_schema={
+        "type": "object",
+        "properties": {key: {} for key in sorted(_KNOWN_KEYS)},
+        "additionalProperties": False,
+        "x-unknown-param-hint": "Archive preview: handoff-housekeeping --dry-run",
+    },
+)

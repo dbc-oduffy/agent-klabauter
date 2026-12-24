@@ -107,12 +107,18 @@ def test_a_work_owing_m_plus_resume_keeps_its_arm_and_replans_with_the_owed_work
 
 
 def test_the_re_plan_adds_rows_that_are_staged_by_id_and_dispatched(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    # A script over the size limit is minified; these assertions read its readable form.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
     script = _script(monkeypatch)
     leg = script.index("label: 'ledger-replan'")
     prompt = script[leg - 4200 : leg]
     assert "to the ids of exactly the rows you added" in prompt and "only_rows" in prompt
     assert "' together with these unlanded rows: '" in prompt
-    assert "if (_ledgerAdded.length || _ledgerRetired.length || (_pivotResume && _replanned?.stage_reply)) { _ledgerExec = true; await _adoptStageReply(" in script
+    assert "if (_ledgerAdded.length || _ledgerRetired.length || (_pivotResume && _reply) || " in script
+    assert "{ _ledgerExec = true; await _adoptStageReply(_reply, false, { previous: _prevHandle }); } " in script
     assert (
         "else { if (!_ledgerUnlanded.length) { _xsTail = true; } else if (_pivotResume) { _ledgerExec = true; } "
         "_stagedManifest = _gateStaged; _relayGap = _gateGap; _diskHalt = _gateDisk; "

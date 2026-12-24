@@ -13,9 +13,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -70,11 +72,27 @@ class Engine:
         self.proc.wait(timeout=10)
 
 
+def socket_folders(monkeypatch) -> list[str]:
+    """The socket folder of every host started from here on. A host ended by force leaves its own behind."""
+    made: list[str] = []
+    make = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs) -> str:
+        folder = make(*args, **kwargs)
+        if kwargs.get("prefix") == "fhh-":
+            made.append(folder)
+        return folder
+
+    monkeypatch.setattr(host.tempfile, "mkdtemp", mkdtemp)
+    return made
+
+
 @pytest.fixture
 def engines(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(host, "_in_warm_engine", lambda: True)
     made: list[Engine] = []
+    folders = socket_folders(monkeypatch)
 
     def make() -> Engine:
         engine = Engine()
@@ -86,6 +104,8 @@ def engines(tmp_path, monkeypatch):
     for engine in made:
         if engine.proc.poll() is None:
             engine.stop("kill")
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.fixture
@@ -249,7 +269,9 @@ def test_cap_closes_the_least_recently_used_idle_host(engine, tmp_path, monkeypa
     assert not host._alive(pids[0], None) and host._alive(pids[1], None)
 
 
-def _submit(root, script, tmp_path, *, args=(), event=None, env=None, timeout=30.0, interpreter=sys.executable):
+def _submit(
+    root, script, tmp_path, *, args=(), event=None, env=None, timeout=30.0, interpreter=sys.executable, **options
+):
     ticket = uuid.uuid4().hex
     answer = host.submit(
         str(root),
@@ -261,16 +283,17 @@ def _submit(root, script, tmp_path, *, args=(), event=None, env=None, timeout=30
         str(tmp_path),
         timeout,
         ticket,
+        **options,
     )
     return ticket, answer
 
 
-def _finish(root, ticket, answer, seconds: float = 20.0):
+def _finish(root, ticket, answer, seconds: float = 20.0, *, lane: str = ""):
     end = time.monotonic() + seconds
     while answer.state == "running":
         assert time.monotonic() < end, "still running"
         time.sleep(0.1)
-        answer = host.result(str(root), ticket)
+        answer = host.result(str(root), ticket, lane=lane)
     return answer
 
 
@@ -403,7 +426,8 @@ def test_args_environment_and_interpreter_are_the_callers(engine, tmp_path):
     direct = subprocess.run(
         [sys.executable, script], env=env, capture_output=True, **no_console_creationflags()
     )
-    assert names == json.loads(direct.stdout)[1]
+    # external-constraint: an interpreter may add names at its own start (LC_CTYPE, a site hook).
+    assert "ONLY" in names and names == [n for n in json.loads(direct.stdout)[1] if n in env]
     missing = _submit(root, script, tmp_path, interpreter="no-such-python")[1]
     assert missing.state == "not_started"
 
@@ -603,6 +627,21 @@ def test_a_patched_stdlib_function_is_seen(monkeypatch):
     assert foreign_hook_child._patched(before)
 
 
+def test_a_registry_that_is_os_environs_own_storage_is_not_a_patch(monkeypatch) -> None:
+    from coordinator_core.warm import foreign_hook_child
+
+    fake = types.ModuleType("fake_posix")
+    fake.environ = os.environ._data
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    is_stdlib = foreign_hook_child._is_stdlib
+    monkeypatch.setattr(
+        foreign_hook_child, "_is_stdlib", lambda name, *a: name == fake.__name__ or is_stdlib(name, *a)
+    )
+    before = foreign_hook_child._stdlib_callables()
+    monkeypatch.setenv("FAKE_POSIX_WRITTEN", "1")
+    assert not foreign_hook_child._patched(before)
+
+
 def test_a_host_that_dies_at_start_leaves_the_hook_to_a_direct_start(engine, tmp_path, monkeypatch):
     dead = tmp_path / "dead_child.py"
     dead.write_text("raise SystemExit(1)\n", encoding="utf-8")
@@ -662,7 +701,7 @@ _CARRIED = {
     "class-attribute": "import json\njson.JSONEncoder.my_setting = 1\n",
     "patched-instance": "import json\njson._default_encoder.ensure_ascii = False\n",
     "changed-global": "import shutil\nshutil.COPY_BUFSIZE = 7\n",
-    "changed-container": "import urllib.parse\nurllib.parse.uses_netloc.append('x')\n",
+    "changed-container": "import keyword\nkeyword.kwlist.append('x')\n",
 }
 
 
@@ -678,6 +717,377 @@ def test_state_a_script_leaves_in_the_stdlib_replaces_the_host(engine, tmp_path,
     first = _live(tmp_path)
     assert _run(root, dirty, tmp_path).code == 0
     assert _gone_within([r for r in _records(tmp_path / "settings") if r["pid"] in first])
+
+
+DENY = """
+    import os
+    with open(os.environ["SIDE"], "a") as side:
+        side.write(f"{os.getpid()}\\n")
+    print('{"hookSpecificOutput":{"permissionDecision":"deny"}}')
+"""
+
+
+def test_two_lanes_of_one_root_use_two_hosts(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "echo.py", ECHO)
+
+    assert host.start_host(str(root), sys.executable, _env(tmp_path), lane="guard") is True
+    assert host.start_host(str(root), sys.executable, _env(tmp_path), lane="guard") is False
+    for lane in ("guard", "effect"):
+        ticket, answer = _submit(root, script, tmp_path, lane=lane)
+        assert _finish(root, ticket, answer, lane=lane).code == 0
+
+    assert len(set((tmp_path / "side.txt").read_text().split())) == 2
+    assert len(_live(tmp_path)) == 2
+    env = _env(tmp_path)
+    folder = host._server_dir()
+    bare = host._record_path(folder, str(root), sys.executable, env)
+    assert host._record_path(folder, str(root), sys.executable, env, "") == bare
+    assert not bare.exists(), "a lane shares no host with the laneless call"
+
+
+def test_a_call_in_one_lane_returns_while_the_other_lane_runs(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    slow = _script(root, "slow.py", "import os, time\nopen(os.environ['STARTED'], 'w').close()\ntime.sleep(3)\n")
+    echo = _script(root, "echo.py", ECHO)
+    ticket, first = _submit(root, slow, tmp_path, lane="effect")
+    _wait_for(tmp_path / "started")
+
+    other, answer = _submit(root, echo, tmp_path, lane="guard")
+    assert _finish(root, other, answer, lane="guard").code == 0
+    assert first.state == "running"
+    assert host.result(str(root), ticket, lane="effect").state == "running"
+    assert _finish(root, ticket, first, lane="effect").state == "done"
+
+
+@pytest.mark.parametrize("no_direct", [True, False])
+def test_a_denying_script_is_marked_only_without_no_direct(engine, tmp_path, no_direct) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "deny.py", DENY)
+
+    ticket, answer = _submit(root, script, tmp_path, no_direct=no_direct)
+    assert b"deny" in _finish(root, ticket, answer).stdout
+    ticket, answer = _submit(root, script, tmp_path, no_direct=no_direct)
+    again = _finish(root, ticket, answer)
+
+    marks = host._server_dir() / "direct-only"
+    if no_direct:
+        assert again.state == "done" and b"deny" in again.stdout
+        assert len((tmp_path / "side.txt").read_text().split()) == 2
+        assert not marks.exists(), "neither mark is written"
+    else:
+        assert (again.state, again.stderr) == ("not_started", b"direct only")
+        assert (marks / "wrongly-declared.jsonl").exists()
+
+
+@pytest.mark.parametrize("no_direct", [True, False])
+def test_a_patched_stdlib_replaces_the_host_and_marks_only_without_no_direct(engine, tmp_path, no_direct) -> None:
+    root = tmp_path / "plugin"
+    script = _script(
+        root,
+        "dirty.py",
+        "import os, json\nwith open(os.environ['SIDE'], 'a') as s:\n    s.write(f'{os.getpid()}\\n')\n"
+        "json.my_setting = 1\n",
+    )
+    # trap: the host judges only modules loaded before the call, so another script loads json first
+    warm = _script(root, "warm.py", "import json\n")
+
+    def call(path: str) -> host.Answer:
+        ticket, answer = _submit(root, path, tmp_path, no_direct=no_direct)
+        return _finish(root, ticket, answer)
+
+    assert call(warm).code == 0
+    assert call(script).state == "done"
+    assert call(warm).code == 0
+    again = call(script)
+
+    pids = (tmp_path / "side.txt").read_text().split()
+    if no_direct:
+        assert again.state == "done" and len(set(pids)) == 2
+    else:
+        assert (again.state, again.stderr) == ("not_started", b"direct only")
+        assert len(pids) == 1
+
+
+def test_a_script_with_its_own_abandon_time_outlives_an_unasked_wait(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(
+        root,
+        "slow.py",
+        "import os, time\nopen(os.environ['STARTED'], 'w').close()\ntime.sleep(8)\nprint('sent')\n",
+    )
+    ticket, answer = _submit(root, script, tmp_path, abandon=30.0)
+    assert answer.state == "running"
+    _wait_for(tmp_path / "started")
+
+    time.sleep(7)
+
+    done = _finish(root, ticket, answer)
+    assert (done.state, done.stdout.strip()) == ("done", b"sent")
+
+
+def test_a_script_with_no_abandon_time_is_still_ended(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "sleep.py", SLEEP)
+    ticket, answer = _submit(root, script, tmp_path, timeout=60.0)
+    assert answer.state == "running"
+    _wait_for(tmp_path / "started")
+    records = _records(tmp_path / "settings")
+
+    assert _gone_within(records, host.ABANDON_SECS + 5.0)
+    assert host.result(str(root), ticket).state == "lost"
+
+
+def _guard_finish(root, ticket, answer, seconds: float = 20.0) -> host.Answer:
+    end = time.monotonic() + seconds
+    while answer.state == "running":
+        assert time.monotonic() < end, "still running"
+        time.sleep(0.05)
+        answer = host.result(str(root), ticket, guard=True)
+    return answer
+
+
+def _guard_call(root, script, tmp_path, **options) -> host.Answer:
+    ticket, answer = _submit(root, script, tmp_path, guard=True, **options)
+    return _guard_finish(root, ticket, answer)
+
+
+def _guard_host(root, tmp_path) -> None:
+    """Return once a guard call of `root` is answered by its host."""
+    warm = _script(root, "warm.py", "import json\n")
+    end = time.monotonic() + 20.0
+    while _guard_call(root, warm, tmp_path).state == "not_started":
+        assert time.monotonic() < end, "no host"
+        time.sleep(0.1)
+
+
+def test_a_guard_leaves_a_starting_host_and_does_not_wait_for_it(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "echo.py", ECHO)
+
+    began = time.monotonic()
+    answer = _submit(root, script, tmp_path, guard=True)[1]
+
+    assert (answer.state, answer.started_host) == ("not_started", True)
+    assert answer.stderr == host.NO_ANSWER, "a starting host is no queue wait"
+    assert time.monotonic() - began < 1.0, "the start of the host process is all it may cost"
+    assert not (tmp_path / "side.txt").exists()
+    _guard_host(root, tmp_path)
+    assert _guard_call(root, script, tmp_path).state == "done"
+
+
+def test_a_guard_waits_shortly_for_a_busy_or_silent_host(engine, tmp_path, monkeypatch) -> None:
+    root = tmp_path / "plugin"
+    sleeper = _script(root, "sleep.py", "import os, time\nopen(os.environ['STARTED'], 'w').close()\ntime.sleep(3)\n")
+    echo = _script(root, "echo.py", ECHO)
+    _guard_host(root, tmp_path)
+
+    began = time.monotonic()
+    ticket, first = _submit(root, sleeper, tmp_path, guard=True)
+    ran_for = time.monotonic() - began
+    _wait_for(tmp_path / "started")
+    began = time.monotonic()
+    queued = _submit(root, echo, tmp_path, guard=True)[1]
+    queued_for = time.monotonic() - began
+
+    assert (first.state, ran_for < 0.5) == ("running", True), ran_for
+    assert (queued.state, queued.stderr) == ("not_started", host.NO_ANSWER_QUEUED)
+    assert queued_for < 0.5, queued_for
+    assert _guard_finish(root, ticket, first).state == "done"
+    assert not (tmp_path / "side.txt").exists(), "a withdrawn call ran"
+
+    connect = host._connect
+    before = _live(tmp_path)
+    monkeypatch.setattr(host, "_connect", lambda *a: time.sleep(2) or connect(*a))
+    monkeypatch.setattr(host, "_STARTUP_GRACE_SECS", 0.0)
+    began = time.monotonic()
+    silent = _submit(root, echo, tmp_path, guard=True)[1]
+
+    assert (silent.state, time.monotonic() - began < 0.5) == ("not_started", True)
+    assert silent.stderr == host.NO_ANSWER
+    assert _live(tmp_path) == before, "a short budget condemns no host"
+
+
+def test_a_guard_ended_at_its_timeout_is_overdue_leaves_a_row_and_is_direct_only(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "sleep.py", SLEEP)
+    _guard_host(root, tmp_path)
+    records = _records(tmp_path / "settings")
+
+    began = time.monotonic()
+    ticket, answer = _submit(
+        root, script, tmp_path, timeout=4.0, event={"hook_event_name": "PreToolUse"}, guard=True
+    )
+    assert _gone_within(records, 10.0)
+    took = time.monotonic() - began
+
+    assert 3.9 <= took < 5.5, took
+    if answer.state == "running":
+        answer = host.result(str(root), ticket, guard=True)
+    assert answer.state == "overdue"
+    assert host.result(str(root), ticket).state == "lost", "overdue is for guard calls only"
+
+    again = _submit(root, script, tmp_path, guard=True)[1]
+    assert (again.state, again.stderr) == ("not_started", b"direct only")
+
+    rows_file = tmp_path / "settings" / "state" / "foreign-hook-hosts" / "overdue-guards.jsonl"
+    server_folder = host._server_dir()
+    engine.stop("kill")
+    host._drop_dead_server_folders(server_folder.with_name("1-1"))
+    assert not server_folder.exists()
+    [row] = [json.loads(line) for line in rows_file.read_text(encoding="utf-8").splitlines()]
+    assert (row["root"], row["script"], row["event"], row["timeout"]) == (str(root), script, "PreToolUse", 4.0)
+    assert row["time"] > 0
+
+
+def test_a_guard_with_a_timeout_under_four_seconds_is_not_started(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "echo.py", ECHO)
+
+    answer = _submit(root, script, tmp_path, timeout=3.9, guard=True)[1]
+    session_end = _submit(
+        root, script, tmp_path, timeout=None, event={"hook_event_name": "SessionEnd"}, guard=True
+    )[1]
+
+    for refused in (answer, session_end):
+        assert (refused.state, refused.stderr, refused.started_host) == (
+            "not_started",
+            b"timeout under 4 s",
+            False,
+        )
+    assert not _records(tmp_path / "settings")
+    ticket, advisory = _submit(root, script, tmp_path, timeout=3.9)
+    assert _finish(root, ticket, advisory).state == "done", "advisory has no floor"
+    _guard_host(root, tmp_path)
+    assert _guard_call(root, script, tmp_path, timeout=4.0).state == "done"
+
+
+def test_a_guard_run_over_a_third_of_its_timeout_is_direct_only_until_the_file_changes(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    body = "import time\ntime.sleep(2.0)\nprint('ran')\n"
+    slow = _script(root, "slow.py", body)
+    within = _script(root, "within.py", body)
+    advisory = _script(root, "advisory.py", body)
+    _guard_host(root, tmp_path)
+
+    assert _guard_call(root, slow, tmp_path, timeout=4.5).stdout.strip() == b"ran"
+    again = _submit(root, slow, tmp_path, timeout=4.5, guard=True)[1]
+    assert (again.state, again.stderr) == ("not_started", b"direct only")
+
+    for _ in range(2):
+        assert _guard_call(root, within, tmp_path, timeout=30.0).state == "done"
+
+    ticket, answer = _submit(root, advisory, tmp_path, timeout=4.5)
+    assert _finish(root, ticket, answer).state == "done"
+    assert not host._direct_only(host._server_dir(), advisory)
+
+    _script(root, "slow.py", "print('quick')\n")
+    assert _guard_call(root, slow, tmp_path, timeout=4.5).stdout.strip() == b"quick"
+
+
+def test_a_guard_refusal_in_the_last_second_of_its_timeout_is_answered(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "late.py", "import sys, time\ntime.sleep(3.6)\nsys.exit(2)\n")
+    _guard_host(root, tmp_path)
+
+    answer = _guard_call(root, script, tmp_path, timeout=4.5)
+
+    assert (answer.state, answer.code) == ("done", 2)
+
+
+def test_an_unconfirmed_withdrawal_is_lost_for_a_guard(engine, tmp_path, monkeypatch) -> None:
+    root = tmp_path / "plugin"
+    sleeper = _script(root, "sleep.py", SLEEP)
+    echo = _script(root, "echo.py", ECHO)
+    _guard_host(root, tmp_path)
+    assert _submit(root, sleeper, tmp_path, guard=True)[1].state == "running"
+    _wait_for(tmp_path / "started")
+    records = _records(tmp_path / "settings")
+    ask = host._ask
+
+    def unheard(record: dict, request: dict, *a: object, **k: object) -> object:
+        return None if request["op"] == "withdraw" else ask(record, request, *a, **k)
+
+    monkeypatch.setattr(host, "_ask", unheard)
+
+    ticket, answer = _submit(root, echo, tmp_path, guard=True)
+
+    assert answer.state == "lost"
+    assert host._kill(records[0])
+    assert host.result(str(root), ticket, guard=True).state == "lost"
+
+
+def test_an_abandoned_guard_is_lost_not_overdue(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "sleep.py", SLEEP)
+    _guard_host(root, tmp_path)
+    records = _records(tmp_path / "settings")
+
+    ticket, answer = _submit(root, script, tmp_path, timeout=60.0, abandon=1.0, guard=True)
+    assert answer.state == "running"
+
+    assert _gone_within(records, 10.0)
+    assert host.result(str(root), ticket, guard=True).state == "lost"
+
+
+@pytest.mark.parametrize("guard", [True, False])
+def test_a_host_gone_after_started_is_overdue_only_for_a_marked_guard(engine, tmp_path, guard) -> None:
+    replies = [json.dumps({"type": "started"}).encode()]
+
+    class Conn:
+        def send_bytes(self, data) -> None:
+            pass
+
+        def poll(self, seconds) -> bool:
+            return True
+
+        def recv_bytes(self) -> bytes:
+            if replies:
+                return replies.pop()
+            raise EOFError
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], **no_console_creationflags())
+    gone.wait(timeout=30)
+    record = {"pid": gone.pid, "birth": None, "key": "00"}
+    folder = host._server_dir() / "tickets"
+    folder.mkdir(parents=True)
+    (folder / "t.overdue").touch()
+    end = time.monotonic() + 5.0
+
+    answer = host._converse(
+        record, tmp_path / "none.json", Conn(), b"{}", "t", False, end, end if guard else None
+    )
+
+    assert answer.state == ("overdue" if guard else "lost")
+
+
+def test_a_guard_denies_twice_on_one_host(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(root, "deny.py", DENY)
+    _guard_host(root, tmp_path)
+
+    answers = [_guard_call(root, script, tmp_path) for _ in range(2)]
+
+    assert [(a.state, b"deny" in a.stdout) for a in answers] == [("done", True)] * 2
+    pids = (tmp_path / "side.txt").read_text().split()
+    assert len(pids) == 2 and len(set(pids)) == 1
+    assert not (host._server_dir() / "direct-only").exists(), "a deny writes neither mark"
+
+
+def test_a_guard_that_patches_the_stdlib_is_direct_only_from_its_next_call(engine, tmp_path) -> None:
+    root = tmp_path / "plugin"
+    script = _script(
+        root, "dirty.py", "import json\njson.my_setting = 1\nprint('{\"decision\":\"block\"}')\n"
+    )
+    # trap: the host judges only modules loaded before the call; this helper's script loads json.
+    _guard_host(root, tmp_path)
+
+    first = _guard_call(root, script, tmp_path)
+    again = _submit(root, script, tmp_path, guard=True)[1]
+
+    assert first.state == "done" and b"block" in first.stdout
+    assert (again.state, again.stderr) == ("not_started", b"direct only")
+    assert not (host._server_dir() / "direct-only" / "wrongly-declared.jsonl").exists()
 
 
 def test_an_ordinary_script_keeps_its_host(engine, tmp_path):

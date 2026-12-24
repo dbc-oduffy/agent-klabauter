@@ -235,14 +235,26 @@ def _command(handler: Any) -> str:
     return str(handler.get("command", "")) if isinstance(handler, dict) else ""
 
 
+def _command_tokens(command: str) -> list[str]:
+    try:
+        return [tok.strip("\"'") for tok in shlex.split(command, posix="\\" not in command)]
+    except ValueError:
+        return [tok.strip("\"'") for tok in command.split()]
+
+
 def _guard_owned(handler: Any) -> bool:
     command = _command(handler)
-    return GUARD_HOOK_SCRIPT in command and " ".join(GUARD_HOOK_ARGS) in command
+    if GUARD_HOOK_SCRIPT not in command:
+        return False
+    tokens = _command_tokens(command)
+    want = list(GUARD_HOOK_ARGS)
+    return any(tokens[i:i + len(want)] == want for i in range(max(0, len(tokens) - len(want) + 1)))
 
 
 def _registry_owned(handler: Any) -> bool:
     command = _command(handler)
-    return HOOK_OWNER_MARKER in command and "--provider" in command and "muse" in command
+    has_marker = HOOK_OWNER_MARKER in command or "coordinator_core.session import external_registry" in command
+    return has_marker and "--provider" in command and "muse" in command
 
 
 def _row_owned(handler: Any) -> bool:

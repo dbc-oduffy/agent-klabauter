@@ -133,6 +133,9 @@ _CLASSES: dict = {
                                          _e("halted_record_commit", "_commit_halted_record"), False,
                                          "advisory and retryable: the run's workflow still has legs that "
                                          "have not returned; halt again once they return"),
+    "no-record-of-a-run-write": RefusalClass("refusal", None, False, None, _LI, False,
+                                             "retryable: names each line no record shows the run wrote and the "
+                                             "one dispatch.restore_evicted call that accepts exactly them"),
     "halt-record-allow-set": RefusalClass("refusal", None, False, None,
                                           _e("halted_record_commit", "_commit_halted_record"), False,
                                           "advisory: the halt record's pathspec could not be built "

@@ -18,6 +18,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_compose import OWED_BY_DERIVE_JS, compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import OwedRow
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = pytest.mark.spawns_process
@@ -30,6 +31,7 @@ _OWED = [
 
 
 def _script(monkeypatch) -> str:
+    literal_script_text(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
@@ -184,3 +186,79 @@ def test_judge_still_refuses_owed_by_naming_a_row_the_manifest_never_owed():
     verdict = {"items": [{"id": "R1", "status": "not_met", "remaining": ["x"], "owed_by": ["C9"]}]}
     result = rl.judge(ledger, verdict, operator=rl.owed_rows((OwedRow(id="C3", reason="em-performed", detail="d"),)))
     assert result["pass"] is False
+
+
+@pytest.mark.parametrize(
+    "ownership, expected_failures, expected_open",
+    [
+        pytest.param(
+            {"owed_by": ["C9"]},
+            [{"id": "R1", "reason": "not met: owed_by ['C9'] names no authorised owner set"}],
+            [], id="unknown-owner",
+        ),
+        pytest.param(
+            {"owed_by": ["C3"]}, [],
+            [{"id": "R1", "reason": "owed-after-publish C3", "row": "C3", "command": "EM: perform it"}],
+            id="known-owner",
+        ),
+        pytest.param({}, [], [], id="no-owner"),
+    ],
+)
+def test_judge_evidence_without_remaining_preserves_ownership(ownership, expected_failures, expected_open):
+    ledger = rl.Ledger((rl.Item("R1", "a", "pm", "t"),), False)
+    operator = rl.owed_rows((OwedRow(id="C3", reason="em-performed", detail="EM: perform it"),))
+    row = {"id": "R1", "status": "not_met", "evidence": "em cell outstanding", "remaining": [], **ownership}
+    result = rl.judge(ledger, {"items": [row]}, operator=operator)
+    assert result["pass"] is (not expected_failures)
+    assert result["failures"] == expected_failures
+    assert result["open"] == expected_open
+
+
+@pytest.mark.parametrize("evidence", [None, "em cell outstanding"])
+@pytest.mark.parametrize("owners", [["C9"], ["C9", "C5"], ["C5", None], "C9", "C5"])
+def test_text_cannot_replace_an_invalid_explicit_owner(owners, evidence):
+    ledger = rl.Ledger((rl.Item("R1", "a", "pm", "t"),), False)
+    operator = rl.owed_rows((OwedRow(id="C5", reason="em-performed", detail="proof"),))
+    row = {"id": "R1", "status": "not_met", "essential": True, "wired": False,
+           "owed_by": owners, "remaining": ["owed after publish C5"]}
+    if evidence:
+        row["evidence"] = evidence
+    result = rl.judge(ledger, {"items": [row]}, operator=operator)
+    assert result["pass"] is False and [f["id"] for f in result["failures"]] == ["R1"]
+    assert result["open"] == []
+
+
+@pytest.mark.parametrize("owner", [{}, {"owed_by": []}])
+def test_remaining_can_still_name_an_owner_if_none_is_explicit(owner):
+    ledger = rl.Ledger((rl.Item("R1", "a", "pm", "t"),), False)
+    operator = rl.owed_rows((OwedRow(id="C5", reason="em-performed", detail="proof"),))
+    row = {"id": "R1", "status": "not_met", "remaining": ["owed after publish C5"], **owner}
+    result = rl.judge(ledger, {"items": [row]}, operator=operator)
+    assert result["pass"] is True and result["failures"] == []
+    assert [(item["id"], item["row"]) for item in result["open"]] == [("R1", "C5")]
+
+
+@pytest.mark.parametrize("status", ["met", "not_met", "post_commit"])
+@pytest.mark.parametrize("owner", [["C5"], ["C9"], "C5", False, 0, {"id": "C5"}, ["C5", None]])
+@pytest.mark.parametrize("evidence", [None, "a.py"])
+def test_explicit_ownership_cannot_be_discharged_by_status_or_evidence(status, owner, evidence):
+    ledger = rl.Ledger((rl.Item("R1", "a", "pm", "t"),), False)
+    operator = rl.owed_rows((OwedRow(id="C5", reason="em-performed", detail="proof"),))
+    row = {"id": "R1", "status": status, "essential": False, "owed_by": owner,
+           "remaining": ["commit"], "post_commit_acts": ["commit"], "evidence": evidence}
+    result = rl.judge(ledger, {"items": [row]}, operator=operator)
+    assert result["pass"] is (owner == ["C5"])
+    if owner == ["C5"]:
+        assert result["open"][0]["reason"] == "owed-after-publish C5"
+    else:
+        assert not result["open"] and "owed_by" in result["failures"][0]["reason"]
+
+
+@pytest.mark.parametrize("reason", ["live-measure", "memo-send"])
+def test_unsupported_owed_reason_never_grants_authority(reason):
+    ledger = rl.Ledger((rl.Item("R1", "a", "pm", "t"),), False)
+    operator = rl.owed_rows((OwedRow(id="C5", reason=reason, detail="proof"),))
+    result = rl.judge(ledger, {"items": [{"id": "R1", "status": "met", "owed_by": ["C5"],
+                                       "evidence": "a.py"}]}, operator=operator)
+    assert not result["pass"] and not result["open"]
+    assert "C5" in result["failures"][0]["reason"]

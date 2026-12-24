@@ -26,9 +26,9 @@ def test_classification_both_sides(tmp_path):
     _run(tmp_path, "live-but-named", False)
     _run(tmp_path, "live", False)
     rows = [
-        _row("state/warp/done-consumed/manifest.json"),
+        _row("state/warp/done-consumed/distill-record.md"),
         _row("state/warp/done-dir-row"),
-        _row("state/warp/live-but-named/manifest.json"),
+        _row("state/warp/live-but-named/distill-record.md"),
         _row("state/warp/done-unconsumed-prefix-sibling/x"),
         _row("state/other/done-unconsumed/x"),
     ]
@@ -41,10 +41,26 @@ def test_classification_both_sides(tmp_path):
     }
 
 
+def test_a_halt_record_needs_an_ended_tracked_outcome(tmp_path):
+    for name, state in (("open", "halted"), ("unreadable", None), ("no-record", ""), ("ended", "abandoned")):
+        _run(tmp_path, name, True)
+        (tmp_path / "state" / "warp" / name / "halted.json").write_text("{}")
+        if state != "":
+            evidence = tmp_path / "state" / "run-evidence" / name
+            evidence.mkdir(parents=True)
+            (evidence / "outcome.json").write_text("{" if state is None else f'{{"state": "{state}"}}')
+    assert classify_runs(str(tmp_path), []) == {
+        "ended": "not-consumed",
+        "no-record": "not-terminal",
+        "open": "not-terminal",
+        "unreadable": "not-terminal",
+    }
+
+
 def test_backslash_and_dot_prefix_rows_match(tmp_path):
     _run(tmp_path, "a", True)
     _run(tmp_path, "b", True)
-    rows = [_row("state\\warp\\a\\x.json"), _row("./state/warp/b/")]
+    rows = [_row("state\\warp\\a\\distill-record.md"), _row("./state/warp/b/")]
     assert classify_runs(str(tmp_path), rows) == {"a": "consumed", "b": "consumed"}
 
 

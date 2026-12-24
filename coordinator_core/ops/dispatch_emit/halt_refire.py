@@ -324,10 +324,6 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
     except ledger.RoutingUnresolved as exc:
         return {"ok": False, "error": str(exc), "refused": exc.code}
     inherited: list = []
-    view = theirs / "requirements.md"
-    if view.is_file() and not (mine / "requirements.md").is_file():
-        (mine / "requirements.md").write_bytes(view.read_bytes())
-        inherited.append("requirements.md")
     for name in _INHERITED_LINE_FILES:
         try:
             have = (mine / name).read_text(encoding="utf-8").splitlines() if (mine / name).is_file() else []
@@ -345,13 +341,49 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
     if added:
         (mine / "returns.json").write_text(json.dumps({**kept, **added}, sort_keys=True), encoding="utf-8")
         inherited.append("returns.json")
+    skipped = _inherit_view(root, run_id, mine, theirs, inherited)
     inherited.append("run.json")
     from datetime import datetime, timezone
 
     superseded = halted_run.mark_superseded_by_refire(
         theirs, prior_engine=None, engine=None, at=datetime.now(timezone.utc).isoformat(), successor=run_id
     )
-    return {"ok": True, "inherited": inherited, "superseded": superseded}
+    reply = {"ok": True, "inherited": inherited, "superseded": superseded}
+    if skipped:
+        reply["skipped"] = skipped
+    return reply
+
+
+def _inherit_view(root, run_id: str, mine, theirs, inherited: list) -> list:
+    """Render the successor's requirements view, else copy the predecessor's when it is no shell and within
+    the successor's limit. Returns the `{file, reason}` skips; appends to `inherited` a file newly created."""
+    from coordinator_core.distill.run_shell import is_shell
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    name = ledger.LEDGER_VIEW_FILE
+    had = (mine / name).is_file()
+    try:
+        found = ledger.read_ledger(root, mine)
+    except ledger.LedgerRefused:
+        found = None
+    # An unbound successor with no queued row has nothing to render: a view would hide the predecessor's rows.
+    if found is not None and (found.sizing_rel or found.items):
+        ledger._write_view(root, mine, run_id)
+        if not had and (mine / name).is_file():
+            inherited.append(name)
+        return []
+    if had or not (theirs / name).is_file():
+        return []
+    data = (theirs / name).read_bytes()
+    if is_shell(data):
+        return [{"file": name, "reason": "the predecessor's file is a distilled shell"}]
+    loads = ledger._whole_loads(root, mine, run_id, None, ledger.carried_notes(root, run_id))
+    limit = ledger._view_limit(sum(size for _, size in loads))
+    if len(data) > limit:
+        return [{"file": name, "reason": f"the predecessor's file is {len(data)} bytes, over the limit {limit}"}]
+    (mine / name).write_bytes(data)
+    inherited.append(name)
+    return []
 
 
 def refire_reply(envelope: dict) -> MutationReply:

@@ -144,11 +144,11 @@ def test_opaque_capture_wrap_still_opaque_in_background(command):
     assert detach_shape(command, True) == "opaque", command
 
 
-def _dispatch(command, tmp_path):
+def _dispatch(command, tmp_path, tool="Bash"):
     from coordinator_core.bash_guards import dispatch
 
     payload = {
-        "tool_name": "Bash",
+        "tool_name": tool,
         "tool_input": {"command": command},
         "session_id": "sess-unrecordable-detach",
         "tool_use_id": "tu-unrecordable-detach",
@@ -184,6 +184,52 @@ def test_dispatcher_still_denies_detach_after_a_heredoc(tmp_path):
     spec = (out or {}).get("hookSpecificOutput", {})
     assert spec.get("permissionDecision") == "deny"
     assert f"`{guard.GUARD_NAME}`" in spec.get("permissionDecisionReason", "")
+
+
+_CALL_OPERATOR_TABLE = (
+    ("if($LASTEXITCODE -eq 0){& $py s.py o.csv}", True, False),
+    ("if($LASTEXITCODE -eq 0){& python s.py o.csv}", True, False),
+    ("if($x) { & $py s }", True, False),
+    ("try { & $py s } finally { & $q t }", True, False),
+    ("foreach($i in 1..2){& $py s $i}", True, False),
+    ("$sb={& python s.py}", True, False),
+    ("if($x){return & python s.py}", True, False),
+    ("a.exe; & $py s", False, False),
+    ("gc x | & $py s", False, False),
+    ("$o = & $py s", False, False),
+    ("(& $py s)", False, False),
+    ("& $py s &", True, True),
+    ("if($x){$py s &}", True, True),
+    ("if($x){& $py s &}", True, True),
+    ("if($x){& $py a.py & disown}", True, True),
+    ("if($x){& python a.py; $py b.py &}", True, True),
+    ("if($x){& python a.py; Start-Process $exe}", True, True),
+    ("if($x){& Start-Process $exe}", True, True),
+    ("if($x){& nohup $CMD}", True, True),
+    ("if($x){& setsid $CMD}", True, True),
+    ("if($x){\n& $py s}", False, False),
+    ("$tool {& python x} &", True, True),
+    ("if($x){& python s.py} &", True, True),
+    ("if($x){& python s.py} | Out-Null &", True, True),
+    ('& $tool {& python x} -a "{" &', True, True),
+    ("& $py s return & echo done", True, True),
+    ("& $py s '{' & echo done", True, True),
+    ("if($x){a} & $py s", True, False),
+    ("if($x){a}else{b} & $py s", True, False),
+    ("$sb={param($a) & $py $a}", True, False),
+)
+
+
+@pytest.mark.parametrize("command,bash_denies,powershell_denies", _CALL_OPERATOR_TABLE)
+def test_call_operator_is_read_by_the_grammar_of_the_tool(command, bash_denies, powershell_denies):
+    assert (verdict(command, "Bash") is not None) is bash_denies
+    assert (verdict(command, "PowerShell") is not None) is powershell_denies
+
+
+def test_dispatcher_passes_powershell_call_operator_inside_a_block(tmp_path):
+    out = _dispatch("if($LASTEXITCODE -eq 0){& python s.py o.csv}", tmp_path, "PowerShell")
+    reason = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+    assert guard.GUARD_NAME not in reason
 
 
 def test_trailing_background_amp_after_empty_assignment_splits_stage():

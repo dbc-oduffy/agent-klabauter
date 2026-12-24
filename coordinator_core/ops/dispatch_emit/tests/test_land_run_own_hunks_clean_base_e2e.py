@@ -1,5 +1,5 @@
-"""dispatch.land_run on a run that edits a file clean at its base in three separated regions, with an empty
-own-edit journal and no other writer, lands every hunk beside its test file in one commit."""
+"""dispatch.land_run on a run that edits a file clean at its base in three separated regions, with no
+other writer, lands every hunk beside its test file in one commit."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_unclaimed_peer_dirt_own_hunks import (  # noqa: F401
     DLV,
@@ -75,8 +76,8 @@ def test_a_run_editing_a_clean_base_file_commits_every_hunk_beside_its_test(repo
     _git(repo, "commit", "-q", "-m", "long seed")
     baseline = wb.capture(repo, [TARGET, TEST_FILE])
     _write(repo, REPORT, "PARTIAL: X1\nNot done: nothing edited, files written by the run\n")
-    _write(repo, TARGET, EDITED)
-    _write(repo, TEST_FILE, TEST_TEXT)
+    journaled_write(repo, RUN, TARGET, EDITED)
+    journaled_write(repo, RUN, TEST_FILE, TEST_TEXT)
     token = _declare(repo, baseline)
 
     out = _land(repo, token)

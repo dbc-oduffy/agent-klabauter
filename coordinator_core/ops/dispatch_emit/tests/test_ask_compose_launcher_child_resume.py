@@ -311,3 +311,191 @@ def test_a_named_twin_of_another_run_falls_back_to_the_handle_sha_twin() -> None
 
     got = _run_chain_loop({"handle": {"sha256": "2d" * 32}, "twin_path": staged_twin_rel("ask-other", "2d" * 32)})
     assert got["why"] is None and len(got["calls"]) == 1
+
+
+_REPLAN_SHARE_BODY = ask_compose._share_body_blocks
+_REPLAN_SHARE_ARROWS = ask_compose._share_arrow_clones
+_REPLAN_RUNNER_CAP = emit._WORKFLOW_SCRIPT_BYTE_CAP
+_REPLAN_OVERFLOW_CAP = ask_compose._OVERFLOW_TEXT_BYTES
+
+
+def _replan_jsc(source, config, chain):
+    """Execute the rendered child and its parent's pending consumer with offline host callbacks."""
+    import json
+
+    gi = pytest.importorskip("gi")
+    gi.require_version("JavaScriptCore", "4.1")
+    from gi.repository import JavaScriptCore
+
+    driver = r"""
+const calls = [], twins = [];
+let replanned = false, outcome;
+const agent = async (prompt, opts) => {
+  const label = opts.label;
+  calls.push(label);
+  if (label === 'ledger-replan') {
+    replanned = true; return cfg.replan;
+  }
+  if (label.startsWith('blitz-stage-read')) {
+    return {stage_reply: replanned ? cfg.recovered : cfg.gate.stage_reply};
+  }
+  if (label.startsWith('work:')) return 'DONE';
+  if (label === 'halt-commit' || label === 'commit') return {committed: true, sha: 'abc1234'};
+  if (label === 'verify') return {items: [], late_rows: []};
+  return {};
+};
+const engineOp = async (op) => {
+  calls.push(op);
+  if (op === 'dispatch.ask_gate') return cfg.gate;
+  if (op === 'workflow.staged_late_rows') {
+    return {late_rows: []};
+  }
+  return {};
+};
+engineOp.stagedLateRows = true;
+const workflow = async (o) => { twins.push(o.scriptPath); return {done: true}; };
+const run = new (Object.getPrototypeOf(async function(){}).constructor)(
+  'args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'engineOp', 'workflow', source);
+(async () => {
+  const result = await run({runToken: '0123456789abcdef0123456789abcdef'}, agent,
+    async (xs) => Promise.all(xs.map((f) => f())), async () => ({}), () => {}, () => {}, engineOp, workflow);
+  let _chained = result, _why = null;
+  const REPO_ROOT = 'REPO', _chainPath = 'REPO/scratch/warp/run-1.workflow.mjs';
+  CHAIN
+  outcome = {result, calls, twins, why: _why};
+})().catch(e => { outcome = {error: String(e.stack || e), message: String(e), calls}; });
+"""
+    ctx = JavaScriptCore.Context.new()
+    program = (
+        "const cfg = " + json.dumps(config) + ";\nconst source = "
+        + json.dumps(source.replace("export const meta", "const meta", 1)) + ";\n"
+        + driver.replace("CHAIN", chain)
+    )
+    ctx.evaluate(program, -1)
+    assert ctx.get_exception() is None, ctx.get_exception()
+    value = ctx.evaluate("JSON.stringify(outcome)", -1).to_string()
+    assert value != "undefined", "workflow promise did not settle"
+    result = json.loads(value)
+    assert "error" not in result, result
+    return result
+
+
+@pytest.mark.parametrize(("case", "unlanded"), [
+    *((case, True) for case in (
+        "added", "retired", "staged", "empty", "error", "missing", "null", "string", "malformed",
+        "stale_recovery", "pivot", "unclaimed", "unserved",
+    )),
+    *((case, pending) for case in ("blank", "needless_error", "junk", "echo") for pending in (False, True)),
+])
+def test_replan_stage_pending_replacement(monkeypatch, tmp_path, case, unlanded):
+    import hashlib
+    import json
+    from coordinator_core.ops.dispatch_emit import prompt_fragments
+    from unittest.mock import patch
+    import subprocess
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
+    monkeypatch.setattr(ask_compose, "_share_body_blocks", _REPLAN_SHARE_BODY)
+    monkeypatch.setattr(ask_compose, "_share_arrow_clones", _REPLAN_SHARE_ARROWS)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _REPLAN_RUNNER_CAP)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", _REPLAN_OVERFLOW_CAP)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    old = {"rows": [{"id": "C1", "brief_path": "b/C1.md", "agent_type": "coordinator:executor",
+                    "model": "sonnet", "writes": ["a.py"], "deps": [], "wave": 0,
+                    "register_rows": ["R1"]}],
+           "head_sha": "a" * 40, "review_declared_paths": ["a.py"], "test_targets": [],
+           "run_dir": "d", "plan_id": "p", "marker_path": "m"}
+    raw = json.dumps(old, sort_keys=True, separators=(",", ":"))
+    h1 = {"path": "state/warp/run-1/manifest.json", "sha256": hashlib.sha256(raw.encode()).hexdigest(),
+          "bytes": len(raw)}
+    h2 = {**h1, "sha256": "b" * 64, "bytes": len(raw) + 1}
+    reply1 = {"manifest_handle": h1, "twin_path": staged_twin_rel("run-1", h1["sha256"])}
+    reply2 = {"manifest_handle": h2}
+    fresh = {**reply2, "twin_path": staged_twin_rel("run-1", "c" * 64)}
+    ledger = {"plan": "docs/plans/p.md", "unlanded": ["C1"], "blocking": ["R2"],
+              "remaining": {"R2": {"remaining": ["a.py"]}}}
+    gate = {"run_id": "run-1", "arm": "m_plus", "tshirt": "M", "halt": None, "resume_ledger": ledger, "stage_reply": reply1}
+    replan = {"plan_rel": ledger["plan"], "added_rows": ["C2"], "stage_reply": reply2}
+    if not unlanded:
+        ledger["unlanded"] = []
+    ignored = {"blank": {}, "needless_error": {"error": "unused"}, "junk": "noise", "echo": reply1}
+    if case in ignored:
+        replan.update(added_rows=[], stage_reply=ignored[case])
+    elif case in ("unclaimed", "unserved"):
+        ledger[case + "_rows"] = ["R2"]
+        replan.update(added_rows=[])
+    elif case == "pivot":
+        ledger["pivot"] = True
+        replan.update(added_rows=[], stage_reply={"error": "replacement refused"})
+    elif case in ("null", "string"):
+        replan["stage_reply"] = None if case == "null" else "truncated"
+    elif case == "retired":
+        replan.update(added_rows=[], retired_rows=["C1"])
+    elif case == "staged":
+        replan.update(added_rows=[])
+    elif case == "empty":
+        replan.update(added_rows=[], stage_reply=None)
+    elif case == "error":
+        replan["stage_reply"] = {"error": "replacement refused"}
+    elif case == "missing":
+        replan.pop("stage_reply")
+    elif case == "malformed":
+        replan["stage_reply"] = {"manifest_handle": {"sha256": "bad"}}
+
+    kwargs = dict(
+        repo_root=str(tmp_path), prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
+        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
+        script_path="scratch/warp/run-1.workflow.mjs", in_run_commit=True, launcher_child=True,
+        gate_reply=gate, **REVIEW_KW,
+    )
+    with patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected spawn")):
+        script = ask_compose.deliver_script(compose_ask_script(**kwargs, staged_out={}))
+    # Trap: a recovery can still return the old receipt after a replan.
+    recovered = fresh if case in ("added", "retired", "staged") else reply1
+    out = _replan_jsc(script, {"gate": gate, "replan": replan, "recovered": recovered},
+                      ask_compose._chain_stage_loop_js())
+    result = out["result"]
+    rows = [label for label in out["calls"] if label.startswith("work:")]
+    if case in ("added", "retired", "staged"):
+        assert result.get("stage_pending") == {"handle": h2, "twin_path": fresh["twin_path"]}, out
+        assert out["twins"] == ["REPO/" + fresh["twin_path"]]
+        assert out["why"] is None
+    elif case == "empty" or case in ignored:
+        assert sum(label.startswith("blitz-stage-read") for label in out["calls"]) == 1, out
+        assert result.get("stage_pending") == {"handle": h1, "twin_path": reply1["twin_path"]}, out
+        assert out["twins"] == ["REPO/" + reply1["twin_path"]]
+    else:
+        halted = result["halted_by"]
+        assert halted.get("kind", halted.get("halted")) == "refusal" and not result.get("stage_pending"), out
+        assert out["twins"] == [] and "commit" not in out["calls"] and "verify" not in out["calls"], out
+        reason = result["halted_by"]["reason"]
+        if case in ("missing", "null", "string"):
+            assert reason.startswith("no folded stage manifest"), out
+            assert "coordinator:engine-ask" in result["halted_by"]["next_action"]["call"], out
+        elif case in ("unclaimed", "unserved"):
+            assert case in reason, out
+        else:
+            assert ("replacement refused" if case in ("error", "pivot") else "invalid replan") in reason, out
+    assert not rows, out
+
+
+def test_replan_preserves_ordinary_first_pending(monkeypatch):
+    import json
+
+    gi = pytest.importorskip("gi")
+    gi.require_version("JavaScriptCore", "4.1")
+    from gi.repository import JavaScriptCore
+
+    source = (
+        "let result; (async () => {"
+        "let _stagedManifest = null, _stageRefusal = null, _relayGap = null, _parked = null, _diskHalt = null;"
+        "const _adoptStagedInline = async () => null; const _wholeManifestGap = () => null;"
+        + ask_compose._ADOPT_STAGE_REPLY_LAUNCHER_CHILD_JS
+        + f"await _adoptStageReply({json.dumps({'manifest_handle': _H_OLD})});"
+        + f"await _adoptStageReply({json.dumps({'manifest_handle': _H_NEW})});"
+        + "result = _stagePending; })();"
+    )
+    ctx = JavaScriptCore.Context.new()
+    ctx.evaluate(source, -1)
+    assert ctx.get_exception() is None
+    assert json.loads(ctx.evaluate("JSON.stringify(result)", -1).to_string()) == {"handle": _H_OLD}

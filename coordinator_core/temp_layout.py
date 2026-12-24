@@ -329,6 +329,19 @@ def build_root() -> Path:
     return run_scratch.build_root(scratch_root())
 
 
+def tools_root() -> Path:
+    """Machine-local ``paths.tools_root`` (not created), home of ``<tools_root>/<tool>/``; unset raises ``SettingsKeyMissing``.
+
+    invariant: installed tools are not rebuilt by us, so no cleaner treats this folder as scratch.
+    """
+    value = _run_scratch_module().configured("paths.tools_root")
+    if not value:
+        from coordinator_core.machine_resolver import SettingsKeyMissing
+
+        raise SettingsKeyMissing("paths.tools_root")
+    return Path(value)
+
+
 def build_output_dir(repo_root: Path | str, output: str) -> Path:
     """``<build_root>/<repo dir name>/<output>``: a path only, never created or deleted.
 

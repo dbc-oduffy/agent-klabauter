@@ -32,6 +32,7 @@ from typing import Dict, List, Optional
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.git.git_state import read_tree_spine
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.fleet.archive_plans import _is_claim_live, _primary_for_sidecar
@@ -359,19 +360,22 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
             plan_cache, live_cache, result, to_delete_state,
         )
 
-    if not dry_run:
-        for n in to_delete:
-            try:
-                (plans_dir / n).unlink(missing_ok=True)
-                result["pruned"].append(rel(n))
-            except OSError as exc:
-                result["failed"].append({"path": rel(n), "error": str(exc)})
+    if not dry_run and (to_delete or to_delete_state):
+        doomed = [(rel(n), plans_dir / n, _size_of(members[n])) for n in to_delete]
         for r in to_delete_state:
+            d, _sep, name = r.rpartition("/")
+            doomed.append((r, Path(worktree_root) / r, _size_of(state_dirs[d][name])))
+        journal = DeletionJournal(worktree_root, "prune_emitted", roots=[_PLANS_REL, _STATE_REL])
+        journal.before([(path, size) for _r, path, size in doomed])
+        for r, path, _bytes in doomed:
             try:
-                (Path(worktree_root) / r).unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
                 result["pruned"].append(r)
+                journal.after(path)
             except OSError as exc:
                 result["failed"].append({"path": r, "error": str(exc)})
+                journal.after(path, error=exc)
+        result.update({k: v for k, v in journal.finish().items() if v})
     return result
 
 
@@ -385,6 +389,13 @@ def _run_holds(worktree_root: Path, rel_dir: str) -> Optional[str]:
         state = run_plan_state(worktree_root, run_id).state
         return None if state == LANDED else "run-not-landed"
     return {OPEN: "run-plan-open", UNREADABLE: "run-unreadable"}.get(state)
+
+
+def _size_of(entry: os.DirEntry) -> Optional[int]:
+    try:
+        return entry.stat().st_size
+    except OSError:
+        return None
 
 
 def _classify_state_dir(

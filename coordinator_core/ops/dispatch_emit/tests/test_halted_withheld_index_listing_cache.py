@@ -16,6 +16,7 @@ def _age(root: Path) -> None:
 
 
 def _seed(root: Path) -> None:
+    (root / "state" / "warp").mkdir(parents=True, exist_ok=True)  # only a finished rebuild's listing is kept
     idx.rebuild(root)
     idx.add_run(root, "run-a", ["a.py"])
     idx.add_run(root, "run-b", ["b.py"])
@@ -93,3 +94,11 @@ def test_a_deadline_truncated_listing_is_not_kept(tmp_path: Path, monkeypatch: p
     assert idx.entries(tmp_path) == {}
     monkeypatch.undo()
     assert sorted(idx.entries(tmp_path)) == ["run-a", "run-b"]
+
+
+def test_the_listing_of_an_unfinished_index_is_never_kept(tmp_path: Path) -> None:
+    idx._dir(tmp_path).mkdir(parents=True)  # no state/warp: `rebuild` cannot finish and leaves no sentinel
+    _age(tmp_path)
+    assert idx.entries(tmp_path) == {}
+    assert not (idx._dir(tmp_path) / idx.SENTINEL).exists()
+    assert os.fspath(idx._dir(tmp_path)) not in idx._SNAPSHOT

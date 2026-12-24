@@ -88,6 +88,7 @@ import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -100,6 +101,7 @@ from coordinator_core.distill import log_store as _log_store
 from coordinator_core.distill import manifest_schema as _schema
 from coordinator_core.distill import ripe_filter as _ripe_filter
 from coordinator_core.distill import scan_digest as _scan_digest
+from coordinator_core.distill import warp_record as _warp_record
 from coordinator_core.distill._common import is_sidecar_filename, parse_distillation_log
 from coordinator_core.frontmatter import primitives as _fm_primitives
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
@@ -333,7 +335,7 @@ class CohortSpec:
 #: Members come from `_warp_run_members`, not from expanding this glob.
 _WARP_RUNS_SPEC = CohortSpec(
     name=WARP_RUNS_COHORT,
-    glob=record_homes.home_rel("warp") + "/*/run-outcome.json",
+    glob=record_homes.home_rel("warp") + "/*/" + _warp_record.RECORD_FILE,
     filter=None,
     mode="harvest",
 )
@@ -1124,29 +1126,64 @@ def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
     }
 
 
-#: The file that stands for an admitted run in the manifest, first present wins.
-_WARP_RUN_MEMBER_FILES = ("run-outcome.json", "halted.json", "run.json")
+#: A run dir holding any of these is a run; it may be offered.
+_WARP_RUN_MARKER_FILES = ("run-outcome.json", "halted.json", "run.json")
 
 
 def _warp_run_members(worktree_root: Path, log_path: str, param: str) -> list[tuple[str, Any]]:
-    """One worktree-relative ``(path, entry)`` per admitted run that holds a member file. The log
-    is read only when some run dir holds one. A symlinked run dir or member file leading outside
-    the repo raises DistillPathError under ``param``."""
+    """One worktree-relative ``(path, entry)`` per admitted run, naming its record file, which may
+    not exist yet. The log is read only when some run dir holds a marker file. A symlinked run dir
+    or record leading outside the repo raises DistillPathError under ``param``."""
     warp_root = Path(record_homes.home_dir(str(worktree_root), "warp"))
     require_contained(worktree_root, param, record_homes.home_rel("warp"))
-    found: dict[str, Path] = {}
-    for filename in _WARP_RUN_MEMBER_FILES:
-        for candidate in warp_root.glob(f"*/{filename}"):
-            if candidate.is_file():
-                found.setdefault(candidate.parent.name, candidate)
+    found: set[str] = set()
+    for filename in _WARP_RUN_MARKER_FILES:
+        found.update(c.parent.name for c in warp_root.glob(f"*/{filename}") if c.is_file())
     if not found:
         return []
     for name in sorted(found):
-        for path in (warp_root / name, found[name]):
+        for path in (warp_root / name, warp_root / name / _warp_record.RECORD_FILE):
             if path.is_symlink():
                 require_match(worktree_root, param, os.path.abspath(path))
     admitted = _warp_runs_to_offer(worktree_root, log_path)
-    return [(rel_id(path, worktree_root), _PathEntry(path)) for name, path in found.items() if name in admitted]
+    records = [warp_root / name / _warp_record.RECORD_FILE for name in sorted(found & admitted)]
+    return [(rel_id(path, worktree_root), _PathEntry(path)) for path in records]
+
+
+#: First calendar date in a run name, dashed or compact.
+_RUN_DATE_RE = re.compile(r"(20\d\d)(-?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])")
+
+
+def _warp_run_day(run_dir: Path) -> str:
+    """YYYY-MM-DD from the run's name, else run.json's file date (UTC), else "" (oldest)."""
+    match = _RUN_DATE_RE.search(run_dir.name)
+    if match:
+        return f"{match.group(1)}-{match.group(3)}-{match.group(4)}"
+    try:
+        mtime = (run_dir / "run.json").stat().st_mtime
+    except OSError:
+        return ""
+    return datetime.fromtimestamp(mtime, tz=timezone.utc).date().isoformat()
+
+
+def _write_warp_records(worktree_root: Path, rels: list[str]) -> None:
+    """Write each run's record, only when its bytes differ. In path order, an Asked section
+    already written for an earlier run of ``rels`` becomes one line naming that run."""
+    asked_by: dict[str, str] = {}
+    for rel in sorted(rels):
+        target = worktree_root / rel
+        run = target.parent.name
+        asked = _warp_record.asked_section(worktree_root, run)
+        earlier = asked_by.setdefault(asked, run) if asked else run
+        body = _warp_record.build_record(
+            worktree_root, run, same_ask_as=earlier if earlier != run else None
+        ).encode("utf-8")
+        try:
+            if target.read_bytes() == body:
+                continue
+        except OSError:
+            pass
+        _write_digest_file(target.parent, target.name, body)
 
 
 def _gather_cohorts(
@@ -1423,7 +1460,8 @@ def _admit(
         count = cite_counts.get(stem, 0) if gated else 0
         log_cited += bool(count)
         reason: str | None = None
-        if _is_captured(stem, cohort, rel, cache, gathered, captured):
+        # every run record shares one file name, so a citation of it names no particular run
+        if cohort != WARP_RUNS_COHORT and _is_captured(stem, cohort, rel, cache, gathered, captured):
             reason = "already_captured"
         elif gated and size < floor:
             reason = "below_admission"
@@ -1660,9 +1698,10 @@ def scannable_count(
     cache.save()
     owed = len(admitted.ranked)
     if owed_since_watermark:
-        plan = _plan_watermark(worktree_root, admitted.ranked, len(admitted.ranked))
+        ranked = [rel for rel in admitted.ranked if cohort_of[rel] != WARP_RUNS_COHORT]
+        plan = _plan_watermark(worktree_root, ranked, len(ranked))
         if plan is not None:
-            owed = len(plan.scoped)
+            owed = len(plan.scoped) + len(admitted.ranked) - len(ranked)
     return owed if cap is None else min(owed, cap)
 
 
@@ -1770,6 +1809,7 @@ def compute_scope(
     write_digests: bool = False,
     admit: bool = False,
     max_scan_batches: int | None = None,
+    warp_day: str | None = None,
 ) -> ScopeResult:
     """Compute the full scope-manifest for one distill.scope run.
 
@@ -1785,6 +1825,10 @@ def compute_scope(
     Admitting also applies the ``distill`` run watermark (``run_watermark``): only files changed
     since its base plus the next backlog slice are scanned, the rest settle as ``deferred``, and
     ``ScopeResult.watermark`` is the proposal a commit point promotes.
+
+    Admitting offers the ``warp_runs`` of one day, ``warp_day`` (default: the oldest day holding an
+    admitted run), writing each one's record file; other days' runs settle as ``deferred``. They are
+    always in scope up to the file cap and never enter the watermark's candidates.
 
     All directory params are worktree_root-relative. wiki_dirs defaults to
     ["docs/wiki"] plus "coordinator/docs/wiki" and "docs/guides" when those exist on disk
@@ -1865,11 +1909,20 @@ def compute_scope(
     out_of_scope: list[str] = []
     fixed = run_fixed_cost(wiki_slugs_map)
     fitted_batches = max_scan_batches or 0
+    warp_waiting: list[str] = []
+    warp_days: dict[str, str] = {}
     if admit:
         admitted = _admit(
             cache, gathered, scannable_set, cohort_of, _captured_keys(cache, worktree_root, resolved_wiki_dirs)
         )
-        scannable = admitted.ranked
+        warp_waiting = [rel for rel in admitted.ranked if cohort_of[rel] == WARP_RUNS_COHORT]
+        warp_days = {rel: _warp_run_day((worktree_root / rel).parent) for rel in warp_waiting}
+        chosen = warp_day if warp_day is not None else min(warp_days.values(), default=None)
+        day_runs = [rel for rel in warp_waiting if warp_days[rel] == chosen]
+        other_days = [rel for rel in warp_waiting if warp_days[rel] != chosen]
+        _write_warp_records(worktree_root, day_runs)
+        rest = [rel for rel in admitted.ranked if cohort_of[rel] != WARP_RUNS_COHORT]
+        scannable = day_runs + rest
         file_cap = None
         if max_scan_batches is None:
             fit_sizes: dict[str, int] = {}
@@ -1903,15 +1956,16 @@ def compute_scope(
                     entry_cost_of=fit_entry_cost,
                 )
             )
-        wm_plan = _plan_watermark(
-            worktree_root, scannable, max_scan_batches * batch_size if file_cap is None else file_cap
-        )
+        cap = max_scan_batches * batch_size if file_cap is None else file_cap
+        warp_in = day_runs[:cap]
+        wm_plan = _plan_watermark(worktree_root, rest, cap - len(warp_in))
         if wm_plan is not None:
-            out_of_scope = [rel for rel in scannable if rel not in wm_plan.scoped]
-            scannable = wm_plan.pack_order([rel for rel in scannable if rel in wm_plan.scoped])
+            out_of_scope = day_runs[cap:] + [rel for rel in rest if rel not in wm_plan.scoped]
+            scannable = warp_in + wm_plan.pack_order([rel for rel in rest if rel in wm_plan.scoped])
         elif file_cap is not None and len(scannable) > file_cap:
             out_of_scope = scannable[file_cap:]
             scannable = scannable[:file_cap]
+        out_of_scope += other_days
     else:
         scannable = sorted(scannable_set, key=_date_sort_key)
     keys: dict[str, tuple[int, int]] = {}
@@ -2008,6 +2062,8 @@ def compute_scope(
     if admitted is not None and deferred is not None:
         counts["not_admitted"] = len(admitted.not_admitted)
         counts["deferred"] = len(deferred)
+        counts["warp_runs_waiting"] = len(warp_waiting)
+        counts["warp_days_waiting"] = len(set(warp_days.values()))
         counts["log_cited_plan_count"] = admitted.log_cited_count
         by_reason = _not_admitted_breakdown(admitted.not_admitted)
         counts["not_admitted_by_reason"] = by_reason
@@ -2386,6 +2442,8 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
         max_scan_batches, byte_budget (int > 0, optional) — measurement-run overrides of the
             slice fit and the per-batch byte budget; recorded as ``measurement_override`` in the
             manifest and the result.
+        warp_day (str YYYY-MM-DD, optional) — the day whose finished warp runs are offered;
+            default the oldest day holding one.
 
     repo_root (injected by ipc.dispatch_message): git_common_dir of the originating
     worktree (_OP_KEY_SCOPE="common_dir"). Derives main_worktree_root(repo_root) — a
@@ -2417,6 +2475,11 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
     for key in ("specs_dir", "plans_dir", "handoffs_dir", "memos_dir", "log_path", "wiki_dirs"):
         if key in params:
             kwargs[key] = params[key]
+    if params.get("warp_day") is not None:
+        day = params["warp_day"]
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ValueError(f"distill.scope warp_day must be YYYY-MM-DD; got {day!r}")
+        kwargs["warp_day"] = day
     # A measurement run sizes past the slice fit; the override is recorded in the manifest so such a
     # scope is never read as a default slice.
     override: dict[str, int] = {}

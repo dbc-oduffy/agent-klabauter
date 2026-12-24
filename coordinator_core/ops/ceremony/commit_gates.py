@@ -447,7 +447,7 @@ def files_present(root: Union[str, Path], paths: Sequence[str]) -> Set[str]:
     base = os.fspath(root)
     by_dir: Dict[str, List[Tuple[str, str]]] = {}
     for p in paths:
-        head, _, name = p.replace("\\", "/").rpartition("/")
+        head, _, name = (p.replace("\\", "/") if os.sep == "\\" else p).rpartition("/")
         by_dir.setdefault(head, []).append((p, name))
     present: Set[str] = set()
     for head, items in by_dir.items():
@@ -1605,6 +1605,40 @@ def reparse_advisory_gate(
         hits = [(p, t) for p, t in hits if ml._norm_link(p) not in allow]
     diagnostics = [f"reparse\t{p} -> {t}" for p, t in hits]
     return GateOutcome(passed=True, skipped=False, diagnostics=diagnostics)
+
+
+def scratch_input_advisory_gate(
+    worktree_root: Union[str, Path],
+    gate_paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+) -> GateOutcome:
+    """Advisory only, never refuses: at most one `[scratch-input]` diagnostic for the whole commit,
+    over the landed bytes `read_source` returns (None for a deletion)."""
+    try:
+        from coordinator_core.scratch_reads import (
+            advisory_line,
+            configured_scratch_root,
+            scannable,
+            scratch_reads,
+        )
+
+        candidates = [p for p in gate_paths if scannable(p)]
+        if not candidates:
+            return GateOutcome(passed=True, skipped=True, diagnostics=[])
+        root = os.fspath(worktree_root)
+        scratch_root = configured_scratch_root() or ""
+        hits = []
+        for rel in candidates:
+            data = read_source(rel)
+            if data is None:
+                continue
+            text = data.decode("utf-8", "replace")
+            found = scratch_reads(rel, text, repo_root=root, scratch_root=scratch_root)
+            hits.extend((rel.replace("\\", "/"), read) for read in found)
+        line = advisory_line(hits)
+        return GateOutcome(passed=True, skipped=False, diagnostics=[line] if line else [])
+    except Exception:
+        return GateOutcome(passed=True, skipped=True, diagnostics=[])
 
 
 _IMPORT_ERROR_NAMES = frozenset(

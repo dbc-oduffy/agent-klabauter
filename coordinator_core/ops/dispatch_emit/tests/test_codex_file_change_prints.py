@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.git import checkpoint_hunks as ch
 from coordinator_core.git.tests.test_checkpoint_hunks_spawns import MSG, _repo
-from coordinator_core.ops.dispatch_emit import run_write_prints
+from coordinator_core.ops.dispatch_emit import hand_edit_record, run_write_prints
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
 RUN = "runC"
 
@@ -41,3 +44,18 @@ def test_only_completed_file_changes_in_the_tree_are_printed(tmp_path: Path) -> 
     assert run_write_prints.record_codex_writes(root, RUN, stream) == []
     assert run_write_prints.read(root, RUN) is None
     assert run_write_prints.record_codex_writes(root, RUN, tmp_path / "absent.jsonl") == []
+
+
+@pytest.mark.parametrize("kinds, recorded", [(("update",), False), (("delete",), True), (("delete", "add"), False)])
+def test_a_missing_file_is_the_runs_deletion_only_when_codex_deleted_it(tmp_path: Path, kinds: tuple, recorded: bool) -> None:
+    root = _repo(tmp_path)
+    changes = [{"path": str(root / "f.txt"), "kind": kind} for kind in kinds]
+    stream = tmp_path / "stdout.jsonl"
+    stream.write_text(
+        json.dumps({"item": {"type": "file_change", "status": "completed", "changes": changes}}), encoding="utf-8",
+    )
+    (root / "f.txt").unlink()
+
+    run_write_prints.record_codex_writes(root, RUN, stream)
+
+    assert hand_edit_record.deleted_paths(record_dir(root, RUN)) == ({"f.txt"} if recorded else set())

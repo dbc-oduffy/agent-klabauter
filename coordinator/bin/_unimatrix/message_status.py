@@ -39,8 +39,10 @@ AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is 
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
 HOLDER_GONE_OUTCOME = "holder-gone"  # router HOLDER_GONE_OUTCOME: a `held` row carrying it (and `since`, epoch seconds) means the receiver's holder process is gone and the message waits for its return
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # router HELD_EXPIRED_RESTART: a `failed` row carrying it closes a message a prior router left held, its text lost
+HELD_EXPIRED_DORMANT = "held-expired-dormant"  # invariant: written only on the `failed` row of a dormant-thread hold that expired unread
 CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; only `lost` and `expired` say lost
     "expired": "held by a router that restarted and its text was lost; reported expired at the leg's next turn, never delivered",
+    "expired-dormant": "expired: {peer} took no turn within the hold; never read, re-send it with --resend",
     "lost": "lost: the router failed to deliver it and it will not arrive",
     "enqueued": "waiting for {peer}'s next turn, handed to the Codex app-server queue, no echo yet",
     "held": "waiting for {peer}'s next turn, held at the router behind an earlier Codex item, no echo yet",
@@ -49,7 +51,7 @@ CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; onl
     "woken": "the router woke {peer} to take it, no echo yet",
     "echoed": "echoed into the Codex session at the leg's turn",
     "late": "echoed into the Codex session at a later turn, after the router's age bound",
-    "drained": "drained by {peer}'s PostToolUse hook into the model's turn, the receiver's own receipt not yet observed",
+    "drained": "drained by {peer}'s hook into the model's turn, the receiver's own receipt not yet observed",
     "harvested-not-forwarded": "the peer answered but its reply was not forwarded to you",
 }
 
@@ -136,6 +138,49 @@ def _vibe_candidates(key, home) -> list:
         where = vibe.spool_path(status["session"], home)
         return [("queued", "vibe", f"{where} (queued)", status)]
     return []
+
+
+def _agy_candidates(key, home) -> list:
+    """An Agy message in `<state dir>/agy-legs/*.receipts.jsonl` is `seen`; one still in `*.queue.jsonl`, `*.queue.claimed.*` or `*.doorbell/<id>.msg` is `queued`."""
+    state_dir = paths.state_dir(home) / "agy-legs"
+    if not state_dir.is_dir():
+        return []
+    found = []
+    token = key.encode("utf-8")
+    for rpath in sorted(state_dir.glob("*.receipts.jsonl")):
+        try:
+            raw = rpath.read_bytes()
+        except OSError:
+            continue
+        if token not in raw and b"\\" not in raw:
+            continue
+        for line in raw.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("id") == key:
+                found.append(("seen", "agy", f"{rpath} (seen)", row))
+    for pattern in ("*.queue.jsonl", "*.queue.claimed.*"):
+        for qpath in sorted(state_dir.glob(pattern)):
+            try:
+                raw = qpath.read_bytes()
+            except OSError:
+                continue
+            if token not in raw and b"\\" not in raw:
+                continue
+            for line in raw.splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("id") == key:
+                    found.append(("queued", "agy", f"{qpath} (queued)", row))
+    if "/" not in key and "\\" not in key and key not in (".", ".."):
+        for dmsg in sorted(state_dir.glob(f"*.doorbell/{key}.msg")):
+            if dmsg.is_file():
+                found.append(("queued", "agy", f"{dmsg} (queued)", {"id": key}))
+    return found
 
 
 def _grok_candidates(key, home) -> list:
@@ -331,9 +376,9 @@ def _muse_candidates(key, home) -> list:
 
 
 def codex_stage(row) -> "str | None":
-    """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`, `expired`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
+    """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`, `expired`, `expired-dormant`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
 
-    `failed` with outcome HELD_EXPIRED_RESTART is `expired`, any other `failed` is `lost`, both under `not_handed`;
+    `failed` with outcome HELD_EXPIRED_RESTART is `expired`, with HELD_EXPIRED_DORMANT `expired-dormant`, any other `failed` is `lost`, all under `not_handed`;
     `harvested` with `forwarded: false` is `harvested-not-forwarded`, under `queued`.
 
     invariant: a stage is evidence over an unchanged `observed_state` state; no Codex event is above `queued` except a forwarded or unmarked `harvested` (replied)."""
@@ -343,6 +388,8 @@ def codex_stage(row) -> "str | None":
     if event == "harvested":
         return "harvested-not-forwarded" if row.get("forwarded") is False else None
     if event == "failed":
+        if outcome == HELD_EXPIRED_DORMANT:
+            return "expired-dormant"
         return "expired" if outcome == HELD_EXPIRED_RESTART else "lost"
     if event == "delivered-hook":
         return "drained"
@@ -437,7 +484,7 @@ def lookup(key, settings_home=None) -> dict:
     best = None
     local_acceptance = None
     far_attempts = {}
-    for source in (_seen_candidates, _vibe_candidates, _grok_candidates, _relay_candidates, _far_confirm_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
+    for source in (_seen_candidates, _agy_candidates, _vibe_candidates, _grok_candidates, _relay_candidates, _far_confirm_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
         try:
             candidates = source(key, home)
         except OSError:
@@ -477,7 +524,7 @@ def lookup(key, settings_home=None) -> dict:
                 continue  # a later held or aged row never masks the wake; only an echo supersedes it
             if best is None or RANK[state] >= RANK[best[0]] or (
                     route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]) or (
-                    route == "codex" and codex_stage(detail) == "expired" and RANK[best[0]] <= RANK["queued"]):
+                    route == "codex" and codex_stage(detail) in ("expired", "expired-dormant") and RANK[best[0]] <= RANK["queued"]):
                 best = (state, route, evidence, detail)
     remote_outcome = False
     if far_attempts:

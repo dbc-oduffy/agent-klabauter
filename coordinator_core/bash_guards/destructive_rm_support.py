@@ -30,6 +30,7 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     _rm_is_rm_segment,
     _settings_names,
     _statable,
+    find_target,
     protected_target,
     settings_reason,
 )
@@ -505,3 +506,9 @@ def _protected_rm_target(
         cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo),
         base, depth,
     )
+
+
+def protected_find_start(cmd: str, session_cwd: str) -> Optional[str]:
+    """`find_target` under this guard's own judge: the refusal text, else None."""
+    memo: Dict[str, set] = {}
+    return find_target(cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo))

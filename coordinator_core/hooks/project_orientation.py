@@ -955,7 +955,7 @@ def _launch_scratch_hygiene(repo_root: str, params: str) -> bool:
     return True
 
 
-def _scratch_size_banner(out: List[str], repo_root: Optional[str]) -> None:
+def _scratch_size_banner(out: List[str], repo_root: Optional[str], source: str = "unknown") -> None:
     """Warn, and launch fleet.scratch_hygiene in the background, when scratch is over
     SCRATCH_WARN_BYTES, its read hit the entry bound, or the volume is under
     SCRATCH_LOW_DISK_FREE_FRACTION free; silent and idle otherwise.
@@ -973,9 +973,11 @@ def _scratch_size_banner(out: List[str], repo_root: Optional[str]) -> None:
     over_size = read.bytes > SCRATCH_WARN_BYTES or read.over_entries
     if read.finished and not over_size and not low_disk:
         return
-    params = json.dumps({"repo_root": str(repo_root), "cadence": "workday_complete", "apply": True})
+    fields = {"repo_root": str(repo_root), "cadence": "workday_complete", "apply": True}
+    params = json.dumps({**fields, "trigger": f"session-start:{source}"})
+    manual = json.dumps({**fields, "trigger": "manual:scratch-banner"})
     remedy = (
-        f"{shlex.quote(str(settings_home() / 'bin' / 'coordinator-invoke'))} fleet.scratch_hygiene '{params}' "
+        f"{shlex.quote(str(settings_home() / 'bin' / 'coordinator-invoke'))} fleet.scratch_hygiene '{manual}' "
         f"(rerun until nothing deletes; keep: scratch-hold/)"
     )
     size = _scratch_size(read.bytes)
@@ -994,6 +996,127 @@ def _scratch_size_banner(out: List[str], repo_root: Optional[str]) -> None:
         else:
             (Path(repo_root) / _SCRATCH_TRIGGER_STAMP).unlink(missing_ok=True)
     out.append(f"── ⚠ {head} — {lead}: {remedy} ──\n")
+
+
+_DELETION_NAMES_SHOWN = 5
+
+
+def _first_names(names: List[str]) -> str:
+    shown = ", ".join(names[:_DELETION_NAMES_SHOWN])
+    more = len(names) - _DELETION_NAMES_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _indexed_paths(repo_root: str, wanted: set) -> Optional[set]:
+    """Those of ``wanted`` the git index still holds; None when the index cannot be read."""
+    from coordinator_core.git import git_index, git_state
+
+    unmerged: set = set()
+    try:
+        try:
+            found = git_index.locate_entries(repo_root, wanted=wanted, unmerged_out=unmerged)
+            if found is None:
+                found = git_index.parse_index_identity(repo_root, wanted, unmerged_out=unmerged)
+        except git_index.IndexV4Unsupported:
+            found = git_state.read_index(repo_root)
+    except Exception:
+        return None
+    return wanted & (set(found) | unmerged)
+
+
+def _scratch_deletions_banner(out: List[str], repo_root: Optional[str]) -> None:
+    """What the deletion log says the repo must hear: entries tracked code names, deleted tracked
+    files still missing, and deletions that could not be checked or logged."""
+    if not repo_root:
+        return
+    from coordinator_core.ops import deletion_log
+
+    rows = deletion_log.read_notices(repo_root)
+    if not rows:
+        return
+
+    named: dict = {}
+    unchecked: dict = {}
+    unlogged: dict = {}
+    for row in rows:
+        path = str(row.get("path"))
+        if row.get("event") == "failed" and os.path.lexists(os.path.join(repo_root, path)):
+            continue
+        if row.get("named_by"):
+            named.setdefault(path, f"{path} ({', '.join(row['named_by'])})")
+        if row.get("lookup_error") or row.get("tracked") == "unknown":
+            unchecked[path] = None
+        if "repo" in row:
+            unlogged[path] = None
+
+    if named:
+        noun = "entry that tracked code names" if len(named) == 1 else "entries that tracked code names"
+        out.append(
+            f"── ⚠ Scratch cleanup deleted {len(named)} {noun}: {_first_names(list(named.values()))} — "
+            f"move needed files out of scratch/. Log: {deletion_log.LOG_RELPATH} ──\n"
+        )
+
+    tracked_rows = [row for row in rows if isinstance(row.get("tracked"), list) and row["tracked"]]
+    if tracked_rows:
+        _tracked_deletions_line(out, repo_root, tracked_rows)
+
+    for paths, what in ((unchecked, "checked"), (unlogged, "logged here")):
+        if paths:
+            noun = "deletion" if len(paths) == 1 else "deletions"
+            out.append(
+                f"── ⚠ Scratch cleanup: {len(paths)} {noun} could not be {what}: "
+                f"{_first_names(list(paths))} ──\n"
+            )
+
+
+_RESTORE_PATHS_MAX = 10
+
+
+def _restore_command(repo_root: str, paths: List[str]) -> str:
+    """A command that brings deleted tracked ``paths`` back and touches no file still on disk."""
+    # trap: git globs a pathspec, so a[1].txt would also overwrite a1.txt.
+    git = ["git", "--literal-pathspecs", "-C", str(repo_root)]
+    quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
+    if len(paths) <= _RESTORE_PATHS_MAX:
+        return quote([*git, "restore", "--", *paths])
+    tops = sorted({"state/scratch" if p.startswith("state/scratch/") else p.split("/", 1)[0] for p in paths})
+    listed = quote([*git, "ls-files", "--deleted", "-z", "--", *tops])
+    return f"{listed} | {quote([*git, 'restore', '--pathspec-from-file=-', '--pathspec-file-nul'])}"
+
+
+def _tracked_deletions_line(out: List[str], repo_root: str, rows: List[dict]) -> None:
+    def on_disk(name: str) -> bool:
+        return os.path.lexists(os.path.join(repo_root, name))
+
+    gone = {name for row in rows for name in row["tracked"] if not on_disk(name)}
+    if not gone:
+        return
+    held = _indexed_paths(repo_root, gone)
+    if held is not None:
+        gone = held
+    missing: dict = {}
+    edited: dict = {}
+    restore: dict = {}
+    for row in rows:
+        here = [name for name in row["tracked"] if name in gone]
+        if not here:
+            continue
+        missing.update(dict.fromkeys(here))
+        edited.update(dict.fromkeys(n for n in row.get("tracked_changed") or () if n in gone))
+        # trap: restoring the whole entry would overwrite a file that has since come back.
+        whole = not any(on_disk(name) for name in row["tracked"])
+        restore.update(dict.fromkeys([str(row.get("path"))] if whole else here))
+    if not missing:
+        return
+    line = f"── ⚠ Scratch cleanup deleted git-tracked files: {_first_names(list(missing))}."
+    if held is not None:
+        line += (
+            f" The deletion is uncommitted. Restore: {_restore_command(repo_root, list(restore))} "
+            "(then move them out of scratch/)."
+        )
+    if edited:
+        line += f" Edits that git cannot restore: {_first_names(list(edited))}"
+    out.append(f"{line} ──\n")
 
 
 BANNER_DETAIL_ENV = "COORDINATOR_BANNER_DETAIL"
@@ -1058,6 +1181,10 @@ def _handler(params: dict, repo_root=None) -> dict:
 
     out: List[str] = []
 
+    source = payload.get("source")
+    if not isinstance(source, str) or not source:
+        source = "unknown"
+
     legs = (
         lambda o: _repomap_staleness_banner(o, env, session_repo_root),
         lambda o: _exec_summary_staleness_banner(o, env, session_repo_root),
@@ -1070,7 +1197,8 @@ def _handler(params: dict, repo_root=None) -> dict:
         lambda o: _corpus_currency_banner(o, env),
         lambda o: _newer_index_banner(o, env, session_repo_root),
         lambda o: _tier_currency_banner(o, env, session_repo_root),
-        lambda o: _scratch_size_banner(o, session_repo_root),
+        lambda o: _scratch_size_banner(o, session_repo_root, source),
+        lambda o: _scratch_deletions_banner(o, session_repo_root),
     )
     lines: List[str] = []
     for leg in legs:

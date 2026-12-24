@@ -897,9 +897,9 @@ def _after_landing(root: Path, params: dict, request, book: SimpleNamespace, by_
     if book.resolves is not None:
         out.update(_append_resolution(root, book.resolves, sha))
     if book.outcome_run:
-        from coordinator_core.ops.dispatch_emit.terminal_commit_closeout import _land_closure
+        from coordinator_core.ops.dispatch_emit.run_artifacts import rewrite_closure
 
-        closure, outcome_changed = _land_closure(
+        closure, outcome_changed = rewrite_closure(
             root, book.outcome_run, book.ledger.sizing_rel if book.ledger is not None else None, verdict)
         if closure is not None:
             out["closure"] = closure

@@ -12,6 +12,14 @@ from coordinator_core.codex_runner import workflow
 _SCHEMA = {'type': 'object', 'properties': {'a': {'type': 'integer'}}, 'required': ['a']}
 
 
+@pytest.fixture(autouse=True)
+def _agy_home(tmp_path, monkeypatch):
+    (Path.home() / '.gemini' / 'antigravity-cli' / 'brain').mkdir(parents=True)
+    monkeypatch.setenv('COORDINATOR_SCRATCH_ROOT_PIN', str(tmp_path / 'agy-scratch'))
+    (tmp_path / 'local-app-data').mkdir()
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+
+
 def _agy(response: str) -> str:
     return json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': response}})
 

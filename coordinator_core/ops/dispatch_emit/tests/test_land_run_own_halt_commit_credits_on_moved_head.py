@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # noqa: F401 -- repo is a fixture
     PLAN,
@@ -65,7 +66,9 @@ def test_a_foreign_uncommitted_edit_over_the_halt_committed_bytes_is_not_landed_
     assert "nav/a.py" not in _git(["show", "--name-only", "--format=", "HEAD"], repo).split(), out
     assert _git(["show", "HEAD:nav/a.py"], repo) == "a = 1\n"
     assert out.get("committed") is False, out
-    assert out.get("refused") == "blob-drift", out
+    assert out.get("refused") == land_run.NO_RECORD_OF_A_WRITE, out
+    assert out.get("unlanded_paths") == ["nav/a.py"], out
+    assert "dispatch.restore_evicted" in out["unlanded_remedy"], out
     assert _git(["rev-parse", "HEAD"], repo).strip() == head
 
 
@@ -87,6 +90,8 @@ def test_the_zero_verdict_resume_still_refuses_a_foreign_edit_over_the_retained_
 
     out = _land(repo, inline_review={**REVIEWED, "wave_reviews": []})
 
-    assert out.get("refused") == "blob-drift", out
+    assert out.get("refused") == land_run.NO_RECORD_OF_A_WRITE, out
+    assert out.get("unlanded_paths") == ["nav/a.py"], out
+    assert "dispatch.restore_evicted" in out["unlanded_remedy"], out
     assert out.get("committed") is False, out
     assert _git(["rev-parse", "HEAD"], repo).strip() == head

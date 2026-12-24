@@ -40,6 +40,21 @@ def _legs():
     return paths.state_dir() / "muse-legs"
 
 
+def _drain_pending(sid) -> bool:
+    """False only when an enrolled leg has no queued bytes, so a drain-only event can skip ownership proof.
+
+    invariant: a True answer is re-proven under `_lock(sid)`; a message queued after a False answer drains on the next hook.
+    """
+    directory = _legs()
+    queue = directory / f"{sid}.queue"
+    try:
+        if queue.is_file() and queue.stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    return not (directory / f"{sid}.json").is_file()
+
+
 def _windows_folder(folder_id):
     import ctypes
 
@@ -180,10 +195,25 @@ def _preserve(queue, suffix):
     return destination
 
 
+CUSTODY_MAX_FILES = 256
+_REAPABLE_CUSTODY_SUFFIXES = (".delivered", ".retired")
+
+
 def _custody_dir() -> Path:
-    """Custody files are never reaped here; `.stranded` has no automatic consumer."""
+    """Return the custody directory, reaping the oldest terminal custody records past `CUSTODY_MAX_FILES`."""
     evidence = _legs() / "custody"
     evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        entries = [
+            p for p in evidence.iterdir()
+            if p.name.endswith(_REAPABLE_CUSTODY_SUFFIXES)
+        ]
+        if len(entries) > CUSTODY_MAX_FILES:
+            entries.sort(key=lambda p: p.stat().st_mtime)
+            for stale in entries[: len(entries) - CUSTODY_MAX_FILES]:
+                stale.unlink(missing_ok=True)
+    except OSError:
+        pass
     return evidence
 
 
@@ -536,20 +566,6 @@ def enroll_launched(pid, parent_of=None) -> "str | None":
         if owner:
             return sid if owner["pid"] == pid and owner["proc_start"] == birth else None
         return sid if _write_leg(sid, pid, birth, _native_record(sid)) else None
-
-
-def _drain_pending(sid) -> bool:
-    """False only when an enrolled leg has no queued bytes, so a drain-only event can skip ownership proof.
-
-    invariant: a True answer is re-proven under `_lock(sid)`; a message queued after a False answer drains on the next hook.
-    """
-    directory = _legs()
-    try:
-        if (directory / f"{sid}.queue").stat().st_size > 0:
-            return True
-    except OSError:
-        pass
-    return not (directory / f"{sid}.json").is_file()
 
 
 def handle_hook(payload, emit, identity=None) -> None:

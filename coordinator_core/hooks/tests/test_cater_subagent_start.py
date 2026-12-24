@@ -1797,7 +1797,7 @@ def test_any_worker_on_a_served_repo_gets_the_rag_line_once(
 ) -> None:
     _serve(monkeypatch, True)
     result = compose_catering(_payload(agent, "s-rag", str(git_repo)), cwd=str(git_repo))
-    assert result.count(_RAG_MARK) == 1
+    assert _delivered(result, git_repo).count(_RAG_MARK) == 1
 
 
 def test_worker_on_an_unserved_repo_gets_no_rag_line(
@@ -1850,10 +1850,14 @@ def test_rag_line_reaches_one_agent_once_across_repeated_starts(
 ) -> None:
     _serve(monkeypatch, True)
     payload = {**_payload("coordinator:executor", "s-once", str(git_repo)), "agent_id": "a1"}
-    first = compose_catering(payload, cwd=str(git_repo))
-    second = compose_catering(payload, cwd=str(git_repo))
-    other_agent = compose_catering({**payload, "agent_id": "a2"}, cwd=str(git_repo))
-    other_session = compose_catering({**payload, "session_id": "s-other"}, cwd=str(git_repo))
+    def _start(start_payload: dict) -> str:
+        # Read each companion file at once: a later start for the same agent rewrites it.
+        return _delivered(compose_catering(start_payload, cwd=str(git_repo)), git_repo)
+
+    first = _start(payload)
+    second = _start(payload)
+    other_agent = _start({**payload, "agent_id": "a2"})
+    other_session = _start({**payload, "session_id": "s-other"})
     assert first.count(_RAG_MARK) == 1
     assert _RAG_MARK not in second
     assert other_agent.count(_RAG_MARK) == 1
@@ -1909,8 +1913,43 @@ def test_rag_line_survives_an_unusable_marker_store(
     _serve(monkeypatch, True)
     monkeypatch.setattr(_settings_home, "settings_home", _boom)
     payload = {**_payload("coordinator:executor", "s-fault", str(git_repo)), "agent_id": "a1"}
-    assert compose_catering(payload, cwd=str(git_repo)).count(_RAG_MARK) == 1
-    assert compose_catering(payload, cwd=str(git_repo)).count(_RAG_MARK) == 1
+    for _ in range(2):
+        result = compose_catering(payload, cwd=str(git_repo))
+        assert _delivered(result, git_repo).count(_RAG_MARK) == 1
+
+
+# ---------------------------------------------------------------------------
+# payload `policy_file`
+# ---------------------------------------------------------------------------
+
+
+def test_policy_file_in_the_payload_names_the_policy_without_the_environment(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SUBAGENT_SANDBOX_POLICY", raising=False)
+    named = tmp_path / "per-call-policy.yaml"
+    named.write_text("report_sidecar:\n  - vendor:per-call-type\n", encoding="utf-8")
+    payload = _payload("vendor:per-call-type", "s-policy-arg", str(git_repo))
+
+    result = compose_catering({**payload, "policy_file": str(named)}, cwd=str(git_repo))
+
+    assert SIDECAR_PATH_MARKER_PREFIX in result
+
+
+def test_unlisted_type_stays_silent_when_the_payload_names_a_policy_file(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from coordinator_core.hooks import cater_subagent_start as mod
+
+    monkeypatch.setattr(mod, "policy_unresolvable", lambda: True)
+    payload = {
+        **_payload("vendor:unlisted", "s-policy-absent", str(git_repo)),
+        "policy_file": str(tmp_path / "absent-policy.yaml"),
+    }
+
+    leg = mod._resolve_sidecar_leg(payload, str(git_repo), "", "vendor:unlisted", "")
+
+    assert leg == ("", "")
 
 
 # ---------------------------------------------------------------------------

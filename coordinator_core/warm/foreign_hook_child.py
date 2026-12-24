@@ -389,7 +389,8 @@ def _stdlib_callables() -> list:
     instance's attributes, and each public module-level dict, list and set."""
     dirs = _stdlib_dirs()
     found: list = []
-    seen: set = set()
+    # trap: on POSIX `posix.environ` is os.environ's own storage, which any script may write.
+    seen: set = {id(getattr(os.environ, "_data", None))}
     for name, module in list(sys.modules.items()):
         if module is None or name.partition(".")[0] in _PATCH_EXEMPT - {"logging", "warnings", "atexit"}:
             continue
@@ -669,6 +670,7 @@ class Job:
         self.finished = threading.Event()
         self.delivered = False
         self.started_at = 0.0
+        self.stamp: list | None = None
         self.asked = time.time()
 
 
@@ -682,6 +684,8 @@ class Host:
         self.idle_secs = config["idle_secs"]
         self.abandon_secs = config["abandon_secs"]
         self.marks = config["marks"]
+        self.root = config.get("root")
+        self.overdue_rows = config.get("overdue_rows")
         self.queue: queue.Queue = queue.Queue()
         self.lock = threading.Lock()
         self.jobs: dict = {}
@@ -689,11 +693,16 @@ class Host:
         self.last_used = time.time()
         self.running: Job | None = None
 
+    def _abandon_after(self, job: Job) -> float:
+        """Seconds `job` may go unasked: the caller's `abandon`, else the host's."""
+        own = job.request.get("abandon")
+        return self.abandon_secs if own is None else own
+
     def _busy(self) -> int:
         now = time.time()
         return sum(
             job.state in ("queued", "started")
-            or (job.state == "done" and not job.delivered and now - job.asked < self.abandon_secs)
+            or (job.state == "done" and not job.delivered and now - job.asked < self._abandon_after(job))
             for job in self.jobs.values()
         )
 
@@ -796,11 +805,51 @@ class Host:
             job = self.running
             if job is not None:
                 now = time.time()
-                if now >= job.started_at + job.request["timeout"] or now - job.asked >= self.abandon_secs:
+                late = now >= job.started_at + job.request["timeout"]
+                if late or now - job.asked >= self._abandon_after(job):
+                    if job.request.get("guard"):
+                        # trap: on POSIX the kill ends this process, so these writes go first.
+                        with contextlib.suppress(Exception):
+                            if late or self._slow(job):
+                                self._mark_direct(job.request["script"], job.stamp)
+                            if late:
+                                self._note_overdue(job.request)
+                                self._mark_overdue(job.request["ticket"])
                     with contextlib.suppress(Exception):
                         self.tree.kill_since(job.started_at)
                     os._exit(1)
             time.sleep(_WATCH_SECS)
+
+    def _slow(self, job: Job) -> bool:
+        """True once a guard has run too long for a second run to fit in its row timeout."""
+        return time.time() - job.started_at > job.request["timeout"] / 3
+
+    def _note_overdue(self, request: dict) -> None:
+        """Append the durable row of a guard ended at its time limit."""
+        if not self.overdue_rows:
+            return
+        event = None
+        with contextlib.suppress(Exception):
+            event = json.loads(base64.b64decode(request["event"])).get("hook_event_name")
+        row = {
+            "time": time.time(),
+            "root": self.root,
+            "script": request["script"],
+            "event": event,
+            "timeout": request["timeout"],
+        }
+        with contextlib.suppress(OSError):
+            os.makedirs(os.path.dirname(self.overdue_rows), mode=0o700, exist_ok=True)
+            with open(self.overdue_rows, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+
+    def _mark_overdue(self, ticket: str) -> None:
+        """Leave `tickets/<ticket>.overdue` in the server folder, which `marks` sits in."""
+        folder = os.path.join(os.path.dirname(self.marks), "tickets")
+        with contextlib.suppress(OSError):
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            with open(os.path.join(folder, f"{ticket}.overdue"), "w", encoding="utf-8"):
+                pass
 
     def _mark_direct(self, script: str, stamp: list) -> None:
         name = hashlib.sha1(
@@ -840,6 +889,7 @@ class Host:
             stamp = [stat.st_mtime_ns, stat.st_size]
         except OSError:
             stamp = None
+        job.stamp = stamp
         self.running = job
         try:
             code, out, err, dirty = self.runner.run(
@@ -860,11 +910,12 @@ class Host:
                 self._mark_direct(script, stamp)
             os._exit(1)
         self.running = None
-        blocked = _blocks(code, out)
-        if blocked:
-            self._note_wrongly_declared(script, code)
-        if dirty or blocked:
-            self._mark_direct(script, stamp)
+        if not request.get("no_direct"):
+            blocked = not request.get("guard") and _blocks(code, out)
+            if blocked:
+                self._note_wrongly_declared(script, code)
+            if dirty or blocked or (request.get("guard") and self._slow(job)):
+                self._mark_direct(script, stamp)
         full = len(self.jobs) > _MAX_JOBS or _memory_bytes() > _MAX_MEMORY_BYTES
         dirty = dirty or full
         job.answer = {

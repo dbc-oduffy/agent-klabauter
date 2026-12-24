@@ -202,6 +202,7 @@ def _persist_final_report_sync(
 SHAPED_REPLY_KEY = "shaped_reply"
 
 _FRICTION_LOG_REL = ".coordinator-local/hook-friction.jsonl"
+_FRICTION_LOG_MAX_BYTES = 2 * 1024 * 1024
 _STATUS_LINE_MAX = 160
 
 
@@ -271,6 +272,11 @@ def _shape_and_log_reply(
         }
         log_path = Path(worktree_root) / _FRICTION_LOG_REL
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if log_path.stat().st_size > _FRICTION_LOG_MAX_BYTES:
+                os.replace(log_path, log_path.with_name(log_path.name + ".1"))
+        except OSError:
+            pass
         with open(log_path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
         if not (tr.SHAPING_ENABLED and reply and _report_is_persisted(worktree_root, sidecar)):

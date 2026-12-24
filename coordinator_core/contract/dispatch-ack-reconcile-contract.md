@@ -238,15 +238,27 @@ store). The intercept matches both the bare `warm.request_status` frame and the 
 shape: `invoke.from_argv` with no `entrypoint` and `argv[0] == "warm.request_status"`, whose
 `argv[1]` is parsed only as this op's JSON params. `wait_secs` calls `AckStore.wait` on the
 connection thread, clamped to `_POOL_RESULT_DEADLINE_SECS`; absent, the answer is immediate. The registered handler itself
-runs only on the cold or pool path, where no store is visible, and always returns
-`unknowable(no-resident-engine)`.
+runs only on the cold or pool path, where no store is visible: it returns a resident engine's answer
+when one can be dialled, else what the journal supports, and `unknowable(no-resident-engine)` when
+neither knows the key.
+
+**Dead worker.** No path answers `executing` for a claimed request whose worker process is gone; it
+answers `unknowable(worker_dead)` with `worker_alive: false` and `worker_pid`. The store reads the pid
+itself when the pool no longer lists it. The journal path reads the pid from the key's claim file,
+and also answers `worker_dead` when the intent's engine is gone, no resolution could be recorded and no
+live worker holds the claim.
+A process is gone when the pid does not exist, is an unreaped zombie, or started after the claim was
+written; unreadable liveness counts as alive. A journaled outcome wins over `worker_dead`, and a
+`safe_commit` land record keeps its own answer. A claim naming the engine's own pid, an unclaimed
+request and a released claim are not dead workers. `worker_dead` is never `finished` or
+`not_received`: the worker may have landed its change before it died.
 
 Every answer carries:
 
 | Field | Present when | Meaning |
 |---|---|---|
 | `state` | always | One of `not_received`, `executing`, `finished`, `unknowable` (§ 4). |
-| `reason` | `state == unknowable` | `engine-restarted`, `expired`, `no-resident-engine` (§ 6), `abandoned` (past the overdue ceiling, § 4), or `foreign-engine`: `expect_engine` names another engine and this store holds no record of the key (nothing is tombstoned; `not_received` is never claimed for a key this engine cannot prove it would have admitted). |
+| `reason` | `state == unknowable` | `engine-restarted`, `expired`, `no-resident-engine` (§ 6), `abandoned` (past the overdue ceiling, § 4), or `foreign-engine`: `expect_engine` names another engine and this store holds no record of the key (nothing is tombstoned; `not_received` is never claimed for a key this engine cannot prove it would have admitted), or `worker_dead`: the process that claimed the request is gone (see above). |
 | `overdue` | `state == executing`, past the executing bound | `true`. A wait, not a failure; a late `result` or `error` supersedes (§ 3). |
 | `outcome` | `state == finished` | `result` or `error`, plus the error code for `error` (§ 3). Names the sibling contract's evidence class for the method; makes no claim of its own about the mutation. |
 | `result` | `state == finished`, outcome `result`, and the result was retained (§ 3a) | The handler's original reply. For an `invoke.from_argv` dispatch, a door-form poll replays its `{stdout, stderr, exit_code}`. |

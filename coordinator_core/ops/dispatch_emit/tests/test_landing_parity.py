@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
-from coordinator_core.ops.dispatch_emit import run_landing, run_token, terminal_commit
+from coordinator_core.ops.dispatch_emit import own_edit_journal, run_landing, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import REFUSED_UNREVIEWED
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -173,7 +174,8 @@ def shared_repo(tmp_path, monkeypatch):
         json.dumps({"chunks": {"C1": {"paths": {X: blob}}}, "plan_gate": None}), encoding="utf-8"
     )
     (root / X).write_bytes(_crlf(_body(a_edit=True)))
-    _declare(root, RUN_B, wb.capture(root, [X]))
+    own = _declare(root, RUN_B, wb.capture(root, [X]))
+    own_edit_journal.append(own, X, "edit", f"x_{B_LINE} = {B_LINE}", f"x_{B_LINE} = 'B-EDIT'")
     run_token.mint(root, RUN_B, "run.mjs", session_id=SELF)
     (root / X).write_bytes(_crlf(_body(a_edit=True, b_edit=True)))
     return root
@@ -664,7 +666,7 @@ def _ask_fire(impl: str, root: Path, ledger: bool = False) -> dict:
         extra["ledger_verdict"] = {"items": [
             {"id": "r1", "status": "met", "wired": True, "command": "c", "observed": "o"}]}
     rdir = _declare(root, RUN_B, wb.capture(root, ["a.py"]))
-    (root / "a.py").write_text("a = 1\n", encoding="utf-8")
+    journaled_write(root, RUN_B, "a.py", "a = 1\n")
     if ledger:
         (rdir / "run.json").write_text(
             json.dumps({"run_id": RUN_B, "sizing_rel": SIZING, "all_of_pm_ask": False}), encoding="utf-8")

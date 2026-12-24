@@ -332,7 +332,10 @@ def release_claim(claim) -> None:
 def held_drain(payload: dict, claims: 'list | None' = None) -> str:
     """Return held context when it is the complete hook response.
 
+    Subagent payloads (`agent_id` present) never drain the parent EM's held peer mail.
     With `claims` a list, the claim is appended for the caller to settle_claim() after the answer is written; without it the rows settle at once, for a caller that has no later write point."""
+    if isinstance(payload, dict) and payload.get("agent_id"):
+        return ''
     text, receipt = held_response(payload)
     if receipt is not None and receipt(text) is False:
         release_claim(receipt)
@@ -345,13 +348,13 @@ def held_drain(payload: dict, claims: 'list | None' = None) -> str:
     return text
 
 
-def with_held(output: dict, held: str) -> dict:
-    """`output` with `held` appended to its PostToolUse additionalContext; `output` itself when `held` is empty."""
+def with_held(output: dict, held: str, event: str = 'PostToolUse') -> dict:
+    """`output` with `held` appended to its `event` additionalContext; `output` itself when `held` is empty."""
     if not held:
         return output
     nested = output.get('hookSpecificOutput') if isinstance(output.get('hookSpecificOutput'), dict) else {}
     prior = nested.get('additionalContext')
-    return {**output, 'hookSpecificOutput': {**nested, 'hookEventName': 'PostToolUse',
+    return {**output, 'hookSpecificOutput': {**nested, 'hookEventName': event,
                                              'additionalContext': f'{prior}\n\n{held}' if prior else held}}
 
 
@@ -384,17 +387,21 @@ def handle(root: Path, event: str, payload: dict, env: dict) -> 'tuple[dict, lis
     return result['output'], list(result.get('notices') or ())
 
 
+_DEGRADED_ONCE: set[tuple[str, str]] = set()
+
+
 def main(argv: 'list[str] | None' = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     held = ''
     receipt = None
+    payload = None
     try:
         event = args[args.index('--event') + 1]
         root = _engine_root(args)
         if event not in EVENTS or not root.is_absolute():
             raise ValueError('absolute engine root and lifecycle event are required')
         payload = json.load(sys.stdin)
-        if event == 'PostToolUse':
+        if event == 'PostToolUse' and not (isinstance(payload, dict) and payload.get('agent_id')):
             held, receipt = held_response(payload)
         output, notices = handle(root, event, payload, dict(os.environ))
         output = settle_held(output, held, receipt)
@@ -404,7 +411,15 @@ def main(argv: 'list[str] | None' = None) -> int:
     except BaseException as exc:  # noqa: BLE001 -- a hook must never break the session
         text = _degrade_text(exc)
         sys.stderr.write(f'external session context unavailable: degraded: {text}\n')
-        line = json.dumps(settle_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held, receipt)) + '\n'
+        sid = payload.get('session_id') if isinstance(payload, dict) and isinstance(payload.get('session_id'), str) else ''
+        deg_key = (sid, text)
+        if sid and deg_key in _DEGRADED_ONCE:
+            base = {}
+        else:
+            if sid:
+                _DEGRADED_ONCE.add(deg_key)
+            base = {'systemMessage': f'{HOOK}: degraded: {text}'}
+        line = json.dumps(settle_held(base, held, receipt)) + '\n'
     return write_answer(line, receipt)
 
 

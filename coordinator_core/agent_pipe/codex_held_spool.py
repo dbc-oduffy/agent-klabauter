@@ -1,7 +1,7 @@
-"""codex_held_spool -- the held-message spool a Codex PostToolUse hook drains mid-turn.
+"""codex_held_spool -- the held-message spool a Codex PostToolUse or UserPromptSubmit hook drains.
 
 The router (and the bridge) append one record per message that must not cost a queued turn; the
-hook drain claims them. Stdlib-only and spawn-free so it runs inside the 3 s PostToolUse budget.
+hook drain claims them. Stdlib-only and spawn-free so it runs inside the 3 s hook budget.
 
 Row states, each `<id>` plus a suffix: `.json` pending; `.claimed` taken by a hook whose answer is not yet
 written; `.hooked` the answer was written (the router records the delivery from it); `.flushed` in Codex's
@@ -216,12 +216,14 @@ def release_stale(settings_home, max_age_s: float = CLAIM_STALE_S, now: float | 
 
 
 def render_context(records) -> str:
-    """The additionalContext text for `records`; empty string for none."""
+    """The additionalContext text for `records`; empty string for none. A message not received today is headed with its date."""
     n = len(records)
     if not n:
         return ""
-    parts = [f"[{n} Unimatrix message{'s' if n != 1 else ''} arrived mid-turn; oldest first]"]
+    parts = [f"[{n} Unimatrix message{'s' if n != 1 else ''} arrived while you were away or mid-turn; oldest first]"]
+    today = time.localtime()[:3]
     for i, r in enumerate(records, 1):
-        when = time.strftime("%H:%M:%S", time.localtime(r.received or time.time()))
+        sent = time.localtime(r.received or time.time())
+        when = time.strftime("%H:%M:%S" if sent[:3] == today else "%Y-%m-%d %H:%M:%S", sent)
         parts.append(f"--- {i}/{n} from {r.sender} at {when} ---\n{r.text}")
     return "\n\n".join(parts)

@@ -19,7 +19,7 @@ def load():
 
 
 def envelope(**over):
-    env = {"grantee_session_id": "sess1", "grantee_box_id": "box-b", "note": "suite run",
+    env = {"issuer_box_id": "box-a", "grantee_session_id": "sess1", "grantee_box_id": "box-b", "note": "suite run",
            "issued_at": "2026-11-05T10:00:00Z", "expires_at": "2026-11-05T11:00:00Z",
            "scope_root": "/repo"}
     env.update(over)
@@ -45,8 +45,8 @@ def test_parse_refuses_malformed_grant(bad):
 def test_grant_hands_envelope_to_receive_and_returns_reply():
     relay, seen = load(), []
     args = relay.parse_mode(CMD)[1]
-    reply = relay.grant(args, json.dumps(envelope()), receive=lambda e: seen.append(e) or {"ok": True})
-    assert reply == {"ok": True} and seen == [envelope()]
+    reply = relay.grant(args, json.dumps(envelope()), receive=lambda *a: seen.append(a) or {"ok": True}, peer="box-a")
+    assert reply == {"ok": True} and seen == [(envelope(), "box-a")]
 
 
 @pytest.mark.parametrize("over,reason", [
@@ -59,7 +59,7 @@ def test_grant_hands_envelope_to_receive_and_returns_reply():
 def test_argv_disagreeing_with_envelope_is_refused_before_the_engine(over, reason):
     relay = load()
     args = relay.parse_mode(CMD)[1]
-    reply = relay.grant(args, json.dumps(envelope(**over)), receive=lambda e: pytest.fail("engine reached"))
+    reply = relay.grant(args, json.dumps(envelope(**over)), receive=lambda *a: pytest.fail("engine reached"), peer="box-a")
     assert reply == {"ok": False, "reason": reason}
 
 
@@ -67,14 +67,14 @@ def test_non_envelope_stdin_is_refused():
     relay = load()
     args = relay.parse_mode(CMD)[1]
     for line in ("", "not json", "[1]"):
-        assert relay.grant(args, line, receive=lambda e: pytest.fail("reached")) == {
+        assert relay.grant(args, line, receive=lambda *a: pytest.fail("reached"), peer="box-a") == {
             "ok": False, "reason": "bad_envelope"}
 
 
 def test_engine_refusal_passes_through():
     relay = load()
     args = relay.parse_mode(CMD)[1]
-    reply = relay.grant(args, json.dumps(envelope()), receive=lambda e: {"ok": False, "reason": "bad_signature"})
+    reply = relay.grant(args, json.dumps(envelope()), receive=lambda *a: {"ok": False, "reason": "bad_signature"}, peer="box-a")
     assert reply == {"ok": False, "reason": "bad_signature"}
 
 
@@ -102,7 +102,7 @@ def test_peer_arg_reads_only_a_leading_peer_pair():
 
 def test_grant_revoke_refuse_an_issuer_that_is_not_the_pinned_peer_and_never_reach_receive():
     relay, seen = load(), []
-    receive = lambda env: seen.append(env) or {"ok": True}
+    receive = lambda env, member: seen.append(env) or {"ok": True}
     grant_args = relay.parse_mode(CMD)[1]
     forged = envelope(issuer_box_id="box-evil")
     assert relay.grant(grant_args, json.dumps(forged), receive=receive, peer="box-a")["reason"] == "issuer_not_peer"
@@ -111,21 +111,56 @@ def test_grant_revoke_refuse_an_issuer_that_is_not_the_pinned_peer_and_never_rea
     assert out["reason"] == "issuer_not_peer" and seen == []
 
 
-def test_grant_and_revoke_from_the_pinned_peer_or_with_no_peer_reach_receive():
+def test_a_grant_naming_no_issuer_never_reaches_receive():
+    relay = load()
+    unnamed = {k: v for k, v in envelope().items() if k != "issuer_box_id"}
+    reply = relay.grant(relay.parse_mode(CMD)[1], json.dumps(unnamed), receive=lambda *a: pytest.fail("engine reached"), peer="box-a")
+    assert reply == {"ok": False, "reason": "issuer_not_peer"}
+
+
+def test_grant_and_revoke_hand_the_proven_member_to_receive():
     relay, seen = load(), []
-    receive = lambda env: seen.append(env) or {"ok": True}
+    receive = lambda env, member: seen.append(member) or {"ok": True}
     assert relay.grant(relay.parse_mode(CMD)[1], json.dumps(envelope(issuer_box_id="box-a")), receive=receive, peer="box-a")["ok"]
-    assert relay.grant(relay.parse_mode(CMD)[1], json.dumps(envelope()), receive=receive)["ok"]
     assert relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env()), receive=receive, peer="box-a")["ok"]
-    assert relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env()), receive=receive)["ok"]
-    assert len(seen) == 4
+    assert seen == ["box-a", "box-a"]
+
+
+def test_grant_and_revoke_without_a_forced_peer_never_reach_receive():
+    relay = load()
+    boom = lambda *a: pytest.fail("engine reached")
+    refused = {"ok": False, "reason": "no_peer"}
+    assert relay.grant(relay.parse_mode(CMD)[1], json.dumps(envelope()), receive=boom) == refused
+    assert relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env()), receive=boom) == refused
+
+
+def test_without_an_engine_the_door_gets_the_proven_member(monkeypatch):
+    import sys
+
+    relay, seen = load(), []
+    monkeypatch.setitem(sys.modules, "coordinator_core.group_em", None)
+    monkeypatch.setattr(relay, "_receive_via_door",
+                        lambda env, op="groupem.suite_grant_receive", wrap=True: seen.append((env, op, wrap)) or {"ok": True})
+    assert relay.receive_grant()({"n": 1}, "box-a")["ok"] and relay.receive_revoke()({"n": 2}, "box-b")["ok"]
+    assert seen == [({"envelope": {"n": 1}, "peer": "box-a"}, "groupem.suite_grant_receive", False),
+                    ({"envelope": {"n": 2}, "peer": "box-b"}, "groupem.suite_grant_revoke_receive", False)]
+
+
+def test_the_default_receivers_pass_the_proven_member_to_the_engine(monkeypatch):
+    from coordinator_core.group_em import relayed_grant_peer, suite_grant
+
+    relay, seen = load(), []
+    monkeypatch.setattr(suite_grant, "receive_relayed_grant", lambda env, *, peer: seen.append(peer) or {"ok": True})
+    monkeypatch.setattr(relayed_grant_peer, "receive_relayed_revoke", lambda env, *, peer: seen.append(peer) or {"ok": True})
+    assert relay.receive_grant()({}, "box-a")["ok"] and relay.receive_revoke()({}, "box-b")["ok"]
+    assert seen == ["box-a", "box-b"]
 
 
 def test_revoke_refuses_an_argv_grantee_that_disagrees_and_a_non_envelope():
     relay = load()
-    assert relay.revoke({"grantee": "box-b:other"}, json.dumps(revoke_env()), receive=lambda e: {"ok": True})[
+    assert relay.revoke({"grantee": "box-b:other"}, json.dumps(revoke_env()), receive=lambda *a: {"ok": True}, peer="box-a")[
         "reason"] == "argv_mismatch:grantee"
-    assert relay.revoke({"grantee": "x"}, "not json", receive=lambda e: {"ok": True})["reason"] == "bad_envelope"
+    assert relay.revoke({"grantee": "x"}, "not json", receive=lambda *a: {"ok": True}, peer="box-a")["reason"] == "bad_envelope"
 
 
 def test_keypin_fails_closed_without_a_peer_and_refuses_a_claim_for_another_box():
@@ -197,17 +232,17 @@ def _isolated_settings_home(monkeypatch, tmp_path):
 def test_grant_accepts_an_issuer_box_that_differs_from_the_pinned_peer_only_in_case():
     relay, seen = load(), []
     reply = relay.grant(relay.parse_mode(CMD)[1], json.dumps(envelope(issuer_box_id="machine-a")),
-                        receive=lambda e: seen.append(e) or {"ok": True}, peer="Machine-a")
+                        receive=lambda e, member: seen.append(e) or {"ok": True}, peer="Machine-a")
     assert reply == {"ok": True} and len(seen) == 1
 
 
 def test_grant_re_resolves_a_stale_pin_through_the_held_verified_membership(monkeypatch, tmp_path):
     relay, seen = load(), []
     _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"])
-    receive = lambda e: seen.append(e) or {"ok": True}
+    receive = lambda e, member: seen.append(member) or {"ok": True}
     args = relay.parse_mode(CMD)[1]
     reply = relay.grant(args, json.dumps(envelope(issuer_box_id="Machine-a")), receive=receive, peer="stale-pin")
-    assert reply == {"ok": True} and len(seen) == 1
+    assert reply == {"ok": True} and seen == ["Machine-a"]
 
 
 def test_grant_refuses_an_issuer_the_held_verified_membership_does_not_name(monkeypatch, tmp_path):
@@ -215,7 +250,7 @@ def test_grant_refuses_an_issuer_the_held_verified_membership_does_not_name(monk
     _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"])
     args = relay.parse_mode(CMD)[1]
     reply = relay.grant(args, json.dumps(envelope(issuer_box_id="mallory")),
-                        receive=lambda e: pytest.fail("engine reached"), peer="stale-pin")
+                        receive=lambda e, member: pytest.fail("engine reached"), peer="stale-pin")
     assert reply == {"ok": False, "reason": "issuer_not_peer"}
 
 
@@ -271,10 +306,10 @@ def test_inline_fold_matches_box_registry_fold_box_id():
 def test_revoke_re_resolves_a_stale_pin_and_refuses_a_stranger(monkeypatch, tmp_path):
     relay, seen = load(), []
     _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"])
-    receive = lambda env: seen.append(env) or {"ok": True}
+    receive = lambda env, member: seen.append(member) or {"ok": True}
     ok = relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env(issuer_box_id="Machine-a")), receive=receive, peer="stale-pin")
     bad = relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env(issuer_box_id="mallory")), receive=receive, peer="stale-pin")
-    assert ok == {"ok": True} and bad["reason"] == "issuer_not_peer" and len(seen) == 1
+    assert ok == {"ok": True} and bad["reason"] == "issuer_not_peer" and seen == ["Machine-a"]
 
 
 def test_keypin_pins_under_the_verified_member_name_not_the_claimed_spelling(monkeypatch, tmp_path):

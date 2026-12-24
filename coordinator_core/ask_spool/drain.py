@@ -670,15 +670,17 @@ def _stale_reason(root: Path, key: str) -> Optional[str]:
     "sizing:" keys: the sizing file is gone, its `plan:` edge names a missing file, or the plan
     spine has rows that are all closed by disposition with nothing rulable and no ledger-halt
     pointer (the all-landed cases `resumable_plan` still resumes are not stale). A sizing with no
-    `plan:` edge is fresh. "run:" keys: the run dir is gone. Any read trouble is not stale."""
+    `plan:` edge is fresh. "run:" keys: the run dir and its record dir are both gone. Any read trouble is not stale."""
     try:
         kind, _, target = key.partition(":")
         if kind == "run":
             if not _SAFE_NAME.match(target):
                 return None
-            from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+            from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
-            return None if os.path.isdir(root / RUN_DIR_ROOT / target) else f"run {target} is gone"
+            # trap: RUN_DIR_ROOT is scratch and can be cleared under a run that is still resumable.
+            kept = any(os.path.isdir(root / base / target) for base in (RUN_DIR_ROOT, RECORD_DIR_ROOT))
+            return None if kept else f"run {target} is gone"
         if kind != "sizing":
             return None
         rel = PurePosixPath(target)
@@ -1133,7 +1135,12 @@ def _stamp(root: Path, run_id: str, spool_id: str, stage_only: bool = False) -> 
 def _notify(root: str, header: dict, fields: dict) -> bool:
     """Append one line to notices/<session_id>.jsonl; False when the entry names no usable session."""
     session = header.get("session_id")
-    if not isinstance(session, str) or not _SAFE_NAME.match(session):
+    if (
+        not isinstance(session, str)
+        or session in _REFIRE_SESSIONS
+        or session in _LEGACY_RECOVERY_SOURCES
+        or not _SAFE_NAME.match(session)
+    ):
         return False
     directory = os.path.join(record.spool_dir(root), NOTICES_DIR)
     os.makedirs(directory, mode=record.DIR_MODE, exist_ok=True)

@@ -183,10 +183,12 @@ import errno
 import faulthandler
 import inspect
 from concurrent.futures.process import BrokenProcessPool
+import itertools
 import json
 import multiprocessing
 import os
 import queue
+import re
 import shutil
 import signal
 import sys
@@ -843,11 +845,102 @@ def _hook_originated_budget_secs(msg: Any, eff: Any) -> Optional[float]:
     return None
 
 
+#: Reserved reply key: this reply carries no guard verdict, and why (a state of `_unjudged_work_loss`, a broken
+#: one followed by ": " and its cause). `_pool_dispatch` pops it before the reply leaves.
+_NO_VERDICT_KEY = "_no_verdict"
+
+
+def _shell_question(msg: Mapping) -> Mapping:
+    """The hook payload of a frame, also where it sits under `params.payload`."""
+    payload = _hook_payload(msg)
+    inner = payload.get("payload")
+    return inner if isinstance(inner, Mapping) else payload
+
+
+def _deny_reply(msg: Mapping, reason: str) -> dict:
+    """A PreToolUse deny in the shape `msg`'s caller reads."""
+    from coordinator_core.hooks._envelope import deny
+
+    result: dict = deny("PreToolUse", reason)
+    if msg.get("method") == "invoke.from_argv":
+        result = {"stdout": json.dumps(result) + "\n", "stderr": "", "exit_code": 0}
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+
+
+def _answered_state(reply: Mapping) -> Optional[str]:
+    """What an unmarked hook reply says of its question, as under `_NO_VERDICT_KEY`; None when the caller now
+    asks its guards elsewhere."""
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+    from coordinator_core.hooks.preuse_bash_dispatch import NO_VERDICT_NOTICE, NOT_RUN_NOTICE
+
+    error = reply.get("error")
+    if isinstance(error, Mapping):
+        code = error.get("code")
+        if code in (_ENTRYPOINT_NOT_WARM_LOADABLE_ERROR, SETTINGS_HOME_MISMATCH_ERROR):
+            return None
+        return loss.LATE if code == WARM_DISPATCH_INDETERMINATE else f"{loss.BROKEN}: {error.get('message')}"
+    answer = reply.get("result")
+    if isinstance(answer, Mapping) and "stdout" in answer:
+        try:
+            answer = json.loads(answer["stdout"] or "{}")
+        except (TypeError, ValueError):
+            return f"{loss.BROKEN}: unreadable answer"
+    specific = answer.get("hookSpecificOutput") if isinstance(answer, Mapping) else None
+    if isinstance(specific, Mapping) and specific.get("permissionDecision") == "deny":
+        # The chain refuses work loss itself when it ran late: still no verdict, and counted as one.
+        return loss.LATE if loss.REFUSAL in str(specific.get("permissionDecisionReason")) else loss.JUDGED
+    text = str(answer)
+    if NOT_RUN_NOTICE in text:
+        return f"{loss.BROKEN}: {text}"
+    return loss.LATE if NO_VERDICT_NOTICE in text else loss.JUDGED
+
+
+def _settle_unjudged(
+    msg: dict, reply: Any, caller: Optional[CallerContext], dispatch_key: Optional[str] = None
+) -> Any:
+    """`reply`, or the refusal of `_unjudged_work_loss` when a shell question got no verdict from this reached
+    engine, whichever way it was lost: a chain out of time, a full pool, an overdue or dead worker. Its key and
+    journal then read that refusal too. Refusals, their retries, answers that broke, and the forms that are only
+    counted leave a line in the fail-open log."""
+    if not isinstance(reply, dict):
+        return reply
+    marked = reply.pop(_NO_VERDICT_KEY, None)
+    if not _is_hook_prefixed(_effective_method(msg)):
+        return reply
+    try:
+        from coordinator_core.hooks import _unjudged_work_loss
+
+        payload = _shell_question(msg)
+        if payload.get("hook_event_name") != "PreToolUse":
+            return reply
+        found = _answered_state(reply)
+        if marked and (found is not None or marked == "late"):
+            found = marked
+        if found is None:
+            return reply
+        state, _, cause = found.partition(": ")
+        refusal, event, form = _unjudged_work_loss.settle(payload, caller.env if caller is not None else None, state)
+        if event:
+            _offload_fs(
+                hook_http.record_failure, "PreToolUse", f"unjudged-{event}", f"{form}: {cause}" if cause else form,
+                payload.get("session_id"), _effective_method(msg), "no-verdict",
+            )
+        if not refusal:
+            return reply
+        denied = _deny_reply(msg, refusal)
+        if dispatch_key is not None:
+            journal = _ack_store.amend(dispatch_key, denied["result"])
+            if journal is not None:
+                _queue_stamp(journal)
+        return denied
+    except Exception:  # noqa: BLE001 -- the reply without a verdict must still go out
+        return reply
+
+
 def _unanswered_delete_refusal(msg: dict) -> Optional[dict]:
     """The deny result for a hook call no guard answered whose recursive delete names a protected directory
     (`protected_rm_target.native_refusal`), in the shape `msg`'s caller reads; else None."""
     try:
-        from coordinator_core.hooks._envelope import deny
         from coordinator_core.protected_rm_target import native_refusal
     except Exception:  # noqa: BLE001 -- the caller's not-evaluated note must still go out
         return None
@@ -864,12 +957,7 @@ def _unanswered_delete_refusal(msg: dict) -> Optional[dict]:
     if not isinstance(payload, dict) or payload.get("hook_event_name") != "PreToolUse" or "tool_name" not in payload:
         return None
     refusal = native_refusal(payload)
-    if not refusal:
-        return None
-    result: dict = deny("PreToolUse", refusal)
-    if from_argv:
-        result = {"stdout": json.dumps(result) + "\n", "stderr": "", "exit_code": 0}
-    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+    return _deny_reply(msg, refusal) if refusal else None
 
 
 def _hook_timeout_response(msg: dict, secs: float) -> dict:
@@ -890,6 +978,7 @@ def _hook_timeout_response(msg: dict, secs: float) -> dict:
             ),
             "exit_code": 0,
         },
+        _NO_VERDICT_KEY: "late",
     }
 
 def _guard_held_per_op_cap() -> int:
@@ -956,7 +1045,7 @@ def _guard_held_verdict(
             session_id=session_id if isinstance(session_id, str) else None,
             op=op,
         )
-    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result, _NO_VERDICT_KEY: "late"}
 
 
 #: Extra seconds a hook-lane op on a slow-probing drive (io-wait) is held past `_HOOK_LANE_BUDGET_SECS`
@@ -1675,6 +1764,77 @@ def _prune_dispatch_claims(claim_dir) -> None:
 #: this engine runs on, so the worker can subtract it from its own reading.
 _SUBMIT_STAMP_KEY = "_pool_submit_monotonic"
 
+#: Reserved `msg` key carrying a guard question's `_StartMarks` ticket; popped by `_pool_dispatch_worker`.
+_START_PLACE_KEY = "_pool_start_place"
+
+#: Longest a guard question waits in the pool for a worker to start it, and at most a quarter of its budget;
+#: then it is answered in this process.
+_UNSTARTED_SECS = 1.0
+
+
+class _StartMarks:
+    """Which guard questions a worker has started, in memory shared with the workers. A hook op takes no
+    claim file, and `Future.running()` is already true for one that only sits in the call queue.
+
+    A ticket is `(place, generation)`. Its place holds the generation once started, minus it once withdrawn;
+    whichever comes first under the lock is final. The lock is held for that comparison alone."""
+
+    _PLACES = 256
+    #: A worker killed inside the comparison keeps the lock for good: the server then withdraws nothing and
+    #: waits for its workers.
+    _LOCK_SECS = 0.05
+
+    def __init__(self) -> None:
+        context = multiprocessing.get_context(_POOL_START_METHOD)
+        self.shared = (context.RawArray("q", self._PLACES), context.Lock())
+        self._generation = itertools.count(1)
+        self._free = collections.deque(range(self._PLACES))
+
+    def take_ticket(self) -> Optional[tuple]:
+        """None while every place is in use: that question waits for a worker."""
+        try:
+            return self._free.popleft(), next(self._generation)
+        except IndexError:
+            return None
+
+    def release(self, ticket: tuple) -> None:
+        """The server no longer asks about `ticket`; a worker that still finds it sees a newer generation or its own."""
+        self._free.append(ticket[0])
+
+    def started(self, ticket: tuple) -> bool:
+        return self.shared[0][ticket[0]] == ticket[1]
+
+    def withdraw(self, ticket: tuple) -> bool:
+        """True when no worker had started the question; none runs it from now on."""
+        return _settle_start(self.shared, ticket, -ticket[1], self._LOCK_SECS) is True
+
+
+def _settle_start(shared: tuple, ticket: tuple, mark: int, wait_secs: float) -> Optional[bool]:
+    """Write `mark` at `ticket`'s place unless the question, or a newer one there, is settled already. True when
+    written, False when settled, None when the lock could not be had."""
+    marks, lock = shared
+    place, generation = ticket
+    if not lock.acquire(timeout=wait_secs):
+        return None
+    try:
+        if abs(marks[place]) >= generation:
+            return False
+        marks[place] = mark
+        return True
+    finally:
+        lock.release()
+
+
+#: This worker's view of `_StartMarks.shared`; None in the server process.
+_WORKER_START_MARKS: Any = None
+
+
+def _mark_started(ticket: Any) -> bool:
+    """Record in this worker that the question of `ticket` has started; False when the server withdrew it."""
+    if _WORKER_START_MARKS is None or ticket is None:
+        return True
+    return _settle_start(_WORKER_START_MARKS, ticket, ticket[1], 1.0) is not False
+
 #: Reserved `msg` key carrying the connection's enqueue instant as the accept process's
 #: `time.monotonic()`; popped by `_pool_dispatch_worker` into `_CONNECTION_ENQUEUE_MONOTONIC`, which
 #: the submit hook reads (never `land_deadline`'s queue wait, which re-bases the result window).
@@ -1909,6 +2069,8 @@ def _pool_dispatch_worker(
     key (it won the same O_EXCL create at its deadline), the op does not run.
     """
     stamp = msg.pop(_SUBMIT_STAMP_KEY, None) if isinstance(msg, dict) else None
+    if not _mark_started(msg.pop(_START_PLACE_KEY, None) if isinstance(msg, dict) else None):
+        return {_NOT_DISPATCHED_MARKER: True}
     global _CONNECTION_ENQUEUE_MONOTONIC
     _CONNECTION_ENQUEUE_MONOTONIC = msg.pop(_ENQUEUE_STAMP_KEY, None) if isinstance(msg, dict) else None
     claim = _claim_path(claim_dir, dispatch_key)
@@ -1917,7 +2079,9 @@ def _pool_dispatch_worker(
     _record_current_op(msg)
     _declare_queue_wait(stamp, msg.get("method") if isinstance(msg, dict) else None)
     probe_root, probe_source = _stall_probe_root(msg)
-    disarm = _arm_stall_dump(stall_secs, claim, probe_root, probe_source)
+    disarm = _arm_stall_dump(
+        stall_secs, claim, probe_root, probe_source, lambda: _is_reaskable_guard(msg, _effective_method(msg), False)
+    )
     dispatch_fence.hold(claim_dir, dispatch_key if claim is not None else None)
     _bind_hook_lane_budget(msg, stamp)
     try:
@@ -1955,7 +2119,7 @@ def _bind_hook_lane_budget(msg: Any, stamp: Optional[float]) -> None:
         from coordinator_core.hooks import _preuse_phases
 
         method = _effective_method(msg)
-        if isinstance(method, str) and method.startswith(_HOOK_LANE_PREFIXES):
+        if _is_hook_prefixed(method):
             # `stamp` is the accept process's time.monotonic(); the OS monotonic clock is shared across processes.
             start = stamp if isinstance(stamp, (int, float)) else time.monotonic()
             _preuse_phases.bind_pool_budget(start + _hook_lane_budget_secs(method) - _HOOK_CHAIN_MARGIN_SECS)
@@ -2903,7 +3067,7 @@ def _write_stall_record(
         tmp = final.with_name(final.name + ".tmp")
         tmp.write_text(
             f"{_stall_class_line(stall_class)}{_read_engine_stamp_lines()}{_open_path_line()}"
-            f"{stall_writer.key_worker_header(key, _claim_worker_pid(key_claim or claim))}"
+            f"{stall_writer.key_worker_header(key, _claim_worker_pid(key_claim or claim), (key_claim or claim) is None)}"
             f"sinks: {sinks}\nleg: {leg}\nfs-probe-ms: {probe}\nrepo-drive-probe-ms: {repo_probe}\n"
             f"repo-drive-probe-root: {repo_root_source} {repo_root}\n{box_lines}"
             f"{_stall_timing_lines(op_ident, elapsed, cpu_delta)}--- threads ---\n{threads}",
@@ -2999,7 +3163,7 @@ def _write_stall_stub(
     if key_pid is not None and _WORKER_STALL_DIR is None:
         key_block = stall_writer.key_worker_block(key, key_pid, _collect_worker_stacks(stall_dir, pids=[key_pid]))
     else:
-        key_block = stall_writer.key_worker_header(key, key_pid)
+        key_block = stall_writer.key_worker_header(key, key_pid, (key_claim or claim) is None)
     try:
         episode = (stall_dir / _STALL_EPISODE_MARKER).read_text(encoding="utf-8").strip()
     except OSError:
@@ -3033,6 +3197,7 @@ def _arm_stall_dump(
     claim: Optional[Path] = None,
     repo_root=None,
     repo_root_source: str = "op-worktree",
+    question: Optional[Callable[[], bool]] = None,
 ) -> Callable[[], None]:
     """Dump every thread's stack to the worker stderr log once `stall_secs`
     pass, and (with a `claim`) write the op thread's blocked leg beside it; the
@@ -3067,6 +3232,8 @@ def _arm_stall_dump(
                 _holder_drive_probe_ms(repo_root or _engine_clone_root()), time.monotonic() - t0
             ):
                 stall_class = hang_restart.IO_WAIT_STALL_CLASS
+            elif question is not None and question():
+                stall_class = hang_restart.GUARD_QUESTION_CLASS
             else:
                 _note_stall_in_memory(stall_dir)
         trace = _LegTrace()
@@ -3139,6 +3306,7 @@ def _arm_accept_stall(
     repo_root=None,
     engine_root=None,
     capacity_wait: Optional[Callable[[], bool]] = None,
+    question: Optional[Callable[[], bool]] = None,
 ) -> Callable[[], None]:
     """Pool-admission twin of `_arm_stall_dump`: a request still without a worker
     claim after `stall_secs` writes a record naming `phase[0]` (`gate`, `submit` or
@@ -3182,7 +3350,10 @@ def _arm_accept_stall(
                 return
             if engine_root is not None:
                 telemetry.flush_requests(engine_root)
-            _write_accept_record(hang_restart.IO_WAIT_STALL_CLASS if phase[0] == "gate" else None)
+            waiting = hang_restart.IO_WAIT_STALL_CLASS if phase[0] == "gate" else None
+            if phase[0] == "result" and question is not None and question():
+                waiting = hang_restart.GUARD_QUESTION_CLASS
+            _write_accept_record(waiting)
             if phase[0] == "result" and claim is not None and not done.wait(stall_secs):
                 # Accepted by a worker that never claimed it (cold import): no worker record will
                 # ever exist, so the server decides itself. A claim that appeared is the claimed
@@ -3448,10 +3619,15 @@ def _tag_wrapper(wrapper: str, op: Any, start_ts: float, end_ts: float) -> None:
         return
 
 
+#: Hook-prefixed ops that redraw and guard nothing: they take no reserved hook slot and no hook budget.
+_NOT_HOOK_WORK_OPS = frozenset({"hooks.status_line"})
+
+
 def _is_hook_lane(method: Any) -> bool:
     return (
         isinstance(method, str)
         and method.startswith(_HOOK_LANE_PREFIXES)
+        and method not in _NOT_HOOK_WORK_OPS
         and not _op_may_mutate(method)
     )
 
@@ -3459,7 +3635,8 @@ def _is_hook_lane(method: Any) -> bool:
 def _is_hook_prefixed(method: Any) -> bool:
     """True for any hook-prefixed op, read-only or not: the class whose held or unstarted answer is the
     DR-402 allow, since the fail-closed mutation predicate marks hook ops mutating."""
-    return isinstance(method, str) and method.startswith(_HOOK_LANE_PREFIXES)
+    return (isinstance(method, str) and method.startswith(_HOOK_LANE_PREFIXES)
+            and method not in _NOT_HOOK_WORK_OPS)
 
 
 #: Short ops that take a reserved slot like a hook, so heavy wedged holders cannot starve them.
@@ -3700,9 +3877,7 @@ def _prewarm_guard_bodies() -> None:
 def _is_light_mutating(method: Any) -> bool:
     """True for a hook-prefixed op the fail-closed mutation predicate classifies as mutating
     (e.g. `hooks.preuse_write_dispatch`), or a named short mutating op."""
-    return isinstance(method, str) and (
-        method in _LIGHT_MUTATING_OPS or method.startswith(_HOOK_LANE_PREFIXES)
-    )
+    return isinstance(method, str) and (method in _LIGHT_MUTATING_OPS or _is_hook_prefixed(method))
 
 
 _QUEUES_ON_SATURATION_OPS = frozenset({"dispatch.ask_gate"})
@@ -4020,7 +4195,8 @@ def _pool_saturated_envelope(
 
 
 def _ensure_overdue_stall_dump(
-    diagnosis: dict, stall_dir, dispatch_key: Optional[str], elapsed: float, repo_root=None
+    diagnosis: dict, stall_dir, dispatch_key: Optional[str], elapsed: float, repo_root=None,
+    stall_class: Optional[str] = None,
 ) -> str:
     """Make sure a budget-crossing stall has a durable record. Reuses the worker's record when
     `diagnosis` names one under `stall_dir`, else writes this thread's all-thread dump. Returns
@@ -4039,6 +4215,7 @@ def _ensure_overdue_stall_dump(
         op_ident=threading.get_ident(),
         elapsed=elapsed,
         repo_root=repo_root,
+        stall_class=stall_class,
         sample_box=False,
     )
     if written is None:
@@ -4143,11 +4320,27 @@ _stamp_writer: Optional[threading.Thread] = None
 
 def _stamp_writer_loop() -> None:
     while True:
-        dispatch_key, future, claim, not_dispatched = _stamp_queue.get()
+        item = _stamp_queue.get()
+        dispatch_key = item[0]
         try:
-            _stamp_pool_future(dispatch_key, future, claim, not_dispatched)
+            if callable(dispatch_key):
+                dispatch_key()
+            else:
+                _stamp_pool_future(*item)
         except Exception as exc:  # noqa: BLE001 -- one failed stamp must not end the writer
             print(f"[warm-server] ack stamp failed for {dispatch_key}: {exc!r}", file=sys.stderr)
+
+
+def _queue_stamp(*item: Any) -> None:
+    """Hand the single writer thread the arguments of `_stamp_pool_future`, or one callable. In order, so a
+    journal entry replaced after a stamp is not written over by it."""
+    global _stamp_writer
+    _stamp_queue.put(item)
+    if _stamp_writer is None or not _stamp_writer.is_alive():
+        with _stamp_writer_lock:
+            if _stamp_writer is None or not _stamp_writer.is_alive():
+                _stamp_writer = threading.Thread(target=_stamp_writer_loop, name="ack-stamp-writer", daemon=True)
+                _stamp_writer.start()
 
 
 def _stamp_pool_future_async(
@@ -4158,7 +4351,6 @@ def _stamp_pool_future_async(
     """Done-callback entry: queue the stamp for the single writer thread. The callback runs on the
     ProcessPoolExecutor management thread, which must never wait on a journal write (a slow disk
     there stops every other future of the pool from resolving)."""
-    global _stamp_writer
     # The withdrawn-claim marker is stripped here, on the callback thread, because the connection
     # thread returns this same dict as the reply: stripping it from the writer thread would let a
     # backlogged writer leak the marker to the client.
@@ -4166,12 +4358,7 @@ def _stamp_pool_future_async(
     if not future.cancelled() and future.exception() is None:
         result = future.result()
         not_dispatched = isinstance(result, dict) and bool(result.pop(_NOT_DISPATCHED_MARKER, None))
-    _stamp_queue.put((dispatch_key, future, claim, not_dispatched))
-    if _stamp_writer is None or not _stamp_writer.is_alive():
-        with _stamp_writer_lock:
-            if _stamp_writer is None or not _stamp_writer.is_alive():
-                _stamp_writer = threading.Thread(target=_stamp_writer_loop, name="ack-stamp-writer", daemon=True)
-                _stamp_writer.start()
+    _queue_stamp(dispatch_key, future, claim, not_dispatched)
 
 
 def _worker_locator(claim: Path, pool: Any) -> Callable[[], Optional[tuple]]:
@@ -4294,14 +4481,16 @@ _ANSWERS_HERE = threading.BoundedSemaphore(24)
 _FRESH_WORKER_RUN_SECS = 1.0
 
 
-def _ask_cold(msg: Mapping, why: str, dispatch_key: Optional[str]) -> dict:
-    """The refusal on which the door and `warm.client` run the call in the caller's own process."""
+def _ask_cold(msg: Mapping, why: str, dispatch_key: Optional[str], unjudged: str = "") -> dict:
+    """The refusal on which the door and `warm.client` run the call in the caller's own process. `unjudged` goes
+    under `_NO_VERDICT_KEY`."""
     if dispatch_key is not None:
         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
     return {
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "error": {"code": _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR, "message": f"{msg.get('method')}: {why}; runs cold"},
+        **({_NO_VERDICT_KEY: unjudged} if unjudged else {}),
     }
 
 
@@ -4337,6 +4526,8 @@ def _stamp_pool_future_outcome(dispatch_key: str, future: "concurrent.futures.Fu
     stamped the same key directly, e.g. `BrokenProcessPool`'s `worker-lost`
     or a successful cancel's `not-dispatched`.
     """
+    if getattr(future, "_answered_here", False):
+        return  # the key gets the answer the caller got
     if future.cancelled():
         _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
         return
@@ -4821,9 +5012,53 @@ def _postmortem_lost_pool(ctx: Any, broken: Any) -> dict:
     return diagnosis
 
 
-def _start_postmortem(ctx: Any, broken: Any) -> None:
-    """`_postmortem_lost_pool` off the request path: its joins must not spend the caller's budget."""
-    threading.Thread(target=_postmortem_lost_pool, args=(ctx, broken), name="warm-pool-postmortem", daemon=True).start()
+def _start_postmortem(ctx: Any, broken: Any) -> "queue.Queue":
+    """`_postmortem_lost_pool` off the request path: its joins must not spend the caller's budget. The diagnosis
+    goes into the returned queue."""
+    found: queue.Queue = queue.Queue()
+    threading.Thread(
+        target=lambda: found.put(_postmortem_lost_pool(ctx, broken)), name="warm-pool-postmortem", daemon=True
+    ).start()
+    return found
+
+
+#: Longest a question about work that cannot be got back waits to learn why its worker died.
+_LOST_CAUSE_SECS = 1.0
+
+#: What that wait leaves of the question's budget to write the answer. Measured at 100% CPU: 23 ms at most for a
+#: usual command, 201 ms for the longest one `_unjudged_work_loss` reads.
+_ANSWER_WRITE_SECS = 0.25
+
+
+def _lost_cause_wait_secs(msg: Mapping, deadline: float) -> float:
+    """How long to wait for the cause of a lost worker. `deadline` is the question's own, on the monotonic clock."""
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    question = _shell_question(msg)
+    asked = question.get("tool_input")
+    command = asked.get("command") if isinstance(asked, Mapping) else None
+    form = loss.form_of(command, question.get("tool_name") == "PowerShell")
+    if not form or not form[1]:
+        return 0.25
+    return max(0.0, min(_LOST_CAUSE_SECS, deadline - _ANSWER_WRITE_SECS - time.monotonic()))
+
+
+def _why_worker_was_lost(postmortem: "queue.Queue", secs: float) -> str:
+    """The `_NO_VERDICT_KEY` value for a question whose worker died while judging it: lost, but broken where the
+    worker died importing or its diagnosis is not in after `secs`, since asking again may then meet the same break."""
+    from coordinator_core.hooks import _unjudged_work_loss as loss
+
+    try:
+        diagnosis = postmortem.get(timeout=secs)
+    except queue.Empty:
+        return f"{loss.BROKEN}: worker died, cause not known in time"
+    tail = str(diagnosis.get("stderr_tail") or "").strip()
+    importing = "<frozen importlib._bootstrap" in tail or re.match(
+        r"(ImportError|ModuleNotFoundError)\b", tail.rsplit("\n", 1)[-1]
+    )
+    if importing or "exitcode" not in diagnosis:
+        return f"{loss.BROKEN}: worker died {'importing' if importing else 'without a trace'}: {tail[-300:]}"
+    return loss.LOST
 
 
 def _pool_broken_indeterminate_envelope(msg: dict, diagnosis: Optional[dict] = None) -> dict:
@@ -4892,6 +5127,9 @@ def _declare_execution_route() -> None:
     executor either way.
     """
     os.environ[op_latency.ROUTE_ENV] = op_latency.WARM_SERVER
+    from coordinator_core.warm import residency
+
+    residency.mark_serving()
 
 
 #: Test-isolation overrides an op honours only in a CALLING process
@@ -5545,9 +5783,10 @@ def _drop_worker_priority(hook_lane: bool) -> None:
 
 
 def _worker_process_init(
-    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False
+    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False, start_marks=None
 ) -> None:
-    global _worker_pristine_environ, _WORKER_STALL_DIR
+    global _worker_pristine_environ, _WORKER_STALL_DIR, _WORKER_START_MARKS
+    _WORKER_START_MARKS = start_marks
     _WORKER_STALL_DIR = Path(stall_dir) if stall_dir else None
 
     from coordinator_core.warm import pool_hold
@@ -5564,6 +5803,9 @@ def _worker_process_init(
     from coordinator_core.warm import final_path
 
     final_path.install()
+    from coordinator_core.telemetry import op_latency
+
+    op_latency.defer_writes()
     _drop_worker_priority(hook_lane)
     boosted = _raise_worker_priority()  # after the POSIX nice-19 drop, which it supersedes
     _bind_null_std_streams()
@@ -7486,10 +7728,16 @@ class _ServerContext:
             max_workers=_guard_pool_workers(),
             mp_context=mp_context,
             initializer=_worker_process_init,
-            initargs=(str(stderr_dir), str(self._stall_dir), forward_queue, False, True),
+            initargs=(
+                str(stderr_dir), str(self._stall_dir), forward_queue, False, True, self._guard_start_marks().shared,
+            ),
         )
         _register_stack_pool(pool)
         return pool
+
+    def _guard_start_marks(self) -> _StartMarks:
+        """One set for every guard pool of this server, so a question keeps its place when it moves to a new pool."""
+        return self.__dict__.get("_start_marks") or self.__dict__.setdefault("_start_marks", _StartMarks())
 
     def _ensure_long_op_pool(self) -> "concurrent.futures.ProcessPoolExecutor":
         """The pool `_LONG_OP_OPS` run in, built on the first long op: a pytest-running op holds its
@@ -7575,9 +7823,11 @@ class _ServerContext:
             if pending or any(f.exception() is not None for f in futures):
                 raise RuntimeError("guard standby did not boot")
             self._guard_standby = pool
+            self._guard_boot_failed = False
             ready.set()
         except Exception as exc:  # noqa: BLE001 -- the next overdue op starts another standby
             print(f"[warm-server] guard standby failed to boot: {exc!r}", file=sys.stderr)
+            self._guard_boot_failed = True
             with self._guard_pool_lock:
                 self._guard_standby_ready = None
             if pool is not None:
@@ -7629,37 +7879,50 @@ class _ServerContext:
 
     def _answer_for_held_pool(
         self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str], asked_again: bool,
-        holders: list, *, caller_left: bool = False, **held: Any,
+        holders: list, *, caller_left: bool = False, secs: Optional[float] = None, **held: Any,
     ) -> dict:
         """The reply for a hook op no guard worker can take. A PreToolUse question is answered in this
         process, unless it already cost a worker. Without that answer only an irreversible command goes
         cold: a process per question on a full pool would add to the load that filled it. Everything else,
-        and a caller that left, gets the verdict that says the guard did not run."""
+        and a caller that left, gets the verdict that says the guard did not run. `secs` is what is left of the
+        caller's budget, where that is less than a full in-process answer may take."""
+        broken = ""
         if not caller_left and _is_reaskable_guard(msg, _effective_method(msg), False):
             if not asked_again:
-                answer = self._answer_question_here(msg, caller, dispatch_key)
+                answer = self._answer_question_here(msg, caller, dispatch_key, secs)
                 if (answer.get("error") or {}).get("code") != _ENTRYPOINT_NOT_WARM_LOADABLE_ERROR:
                     return answer
+                broken = answer.get(_NO_VERDICT_KEY) or "broken: this process cannot ask it"
             if _names_irreversible_command(msg):
                 return _ask_cold(msg, "no guard worker could take an irreversible command", dispatch_key)
         if dispatch_key is not None:
             _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
         session = caller.session_id if caller is not None else None
-        return _guard_held_verdict(msg, holders, session=session, caller_left=caller_left, **held)
+        verdict = _guard_held_verdict(msg, holders, session=session, caller_left=caller_left, **held)
+        if broken not in ("", "late") and _NO_VERDICT_KEY in verdict:
+            verdict[_NO_VERDICT_KEY] = broken
+        return verdict
 
-    def _answer_question_here(self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str]) -> dict:
-        """Answer a PreToolUse question in this process and stamp its key with that answer. Several may
-        run at once, so nothing here may touch process-wide state."""
+    def _answer_question_here(
+        self, msg: dict, caller: Optional[CallerContext], dispatch_key: Optional[str], secs: Optional[float] = None
+    ) -> dict:
+        """Answer a PreToolUse question in this process within `secs` (default `_ANSWER_HERE_SECS`) and stamp
+        its key with that answer. Several may run at once, so nothing here may touch process-wide state."""
         question = _question_as_hook_op(msg, caller)
         answer = None
-        deadline = time.monotonic() + _ANSWER_HERE_SECS
-        if question is not None and _ANSWERS_HERE.acquire(timeout=_ANSWER_HERE_SECS):
+        unjudged = "late" if question is not None else ""
+        asked = time.monotonic()
+        secs = _ANSWER_HERE_SECS if secs is None else secs
+        deadline = time.monotonic() + secs
+        if question is not None and _ANSWERS_HERE.acquire(timeout=secs):
             replies: queue.Queue = queue.Queue()
 
             def _ask() -> None:
                 try:
                     with request_cwd.bind(_question_cwd(msg)):
                         replies.put(_run_dispatch(question, caller=caller, isolated=False, capture_prints=False))
+                except Exception as exc:  # noqa: BLE001 -- broken, not late: the cold run decides
+                    replies.put({"error": {"message": f"{type(exc).__name__}: {exc}"}})
                 finally:
                     _ANSWERS_HERE.release()
 
@@ -7670,16 +7933,33 @@ class _ServerContext:
             else:
                 try:
                     answer = replies.get(timeout=max(0.0, deadline - time.monotonic()))
+                    unjudged = f"broken: {answer['error'].get('message')}" if "error" in answer else ""
                 except queue.Empty:
-                    pass  # a wedged guard, or one that raised: the cold run decides
+                    pass
         if answer is None or ("error" in answer and answer["error"].get("code") != SETTINGS_HOME_MISMATCH_ERROR):
-            return _ask_cold(msg, "no guard worker could take it and this process could not answer", dispatch_key)
-        elif "error" not in answer and question["method"] != msg.get("method"):
+            self._note_question_unanswered(asked)
+            return _ask_cold(msg, "no guard worker could take it and this process could not answer", dispatch_key, unjudged)
+        self._answered_here_at = time.monotonic()
+        if "error" not in answer and question["method"] != msg.get("method"):
             stdout = json.dumps(answer.get("result", {})) + "\n"
             answer = {**answer, "result": {"stdout": stdout, "stderr": "", "exit_code": 0}}
         if dispatch_key is not None:
             _stamp_dispatch_outcome(dispatch_key, answer)
         return answer
+
+    def _note_question_unanswered(self, asked: float) -> None:
+        """Count a question this process could not answer toward the hang restart when no other was answered here
+        since `asked` and the held guard workers cannot be replaced: then only a restart brings the guards back.
+        Never raises."""
+        try:
+            stuck = self.__dict__.get("_guard_boot_failed") or (
+                len(self.__dict__.get("_guard_overdue") or ()) >= _guard_pool_workers()
+                and self._retired_workers_alive() >= _max_retired_workers()
+            )
+            if stuck and self.__dict__.get("_answered_here_at", 0.0) < asked and getattr(self, "_stall_dir", None):
+                _note_stall_in_memory(self._stall_dir)
+        except Exception:  # noqa: BLE001 -- the count never costs a reply
+            pass
 
     def _prewarm_pool(self, lane: Any, guard_workers: int = _HEAL_PREWARM_WORKERS) -> "list[concurrent.futures.Future]":
         """Build the lane's pool if absent and start its first workers; the futures resolve once each
@@ -7690,11 +7970,16 @@ class _ServerContext:
         return [pool.submit(_prewarm_noop) for _ in range(guard_workers if lane == _LANE_GUARD else 1)]
 
     def _heal_run(self, lane: Any, done: threading.Event) -> None:
+        booted = False
         try:
-            concurrent.futures.wait(self._prewarm_pool(lane), timeout=_HEAL_PREWARM_WAIT_SECS)
+            futures = self._prewarm_pool(lane)
+            done_futs, _pending = concurrent.futures.wait(futures, timeout=_HEAL_PREWARM_WAIT_SECS)
+            booted = any(f.exception() is None for f in done_futs)
         except Exception:  # noqa: BLE001 -- the next request rebuilds the pool lazily
             pass
         finally:
+            if lane == _LANE_GUARD:
+                self._guard_boot_failed = not booted
             done.set()
 
     def start_boot_prewarm(self) -> threading.Thread:
@@ -7734,10 +8019,11 @@ class _ServerContext:
                 pending.extend(self._prewarm_pool(guard, _BOOT_PREWARM_GUARD_WORKERS))
             except Exception:  # noqa: BLE001 -- a failed pool rebuilds on its next request
                 continue
+        # A guard question no worker has started runs in this process, first of all while the workers boot;
+        # its imports must not be paid then.
+        _import_hook_chain()
         concurrent.futures.wait(pending, timeout=_HEAL_PREWARM_WAIT_SECS)
         self._kick_spool_drain_at_warm()
-        # A guard question whose worker is lost runs in this process; its imports must not be paid then.
-        _import_hook_chain()
 
     def _kick_spool_drain_at_warm(self) -> None:
         """Once, when the worker pools finish warming: drain the ask spool of each recoverable repo, so an ask
@@ -8034,7 +8320,7 @@ class _ServerContext:
         result, or None (not hook-lane, drive healthy, or still running) so the caller cuts as before.
         A hook op blocked with a healthy drive is never held. Never raises."""
         try:
-            if not (isinstance(eff, str) and eff.startswith(_HOOK_LANE_PREFIXES)):
+            if not _is_hook_prefixed(eff):
                 return None
             root = _op_repo_root(msg)
             if root is None:
@@ -8504,7 +8790,9 @@ class _ServerContext:
         response: Optional[dict] = None
         row_fields: dict = {}
         try:
-            response = self._pool_dispatch_untimed(msg, caller=caller, dispatch_key=dispatch_key)
+            response = _settle_unjudged(
+                msg, self._pool_dispatch_untimed(msg, caller=caller, dispatch_key=dispatch_key), caller, dispatch_key
+            )
             _name_stall_dir(response, getattr(self, "_stall_dir", None))
             if isinstance(response, dict):
                 _fwd = response.pop(_ROW_FIELDS_KEY, None)
@@ -8576,6 +8864,8 @@ class _ServerContext:
         _disarm_accept = lambda: None  # noqa: E731
         future = None
         _saturation_queue = None
+        _ticket: Optional[tuple] = None
+        _judging = False
         try:
             _eff = _effective_method(msg)
             _entered = time.monotonic()
@@ -8591,9 +8881,18 @@ class _ServerContext:
             if _long_class:
                 pool = self._ensure_long_op_pool()
             elif _guard_class:
-                pool = self._ensure_guard_pool()
-                if self._recycle_wedged_guard_pool(pool):
+                try:
                     pool = self._ensure_guard_pool()
+                    _swapped = self._recycle_wedged_guard_pool(pool)
+                    if _swapped:
+                        pool = self._ensure_guard_pool()
+                except Exception:  # noqa: BLE001 -- no pool to be had: the question still gets its answer
+                    self._guard_boot_failed = True
+                    if not _is_hook_prefixed(_eff):
+                        raise
+                    return self._answer_for_held_pool(msg, caller, dispatch_key, _healed_retry, [], over_cap=False)
+                if _swapped:
+                    pass
                 elif len(self.__dict__.get("_guard_overdue") or ()) >= _guard_pool_workers():
                     # Every guard worker holds an overdue op and no recycle is allowed: a submit
                     # would only queue behind them, so answer now. A light-mutating op is no guard, so
@@ -8684,6 +8983,7 @@ class _ServerContext:
                 _op_repo_root(msg),
                 getattr(self, "engine_root", None),
                 capacity_wait=lambda: self._waits_only_on_capacity(_phase[0], future, pool, _lane),
+                question=lambda: _is_reaskable_guard(msg, _eff, False),
             )
             gate = self._long_op_gate() if _long_class else self._guard_gate() if _guard_class else self._admission_gate()
             _resolved = _eff
@@ -8791,6 +9091,8 @@ class _ServerContext:
             _enqueue_mono = _enqueue_monotonic(getattr(_REQUEST_STAMP, "value", None))
             if _enqueue_mono is not None:
                 _stamped_msg[_ENQUEUE_STAMP_KEY] = _enqueue_mono
+            if _guard_class and _is_hook_prefixed(_eff) and _eff != "hooks.foreign_hook" and not _healed_retry:
+                _ticket = _stamped_msg[_START_PLACE_KEY] = self._guard_start_marks().take_ticket()
             _submit_args: tuple = (
                 (_stamped_msg, caller)
                 if claim is None
@@ -8800,6 +9102,10 @@ class _ServerContext:
                 try:
                     try:
                         future = pool.submit(_pool_dispatch_worker, *_submit_args)
+                    except OSError as exc:
+                        if not _guard_class:
+                            raise
+                        raise BrokenProcessPool(f"no guard worker could start: {exc}") from exc
                     except RuntimeError as exc:
                         # A concurrent recycle shut `pool` down, or a worker of it died, before this request
                         # reached it: nothing ran, so submit once to the live replacement, for any op.
@@ -8822,7 +9128,6 @@ class _ServerContext:
                             if _long_class and isinstance(_replacement_exc, (FileNotFoundError, ConnectionRefusedError)):
                                 raise  # the forkserver socket is gone: rebuilt below
                             raise exc  # no replacement could take it: answered as what the first submit met
-                        _wait_left = max(0.0, _wait_left - (time.monotonic() - _stamp))
                 except (FileNotFoundError, ConnectionRefusedError) as _spawn_exc:
                     if not _long_class:
                         raise
@@ -8835,7 +9140,11 @@ class _ServerContext:
                         raise forkserver_health.ForkserverSocketMissing(
                             _dead_path or getattr(_again, "filename", None) or "<unknown forkserver socket>"
                         ) from _again
+                # A submit that starts the pool's processes takes as long as they take to spawn.
+                _wait_left = max(0.0, _wait_left - (time.monotonic() - _stamp))
             except BaseException:
+                if _ticket is not None:
+                    self._guard_start_marks().release(_ticket)
                 self._drop_guard_reservation(_reservation)
                 _release_slot()
                 if _foreign_slot is not None:
@@ -8867,8 +9176,29 @@ class _ServerContext:
                 if claim is not None:
                     _ack_store.bind_worker(dispatch_key, _worker_locator(claim, pool))
             _phase[0] = "result"
+            if _ticket is not None:
+                _began = time.monotonic()
+                concurrent.futures.wait([future], timeout=min(_UNSTARTED_SECS, _wait_left / 4))
+                _marks = self._guard_start_marks()
+                _withdrawn = not future.done() and _is_reaskable_guard(msg, _eff, True) and _marks.withdraw(_ticket)
+                _judging = _marks.started(_ticket)
+                _marks.release(_ticket)
+                if _withdrawn:
+                    # Its worker is still starting, or busy with another: the timeout envelope would let the
+                    # command through. The task stays tracked until a worker drops it.
+                    future._answered_here = True
+                    _release_slot()
+                    future.cancel()
+                    _left = _wait_left - (time.monotonic() - _began) - _HOOK_CHAIN_MARGIN_SECS
+                    return self._answer_for_held_pool(
+                        msg, caller, dispatch_key, False, self._guard_current_holders(), over_cap=False,
+                        waited_secs=_queued_secs + time.monotonic() - _gate_began, secs=max(0.0, _left),
+                    )
+                _wait_left = max(0.0, _wait_left - (time.monotonic() - _began))
             try:
                 out = _await_pool_result(future, _wait_left, _drive_root, count_progress=not (_guard_class or _long_class))
+                if _guard_class:
+                    self._guard_boot_failed = False  # a guard worker answered
                 _offload_fs(_release_claim, claim)
                 return out
             except _DriveFault as fault:
@@ -8993,6 +9323,7 @@ class _ServerContext:
                         dispatch_key,
                         time.time() - _t_submit,
                         _op_repo_root(msg),
+                        hang_restart.GUARD_QUESTION_CLASS if _is_reaskable_guard(msg, _eff, False) else None,
                     )
                 else:
                     dump_note = "No stall dump written: no diagnosis block."
@@ -9039,9 +9370,12 @@ class _ServerContext:
             recycled = self._take_recycled(future)
             if recycled is not None:
                 _release_loss_hold(future, dispatch_key)
-                return _with_reconcile_route(
-                    _pool_recycled_envelope(msg, recycled, getattr(self, "_stall_dir", None)), dispatch_key
-                )
+                return {
+                    **_with_reconcile_route(
+                        _pool_recycled_envelope(msg, recycled, getattr(self, "_stall_dir", None)), dispatch_key
+                    ),
+                    _NO_VERDICT_KEY: "worker-lost",
+                }
             broken = pool
             healed = self._heal_lost_pool(broken, _lane) if self._drop_pool(pool) else None
 
@@ -9049,7 +9383,7 @@ class _ServerContext:
             # never gets it, whatever its op's class.
             if _is_reaskable_guard(msg, _eff, future is not None):
                 _lost_at = time.monotonic()
-                _start_postmortem(self, broken)
+                _postmortem = _start_postmortem(self, broken)
                 if future is None and not _healed_retry:
                     return self._answer_question_here(msg, caller, dispatch_key)
                 # It may be what ended the worker; run in this process it would end the engine. A fresh
@@ -9058,10 +9392,16 @@ class _ServerContext:
                     healed = healed or self._heal_lost_pool(broken, _lane)
                     _left = _hook_lane_budget_secs(_eff) - _queued_secs - (time.monotonic() - _entered)
                     if healed is not None and healed.wait(max(0.0, _left - _FRESH_WORKER_RUN_SECS)):
-                        return self._pool_dispatch_untimed(
+                        _again = self._pool_dispatch_untimed(
                             msg, caller=caller, dispatch_key=dispatch_key, _healed_retry=True,
                             _budget_secs=max(_FRESH_WORKER_RUN_SECS, _left - (time.monotonic() - _lost_at)),
                         )
+                        if _judging and isinstance(_again, dict) and _again.get(_NO_VERDICT_KEY) == "late":
+                            _ends = _entered + _hook_lane_budget_secs(_eff) - _queued_secs
+                            _again[_NO_VERDICT_KEY] = _why_worker_was_lost(
+                                _postmortem, _lost_cause_wait_secs(msg, _ends)
+                            )
+                        return _again
                 return _ask_cold(msg, "the worker died answering it", dispatch_key)
             _release_loss_hold(future, dispatch_key)
             diagnosis = _postmortem_lost_pool(self, broken)
@@ -10398,6 +10738,9 @@ def _run_guarded() -> int:
     _enable_headroom_pool_sizing()
     # invariant: only the process that serves the box names the pointer; a context built elsewhere never does.
     ctx.publishes_stall_dir = _owns_stall_dir_pointer()
+    from coordinator_core.telemetry import op_latency
+
+    op_latency.defer_writes()  # a guard question can be answered in this process too
     ctx.start_boot_prewarm()
 
     # Dispatch on WHICH ENDPOINT WAS WON, not on the platform read again.

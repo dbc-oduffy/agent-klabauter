@@ -11,6 +11,8 @@ import pytest
 from coordinator_core.install.runtime_ignore_apply import STATE_WARP_BLOCK_RULES
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_record_check, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -85,6 +87,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _write(root, UNLANDED_BY_RUN, "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
+    own_edit_journal.append(record_dir(root, RUN), UNLANDED_BY_RUN, "write", "", "a\n")
     rl.revise(root, RUN, verbatim="and the second piece")
     # trap: record_dir resolves to scratch/warp only while state/warp/<run> is absent; a manifest left in scratch hides the declared writes.
     _write(root, f"{RUN_DIR}/manifest.json", json.dumps(manifest.to_json()))

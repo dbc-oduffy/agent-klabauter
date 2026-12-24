@@ -56,11 +56,13 @@ def age(path: Path, seconds: float = OLD_AGE_SECONDS) -> None:
     if path.is_dir() and not path.is_symlink():
         for dirpath, dirnames, filenames in os.walk(path):
             targets += [Path(dirpath) / n for n in dirnames + filenames]
+    # external-constraint: Windows has no `follow_symlinks=False` for utime, so links keep their own time there.
+    no_follow = os.utime in os.supports_follow_symlinks
     for t in targets:
-        try:
+        if no_follow:
             os.utime(t, (stamp, stamp), follow_symlinks=False)
-        except (OSError, NotImplementedError):
-            pass
+        elif not t.is_symlink():
+            os.utime(t, (stamp, stamp))
 
 
 def _link(link: Path, target: Path) -> None:

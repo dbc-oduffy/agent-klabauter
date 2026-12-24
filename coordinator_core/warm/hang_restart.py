@@ -56,6 +56,12 @@ _DUMPS_NAMED = 5
 # writer imports this so the two sides cannot drift.
 IO_WAIT_STALL_CLASS = "io-wait"
 IO_WAIT_HEADER = f"stall-class: {IO_WAIT_STALL_CLASS}"
+
+#: Class of a record that is only an overdue PreToolUse question. It never counts: the server answers such a
+#: question itself, and a restart refuses every one asked meanwhile. A question the server cannot answer
+#: either counts through `note_stall` (`server._ServerContext._note_question_unanswered`).
+GUARD_QUESTION_CLASS = "guard-question"
+GUARD_QUESTION_HEADER = f"stall-class: {GUARD_QUESTION_CLASS}"
 _HEADER_LINES = 6
 _STAMP_FMT = "%Y%m%dT%H%M%SZ"
 _LINE_STAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
@@ -277,6 +283,15 @@ def _is_io_wait_record(path: Path) -> bool:
     return _has_import_wait_top("".join(head) + rest)
 
 
+def _is_guard_question_record(path: Path) -> bool:
+    """True when the record's header carries `stall-class: guard-question`; unreadable reads as not."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return any(fh.readline().strip() == GUARD_QUESTION_HEADER for _ in range(_HEADER_LINES))
+    except OSError:
+        return False
+
+
 def _window_io_held(stall_dir: Path, since: float) -> bool:
     """True when held (io-wait / import-wait) records outnumber hung ones stamped at or after `since`."""
     held = hung = 0
@@ -288,7 +303,7 @@ def _window_io_held(stall_dir: Path, since: float) -> bool:
             continue
         if _is_io_wait_record(path):
             held += 1
-        else:
+        elif not _is_guard_question_record(path):
             hung += 1
     return held > hung
 
@@ -297,13 +312,15 @@ def _recent_dumps(stall_dir: Path, since: float, io_wait: bool = False) -> list:
     """`(epoch, path)` of hung-stall records (io-wait records when `io_wait`) stamped at or after
     `since`, oldest first.
 
-    Recycle records are neither; io-wait records are not hang evidence."""
+    Recycle and guard-question records are neither; io-wait records are not hang evidence."""
     found = []
     for path in stall_dir.glob("*.txt"):
         if not counts_as_hang_record(path.name):
             continue
         epoch = _stamp_epoch(path.name)
-        if epoch is not None and epoch >= since and _is_io_wait_record(path) == io_wait:
+        if epoch is None or epoch < since or _is_guard_question_record(path):
+            continue
+        if _is_io_wait_record(path) == io_wait:
             found.append((epoch, path))
     found.sort()
     return found

@@ -357,7 +357,7 @@ def _heads_a_shell(words: List[str]) -> bool:
 
 def protected_target(
     cmd: str, session_cwd: str, judge: Callable[..., Optional[str]], base: Optional[str] = FROM_SESSION, depth: int = 0,
-    askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (),
+    askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (), finds: bool = False,
 ) -> Optional[Tuple[str, str]]:
     """(operand as typed, reason) for the first recursive removal in `cmd` that
     names a protected directory or the contents of one, else None. Follows `cd`
@@ -365,13 +365,15 @@ def protected_target(
     the command starts in; None when unknown, which leaves relative operands unjudged.
     No process start and no directory listing. `judge(canonical, contents, texts)` gives the reason or None;
     `texts` are the command and the `sh -c` texts around this removal that the guard reads as commands too.
-    `askable` says whether a path may be looked up on disk."""
+    `askable` says whether a path may be looked up on disk. With `finds` it judges the start folders of every
+    `find` that deletes, as `rm -rf` of what is in them, and no other removal."""
     texts = texts or (cmd,)
     if base == FROM_SESSION:
         base = _canonical(session_cwd)
     stack: List[Optional[str]] = []
     pushed: List[Optional[str]] = []
-    for words in _quoted_segments(_HERE_STRING_BODY_RE.sub(" ", cmd)):
+    segments = _quoted_segments(_HERE_STRING_BODY_RE.sub(" ", cmd))
+    for at, words in enumerate(segments):
         closed = False  # behind `case x)` the guard sees no shell at the head
         if words[:1] == ["("]:
             stack.append(base)
@@ -400,14 +402,21 @@ def protected_target(
             nested = _nested_command(verb, args) if depth < 4 else None
             found = protected_target(
                 nested, session_cwd, judge, here, depth + 1, askable,
-                texts + (nested,) if not closed and _heads_a_shell(words) else texts,
+                texts + (nested,) if not closed and _heads_a_shell(words) else texts, finds,
             ) if nested else None
             if found:
                 return found
             continue
-        if verb not in ("rm", "remove-item", "ri") and verb not in _CMD_SWITCH_VERBS:
+        narrowed = follows = False
+        if finds:
+            operands, narrowed, follows = _find_starts(args, segments[at + 1 :]) if verb == "find" else ([], False, False)
+        elif verb in ("rm", "remove-item", "ri") or verb in _CMD_SWITCH_VERBS:
+            operands = _recursive_operands(verb, args)
+        else:
             continue
-        for operand in _recursive_operands(verb, args):
+        for operand in operands:
+            if finds and _FIND_ROOT_RE.fullmatch(operand):
+                return operand, _FIND_ROOT
             shown = operand.rstrip("`")
             if shown.count("}") > shown.count("{"):
                 shown = shown.rstrip("}")
@@ -430,9 +439,14 @@ def protected_target(
             canonical = _canonical(target, here)
             if canonical is None:
                 continue
-            reason = judge(canonical, contents, texts)
+            reason = judge(canonical, contents or finds, texts)
+            if finds:
+                reason = _find_reason(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
             # A link without a trailing slash is unlinked, never followed.
-            if reason and reason not in _LINK_COUNTS and not contents and not raw.endswith(("/", "\\")) and askable(canonical) and os.path.islink(canonical):
+            if (
+                reason and reason not in _LINK_COUNTS and not contents and not follows and not raw.endswith(("/", "\\"))
+                and askable(canonical) and os.path.islink(canonical)
+            ):
                 continue
             if reason:
                 return operand, reason
@@ -440,7 +454,10 @@ def protected_target(
 
 
 #: Every session finds its settings, and a Mac its start volume, through these names, link or not.
-_LINK_COUNTS = frozenset({"is the coordinator settings home", "is a filesystem or drive root"})
+_LINK_COUNTS = frozenset({
+    "is the coordinator settings home", "is a filesystem or drive root",
+    "empties the coordinator settings home", "empties a filesystem or drive root",
+})
 _SCRATCH_NAMES = frozenset({"scratch", "temp", "tmp"})
 _MAX_COMMAND = 65536
 
@@ -742,14 +759,8 @@ def _scratch_roots() -> Optional[set]:
     return roots
 
 
-def refusal(cmd: str, session_cwd: str) -> Optional[str]:
-    """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
-
-    if len(cmd) > _MAX_COMMAND:
-        return None
-    cmd = _as_judged(cmd)
-    if not _DELETE_WORD_RE.search(cmd):
-        return None
+def _native_judge(session_cwd: str) -> Callable[[str, bool, Tuple[str, ...]], Optional[str]]:
+    """The judge of `protected_target` where no engine answers."""
     homes, settings = _key_set(_home_paths()), _settings_names()
     temps = _key_set([os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")])
     held = _key_set([_enclosing_repo(session_cwd) if _askable(_canonical(session_cwd) or "//") else None])
@@ -790,7 +801,17 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
             return "empties a repository root"
         return _REPO_ROOT
 
-    found = protected_target(cmd, session_cwd, judge, askable=_askable)
+    return judge
+
+
+def refusal(cmd: str, session_cwd: str) -> Optional[str]:
+    """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
+    if len(cmd) > _MAX_COMMAND:
+        return None
+    cmd = _as_judged(cmd)
+    if not _DELETE_WORD_RE.search(cmd):
+        return None
+    found = protected_target(cmd, session_cwd, _native_judge(session_cwd), askable=_askable)
     if not found:
         return None
     if found[1] == _REPO_ROOT:
@@ -801,64 +822,126 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
 _REPO_ROOT = "is the ROOT of a git repository"
 
 
-_FIND_WRAPPERS = frozenset({"sudo", "command", "time", "env", "nice", "nohup", "exec", "timeout", "stdbuf"})
 #: The starts the engine's `block-whole-filesystem-scan` refuses, wherever they stand.
 _FIND_ROOT_RE = re.compile(r"//?|/[A-Za-z]/?|[A-Za-z]:[/\\]*|(?:~|\$HOME|\$\{HOME\})/?")
+_FIND_ROOT = "is a whole drive or the home directory"
+_FIND_FLAG_RE = re.compile(r"-(?:[HLPEXdsx]+|O.*)")
+_FIND_NARROWS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex"})
+_FIND_EXECS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+_FIND_REMOVES = frozenset({"rm", "rmdir", "unlink"})
+_FIND_GROUPS = 8
+#: What an alternative of a `find` has tested so far; only together do the last two narrow it, to empty folders.
+_NARROWED, _EMPTY, _FOLDER = 1, 2, 4
 
 
-def _find_start(args: List[str]) -> Optional[str]:
-    """The drive root or home directory a deleting `find` starts at. Every other start is left to the engine,
-    whose guards let `.`, `..`, a repository and a home directory written out pass."""
-    i = 0
-    while i < len(args) and args[i] in ("-H", "-L", "-P"):
+def _narrow(tested: int) -> bool:
+    return bool(tested & _NARROWED) or tested & (_EMPTY | _FOLDER) == _EMPTY | _FOLDER
+
+
+def _removes(words: List[str], depth: int = 0) -> bool:
+    """True when `words` run a remover, themselves or in `sh -c` text."""
+    verb, args = _verb_and_args(words[1:] if words[:1] == [")"] else words)
+    if verb in _FIND_REMOVES:
+        return True
+    nested = _nested_command(verb, args) if depth < 4 and verb in _POSIX_SHELLS else None
+    return bool(nested) and any(_removes(inner, depth + 1) for inner in _quoted_segments(nested))
+
+
+def _find_starts(args: List[str], later: List[List[str]]) -> Tuple[List[str], bool, bool]:
+    """(the start folders of a `find` that deletes, else none; whether a name, path or regex test, or one for empty
+    folders, narrows every delete; whether it follows a start that is a link). `later` holds the segments behind it: an escaped bracket splits the
+    `find` itself, and `| xargs rm` deletes what it prints."""
+    args, at = list(args), 0
+    while args and args[-1] == "\\" and at < len(later) and later[at][:1] in (["("], [")"]):
+        args[-1:] = later[at]
+        at += 1
+    i, follows = 0, False
+    while i < len(args) and (args[i] == "-D" or _FIND_FLAG_RE.fullmatch(args[i])):
+        follows = args[i] in ("-H", "-L") or (follows and args[i] != "-P")
+        i += 2 if args[i] == "-D" else 1
+    starts = []
+    while i < len(args) and not args[i].startswith("-") and args[i] not in ("!", "\\!", "("):
+        if not re.match(r"\d*[<>]", args[i]):
+            starts.append(args[i])
         i += 1
-    tests = i
-    while tests < len(args) and not args[tests].startswith("-") and args[tests] != "!":
-        tests += 1
-    deletes = in_exec = False
-    for word in args[tests:]:
-        deletes = deletes or (in_exec and word.rsplit("/", 1)[-1] in ("rm", "rmdir", "unlink"))
-        if word in ("-exec", "-execdir", "-ok", "-okdir"):
-            in_exec = True
-        elif word in (";", "+"):
-            in_exec = False
-        else:
-            deletes = deletes or (word == "-delete" and not in_exec)
-    return next((word for word in args[i:tests] if _FIND_ROOT_RE.fullmatch(word)), None) if deletes else None
-
-
-def find_refusal(cmd: str, depth: int = 0) -> Optional[str]:
-    """The refusal text for a `find` in `cmd` that deletes from a drive root or the home directory down."""
-    if len(cmd) > _MAX_COMMAND:
-        return None
-    for words in _quoted_segments(_as_judged(cmd)):
-        wrapped, i = "", 1 if words[:1] == ["("] else 0
-        while i < len(words):
-            w = words[i]
-            if w in _FIND_WRAPPERS:
-                wrapped = w
-            elif wrapped not in ("", "env") and w in _PREFIX_VALUE_FLAGS.get(wrapped, ()):
-                i += 1
-            elif w != "{" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", w) and not (
-                (wrapped not in ("", "time", "command") and w.startswith("-"))
-                or (wrapped == "timeout" and re.fullmatch(r"[0-9]+(\.[0-9]+)?[smhd]?", w))
-            ):
-                break
+    # Per group: tested on entry; tested so far; every alternative so far narrowed; the group is negated.
+    groups, negated = [[0, 0, True, False]], False
+    deletes: List[bool] = []
+    prints: List[bool] = []
+    while i < len(args):
+        word, group = args[i], groups[-1]
+        i += 1
+        if word in ("!", "\\!", "-not"):
+            negated = not negated
+            continue
+        if word == "(":
+            if len(groups) == _FIND_GROUPS:
+                return [], False, False
+            groups.append([group[1], group[1], True, negated])
+        elif word == ")" and len(groups) > 1:
+            groups.pop()
+            if _narrow(group[1]) and group[2] and not group[3]:
+                groups[-1][1] |= _NARROWED
+        elif word in ("-o", "-or", ","):
+            group[2] = group[2] and _narrow(group[1])
+            group[1] = group[0]
+        elif word in _FIND_NARROWS:
+            value = args[i] if i < len(args) else ""
             i += 1
-        if i >= len(words):
-            continue
-        head = words[i].rsplit("/", 1)[-1]
-        if head != words[i] and words[i][:1] != "/":
-            continue
-        start = _find_start(words[i + 1 :]) if head == "find" else None
-        if start:
-            return ("BLOCKED by runaway-find: this `find` deletes, and it starts at '%s', a whole drive or the home "
-                    "directory. Start it at a named folder inside instead." % start[:300])
-        nested = _nested_command(head, words[i + 1 :]) if head in _POSIX_SHELLS and depth < 4 else None
-        found = find_refusal(nested, depth + 1) if nested else None
-        if found:
-            return found
-    return None
+            if not negated and any(c.isascii() and c.isalnum() or c == "_" or ord(c) > 127 for c in value):
+                group[1] |= _NARROWED
+        elif word == "-type":
+            if not negated and args[i : i + 1] == ["d"]:
+                group[1] |= _FOLDER
+            i += 1
+        elif word == "-empty":
+            group[1] |= 0 if negated else _EMPTY
+        elif word in _FIND_EXECS:
+            ran = i
+            while i < len(args) and args[i] not in (";", "+"):
+                i += 1
+            if _removes(args[ran:i]):
+                deletes.append(_narrow(group[1]))
+        elif word == "-delete":
+            deletes.append(_narrow(group[1]))
+        elif word in ("-print", "-print0"):
+            prints.append(_narrow(group[1]))
+        elif word == "-files0-from":
+            return [], False, False
+        negated = False
+    behind = next((words for words in later[at:] if words not in ([], [")"])), [])
+    if any(word.rsplit("/", 1)[-1] == "xargs" for word in behind) and _removes(behind):
+        deletes += prints or [_narrow(groups[0][1]) and groups[0][2]]
+    return (starts or ["."]) if deletes else [], all(deletes), follows
+
+
+def _find_reason(reason: Optional[str], canonical: str, narrowed: bool, judge: Callable[[str], Optional[str]]) -> Optional[str]:
+    """Why a deleting `find` may not start at `canonical`: the reason `rm -rf` of what is in it gets, or that it is
+    a repository's `.git`. A narrowing test lifts all but a drive, the home and the settings home."""
+    if not reason and canonical.endswith("/.git"):
+        parent = canonical[:-5]
+        above = judge(parent + "/" if parent in ("",) or parent.endswith(":") else parent)
+        reason = "is the .git of a repository" if above and "repository" in above else None
+    if narrowed and reason and ("repository" in reason or "a folder directly inside" in reason):
+        return None
+    return reason
+
+
+def find_target(cmd: str, session_cwd: str, judge: Callable[..., Optional[str]],
+                askable: Callable[[str], bool] = _statable) -> Optional[str]:
+    """The refusal text for a deleting `find` in `cmd` whose start `judge` protects, else None."""
+    if len(cmd) > _MAX_COMMAND or "find" not in cmd.lower():
+        return None
+    found = protected_target(_as_judged(cmd), session_cwd, judge, askable=askable, finds=True)
+    if not found:
+        return None
+    return ("BLOCKED by runaway-find: this `find` deletes, and its start '%s' %s. Start it at a named folder inside instead%s."
+            % (found[0][:300], found[1], ", or narrow it with -name" if "repository" in found[1] else ""))
+
+
+def find_refusal(cmd: str, session_cwd: str = "") -> Optional[str]:
+    """`find_target` under the judge used where no engine answers."""
+    return find_target(cmd, session_cwd, _native_judge(session_cwd), _askable)
 
 
 def native_refusal(payload: object) -> Optional[str]:
@@ -876,6 +959,6 @@ def native_refusal(payload: object) -> Optional[str]:
             return None
         cwd = payload.get("cwd")
         found = None if env.get("COORDINATOR_ALLOW_RM") == "1" else refusal(command, cwd if isinstance(cwd, str) else "")
-        return found or (None if env.get("COORDINATOR_ALLOW_FIND_ROOT") == "1" else find_refusal(command))
+        return found or (None if env.get("COORDINATOR_ALLOW_FIND_ROOT") == "1" else find_refusal(command, cwd if isinstance(cwd, str) else ""))
     except Exception:  # noqa: BLE001 -- no verdict: the caller keeps its not-evaluated note
         return None

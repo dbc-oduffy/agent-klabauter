@@ -38,6 +38,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _manifest(tmp_path, A, "other_a.py")
     _manifest(tmp_path, B, "other_b.py")
     (tmp_path / "shared.py").write_text("x = 1\n# note\n", encoding="utf-8")
+    for agent in ("reviewer", "executor"):
+        for run in (A, B):
+            run_write_prints.bind_leg(tmp_path, run, agent)
     return tmp_path
 
 
@@ -60,7 +63,7 @@ def test_reviewer_edit_outside_footprint_resolves_to_the_run_holding_the_hunk(re
     _seed_executor_edit(repo)
 
     assert run_write_prints.resolve_run(repo, "S1", "reviewer", "shared.py") == A
-    assert "reviewer" in json.loads((record_dir(repo, A) / "agent_runs.json").read_text(encoding="utf-8"))
+    assert "reviewer" in run_write_prints._bound_agents(repo, A)
 
 
 def test_reviewer_then_executor_edit_on_one_hunk_both_journal_and_replay(repo: Path) -> None:
@@ -78,6 +81,7 @@ def test_reviewer_then_executor_edit_on_one_hunk_both_journal_and_replay(repo: P
 def test_foreign_session_edit_on_that_hunk_is_not_attributed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_executor_edit(repo)
     _live(monkeypatch, (A, "S1"), (B, "S1"), ("runC", "S2"))
+    run_write_prints.bind_leg(repo, "runC", "stranger")
 
     assert run_write_prints.resolve_run(repo, "S2", "stranger", "shared.py") == "runC"
     _hook(repo, "stranger", "# note", "# foreign", session="S3")

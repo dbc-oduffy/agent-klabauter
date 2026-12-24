@@ -146,6 +146,9 @@ def test_omitted_tier_runs_fallback_tier(tmp_path, stub, backend, fallback):
     ("coordinator:planner", None, "max"),
     ("coordinator:code-reviewer", None, "max"),
     ("coordinator:executor", "medium", "high"),
+    ("coordinator:code-reviewer", "medium", "high"),
+    ("coordinator:code-reviewer", "minimal", "low"),
+    ("coordinator:executor", "xhigh", "max"),
     ("coordinator:code-reviewer", "xhigh", "max"),
     ("coordinator:executor", "low", "low"),
     ("coordinator:code-reviewer", "high", "high"),
@@ -238,3 +241,18 @@ def test_operation_allow_admits_the_staged_prompt_pointer_it_names() -> None:
     assert workflow._operation_allow({"schema": {}}, prompt) == []
     with pytest.raises(workflow.AgentFailed, match="invalid op_id"):
         workflow._operation_allow({"op_id": "not an op"}, prompt)
+
+
+def test_strip_persona_frontmatter_drops_yaml_header_and_keeps_body() -> None:
+    raw = "---\nname: lean-reader\ndescription: Read only\ntools: [Read]\n---\n\nYou are a lean reader.\n"
+    assert workflow._strip_persona_frontmatter(raw) == "You are a lean reader.\n"
+    assert workflow._strip_persona_frontmatter("Plain body\n") == "Plain body\n"
+
+
+def test_muse_no_session_log_and_vibe_withheld_mcp_wired(tmp_path, stub, monkeypatch) -> None:
+    seen, box = stub
+    _run(tmp_path, "muse", {"noSessionLog": True}, box=box)
+    assert "--no-session-log" in seen[-1]["argv"]
+    monkeypatch.setattr("coordinator_core.ops.workflow_fire.rag_tools.repo_opts_out", lambda _r: True)
+    _run(tmp_path, "mistral", box=box)
+    assert seen[-1]["env"]["VIBE_ENABLE_MCP"] == "false"

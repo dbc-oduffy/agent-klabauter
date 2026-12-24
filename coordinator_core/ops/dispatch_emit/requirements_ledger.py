@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Collection, Iterable, Mapping, Optional, Sequence
+from typing import Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.frontmatter.yaml_load import safe_load as _yaml_safe_load
 from coordinator_core.ipc import register_op
@@ -60,6 +61,7 @@ from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stale_tests
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.corpus_fallback import fallback_refusal
 from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, read_em_brief, read_em_context_paths
+from coordinator_core.rulings.citations import FULL_TEXT_PREFIX
 from coordinator_core.session.declared_writes import declare_write
 
 GENERATES = []
@@ -139,6 +141,12 @@ POST_COMMIT_ACTS = (
 #: The post-commit acts the landing performs with no further sender.
 CLOSE_DISCHARGED_ACTS: tuple[str, ...] = ("commit", *LIFECYCLE_ACTS, INDEX_UNTRACK_ACT)
 VERBATIM_BYTE_CAP = 16 * 1024
+#: Most bytes the requirements view holds, and most bytes all ask records of one run load together.
+LEDGER_VIEW_MAX_BYTES = 12288
+ASK_LOAD_MAX_BYTES = 24576
+_WHOLE_ASK_FILES = ("ask.md", "relayed-ask.md", "pm-intent.md")
+_SHORT_FIRST_CHARS = 200
+_CUT_FIRST_CHARS = 80
 #: Every seeded row's surface: a PM sentence names no entry kind, so the checker judges `wired`
 #: as reachable from the product at all.
 ROW_SURFACE = "internal"
@@ -2230,7 +2238,8 @@ def _append_rows(
     return _mutate_register(root, sizing_rel, edit, unrelated=unrelated, snapshot=snapshot)
 
 
-def render(ledger: Ledger, run_id: str) -> str:
+def render(ledger: Ledger, run_id: str, short: Optional[Mapping[str, tuple[str, str]]] = None) -> str:
+    """The view text. `short` maps an item id to `(first line, Full text line)` standing for its words."""
     where = f"the requirement_register of {ledger.sizing_rel}" if ledger.sizing_rel else "this run (sizing not yet bound)"
     relayed = any(item.origin == ORIGIN_RELAYED for item in ledger.items)
     ask_clause = (
@@ -2255,7 +2264,11 @@ def render(ledger: Ledger, run_id: str) -> str:
             tag += "; not the PM's words"
         lines.append(f"## {item.id} ({tag})")
         lines.append("")
-        lines.extend("> " + ln if ln else ">" for ln in item.text.strip().splitlines())
+        if short and item.id in short:
+            first, pointer = short[item.id]
+            lines += ["> " + first if first else ">", pointer]
+        else:
+            lines.extend("> " + ln if ln else ">" for ln in item.text.strip().splitlines())
         lines.append("")
     if ledger.withheld:
         lines.append("## Out of scope (ruled by a revision; not judged, carried open)")
@@ -2395,6 +2408,8 @@ def _ruling_tokens(repo_root: Path, ledger: Ledger) -> list[str]:
     return list(seen)[:_RULING_TOKEN_CAP]
 
 
+RULINGS_VERBATIM_MONTHS = 2
+RULINGS_OLDER_NOTE = " (verbatims older than two months are not counted; rulings.search covers them)"
 RULINGS_UNREADABLE = "rulings register unreadable"
 _RULING_SPLIT = re.compile(r"[^a-z0-9]+")
 _RULING_STOP = frozenset(
@@ -2403,6 +2418,7 @@ _RULING_STOP = frozenset(
 )
 _RULING_SUFFIXES = ("ing", "ed", "es", "s")
 _RULING_UNREADABLE_CAP = 5
+_RULING_TOPIC_CAP = 12
 
 
 def _ruling_norm(token: str) -> str:
@@ -2444,21 +2460,35 @@ def _rulings_section(repo_root: Path, ledger: Ledger) -> list[str]:
 
     problems: list[str] = []
     matches: list = []
+    older = False
+    older_only: list = []
     try:
-        rulings, bad = store.scan(Path(main_worktree_root(repo_root)))
+        root = Path(main_worktree_root(repo_root))
+        months = [p for p in (root / store.VERBATIM_DIR).glob("*.jsonl") if p.stem[:1].isdigit()]
+        older = len(months) > RULINGS_VERBATIM_MONTHS
+        rulings, bad = store.scan(root, verbatim_months=RULINGS_VERBATIM_MONTHS)
         problems = [f"{b['id']}: {b['reason']}" for b in bad]
         words = _ruling_words(tokens)
-        matches = [
-            r for r in rulings
-            if r.status == STATUS_ACCEPTED and _scope_overlaps(r.scope, tokens, words)
-        ]
+        def overlapping(found: list) -> list:
+            return [r for r in found if r.status == STATUS_ACCEPTED and _scope_overlaps(r.scope, tokens, words)]
+
+        matches = overlapping(rulings)
+        older_only = overlapping(store.scan(root)[0]) if older and not matches else []
     except Exception as exc:  # a register failure is shown, never rendered as "no rulings"
         problems = [f"{type(exc).__name__}: {exc}"]
-    if not matches and not problems:
+    if not matches and not problems and not older_only:
         return []
     lines = [RULINGS_HEADING, ""]
     if matches:
-        lines.append(f"{len(matches)} accepted rulings overlap this run: {RULINGS_QUERY}")
+        note = RULINGS_OLDER_NOTE if older else ""
+        lines.append(f"{len(matches)} accepted rulings overlap this run: {RULINGS_QUERY}{note}")
+        # rulings.search matches a scope exactly or by glob, not by the word stems matched here.
+        topics = sorted({s for r in matches for s in r.scope if _scope_overlaps([s], tokens, words)})
+        lines.append(f"Topics to query: {', '.join(topics[:_RULING_TOPIC_CAP])}")
+    if older_only:
+        topics = sorted({s for r in older_only for s in r.scope if _scope_overlaps([s], tokens, words)})
+        lines.append(f"0 recent rulings overlap this run: {RULINGS_QUERY}{RULINGS_OLDER_NOTE}")
+        lines.append(f"Topics to query: {', '.join(topics[:_RULING_TOPIC_CAP])}")
     for reason in problems[:_RULING_UNREADABLE_CAP]:
         lines.append(f"{RULINGS_UNREADABLE}: {reason}")
     if len(problems) > _RULING_UNREADABLE_CAP:
@@ -2492,17 +2522,262 @@ def _write_view(
         return None
     if ledger is not None:
         _adopt_all_of(repo_root, dir_, run_id, ledger.all_of_pm_ask)
-        from coordinator_core.ops.dispatch_emit import run_notes
-
-        body = render(ledger, run_id)
-        section = run_notes.render_section(carried_notes(repo_root, run_id))
-        if section:
-            body = body.rstrip("\n") + "\n\n" + "\n".join(section)
-        rulings = _rulings_section(repo_root, ledger)
-        if rulings:
-            body = body.rstrip("\n") + "\n\n" + "\n".join(rulings)
+        if _view_is_shell(dir_):
+            _append_after_shell(repo_root, dir_, run_id, ledger)
+            return ledger
+        body = _view_body(repo_root, dir_, run_id, ledger)
         atomic_write_bytes(dir_ / LEDGER_VIEW_FILE, body.encode("utf-8"), preserve_mode=False)
     return ledger
+
+
+def _view_is_shell(dir_: Path) -> bool:
+    from coordinator_core.distill.run_shell import is_shell
+
+    try:
+        with open(Path(dir_) / LEDGER_VIEW_FILE, "rb") as fh:
+            return is_shell(fh.read(128))
+    except OSError:
+        return False
+
+
+def _append_after_shell(repo_root: Path, dir_: Path, run_id: str, ledger: Ledger) -> None:
+    """Keep the shell and put under it the revisions, requirements and notes sent since it was written."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit import run_notes
+
+    path = Path(dir_) / LEDGER_VIEW_FILE
+    old = path.read_text(encoding="utf-8")
+    shell = re.split(r"\n## ", old, maxsplit=1)[0].rstrip("\n") + "\n"
+    stamp = re.search(r"^- shelled: (\S+)$", shell, re.MULTILINE)
+    since = stamp.group(1) if stamp else ""
+    origins = (ORIGIN_REVISION, ORIGIN_REQUIREMENT, ORIGIN_PM_VERBATIMS)
+    blocks = []
+    for item in ledger.items:
+        if item.origin in origins and (not since or not item.at or item.at >= since):
+            quoted = "\n".join("> " + ln if ln else ">" for ln in item.text.strip().splitlines())
+            blocks.append(f"## {item.id} ({item.origin}, {item.at})\n\n{quoted}\n")
+    notes = [e for e in carried_notes(repo_root, run_id) if not since or str(e.get("at") or "") >= since]
+    section = run_notes.render_section(notes)
+    if section:
+        blocks.append("\n".join(section).rstrip("\n") + "\n")
+    body = "\n".join([shell, *blocks])
+    if body != old:
+        atomic_write_bytes(path, body.encode("utf-8"), preserve_mode=False)
+
+
+def _revision_rows(repo_root: Path, dir_: Path, run_id: str, ledger: Optional[Ledger]) -> list[dict]:
+    """The `{id, text}` revision rows a stage quotes for this run and the runs it links to, picked as
+    `ask_compose._revise_register_rows` picks them."""
+    by_text: dict[str, dict] = {}
+    priors = [pid for pid, _ in _linked_runs(repo_root, run_id, read_run(dir_) or {}, _NOTE_LINKS)]
+    for source in (*reversed(priors), None):
+        found = ledger
+        if source is not None:
+            try:
+                source_dir = run_dir(repo_root, source)
+                found = read_ledger(repo_root, source_dir)
+                if found is None and (source_dir / INBOX_FILE).is_file():
+                    found = _queued_ledger(source_dir, False)
+            except (LedgerRefused, OSError, ValueError):
+                continue
+        for item in found.items if found else ():
+            if item.origin == ORIGIN_REVISION:
+                by_text[item.text.strip()] = {"id": item.id, "text": item.text}
+    return list(by_text.values())
+
+
+def _whole_loads(
+    repo_root: Path, dir_: Path, run_id: str, ledger: Optional[Ledger], notes: list[dict]
+) -> list[tuple[str, int]]:
+    """`(file, bytes)` of every ask record a run loads whole, the two staged revise prompts included."""
+    from coordinator_core.ops.dispatch_emit import run_notes
+
+    out = []
+    for name in _WHOLE_ASK_FILES:
+        try:
+            out.append((name, (Path(dir_) / name).stat().st_size))
+        except OSError:
+            continue
+    out.append(("prompts/revise-notes.md", len(run_notes.brief_block(notes).encode("utf-8"))))
+    rows = _revision_rows(repo_root, dir_, run_id, ledger)
+    out.append(("prompts/revise-requirements.md", len(run_notes.checklist_block([], rows).encode("utf-8"))))
+    return [(name, size) for name, size in out if size]
+
+
+def _view_limit(whole: int) -> int:
+    return max(0, min(LEDGER_VIEW_MAX_BYTES, ASK_LOAD_MAX_BYTES - whole))
+
+
+def _overrun_line(loads: Sequence[tuple[str, int]], view_bytes: int) -> Optional[str]:
+    total = sum(size for _, size in loads) + view_bytes
+    if total > ASK_LOAD_MAX_BYTES:
+        named = ", ".join(f"{name} {size}" for name, size in (*loads, (LEDGER_VIEW_FILE, view_bytes)) if size)
+        return f"ask records load {total} bytes, over {ASK_LOAD_MAX_BYTES}: {named}"
+    if view_bytes > LEDGER_VIEW_MAX_BYTES:
+        return (
+            f"requirements view is {view_bytes} bytes, over {LEDGER_VIEW_MAX_BYTES}: "
+            f"{LEDGER_VIEW_FILE} {view_bytes}"
+        )
+    return None
+
+
+def ask_load_overrun(repo_root: Path, run_id: str) -> Optional[str]:
+    """The report of what run `run_id` loads from its ask records when that passes a limit, else None."""
+    try:
+        dir_ = run_dir(repo_root, run_id)
+    except LedgerRefused:
+        return None
+    try:
+        ledger = read_ledger(repo_root, dir_)
+    except LedgerRefused:
+        ledger = None
+    try:
+        view_bytes = (dir_ / LEDGER_VIEW_FILE).stat().st_size
+    except OSError:
+        view_bytes = 0
+    loads = _whole_loads(repo_root, dir_, run_id, ledger, carried_notes(repo_root, run_id))
+    return _overrun_line(loads, view_bytes)
+
+
+def _first_line(text: str, chars: int) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")[:chars]
+
+
+def _row_file(repo_root: Path, run_id: str, ledger: Ledger) -> str:
+    """The repo-relative file holding a row's whole text."""
+    if not ledger.sizing_rel:
+        return f"{RECORD_DIR_ROOT}/{run_id}/{INBOX_FILE}"
+    try:
+        return _sizing_path(repo_root, ledger.sizing_rel).relative_to(Path(repo_root).resolve()).as_posix()
+    except (LedgerRefused, ValueError):
+        return ledger.sizing_rel.replace("\\", "/")
+
+
+def _view_body(repo_root: Path, dir_: Path, run_id: str, ledger: Ledger) -> str:
+    """The whole view, items shortened one at a time until it fits the run's limit."""
+    from coordinator_core.ops.dispatch_emit import run_notes
+
+    notes = carried_notes(repo_root, run_id)
+    rulings = _rulings_section(repo_root, ledger)
+    loads = _whole_loads(repo_root, dir_, run_id, ledger, notes)
+    whole = sum(size for _, size in loads)
+    forced = whole >= ASK_LOAD_MAX_BYTES
+    limit = LEDGER_VIEW_MAX_BYTES if forced else _view_limit(whole)
+
+    live = run_notes.live(notes)
+    row_file = _row_file(repo_root, run_id, ledger)
+    note_file = {(e["run"], e["id"]): f"{RECORD_DIR_ROOT}/{e['run']}/{NOTES_FILE}" for e in live}
+    short_rows: dict[str, tuple[str, str]] = {}
+    short_notes: set[tuple[str, str]] = set()
+    cut_notes: set[tuple[str, str]] = set()
+    listed: list[tuple[str, str]] = []
+
+    def compose(overrun: Optional[str] = None) -> str:
+        body = render(ledger, run_id, short_rows)
+        shown, pointers = [], {}
+        for e in notes:
+            key = (e["run"], e["id"])
+            if e.get("retracted") is None and key in listed:
+                continue
+            if e.get("retracted") is None and key in short_notes:
+                origin = (
+                    f" (from {e['origin_run']} {e['origin_id']})"
+                    if e.get("origin_run") and e.get("origin_id") else ""
+                )
+                pointers[f"{e['run']} {e['id']}{origin} at {e['at']}:"] = (
+                    f"{FULL_TEXT_PREFIX}{note_file[key]} {e['id']}"
+                )
+                chars = _CUT_FIRST_CHARS if key in cut_notes else _SHORT_FIRST_CHARS
+                e = {**e, "note": _first_line(e["note"], chars)}
+            shown.append(e)
+        section = run_notes.render_section(shown)
+        for head, pointer in pointers.items():
+            section.insert(section.index(head) + 3, pointer)
+        if listed:
+            by_file: dict[str, list[str]] = {}
+            for key in listed:
+                by_file.setdefault(note_file[key], []).append(key[1])
+            lines = [f"{FULL_TEXT_PREFIX}{file} {', '.join(ids)}" for file, ids in by_file.items()]
+            section = section or [run_notes.VIEW_HEADING, ""]
+            section[2:2] = [
+                f"{len(listed)} binding notes do not fit here and their words are NOT in this view. Each still "
+                "binds: read every one below before acting.",
+                *lines, "",
+            ]
+        if section:
+            body = body.rstrip("\n") + "\n\n" + "\n".join(section)
+        if rulings:
+            body = body.rstrip("\n") + "\n\n" + "\n".join(rulings)
+        top = [
+            overrun,
+            "The text below does not fit its limit. A shortened note or row is still binding in full, and "
+            "its first line is not the whole instruction: read its Full text before acting.",
+        ] if overrun else []
+        count = len(short_rows) + len(short_notes | set(listed))
+        if count:
+            top.append(
+                f"{count} items are shortened here; a stage acting on one, or judging it, reads its full text first."
+            )
+        if top:
+            title, _, rest = body.partition("\n")
+            body = "\n".join([title, "", *top, rest])
+        return body
+
+    def size(text: str) -> int:
+        return len(text.encode("utf-8"))
+
+    def shortens(text: str, first: str, pointer: str) -> bool:
+        if forced:
+            return text.strip() != first
+        quoted = sum(size(line) + 3 for line in text.strip().splitlines())
+        return quoted > size(first) + size(pointer) + 4
+
+    def shorten_steps() -> Iterator[Callable[[], None]]:
+        for e in live:
+            key = (e["run"], e["id"])
+            first = _first_line(e["note"], _SHORT_FIRST_CHARS)
+            if shortens(e["note"], first, f"{FULL_TEXT_PREFIX}{note_file[key]} {e['id']}"):
+                yield lambda key=key: short_notes.add(key)
+        for item in sorted(ledger.items, key=lambda i: size(i.text), reverse=True):
+            first = _first_line(item.text, _SHORT_FIRST_CHARS)
+            pointer = f"{FULL_TEXT_PREFIX}{row_file} {item.id}"
+            if shortens(item.text, first, pointer):
+                yield lambda i=item.id, pair=(first, pointer): short_rows.__setitem__(i, pair)
+
+    def harder_steps() -> Iterator[Callable[[], None]]:
+        for e in live:
+            yield lambda key=(e["run"], e["id"]): cut_notes.add(key)
+        for item_id, (first, pointer) in sorted(short_rows.items(), key=lambda kv: size(kv[1][0]), reverse=True):
+            if len(first) > _CUT_FIRST_CHARS:
+                yield lambda i=item_id, pair=(first[:_CUT_FIRST_CHARS], pointer): short_rows.__setitem__(i, pair)
+        for e in live:
+            yield lambda key=(e["run"], e["id"]): listed.append(key)
+
+    def reported() -> str:
+        """`compose` with its overrun line, the line's own bytes counted in the size it states."""
+        body, line = compose(), None
+        for _ in range(3):
+            stated = _overrun_line(loads, size(body))
+            if stated == line:
+                break
+            body, line = compose(stated), stated
+        return body
+
+    if forced:
+        # Every note and row goes to its first line before the view's own limit is asked about.
+        for step in shorten_steps():
+            step()
+        pending = harder_steps()
+    else:
+        pending = itertools.chain(shorten_steps(), harder_steps())
+    body = reported()
+    while size(body) > limit:
+        step = next(pending, None)
+        if step is None:
+            break
+        step()
+        body = reported()
+    return body
 
 
 def _valid_family(family: object) -> Optional[str]:
@@ -4638,17 +4913,26 @@ def _release_garbage_claim(root: Path, sizing_rel: str, row_id: str) -> None:
     declare_write(plan_path)
 
 
+def has_explicit_owed_by(row: Mapping) -> bool:
+    """Whether the verdict supplies ownership, including a malformed non-empty value."""
+    owner = row.get("owed_by")
+    return owner is not None and owner != "" and owner != []
+
+
 def normalize_verdict(verdict: object) -> object:
     """A copy of `verdict` in which every `not_met` item whose non-empty `remaining` list holds only
     `POST_COMMIT_ACTS` (commit, sha_reply, sha_memo, baton_archive, plan_implemented, bug_close) reads
-    `post_commit` with those acts; every other item and a shapeless verdict come back unchanged."""
+    `post_commit` with those acts; explicit ownership keeps met and post_commit items not_met."""
     items = verdict.get("items") if isinstance(verdict, Mapping) else None
     if not isinstance(items, list):
         return verdict
     out = []
     for item in items:
         remaining = item.get("remaining") if isinstance(item, Mapping) else None
-        if (
+        if isinstance(item, Mapping) and has_explicit_owed_by(item):
+            if item.get("status") in ("met", "post_commit"):
+                item = {**item, "status": "not_met"}
+        elif (
             isinstance(item, Mapping) and item.get("status") == "not_met"
             and isinstance(remaining, list) and remaining
             and all(isinstance(a, str) and a in POST_COMMIT_ACTS for a in remaining)
@@ -5041,7 +5325,7 @@ def judge(
         no_remaining = (
             not_met_without_remaining(row)
             and not row.get("withheld_by")
-            and not _owed_by_open(row, operator)
+            and not has_explicit_owed_by(row)
         )
         if no_remaining and item.id not in post_landing_ids and _no_remaining_evidence(row):
             status = "met"
@@ -5158,7 +5442,15 @@ def judge(
                     })
         elif status == "not_met":
             withheld = row.get("withheld_by")
-            if isinstance(withheld, str) and withheld:
+            if _owed_by_open(row, operator):
+                owed = row["owed_by"]
+                label = "owed-after-publish" if isinstance(operator[owed[0]], AfterPublishCommand) else "awaiting_operator"
+                open_rows.append({
+                    "id": item.id, "reason": f"{label} {', '.join(owed)}", "row": owed[0], "command": operator[owed[0]],
+                })
+            elif has_explicit_owed_by(row):
+                failures.append({"id": item.id, "reason": f"not met: owed_by {row['owed_by']!r} names no authorised owner set"})
+            elif isinstance(withheld, str) and withheld:
                 if withheld in gated_ids:
                     open_rows.append({"id": item.id, "reason": f"withheld_by {withheld}"})
                 elif withheld in operator:
@@ -5172,12 +5464,6 @@ def judge(
                         "id": item.id,
                         "reason": f"withheld_by {withheld} names no gated chunk of the run's manifest",
                     })
-            elif _owed_by_open(row, operator):
-                owed = row["owed_by"]
-                label = "owed-after-publish" if isinstance(operator[owed[0]], AfterPublishCommand) else "awaiting_operator"
-                open_rows.append({
-                    "id": item.id, "reason": f"{label} {', '.join(owed)}", "row": owed[0], "command": operator[owed[0]],
-                })
             elif owed := _owed_named_in_remaining(row, operator):
                 label = "owed-after-publish" if isinstance(operator[owed[0]], AfterPublishCommand) else "awaiting_operator"
                 open_rows.append({

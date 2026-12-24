@@ -58,7 +58,7 @@ def _run_landing(repo: Path, monkeypatch, peer_commits: bool):
             tracked_paths=[repo / "gone.md"],
             log_path=repo / "state" / "distillation-log.md",
             log_rows=[],
-            subject="test: dispose gone.md",
+            subject="test: remove gone.md",
         )
     )
 
@@ -75,6 +75,25 @@ def test_moved_head_refuses_and_peer_commit_survives(repo, monkeypatch):
         "README.md", "gone.md", "peer.md",
     ]
     assert (repo / "peer.md").read_text(encoding="utf-8") == "peer work\n"
+
+
+def test_peer_commit_inside_the_landing_refuses_too(repo, monkeypatch):
+    real_commit_paths = mod.commit_paths
+
+    def racing_commit_paths(*args, **kwargs):
+        (repo / "gone.md").write_text("peer edit\n", encoding="utf-8")
+        _git(["add", "gone.md"], repo)
+        _git(["commit", "-q", "-m", "peer lands"], repo)
+        (repo / "gone.md").unlink()
+        return real_commit_paths(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "commit_paths", racing_commit_paths)
+    reaped, _dw, _dwf, failed = _run_landing(repo, monkeypatch, peer_commits=False)
+
+    assert reaped == []
+    assert "stale-index-base" in failed[0]["reason"]
+    assert _git(["log", "-1", "--format=%s"], repo) == "peer lands"
+    assert (repo / "gone.md").read_text(encoding="utf-8") == "peer edit\n"
 
 
 def test_unmoved_head_still_lands(repo, monkeypatch):

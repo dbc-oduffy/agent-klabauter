@@ -185,12 +185,35 @@ Deliverable-Id spec: coordinator-content-repo coordinator/schemas/handoff.schema
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
+
+# trap: a hook served by the warm engine does not inherit git's environment, so the index git
+# named (a pathspec commit's temporary one) reaches this file as an argument from its wrapper.
+_INDEX_ARG = "--git-index-file="
+# invariant: one invocation's facts travel in its context, never in module or process state: an
+# overrunning trailer thread outlives its request, whose process then serves other repos.
+_index_file: "contextvars.ContextVar[str]" = contextvars.ContextVar("commit_msg_index_file", default="")
+_captured_dir: "contextvars.ContextVar[str]" = contextvars.ContextVar("commit_msg_dir", default="")
+_deadline: "contextvars.ContextVar[float | None]" = contextvars.ContextVar("commit_msg_deadline", default=None)
+
+# invariant: mirrors coordinator_core.git.commit_trailers' tier-0 bounds.
+_ARTIFACT_SUFFIXES = (".md",)
+_FRONTMATTER_HEAD_BYTES = 64 * 1024
+_TIER0_MAX_ARTIFACTS = 32
+
+# invariant: the whole hook's bar is 500 ms; past this an overrun keeps only the Session-Id.
+_TRAILER_BUDGET_SECS = 0.4
+# One local git spawn: a hang guard, not a target.
+_REWRITE_TIMEOUT_SECS = 1.0
 
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -236,6 +259,10 @@ def _no_console_creationflags() -> dict:
     if os.name != "nt":
         return {}
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
+def _work_dir() -> str:
+    return _captured_dir.get() or os.getcwd()
 
 
 def _resolve_git_dir() -> str:
@@ -285,7 +312,7 @@ def _resolve_git_dir() -> str:
          docstring both already rely on that same invariant for their own
          relative-path git calls), so no upward directory walk is needed
          or attempted.
-         - a DIRECTORY there is an ordinary repo's git-dir: return ``".git"``.
+         - a DIRECTORY there is an ordinary repo's git-dir: return its absolute path.
          - a FILE there is a linked worktree or submodule gitlink: parse its
            ``gitdir: <path>`` first line and resolve that path relative to
            the FILE's own directory (not cwd) if it is not already
@@ -301,14 +328,14 @@ def _resolve_git_dir() -> str:
     silently.
     """
     try:
+        cwd = _work_dir()
         env_git_dir = os.environ.get("GIT_DIR", "").strip()
         if env_git_dir:
-            return env_git_dir
+            return os.path.join(cwd, env_git_dir)
 
-        cwd = os.getcwd()
         dotgit = os.path.join(cwd, ".git")
         if os.path.isdir(dotgit):
-            return ".git"
+            return dotgit
         if os.path.isfile(dotgit):
             with open(dotgit, encoding="utf-8") as fh:
                 first_line = fh.readline().strip()
@@ -475,7 +502,13 @@ def _resolve_staged_paths(timeout: float = 10.0) -> "list | None":
     try:
         from coordinator_core.hooks import commit_resolution
 
-        return [p for p in commit_resolution.names(git_dir, timeout) if p.strip()]
+        return [
+            p
+            for p in commit_resolution.names(
+                git_dir, timeout, _index_file.get() or None, cwd=_work_dir(), save_until=_deadline.get()
+            )
+            if p.strip()
+        ]
     except Exception as exc:
         sys.stderr.write(
             "coordinator-prepare-commit-msg: staged-path derivation failed "
@@ -536,7 +569,8 @@ def _resolve_deliverable_id_from_paths(
     carrying a claim only from a different session are dropped from
     consideration entirely, as if they had no ``deliverable_id``.
     """
-    if not paths:
+    paths = [p for p in paths or () if str(p).lower().endswith(_ARTIFACT_SUFFIXES)]
+    if not paths or len(paths) > _TIER0_MAX_ARTIFACTS:
         return ""
 
     agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
@@ -560,8 +594,8 @@ def _resolve_deliverable_id_from_paths(
     found = {}
     for rel_path in paths:
         try:
-            with open(rel_path, encoding="utf-8") as fh:
-                text = fh.read()
+            with open(os.path.join(_work_dir(), rel_path), "rb") as fh:
+                text = fh.read(_FRONTMATTER_HEAD_BYTES).decode("utf-8", errors="replace")
         except Exception:
             continue
         split = split_frontmatter(text)
@@ -574,7 +608,7 @@ def _resolve_deliverable_id_from_paths(
                 if resolve_claim_state is not None and session_id:
                     try:
                         claim = resolve_claim_state(
-                            Path(rel_path), common_dir=common_dir
+                            Path(_work_dir()) / rel_path, common_dir=common_dir
                         )
                         holder = claim.holder
                     except Exception:
@@ -715,11 +749,11 @@ def _resolve_deliverable_id_from_claimed_plan() -> str:
             split_frontmatter,
         )
 
-        plan_path = resolve_claimed_plan_path()
+        plan_path = resolve_claimed_plan_path(_work_dir())
         if not plan_path:
             return ""
 
-        with open(plan_path, encoding="utf-8") as fh:
+        with open(os.path.join(_work_dir(), plan_path), encoding="utf-8") as fh:
             text = fh.read()
     except Exception:
         return ""
@@ -783,7 +817,7 @@ def _resolve_deliverable_id(git_dir: str, session_id: str, paths: "list | None" 
         if deliverable_id:
             return deliverable_id
 
-    cwd = os.getcwd()
+    cwd = _work_dir()
     claims = _list_held_plan_claims(cwd)
     deliverable_id = _resolve_deliverable_id_from_scope_match(cwd, paths or [], claims)
     if deliverable_id:
@@ -984,13 +1018,29 @@ def _resolve_operator(git_dir: str) -> str:
     return value
 
 
-def main(argv: list) -> int:
-    commit_msg_file = argv[0] if argv else ""
-    if not commit_msg_file or not os.path.isfile(commit_msg_file):
-        return 0
+def _dispatch_abandon():
+    return sys.modules.get("coordinator_core.dispatch_abandon")
 
-    _warn_hyphen_range_subject(commit_msg_file)
 
+def _may_write_message() -> bool:
+    """False once this invocation's budget is spent or its dispatch was given up on."""
+    deadline = _deadline.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        return False
+    abandon = _dispatch_abandon()
+    return abandon is None or not abandon.is_abandoned()
+
+
+def _trailer_budget_secs() -> float:
+    budget = _TRAILER_BUDGET_SECS
+    abandon = _dispatch_abandon()
+    left = abandon.remaining() if abandon is not None else None
+    if left is not None:
+        budget = min(budget, left - abandon.REPLY_MARGIN_SECS)
+    return budget
+
+
+def _compute_trailer_args(commit_msg_file: str) -> list:
     git_dir = _resolve_git_dir()
     session_id = _resolve_session_id(git_dir)
     # Provider attribution is independent of session-id availability.
@@ -1000,15 +1050,126 @@ def main(argv: list) -> int:
     trailer_args = _engine_trailer_args(commit_msg_file, git_dir)
     if trailer_args is None:
         trailer_args = _mirrored_trailer_args(commit_msg_file, git_dir, session_id)
+    return trailer_args
+
+
+def _trailer_args_within_budget(commit_msg_file: str) -> "list | None":
+    """The trailer arguments, or `None` when computing them outlived the budget.
+    An overrun is left to finish on its daemon thread; `_may_write_message` stops it
+    touching the message."""
+    budget = _trailer_budget_secs()
+    if budget <= 0:
+        return None
+    box: list = []
+    _deadline.set(time.monotonic() + budget)
+    context = contextvars.copy_context()
+
+    def _work() -> None:
+        try:
+            box.append(context.run(_compute_trailer_args, commit_msg_file))
+        except Exception as exc:
+            sys.stderr.write(
+                "coordinator-prepare-commit-msg: trailer computation failed "
+                f"({type(exc).__name__}: {exc}); the commit proceeds without its trailers.\n"
+            )
+            box.append([])
+
+    worker = threading.Thread(target=_work, daemon=True, name="prepare-commit-msg-trailers")
+    worker.start()
+    worker.join(budget)
+    return box[0] if box else None
+
+
+def _session_trailer_only(commit_msg_file: str) -> list:
+    """The Session-Id trailer alone, from facts already in memory: what an overrun keeps.
+
+    invariant: inside the warm engine the environment belongs to whoever spawned the server,
+    so the engine's own accessor answers whenever it is loaded."""
+    core = sys.modules.get("coordinator_core.session.core")
+    try:
+        session_id = core.attributable_session_id()
+    except Exception:
+        # Not loaded, or a cold import the overrun left half done: this process is the caller's own.
+        session_id = "" if _dispatch_abandon_active() else _resolve_session_id("")
+    if not session_id or _has_trailer_line(commit_msg_file, "Session-Id:"):
+        return []
+    return ["--trailer", f"Session-Id: {session_id}"]
+
+
+def _dispatch_abandon_active() -> bool:
+    abandon = _dispatch_abandon()
+    return abandon is not None and abandon.remaining() is not None
+
+
+def main(argv: list) -> int:
+    try:
+        return contextvars.copy_context().run(_main, argv)
+    except Exception as exc:
+        sys.stderr.write(
+            "coordinator-prepare-commit-msg: failed "
+            f"({type(exc).__name__}: {exc}); the commit proceeds.\n"
+        )
+        return 0
+
+
+def _main(argv: list) -> int:
+    _captured_dir.set(os.getcwd())
+    _index_file.set(
+        next((arg[len(_INDEX_ARG):] for arg in argv if arg.startswith(_INDEX_ARG)), "")
+    )
+    argv = [arg for arg in argv if not arg.startswith(_INDEX_ARG)]
+    commit_msg_file = argv[0] if argv else ""
+    if not commit_msg_file:
+        return 0
+    commit_msg_file = os.path.join(_work_dir(), commit_msg_file)
+    if not os.path.isfile(commit_msg_file):
+        return 0
+
+    _warn_hyphen_range_subject(commit_msg_file)
+
+    trailer_args = _trailer_args_within_budget(commit_msg_file)
+    if trailer_args is None:
+        sys.stderr.write(
+            "coordinator-prepare-commit-msg: trailer computation did not finish in "
+            "time; the commit proceeds without its Deliverable-Id and attribution "
+            "trailers.\n"
+        )
+        trailer_args = _session_trailer_only(commit_msg_file)
     if not trailer_args:
         return 0
 
+    abandon = _dispatch_abandon()
+    if abandon is not None and abandon.is_abandoned():
+        # invariant: a request the dispatcher gave up on never writes the message file,
+        # which by now may belong to a later commit.
+        return 0
+
+    timeout = _REWRITE_TIMEOUT_SECS
+    left = abandon.remaining() if abandon is not None else None
+    if left is not None:
+        timeout = min(timeout, left - abandon.REPLY_MARGIN_SECS / 2)
+    if timeout <= 0:
+        sys.stderr.write(
+            "coordinator-prepare-commit-msg: no time left to write the trailers; the "
+            "commit proceeds without them.\n"
+        )
+        return 0
+
     try:
+        # trap: a rerun of this hook can race the first run's rewrite; `addIfDifferent` keeps a
+        # trailer that is already anywhere in the block from landing twice.
         subprocess.run(
-            ["git", "interpret-trailers", "--no-divider", "--in-place", *trailer_args, commit_msg_file],
+            ["git", "interpret-trailers", "--no-divider", "--in-place",
+             "--if-exists", "addIfDifferent", *trailer_args, commit_msg_file],
+            cwd=_work_dir(),
             capture_output=True,
-            timeout=15,
+            timeout=timeout,
             **_no_console_creationflags(),
+        )
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(
+            "coordinator-prepare-commit-msg: writing the trailers did not finish in "
+            "time; the commit proceeds without them.\n"
         )
     except Exception:
         pass
@@ -1027,10 +1188,24 @@ def _engine_trailer_args(commit_msg_file: str, git_dir: str) -> "list | None":
 
         has_deliverable = _has_trailer_line(commit_msg_file, "Deliverable-Id:")
         paths = None if has_deliverable else _resolve_staged_paths()
-        trailer_args = compute_missing_trailer_args(commit_msg_file, os.getcwd(), paths)
+        trailer_args = _compute_on_copy(compute_missing_trailer_args, commit_msg_file, paths)
     except Exception:
         return None
     return trailer_args + _operator_trailer_args(commit_msg_file, git_dir)
+
+
+def _compute_on_copy(compute, commit_msg_file: str, paths: "list | None") -> list:
+    """Run `compute` on a private copy of the message, since it may rewrite attribution
+    lines; the rewrite reaches the real file only while this invocation may still write it."""
+    original = Path(commit_msg_file).read_bytes()
+    with tempfile.TemporaryDirectory(prefix="commit-msg-") as scratch:
+        copy = Path(scratch) / "COMMIT_EDITMSG"
+        copy.write_bytes(original)
+        trailer_args = compute(str(copy), _work_dir(), paths)
+        rewritten = copy.read_bytes()
+        if rewritten != original and _may_write_message():
+            Path(commit_msg_file).write_bytes(rewritten)
+        return trailer_args
 
 
 def _operator_trailer_args(commit_msg_file: str, git_dir: str) -> list:
@@ -1105,7 +1280,7 @@ def _fallback_provider_attribution_present(path: str, value: str) -> bool:
                     dropping = True
                     continue
             kept.append(line)
-        if kept != tail:
+        if kept != tail and _may_write_message():
             Path(path).write_text("\n".join(head + kept).rstrip() + "\n", encoding="utf-8", newline="\n")
         return present
     except (OSError, UnicodeError):

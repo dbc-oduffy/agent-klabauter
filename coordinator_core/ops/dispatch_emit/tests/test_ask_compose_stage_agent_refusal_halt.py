@@ -130,6 +130,7 @@ const fs = require('node:fs');
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 let _halted = null;
 const _runId = 'run-1';
+const _cancelCheck = async () => false;
 eval(input.helper + `
 (async () => {
   const replies = input.replies.slice();

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -9,7 +10,9 @@ import pytest
 
 from coordinator_core import temp_layout
 from coordinator_core.hooks import sessionstart_async_dispatch as disp
+from coordinator_core.ops import deletion_log
 from coordinator_core.ops import prune_claude_temp as pct
+from coordinator_core.ops.deletion_journal import current_trigger, trigger_scope
 from pathlib import Path
 
 DAY = 86400
@@ -118,7 +121,7 @@ def test_leg_spawns_only_when_due_and_never_raises(tmp_path: Path, monkeypatch: 
     spawned = []
     monkeypatch.setattr(disp, "spawn_detached", lambda *a, **k: spawned.append(a))
     disp._prune_claude_temp_leg({"payload": {"session_id": "abc"}})
-    assert len(spawned) == 1 and spawned[0][2] == ["abc"]
+    assert len(spawned) == 1 and spawned[0][2] == ["abc", "--trigger", "session-start:startup"]
     (root / pct.STAMP_NAME).write_text("")
     disp._prune_claude_temp_leg({"payload": {"session_id": "abc"}})
     assert len(spawned) == 1
@@ -585,6 +588,28 @@ def test_cursor_file_is_never_pruned_as_stale_content(tmp_path: Path) -> None:
     pct.prune(roots=[(root, 1, 7)], budget_seconds=None)
     assert not (root / pct.CURSOR_NAME).exists()
     assert (root / "a").exists() and not (root / "z").exists()
+
+
+def test_a_deletion_outside_a_repo_is_logged_in_settings_home_under_the_given_trigger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    root = tmp_path / "claude"
+    d = _session(root, "proj", "s1", 10)
+    with trigger_scope("session-start:startup"):
+        assert pct.prune(roots=[(root, 2, 7)]) == 1
+    log = deletion_log.log_path(None)
+    (row,) = [json.loads(line) for line in log.read_bytes().splitlines()]
+    assert (row["path"], row["trigger"], row["deleter"]) == (
+        str(d), "session-start:startup", "prune_claude_temp",
+    )
+
+
+def test_main_takes_the_trigger_flag_beside_its_positionals(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+    monkeypatch.setattr(pct, "prune", lambda *a, **k: seen.append((a, k["repo_root"], current_trigger())))
+    assert pct.main(["x", "sid", "/repo", "--trigger", "session-start:startup"]) == 0
+    assert seen == [(("sid",), "/repo", "session-start:startup")]
 
 
 def test_every_repos_coordinator_root_is_pruned_by_idle_age(temp, monkeypatch) -> None:

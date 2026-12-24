@@ -115,7 +115,7 @@ def test_the_widened_schema_still_caps_fields_that_are_not_requirement_text():
 
 
 def test_every_composed_reviewer_schema_embeds_the_widened_row_and_never_the_capped_one():
-    capped = json.dumps(_CAPPED_ROW["properties"]["brief_item"], sort_keys=True)
+    capped = '"brief_item": ' + json.dumps(_CAPPED_ROW["properties"]["brief_item"], sort_keys=True)
     for extra in ({}, {"review_groups": _GROUPS}, {"prep_in_wave": True, "executor_rows": 4}):
         review = (
             _ratio_review() if extra.get("prep_in_wave")

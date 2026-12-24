@@ -1,8 +1,8 @@
-"""Rerun the scoped tests of a ledger row whose writes post-date the run's test leg, and record a green leg.
+"""Rerun the scoped tests of a ledger row whose writes post-date the run's test leg, and record a green result.
 
-The record is the shape `test_leg_run.main` writes (`test-leg.json` beside `measured-rev.json`, stamped by
-`test_leg_freshness`), so `ledger_test_freshness._leg_measured_at` reads it as an ordinary leg. A red,
-errored, over-budget, unmeasured or zero-test run writes nothing.
+The record is the shape `test_leg_run.main` writes, stamped by `test_leg_freshness`, in its own file
+(`ledger_test_freshness.STALE_RERUN_RECORD_NAME`) beside `measured-rev.json`; the wider `test-leg.json` is
+never written. A red, errored, over-budget, unmeasured or zero-test run writes nothing.
 """
 
 from __future__ import annotations
@@ -256,7 +256,7 @@ def _is_process_error(result: Mapping) -> bool:
 
 
 def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[str]) -> dict:
-    """Run the tests scoped to `writes` and, when green, stamp a `test-leg.json` for `run_id`.
+    """Run the tests scoped to `writes` and, when green, stamp a `stale-rerun-leg.json` for `run_id`.
 
     Returns `{"green": bool, "failing": [node ids], "detail": str}`. Contract: the testable set is `_testable_writes`
     (`.py`, `.Tests.ps1` and JS test writes plus the run's declared test targets). Python writes run as touched
@@ -268,9 +268,9 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     and is read only for the report. Never raises: any failure to measure is a not-green result.
     """
     from coordinator_core.ops import test_leg_run
-    from coordinator_core.ops.dispatch_emit import landing_integrity, test_leg_freshness
+    from coordinator_core.ops.dispatch_emit import test_leg_freshness
     from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
-    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_RERUN_RECORD_NAME, TESTS_RAN_AT_KEY
 
     root = Path(root)
     py, not_run = _run_targets(root, run_id, writes)
@@ -279,7 +279,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     touched = [w for w in py if w.endswith(".py") and "::" not in w]
     direct = [w for w in py if w not in touched]
     try:
-        out = measured_rev_record_path(root, run_id).parent / landing_integrity.TEST_LEG_RECORD
+        out = measured_rev_record_path(root, run_id).parent / STALE_RERUN_RECORD_NAME
         measured_at, head_at_start = test_leg_freshness.started_stamp(root, None)
         began = time.monotonic()
 

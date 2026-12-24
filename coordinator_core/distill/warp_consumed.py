@@ -1,25 +1,35 @@
 """coordinator_core.distill.warp_consumed — classify each state/warp run directory as consumed,
 not-terminal or not-consumed, and name the runs distill has read.
 
-A run is terminal when its directory holds ``run-outcome.json``, or when its tracked outcome
-(``state/run-evidence/<run>/outcome.json``) says landed, closed or abandoned and the directory holds
-no parked-work marker. It is consumed when a distillation-log row (DistillLogRow) names the run
-directory or a path under it. Filesystem reads only; no git spawn, no writes.
+A run is terminal when its directory holds ``run-outcome.json`` and no ``halted.json``, or when its
+tracked outcome (``state/run-evidence/<run>/outcome.json``) says landed, closed or abandoned; without
+``run-outcome.json`` the directory must also hold no parked-work marker. It is consumed when a distillation-log row (DistillLogRow) names the run
+record file or the run directory itself, no PRESERVE row holds it, a DISTILLED/PROMOTE row names
+a committed wiki page, and its record was built from the files a wipe would drop. No git spawn, no writes.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 from pathlib import Path
 from typing import Iterable, Literal
 
 from coordinator_core.distill._common import DistillLogRow, parse_distillation_log
-from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, SHARD_DIR_RELPATH, parse_shard_name, read_log_text
+from coordinator_core.distill.log_store import (
+    CANONICAL_LOG_RELPATH,
+    SHARD_DIR_RELPATH,
+    parse_shard_name,
+    read_log_text,
+)
+from coordinator_core.distill.run_shell import is_shell
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_object
-from coordinator_core.git.git_state import _parse_tree_entries, head_sha
+from coordinator_core.git.git_state import _parse_tree_entries, head_blobs, head_sha
 from coordinator_core.git.rollback_check import _blob_at_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES
 from coordinator_core.session.record_homes import home_dir, home_rel
 
@@ -28,6 +38,52 @@ RunClass = Literal["consumed", "not-terminal", "not-consumed"]
 CONSUMING_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE", "EPHEMERAL"})
 _ENDED_STATES = frozenset({"landed", "closed", "abandoned"})
 _HELD_MARKERS = ("kept.json", "withheld-own-delta.json")
+_PAGE_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE"})
+_WIKI_PATH_RE = re.compile(r"docs/wiki/[A-Za-z0-9._/-]+\.md")
+
+RECORD_FILE = "distill-record.md"
+#: The run files a wipe drops or shells.
+WIPED_SOURCES = ("requirements.md", "revisions.jsonl", "notes.jsonl")
+_RECORD_SOURCES = (*WIPED_SOURCES, "ask.md", "relayed-ask.md", "pm-intent.md")
+_DIGEST_HEAD = "<!-- sources:"
+
+
+def source_digest_line(run_dir: str | Path) -> str:
+    """The record line binding it to the source files it was built from, "" when the run has none."""
+    parts = []
+    for name in _RECORD_SOURCES:
+        try:
+            data = (Path(run_dir) / name).read_bytes()
+        except OSError:
+            continue
+        parts.append(f"{name}={hashlib.sha256(data).hexdigest()}")
+    return f"{_DIGEST_HEAD} {' '.join(parts)} -->" if parts else ""
+
+
+def record_matches(run_dir: str | Path) -> bool:
+    """True when every file a wipe would drop is byte-identical to what the record was built from.
+    A shelled requirements.md is already wiped. An unreadable file or record reads False."""
+    run_dir = Path(run_dir)
+    present: dict[str, str] = {}
+    for name in WIPED_SOURCES:
+        try:
+            data = (run_dir / name).read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if name == "requirements.md" and is_shell(data):
+            continue
+        present[name] = hashlib.sha256(data).hexdigest()
+    if not present:
+        return True
+    try:
+        lines = (run_dir / RECORD_FILE).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    line = next((ln for ln in reversed(lines) if ln.startswith(_DIGEST_HEAD)), "")
+    built = dict(p.partition("=")[::2] for p in line[len(_DIGEST_HEAD):].split() if "=" in p)
+    return all(built.get(name) == sha for name, sha in present.items())
 
 
 def _run_and_rest(path: str) -> tuple[str, str]:
@@ -41,9 +97,72 @@ def _run_and_rest(path: str) -> tuple[str, str]:
     return run, rest
 
 
+def own_rows(log_rows: Iterable[DistillLogRow], run: str) -> list[DistillLogRow]:
+    """The rows naming the run's record file or its run directory."""
+    return [r for r in log_rows if _run_and_rest(r.path) in ((run, ""), (run, RECORD_FILE))]
+
+
 def held_run_names(log_rows: Iterable[DistillLogRow]) -> set[str]:
     """Runs with a PRESERVE row anywhere under them."""
     return {_run_and_rest(r.path)[0] for r in log_rows if r.disposition == "PRESERVE"} - {""}
+
+
+def check_wiki_pages(repo_root: str | Path, rows: Iterable[DistillLogRow]) -> tuple[list[str], str]:
+    """``(pages, hold reason)`` for the wiki pages ``rows`` name. A DISTILLED/PROMOTE run holds on
+    ``no-wiki-page`` when it names none or one is missing, and on ``wiki-page-uncommitted`` when (in a
+    git repo) a page on disk is not its HEAD blob, line endings aside."""
+    owing = [r for r in rows if r.disposition in _PAGE_DISPOSITIONS]
+    if not owing:
+        return [], ""
+    pages = sorted({m for r in owing for m in _WIKI_PATH_RE.findall(r.fate)})
+    root = Path(repo_root)
+    if not pages or any(".." in p.split("/") or not (root / p).is_file() for p in pages):
+        return pages, "no-wiki-page"
+    if (root / ".git").exists():
+        head = head_blobs(root, pages)
+        for page in pages:
+            data = (root / page).read_bytes()
+            if page not in head or head[page][1] not in (blob_sha(data), blob_sha(data.replace(b"\r\n", b"\n"))):
+                return pages, "wiki-page-uncommitted"
+    return pages, ""
+
+
+def wiki_pages(repo_root: str | Path, rows: Iterable[DistillLogRow]) -> list[str] | None:
+    """``check_wiki_pages``'s pages, or None when the run must be held."""
+    pages, reason = check_wiki_pages(repo_root, rows)
+    return None if reason else pages
+
+
+def read_by_successor(repo_root: str | Path, runs: set[str], wiped: set[str]) -> set[str]:
+    """Those of ``runs`` whose notes or revisions a successor outside ``wiped`` still reads: one linked
+    to it that has not ended, or one whose unshelled view points into it."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    warp_root = Path(home_dir(str(repo_root), "warp"))
+    held = {
+        r for r in runs
+        if any((warp_root / r / name).is_file() for name in ("notes.jsonl", "revisions.jsonl"))
+    }
+    if not held:
+        return set()
+    out: set[str] = set()
+    for entry in os.scandir(warp_root):
+        if entry.name in wiped or not entry.is_dir(follow_symlinks=False):
+            continue
+        try:
+            view = (Path(entry.path) / "requirements.md").read_bytes()
+        except OSError:
+            view = b""
+        if is_shell(view):
+            continue
+        text = view.decode("utf-8", errors="replace")
+        out.update(r for r in held if f"{home_rel('warp')}/{r}/" in text)
+        own = ledger.read_run(Path(entry.path))
+        if own is None or _is_terminal(str(repo_root), entry.path, entry.name):
+            continue
+        linked = ledger._linked_runs(Path(repo_root), entry.name, own, ledger._NOTE_LINKS)
+        out.update(held.intersection(pid for pid, _ in linked))
+    return out
 
 
 def consumed_run_names(log_rows: Iterable[DistillLogRow]) -> set[str]:
@@ -113,17 +232,37 @@ def read_log_rows(repo_root: str | Path) -> list[DistillLogRow] | None:
 
 
 def distill_read_runs(repo_root: str | Path) -> set[str] | None:
-    """Run names distill has read: those on a consuming row of the canonical log. A missing log is
-    the empty set; None means the log is unreadable and the caller must delete nothing."""
-    rows = read_log_rows(repo_root)
-    if rows is None:
+    """Run names distill has read and whose files may be dropped, from the committed log. A missing
+    log is the empty set; None means the log is unreadable and the caller must delete nothing."""
+    rows = read_committed_log_rows(repo_root)
+    on_disk = read_log_rows(repo_root)
+    if rows is None or on_disk is None:
         return None
-    return consumed_run_names(r for r in rows if r.disposition in CONSUMING_DISPOSITIONS)
+    consuming = [r for r in rows if r.disposition in CONSUMING_DISPOSITIONS]
+    held = held_run_names([*rows, *on_disk])
+    names = set()
+    for run in {_run_and_rest(r.path)[0] for r in consuming} - held - {""}:
+        mine = own_rows(consuming, run)
+        run_dir = Path(home_dir(str(repo_root), "warp")) / run
+        if mine and wiki_pages(repo_root, mine) is not None and record_matches(run_dir):
+            names.add(run)
+    return names - read_by_successor(repo_root, names, names)
+
+
+def record_needed(run_dir: str | Path) -> bool:
+    """True while requirements.md is still unshelled: cleanup needs the record to shell it."""
+    try:
+        return not is_shell((Path(run_dir) / "requirements.md").read_bytes())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def removal_targets(run_dir: str | Path) -> list[Path]:
     """What a deletion leg may remove for this run: the whole dir, or, when it holds a permanent
-    file, every other top-level entry. Empty when only permanent files remain or it is unreadable."""
+    file, every other top-level entry, the record excepted until requirements.md is shelled. Empty
+    when nothing else remains or it is unreadable."""
     try:
         with os.scandir(run_dir) as it:
             entries = list(it)
@@ -131,13 +270,16 @@ def removal_targets(run_dir: str | Path) -> list[Path]:
         return []
     if not any(e.name in PERMANENT_RUN_FILES for e in entries):
         return [Path(run_dir)]
-    return sorted(Path(e.path) for e in entries if e.name not in PERMANENT_RUN_FILES)
+    keep = PERMANENT_RUN_FILES | ({RECORD_FILE} if record_needed(run_dir) else set())
+    return sorted(Path(e.path) for e in entries if e.name not in keep)
 
 
 def _is_terminal(repo_root: str, run_dir: str, run_id: str) -> bool:
-    if os.path.isfile(os.path.join(run_dir, RUN_OUTCOME_FILE)):
+    """A halt record voids ``run-outcome.json``: only the tracked outcome then ends the run."""
+    has_outcome = os.path.isfile(os.path.join(run_dir, RUN_OUTCOME_FILE))
+    if has_outcome and not os.path.isfile(os.path.join(run_dir, "halted.json")):
         return True
-    if any(os.path.isfile(os.path.join(run_dir, marker)) for marker in _HELD_MARKERS):
+    if not has_outcome and any(os.path.isfile(os.path.join(run_dir, marker)) for marker in _HELD_MARKERS):
         return False
     from coordinator_core.ops.dispatch_emit.run_artifacts import read_tracked_outcome
 
@@ -152,7 +294,12 @@ def classify_runs(repo_root: str, log_rows: Iterable[DistillLogRow]) -> dict[str
     it. A missing warp home yields an empty dict.
     """
     warp_root = home_dir(repo_root, "warp")
-    consumed = consumed_run_names(log_rows)
+    rows = list(log_rows)
+    held = held_run_names(rows)
+    consumed = {
+        run for run in consumed_run_names(rows)
+        if run not in held and own_rows((r for r in rows if r.disposition not in ("PRESERVE", "SKIP")), run)
+    }
     result: dict[str, RunClass] = {}
     try:
         entries = sorted(os.scandir(warp_root), key=lambda e: e.name)

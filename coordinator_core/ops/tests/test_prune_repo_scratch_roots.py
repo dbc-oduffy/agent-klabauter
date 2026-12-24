@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -9,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.codex_runner import roster
 from coordinator_core.hooks import sessionstart_async_dispatch as disp
+from coordinator_core.ops import deletion_log
 from coordinator_core.ops import prune_claude_temp as pct
 
 DAY = 86400
@@ -159,7 +162,7 @@ def test_leg_passes_repo_root_to_spawn(tmp_path, monkeypatch):
     monkeypatch.setattr(disp, "spawn_detached", lambda *a, **k: spawned.append(a))
     disp._prune_claude_temp_leg({"payload": {"session_id": "s", "cwd": str(repo)}})
     assert len(spawned) == 1
-    assert spawned[0][2] == ["s", str(repo.resolve())]
+    assert spawned[0][2] == ["s", str(repo.resolve()), "--trigger", "session-start:startup"]
 
 
 def test_fresh_tombstone_child_reaped_fresh_sibling_and_tombstone_dir_kept(tmp_path):
@@ -235,3 +238,73 @@ def test_scratch_unchanged_by_liveness(tmp_path, monkeypatch):
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: True)
     _prune(repo)
     assert not old.exists()
+
+
+def _rows(repo_root):
+    path = deletion_log.log_path(repo_root)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_bytes().splitlines() if line]
+
+
+@pytest.fixture
+def _no_codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(roster, "live_records", lambda: [])
+
+
+def test_row_is_on_disk_before_a_unit_is_removed(tmp_path, monkeypatch, _no_codex):
+    repo = _repo(tmp_path)
+    old = _unit(repo / "scratch", "old", 10)
+    seen = []
+    real = pct._rmtree_tolerant
+    monkeypatch.setattr(pct, "_rmtree_tolerant", lambda p: (seen.append(_rows(repo)), real(p)))
+    _prune(repo)
+    (row,) = seen[0]
+    assert (row["path"], row["deleter"]) == ("scratch/old", "prune_claude_temp")
+    assert not old.exists()
+
+
+def test_row_is_on_disk_before_a_tombstone_link_is_unlinked(tmp_path, monkeypatch, _no_codex):
+    from coordinator_core.ops.scratch_delete import TOMBSTONE_DIRNAME
+
+    repo = _repo(tmp_path)
+    target = _unit(tmp_path / "outside", "keep", 0)
+    tomb = repo / "scratch" / TOMBSTONE_DIRNAME
+    tomb.mkdir(parents=True)
+    try:
+        os.symlink(target, tomb / "lnk", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    seen = []
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if os.path.basename(os.fspath(path)) == "lnk":
+            seen.append(_rows(repo))
+        real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    _prune(repo)
+    assert [r["path"] for r in seen[0]] == [f"scratch/{TOMBSTONE_DIRNAME}/lnk"]
+    assert (target / "f.txt").exists()
+
+
+def test_unwritable_log_does_not_stop_the_pruner(tmp_path, _no_codex):
+    repo = _repo(tmp_path)
+    old = _unit(repo / "scratch", "old", 10)
+    (repo / ".coordinator-local").write_text("")
+    assert _prune(repo) == 1
+    assert not old.exists()
+
+
+@pytest.mark.parametrize("name", ["codex-home", "codex-tmp"])
+def test_codex_unit_stays_while_a_worker_is_live(tmp_path, monkeypatch, _no_codex, name):
+    repo = _repo(tmp_path)
+    folder = _unit(repo / "scratch", name, 10)
+    live = [{"cwd": str(repo), "pid": os.getpid(), "start_epoch": time.time()}]
+    monkeypatch.setattr(roster, "live_records", lambda: live)
+    assert _prune(repo) == 0 and folder.exists()
+    monkeypatch.setattr(roster, "live_records", lambda: [])
+    (repo / "scratch" / pct.STAMP_NAME).unlink()
+    assert _prune(repo) == 1 and not folder.exists()

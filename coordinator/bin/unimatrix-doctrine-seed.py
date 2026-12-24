@@ -196,9 +196,15 @@ def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
                                  *((root / rel).read_text(encoding="utf-8") for rel in DOCTRINE_SOURCES), cap_bytes)
 
 
+_SYNC_COMMENT_RE = re.compile(
+    r"^\s*<!--\s*(?:coordinator:[A-Za-z0-9_.:-]+|VARIANT:[A-Za-z0-9_.:-]+|host:[A-Za-z0-9_.:-]+|/host\b|ceremony-mandated:(?:start|end)\b)[^>\n]*-->\s*\n?",
+    re.MULTILINE,
+)
+
+
 def render_doctrine_block(claude_text, rules_text, cap_bytes) -> str:
     """Return the managed block of the two doctrine texts; ValueError above cap_bytes UTF-8 bytes."""
-    body = "\n\n".join(t.strip("\n") for t in (claude_text, rules_text))
+    body = "\n\n".join(_SYNC_COMMENT_RE.sub("", t).strip("\n") for t in (claude_text, rules_text))
     block = f"{DOCTRINE_BEGIN}\n{body}\n\n{SEND_STATES}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
     size = len(block.encode("utf-8")) + len(_EXISTING) + 2
     if size > cap_bytes:

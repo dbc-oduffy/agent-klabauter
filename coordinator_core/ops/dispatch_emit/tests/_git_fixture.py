@@ -55,3 +55,26 @@ def write_checkout_head(root: Path) -> Path:
     (resolved / ".git").mkdir(parents=True, exist_ok=True)
     (resolved / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
     return target
+
+
+def journaled_write(root: Path, run_id: str, rel: str, text: str) -> None:
+    """Write ``rel`` as run ``run_id``'s worker does: the file plus the edit-journal lines its edit hook appends."""
+    from difflib import SequenceMatcher
+
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    path, home = Path(root) / rel, record_dir(Path(root), run_id)
+    before = path.read_text(encoding="utf-8") if path.is_file() else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    if before is None:
+        own_edit_journal.append(home, rel, "write", "", text)
+        return
+    old, new = before.splitlines(True), text.splitlines(True)
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new, False).get_opcodes():
+        if tag == "equal":
+            continue
+        if i1 == i2 and i1:
+            i1, j1 = i1 - 1, j1 - 1
+        own_edit_journal.append(home, rel, "edit", "".join(old[i1:i2]), "".join(new[j1:j2]))

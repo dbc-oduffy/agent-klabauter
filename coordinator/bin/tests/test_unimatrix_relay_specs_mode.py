@@ -11,7 +11,9 @@ import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 KEYS = {"box", "os", "ram_gb", "ram_available_gb", "cpu_cores", "cpu_pct", "load5", "top_cpu", "gpu",
-        "sampled_at", "gpus", "growth", "ability"}
+        "gpus", "growth", "ability", "engine_sample_error", "sampled_at"}
+FULL = {"ability": {"score": 1}, "growth": {"rate": 2}, "gpus": [{"index": 0}]}
+SHA = "0123456789abcdef"
 
 
 @pytest.fixture(scope="module")
@@ -20,6 +22,83 @@ def relay():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+@pytest.fixture
+def no_sample(relay, monkeypatch) -> None:
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: {})
+
+
+def _sampled(relay, monkeypatch, sample, sha=SHA) -> dict:
+    def read() -> object:
+        if isinstance(sample, BaseException):
+            raise sample
+        return sample
+
+    monkeypatch.setattr(relay, "_read_engine_sample", read)
+    monkeypatch.setattr(relay, "engine_fields", lambda: {"engine_sha": sha})
+    return relay.probe_specs("linux")
+
+
+@pytest.mark.parametrize("sample,expected", [
+    (ImportError("no engine"), "ImportError: no engine"),
+    (AttributeError("no attribute 'sample_local'"), "AttributeError: no attribute 'sample_local'"),
+    (RuntimeError("boom\nsecond line"), "RuntimeError: boom"),
+    (NameError("name '_place_engine' is not defined"), "NameError: name '_place_engine' is not defined"),
+    ({"growth": {"rate": 2}}, "engine sample lacks ability"),
+    ({"ability": {"score": 1}, "growth": None}, "engine sample lacks growth"),
+    (None, "engine sample lacks ability, growth"),
+    (["not a dict"], "engine sample lacks ability, growth"),
+])
+def test_engine_sample_error_names_the_cause_and_the_engine(relay, monkeypatch, sample, expected) -> None:
+    record = _sampled(relay, monkeypatch, sample)
+    assert record["engine_sample_error"] == f"{expected} (engine 0123456789ab)"
+    assert set(record) == KEYS
+
+
+def test_a_full_sample_gives_no_error_and_its_fields(relay, monkeypatch) -> None:
+    record = _sampled(relay, monkeypatch, FULL)
+    assert record["engine_sample_error"] is None
+    assert {k: record[k] for k in FULL} == FULL
+
+
+def test_engine_sample_error_cuts_the_message_never_the_engine_part(relay, monkeypatch) -> None:
+    error = _sampled(relay, monkeypatch, OSError("x" * 500))["engine_sample_error"]
+    assert len(error) == 200 and error.startswith("OSError: xxx") and error.endswith(" (engine 0123456789ab)")
+    assert _sampled(relay, monkeypatch, OSError("down"), sha=None)["engine_sample_error"] == "OSError: down"
+
+
+def test_a_failing_engine_fields_still_reports_the_cause(relay, monkeypatch) -> None:
+    def boom() -> None:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(relay, "_read_engine_sample", lambda: {})
+    monkeypatch.setattr(relay, "engine_fields", boom)
+    assert relay.probe_specs("linux")["engine_sample_error"] == "engine sample lacks ability, growth"
+
+
+def test_place_engine_places_the_engine_for_this_script(relay, monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(BIN))
+    import lib  # noqa: F401
+    import cc_invoke
+
+    placed = []
+    monkeypatch.setattr(cc_invoke, "ensure_engine_on_path", placed.append)
+    relay._place_engine()
+    assert placed == [relay.__file__]
+
+
+def test_probe_specs_reads_the_engine_row_through_the_real_reader(relay, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    top = [{"pid": 1, "comm": "x", "pcpu": 9.0, "session": None, "repo": None}]
+    row = {**FULL, "ram_total_mb": 32 * 1024, "ram_free_mb": 8 * 1024, "top_cpu": top}
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(fleet_live, "sample_local", lambda: row)
+    monkeypatch.setattr(relay, "_read_top_cpu", lambda: pytest.fail("a second process listing"))
+    record = relay.probe_specs("linux")
+    assert (record["ram_gb"], record["ram_available_gb"], record["top_cpu"]) == (32.0, 8.0, top)
+    assert record["engine_sample_error"] is None and record["ability"] == FULL["ability"]
 
 
 def test_parse_mode_admits_bare_specs_only(relay):
@@ -35,7 +114,7 @@ def test_probe_specs_record_is_json_with_the_pinned_keys(relay):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
-def test_probe_specs_degrades_when_every_probe_raises(relay, monkeypatch, platform):
+def test_probe_specs_degrades_when_every_probe_raises(relay, monkeypatch, no_sample, platform):
     def boom(*_a, **_k):
         raise OSError("no probe on this OS")
 
@@ -47,15 +126,14 @@ def test_probe_specs_degrades_when_every_probe_raises(relay, monkeypatch, platfo
     assert set(record) == KEYS
 
 
-def test_probe_specs_rounds_ram_to_gib(relay, monkeypatch):
-    monkeypatch.setattr(relay, "_read_engine_sample", lambda: None)
+def test_probe_specs_rounds_ram_to_gib(relay, monkeypatch, no_sample):
     monkeypatch.setattr(relay, "_ram_linux", lambda: (16 * relay.GIB, 4 * relay.GIB))
     monkeypatch.setattr(relay, "_gpu_linux", lambda: "Test GPU")
     record = relay.probe_specs("linux")
     assert (record["ram_gb"], record["ram_available_gb"], record["gpu"]) == (16.0, 4.0, "Test GPU")
 
 
-def test_probe_specs_load_fields_come_from_the_engine_readers(relay, monkeypatch):
+def test_probe_specs_load_fields_come_from_the_engine_readers(relay, monkeypatch, no_sample):
     top = [{"pid": 1, "comm": "x", "pcpu": 99.0, "session": None, "repo": None}]
     monkeypatch.setattr(relay, "_read_cpu_pct", lambda: 91.0)
     monkeypatch.setattr(relay, "_read_load5", lambda: 12.5)
@@ -65,7 +143,7 @@ def test_probe_specs_load_fields_come_from_the_engine_readers(relay, monkeypatch
     assert (record["os"], record["cpu_pct"], record["load5"], record["top_cpu"]) == ("Darwin", 91.0, 12.5, top)
 
 
-def test_probe_specs_load_fields_degrade_to_none_and_empty(relay, monkeypatch):
+def test_probe_specs_load_fields_degrade_to_none_and_empty(relay, monkeypatch, no_sample):
     def boom():
         raise ImportError("no engine")
 

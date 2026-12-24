@@ -690,6 +690,35 @@ def _upgrade_note(derivation) -> str | None:
     return "declined: nothing to derive"
 
 
+JSON_STDOUT_CAP_BYTES = 32_768
+
+
+def _emit_bounded_json(payload: dict, repo_root: Path) -> None:
+    rendered = json.dumps(payload, indent=2)
+    if len(rendered.encode("utf-8")) <= JSON_STDOUT_CAP_BYTES:
+        print(rendered)
+        return
+    import tempfile
+
+    spill_dir = repo_root / ".coordinator-local" / "ceremony-output"
+    spill_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(spill_dir),
+        prefix="mise-prep-run-",
+        suffix=".json",
+        delete=False,
+    ) as fh:
+        fh.write(rendered + "\n")
+        spill = Path(fh.name)
+    summary = {k: v for k, v in payload.items() if k != "plans"}
+    summary["planCount"] = len(payload.get("plans") or [])
+    summary["truncated"] = True
+    summary["full_output_path"] = str(spill)
+    print(json.dumps(summary, indent=2))
+
+
 def _apply_rulings(repo_root: Path, source: str, refuse) -> int:
     """`--apply-rulings`: one `RULINGS_OP` call over the payload `{run_id, rulings}`, receipt on
     stdout. Exit 0 when the reply's `refused` is empty, else 1; an unreadable or malformed payload
@@ -938,28 +967,26 @@ def main(argv=None) -> int:
         residue_error = str(exc)
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "plans": rows,
-                    "certified": len(certified),
-                    "dryRun": args.dry_run,
-                    "opCalls": _OP_CALLS,
-                    "census": _NOT_RUN,
-                    "skipped": [{"plan": p, "outcome": "SKIPPED-OUT-OF-TREE"} for p in skipped],
-                    "seam": _seam_spell(seam["verdict"]),
-                    "seamFix": seam_fix,
-                    "residueWorkflow": (
-                        residue_parts[0].relative_to(repo_root).as_posix() if residue_parts else None
-                    ),
-                    "residueWorkflowParts": [
-                        p.relative_to(repo_root).as_posix() for p in residue_parts
-                    ],
-                    "residueFindings": residue_findings,
-                    **({"residueError": residue_error} if residue_error else {}),
-                },
-                indent=2,
-            )
+        _emit_bounded_json(
+            {
+                "plans": rows,
+                "certified": len(certified),
+                "dryRun": args.dry_run,
+                "opCalls": _OP_CALLS,
+                "census": _NOT_RUN,
+                "skipped": [{"plan": p, "outcome": "SKIPPED-OUT-OF-TREE"} for p in skipped],
+                "seam": _seam_spell(seam["verdict"]),
+                "seamFix": seam_fix,
+                "residueWorkflow": (
+                    residue_parts[0].relative_to(repo_root).as_posix() if residue_parts else None
+                ),
+                "residueWorkflowParts": [
+                    p.relative_to(repo_root).as_posix() for p in residue_parts
+                ],
+                "residueFindings": residue_findings,
+                **({"residueError": residue_error} if residue_error else {}),
+            },
+            repo_root,
         )
     else:
         verb = "would certify" if args.dry_run else "certified"

@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import (  # noqa: F401
     RUN2,
     _met_out_of_band,
@@ -48,7 +49,7 @@ def _refire(root, *, edit: bool = True) -> dict:
     """Stage run `RUN2` as a refire of the halted `RUN`: the manifest declares `a.py` and `B` (both
     tracked before the halt) and stamps the staging HEAD; the refire then checkpoint-commits `a.py`
     and leaves `B` dirty."""
-    token = _second_run(root)
+    token = _second_run(root, wrote_note=False)
     _write(
         root, f"{RUN_DIR_ROOT}/{RUN2}/commit-request.txt",
         render_marker(CommitRequest(
@@ -71,7 +72,7 @@ def _refire(root, *, edit: bool = True) -> dict:
             root, "commit", "-q", "-m", "checkpoint(wave 0): 1 row — C1",
             "-m", f"Checkpoint-Plan: {PLAN}\nCheckpoint-Base: {manifest['head_sha']}",
         )
-        _write(root, B, "b = 2\n")
+        journaled_write(root, RUN2, B, "b = 2\n")
     return {"token": token, "head_sha": manifest["head_sha"]}
 
 

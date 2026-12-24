@@ -5,24 +5,29 @@ fail-open log.
 Commands are question text; nothing runs them.
 """
 
+import json
+import os
+import subprocess
 import sys
 import threading
 import time
 
 import pytest
 
-from coordinator_core import _settings_home, dispatch_abandon
+from coordinator_core import _settings_home
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.hooks import _preuse_phases as pp
 from coordinator_core.hooks import event_dispatch as ed
 from coordinator_core.hooks import preuse_bash_dispatch as pbd
-from coordinator_core.warm import hook_http
+from coordinator_core.telemetry import op_latency
+from coordinator_core.warm import hook_http, residency, server
+from coordinator_core.win_portability import no_console_creationflags
 
 _REFUSED = [
     ("Bash", "rm -rf /"), ("Bash", "rm -rf /*"), ("Bash", "sudo rm -rf /"),
     ("Bash", "git reset --hard"), ("Bash", "cd sub && git -C x reset --hard HEAD~1"), ("Bash", "git clean -fd"),
     ("Bash", "bash -c 'git clean -xdf'"), ("PowerShell", "git reset --hard"), ("PowerShell", "git clean -fd"),
-    ("PowerShell", "Remove-Item -Recurse -Force C:\\"), ("PowerShell", "Remove-Item C:\\Users -Recurse -Force"),
+    ("PowerShell", "Remove-Item -Recurse -Force C:\\"), ("PowerShell", "Remove-Item $HOME -Recurse -Force"),
     ("Bash", "git push origin main"), ("Bash", "git branch -D topic"), ("Bash", "git stash drop"),
 ]
 _ALLOWED = [
@@ -53,20 +58,34 @@ def log(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def short(monkeypatch):
-    """1.5 s for the whole answer, all of it open to a new op: with the usual margin of 2 s none would start."""
-    monkeypatch.setattr(pp, "_door_deadline_s", lambda: 1.5)
-    monkeypatch.setattr(dispatch_abandon, "REPLY_MARGIN_SECS", 0.0)
+def running_out(monkeypatch):
+    """Call the result from the stalled part: the frame's time ends just after that part began, however busy the box."""
+    began = threading.Event()
+
+    def left():
+        if threading.current_thread() is not threading.main_thread():
+            return 30.0  # a frame inside the frame under test
+        assert began.wait(20.0), "the part that runs late never began"
+        return 0.05
+
+    monkeypatch.setattr(pp, "_wait_budget_s", left)
+    return began.set
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """This process answers for the engine, as its server does."""
+    monkeypatch.setattr(residency, "_serving", True, raising=False)
 
 
 @pytest.fixture(params=["guards", "before-them"])
-def late(request, short, monkeypatch):
-    """The guards, or something ahead of them, start in time and outlast the deadline."""
-    started, release = threading.Event(), threading.Event()
+def late(request, engine, running_out, monkeypatch):
+    """The engine's guards, or something ahead of them, start in time and outlast the deadline."""
+    release = threading.Event()
 
     def outlast(*_a, **_k):
-        started.set()
-        release.wait(10.0)
+        running_out()
+        release.wait(20.0)
 
     if request.param == "guards":
         monkeypatch.setattr(dispatch, "evaluate_payload_json", outlast)
@@ -74,7 +93,14 @@ def late(request, short, monkeypatch):
         monkeypatch.setattr(ed, "_chain", outlast)
     yield
     release.set()
-    assert started.is_set(), "nothing ran late: the deadline stopped the frame before it"
+
+
+@pytest.fixture
+def stalled_chain(running_out, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(ed, "_chain", lambda _event: running_out() or release.wait(20.0) and {})
+    yield
+    release.set()
 
 
 @pytest.fixture(params=["raises", "not-registered"])
@@ -136,16 +162,85 @@ def test_an_override_still_counts(late, log, tmp_path, command, name):
     assert _told(out), out
 
 
-def test_a_command_the_parser_breaks_on_is_told(late, log, tmp_path):
-    out = ed.dispatch_event(_event("Bash", "eval " * 4000 + "ls", tmp_path))
+def test_a_command_the_parser_breaks_on_is_told(late, log, tmp_path, monkeypatch):
+    def broken(*_a):
+        raise RecursionError
+
+    monkeypatch.setattr(pbd, "_runs_irreversible", broken, raising=False)
+    out = ed.dispatch_event(_event("Bash", "ls", tmp_path))
     assert _told(out) and log(), out
+    assert _denied(ed.dispatch_event(_event("Bash", "rm -rf /", tmp_path)))
+
+
+_COLD = [
+    ("git reset --hard", False), ("git clean -fd", False), ("ls", False), ("rm -rf /", True), ("git push origin main", True),
+]
+
+
+@pytest.mark.parametrize("command, refused", _COLD)
+@pytest.mark.parametrize("engine_comes_up", [False, True])
+def test_late_guards_of_a_cold_run(monkeypatch, running_out, log, tmp_path, command, refused, engine_comes_up):
+    """No engine was reached (APM ruling 2026-12-23, condition 1), also when one starts while the cold run judges."""
+    release = threading.Event()
+    monkeypatch.setattr(residency, "_resident", False)
+    monkeypatch.setattr(residency, "_serving", False, raising=False)
+    monkeypatch.delenv(op_latency.ROUTE_ENV, raising=False)
+
+    def outlast(_event):
+        if engine_comes_up:
+            monkeypatch.setenv(op_latency.ROUTE_ENV, op_latency.WARM_SERVER)
+        running_out()
+        release.wait(20.0)
+
+    monkeypatch.setattr(ed, "_chain", outlast)
+    out = ed.dispatch_event(_event("Bash", command, tmp_path))
+    release.set()
+    assert _denied(out) if refused else _told(out), out
+    assert log(), "no line in the fail-open log"
+
+
+_CHILD = """
+import json, sys, threading
+from coordinator_core.hooks import _preuse_phases as pp, event_dispatch as ed
+from coordinator_core.telemetry import op_latency
+pp._door_deadline_s = lambda: 0.3
+ed._chain = lambda _event: threading.Event().wait(20.0)
+answers = [ed.dispatch_event(event) for event in json.load(sys.stdin)]
+print(json.dumps([op_latency.execution_route(), answers]))
+"""
+
+
+@pytest.mark.spawns_process
+def test_a_child_that_inherits_the_engines_environment_is_a_cold_run(tmp_path):
+    env = {**os.environ, op_latency.ROUTE_ENV: op_latency.WARM_SERVER, "COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings"),
+           "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    events = [_event("Bash", command, tmp_path) for command, _refused in _COLD]
+    done = subprocess.run([sys.executable, "-c", _CHILD], input=json.dumps(events), capture_output=True, text=True,
+                          env=env, timeout=60, **no_console_creationflags())
+    assert done.returncode == 0, done.stderr[-2000:]
+    route, answers = json.loads(done.stdout.splitlines()[-1])
+    assert route == op_latency.WARM_SERVER
+    for (command, refused), out in zip(_COLD, answers):
+        assert _denied(out) if refused else _told(out), (command, out)
+
+
+def test_the_server_and_its_workers_answer_for_the_engine(monkeypatch):
+    monkeypatch.setattr(residency, "_resident", False)
+    monkeypatch.setattr(residency, "_serving", False)
+    assert not residency.answers_for_engine()
+    residency.mark_resident()
+    assert residency.answers_for_engine()
+    monkeypatch.setattr(residency, "_resident", False)
+    monkeypatch.setenv(op_latency.ROUTE_ENV, op_latency.IN_PROCESS)
+    server._declare_execution_route()  # both servers call it at boot
+    assert residency.answers_for_engine()
 
 
 def test_an_unwritable_log_changes_no_answer(late, monkeypatch, tmp_path):
-    def broken():
+    def broken(*_a, **_k):
         raise OSError("no home")
 
-    monkeypatch.setattr(_settings_home, "settings_home", broken)
+    monkeypatch.setattr(hook_http, "record_failure", broken)
     assert _denied(ed.dispatch_event(_event("Bash", "rm -rf /", tmp_path)))
     assert _told(ed.dispatch_event(_event("Bash", "ls", tmp_path)))
 
@@ -174,20 +269,18 @@ def test_a_crashed_shell_op_is_no_verdict(crashed, log, tmp_path, command, refus
 @pytest.mark.parametrize("command, refused", [("rm -rf /", True), ("git push origin main", True), ("ls", False)])
 @pytest.mark.parametrize("in_time", [True, False])
 def test_a_dispatcher_that_does_not_import_is_no_verdict(
-    no_dispatcher, short, log, tmp_path, monkeypatch, command, refused, in_time
+    no_dispatcher, request, log, tmp_path, command, refused, in_time
 ):
-    release = threading.Event()
     if not in_time:
-        monkeypatch.setattr(ed, "_chain", lambda _event: release.wait(10.0) and {})
+        request.getfixturevalue("stalled_chain")
     out = ed.dispatch_event(_event("Bash", command, tmp_path))
-    release.set()
     assert _denied(out) if refused else _told(out), out
     assert log() and "failed to import" in log()[0], log()
 
 
-def test_a_judged_command_keeps_its_answer_when_a_later_op_is_late(short, monkeypatch, log, tmp_path):
+def test_a_judged_command_keeps_its_answer_when_a_later_op_is_late(running_out, monkeypatch, log, tmp_path):
     """What the guards said used to be lost with the frame; it is kept, and no missing verdict is claimed."""
-    release, later = threading.Event(), threading.Event()
+    release = threading.Event()
     real = ed._call_op
     said = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "from the guards"}}
     monkeypatch.setattr(dispatch, "evaluate_payload_json", lambda *_a, **_k: said)
@@ -196,21 +289,18 @@ def test_a_judged_command_keeps_its_answer_when_a_later_op_is_late(short, monkey
     def call(op, event):
         if op == _SHELL_OP:
             return real(op, event)
-        later.set()
-        release.wait(10.0)
+        running_out()
+        release.wait(20.0)
         return None
 
     monkeypatch.setattr(ed, "_call_op", call)
     out = ed.dispatch_event(_event("Bash", "git clean -fd", tmp_path))
     release.set()
-    assert later.is_set() and "from the guards" in out["hookSpecificOutput"]["additionalContext"], out
+    assert "from the guards" in out["hookSpecificOutput"]["additionalContext"], out
     assert "not evaluated" not in str(out) and log(0.2) == []
 
 
-def test_only_a_shell_question_is_told(short, monkeypatch, log, tmp_path):
-    release = threading.Event()
-    monkeypatch.setattr(ed, "_chain", lambda _event: release.wait(10.0) and {})
+def test_only_a_shell_question_is_told(stalled_chain, log, tmp_path):
     after = ed.dispatch_event({**_event("Bash", "ls", tmp_path), "hook_event_name": "PostToolUse"})
     before = ed.dispatch_event(_event("Bash", "ls", tmp_path))
-    release.set()
     assert after == {} and _told(before), (after, before)

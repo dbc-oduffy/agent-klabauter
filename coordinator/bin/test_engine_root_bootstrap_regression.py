@@ -889,6 +889,11 @@ _RESOLVER_FAMILY_BY_FILE = {
     "agent-worker-launch.py": frozenset({"env_first"}),
     "agy-coordinator.py": frozenset({"env_first"}),
     "_unimatrix/adapters/agy.py": frozenset({"env_first"}),
+    "_unimatrix/reproject_manifest.py": frozenset({"env_first"}),
+    "idle-tick-git-census.py": frozenset({"env_first"}),
+    "output-tree-layout-check.py": frozenset({"env_first"}),
+    "output-tree-migrate.py": frozenset({"env_first"}),
+    "warm-idle-cpu-measure.py": frozenset({"env_first"}),
     "statusline-copy.py": frozenset({"env_first"}),
     "break_glass.py": frozenset({"env_first"}),
     "census-recheck.py": frozenset({"env_first"}),
@@ -910,6 +915,11 @@ _RESOLVER_FAMILY_BY_FILE = {
     "unimatrix-vibe-hook-sessionstart.py": frozenset({"env_first"}),
     "vibe-coordinator.py": frozenset({"env_first"}),
     "vibe-status-companion.py": frozenset({"env_first"}),
+    "close-residue-check.py": frozenset({"env_first"}),
+    "publish-test-parity.py": frozenset({"env_first"}),
+    "run-own-edit-replay.py": frozenset({"env_first"}),
+    "sibling-own-edit-drill.py": frozenset({"env_first"}),
+    "unimatrix-peer-router.py": frozenset({"env_first"}),
 }
 
 

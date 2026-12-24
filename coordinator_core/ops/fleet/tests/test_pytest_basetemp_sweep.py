@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core.group_em import session_registry
+from coordinator_core.ops import deletion_log
 from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
 from coordinator_core.temp_layout import FLEET_DIRNAME, PYTEST_KEPT_MARKER
 from pathlib import Path
@@ -612,3 +613,50 @@ def test_main_prints_the_drain_report(temp, dead_pid, keep_no_partials, capsys: 
     drain = lines[-1]["drain"]
     assert drain["entries_removed"] >= 1 and drain["stop_reason"] == sweep.STOP_DONE
     assert {"bytes_freed", "failed", "elapsed_s"} <= set(drain)
+
+
+def _settings_rows() -> list:
+    path = deletion_log.log_path(None)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_bytes().splitlines() if line]
+
+
+def test_a_drained_run_has_its_row_before_the_first_removal(
+    temp, tmp_path, dead_pid, keep_no_partials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    _mk(temp / "repo" / "pytest" / f"{dead_pid}-a1b2c3")
+    seen = []
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if os.path.basename(os.fspath(path)) == "a.txt":
+            seen.append(_settings_rows())
+        real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    sweep.sweep_dead_runs()
+    (row,) = seen[0]
+    assert (row["deleter"], row["bytes"]) == ("pytest_basetemp_sweep", None)
+    assert os.path.basename(os.path.dirname(row["path"])) == sweep.REAP_DIRNAME
+
+
+def test_a_dry_run_writes_no_row(
+    temp, tmp_path, dead_pid, keep_no_partials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    run = _mk(temp / "repo" / "pytest" / f"{dead_pid}-a1b2c3")
+    sweep.sweep_dead_runs(apply=False)
+    assert run.exists() and not deletion_log.log_path(None).exists()
+
+
+def test_an_unwritable_log_does_not_stop_the_drain(
+    temp, tmp_path, dead_pid, keep_no_partials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home").write_text("")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    run = _mk(temp / "repo" / "pytest" / f"{dead_pid}-a1b2c3")
+    (record,) = sweep.sweep_dead_runs()
+    assert record["action"] == "deleted" and not run.exists()
+    assert list((temp / "repo" / "pytest" / sweep.REAP_DIRNAME).iterdir()) == []

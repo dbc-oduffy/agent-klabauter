@@ -290,6 +290,34 @@ def test_an_interrupted_call_resumes_without_skipping_a_run(repo, monkeypatch) -
     assert _untracked(repo) == _unrecordable(repo)
 
 
+@pytest.mark.parametrize("max_batches", [1, 3])
+def test_a_batch_held_whole_by_peer_edits_never_blocks_the_runs_behind_it(repo, monkeypatch, max_batches) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.git import checkpoint_hunks
+    from coordinator_core.ops.dispatch_emit import run_record_set as rrs
+
+    monkeypatch.setattr(brr, "BATCH_RUNS", 1)
+    shared, held_run = "docs/wiki/note.md", ENDED[0]
+    real = rrs.run_record_set
+
+    def owed(root, run_id):
+        if run_id != held_run:
+            return real(root, run_id)
+        return SimpleNamespace(dirty_tracked=[shared], untracked=[], withheld=[], incomplete=False)
+
+    monkeypatch.setattr(rrs, "run_record_set", owed)
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_own_blobs", lambda root, rid, paths, message: ({}, list(paths)))
+    _write(repo, shared, "a peer's edit\n")
+
+    outs = [brr._handler({"repo_root": str(repo), "max_batches": max_batches}) for _ in range(3)]
+
+    assert all(o["ok"] is True and "error" not in o and o["complete"] is False for o in outs), outs
+    assert shared in outs[0]["unattributed"] and outs[0]["remaining"] >= 1
+    assert {r for o in outs for c in o["committed"] for r in c["runs"]} == set(ENDED[1:])
+    assert shared in _git(repo, "diff", "--name-only")
+
+
 def test_a_deeply_nested_file_is_never_committed_but_the_run_record_is(repo) -> None:
     deep = "/".join(f"d{i}" for i in range(5))
     leaf = f"{RECORD_DIR_ROOT}/{ENDED[0]}/{deep}/leaf.md"
@@ -370,3 +398,22 @@ def test_a_missing_repo_root_and_a_bad_max_batches_are_refused(repo) -> None:
     assert brr._handler({})["ok"] is False
     assert brr._handler({"repo_root": str(repo), "max_batches": 0})["ok"] is False
     assert brr._handler({"repo_root": str(repo.parent)})["ok"] is False
+
+
+def test_a_dry_run_names_the_batch_and_commits_nothing(repo) -> None:
+    before, owed = _commits(repo), _untracked(repo)
+    dry = brr._handler({"repo_root": str(repo), "max_batches": 5, "dry_run": True})
+    assert dry["ok"] is True and dry["dry_run"] is True and dry["committed"] == []
+    assert {r for b in dry["would_commit"] for r in b["runs"]} == set(ENDED)
+    assert _commits(repo) == before and _untracked(repo) == owed
+    assert not brr._cursor_path(repo).exists()
+    real = brr._handler({"repo_root": str(repo), "max_batches": 5})
+    assert {r for c in real["committed"] for r in c["runs"]} == set(ENDED)
+
+
+@pytest.mark.parametrize("extra", [{"dryrun": True}, {"dry_run": "true"}])
+def test_an_unknown_or_malformed_param_is_refused_before_any_commit(repo, extra) -> None:
+    before = _commits(repo)
+    out = brr._handler({"repo_root": str(repo), **extra})
+    assert out["ok"] is False and next(iter(extra)) in out["error"]
+    assert _commits(repo) == before

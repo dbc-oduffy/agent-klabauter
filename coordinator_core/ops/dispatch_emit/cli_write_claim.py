@@ -11,7 +11,7 @@ hashed write TOUCH event to the executor's own ``.agents/<agent_id>`` sink throu
 ``touch_record.append_event`` (the event the Write/Edit hook records, which the terminal commit reads
 as the row's expectation; an agent with no ``em-session-id.txt`` back-pointer is owned by its run's
 fire when the engine's worker-attribution record names it as the row's Codex thread) and records
-``{row, path, cli, sha256}`` in the run record's ``cli_writes.json``. A repeat claim of one
+``{row, path, cli, sha256, session, agent}`` in the run record's ``cli_writes.json``. A repeat claim of one
 (row, path) replaces its entry. Never adopts a path by mtime; no spawn, no git call.
 
 An absolute path is claimed against the row's own external ``widen_row`` receipt (the received path itself, or a
@@ -24,7 +24,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import time
 import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -34,6 +37,8 @@ OP_NAME = "dispatch.claim_cli_write"
 CLI_WRITES_FILE = "cli_writes.json"
 #: Largest external file hashed inside the op's budget; a larger one is reported by its producer's own hash.
 EXTERNAL_HASH_CAP_BYTES = 256 * 1024 * 1024
+#: A claim in a run chain whose first stage is older proves nothing: reading the touch records further back passes the op budget.
+CLAIM_WINDOW_SECS = 12 * 3600
 _STR_PARAMS = ("run_id", "row_id", "path", "cli", "agent_id")
 
 
@@ -104,7 +109,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         content_hash=sha,
         kind=touch_record.KIND_WRITE,
     )
-    _record(rdir, {"row": row_id, "path": rel, "cli": cli, "sha256": sha})
+    _record(rdir, {"row": row_id, "path": rel, "cli": cli, "sha256": sha, "session": owner, "agent": agent_id})
     return {"ok": True, "claimed": rel, "sha256": sha, "row_id": row_id, "run_id": run_id}
 
 
@@ -269,6 +274,220 @@ def _engine_keyed_worker_owner(root: Path, run_id: str, row_id: str, thread: str
         if isinstance(owner, str) and owner.strip():
             return owner.strip()
     return ""
+
+
+def holds(root: Path, home: Path, path: str, data: bytes, head_entry: Optional[tuple]) -> bool:
+    """True when the run dir ``home`` records a claim of ``path`` with exactly the bytes ``data`` and its stage found
+    the file as ``head_entry`` (``HeadView.entry``: ``(mode, blob)``, None when HEAD lacks it) has it. A path the
+    write baseline does not name is False, and so is one that another session, or an agent of another run, wrote
+    since the chain's first stage. The caller asks the peer runs' claims. No spawn.
+
+    trap: a line someone typed without a record between the stage and the CLI run is inside the claimed bytes, so a
+    landing names every path it took on a claim."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.git.content_hash import eol_folded_sha256
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    claims, baseline = call_io_scope.memo("cli-claims", str(home), lambda: _claims_and_baseline(Path(home)))
+    rows = claims.get(path, ())
+    if not rows or eol_folded_sha256(data) not in {r.get("sha256") for r in rows} or path not in baseline:
+        return False
+    if head_entry is None:
+        clean = baseline[path] is None
+    else:
+        clean = kept_work.matches_committed(Path(root), path, baseline[path], head_entry[1])
+    sessions, agents = ({r[k] for r in rows if isinstance(r.get(k), str)} for k in ("session", "agent"))
+    return clean and not _written_by_another(Path(root), Path(home), path, sessions, agents)
+
+
+def _claims_and_baseline(home: Path) -> tuple:
+    """``({path: [claim entry]}, write baseline)`` of the run dir ``home``; each is empty when its file is unreadable."""
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    rows, manifest = _json(home / CLI_WRITES_FILE), _json(home / "manifest.json")
+    claims: dict = {}
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and isinstance(row.get("path"), str):
+            claims.setdefault(kept_work._norm(row["path"]), []).append(row)
+    baseline = manifest.get("write_baseline") if isinstance(manifest, dict) else None
+    return claims, baseline if isinstance(baseline, dict) else {}
+
+
+def _json(path: Path):
+    """The parsed file, None when it is missing or unreadable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _started_at(home: Path) -> Optional[float]:
+    try:
+        stamp = json.loads((home / "run-stage.json").read_text(encoding="utf-8")).get("started_at")
+        return datetime.fromisoformat(stamp).timestamp()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def _window(root: Path, run_id: str) -> tuple:
+    """``(chain homes, since)``: the earliest stage time in the run's chain. ``since`` is None when a stage has no
+    time, a manifest or run.json of the chain cannot be read, the chain does not end at a run that resumed nothing,
+    or its first stage is older than ``CLAIM_WINDOW_SECS``.
+
+    invariant: one window for every path. A refire takes even a path no earlier stage declared at the halted run's
+    base, so a baseline is as old as the chain."""
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    homes = hand_edit_record.chain_homes(root, run_id)
+    runs = [_json(home / rl.RUN_FILE) for home in homes]
+    started = [_started_at(home) for home in homes]
+    if (
+        not homes or None in started or not all(isinstance(run, dict) for run in runs)
+        or runs[-1].get(rl.RESUMED_FROM_FIELD)
+        or not all(isinstance(_json(home / "manifest.json"), dict) for home in homes)
+        or time.time() - min(started) > CLAIM_WINDOW_SECS
+    ):
+        return homes, None
+    return homes, min(started)
+
+
+_PATH_FIELD = re.compile(rb'"path":"((?:[^"\\\n]|\\.)*)"')
+
+
+def _paths_in(raw: bytes) -> set:
+    """The JSON-encoded paths a touch record names; the split is six times as fast as the pattern."""
+    if b'\\"' in raw:
+        return set(_PATH_FIELD.findall(raw))
+    return {part[:part.find(b'"')] for part in raw.split(b'"path":"')[1:]}
+
+
+def _touches_since(base: str, since: float) -> dict:
+    """``{JSON-encoded path: [(sink name, record bytes)]}`` of every session and agent touch record under ``base``,
+    archived ones included (sink name ``""``), that was appended to since ``since``. Raises OSError when one cannot be
+    read or vanishes between its listing and its read.
+
+    trap: ``claim_index.lookup`` is no substitute: a hub too large to index within its time cap answers UNANSWERABLE."""
+    from coordinator_core.session import touch_record
+
+    out: dict = {}
+    first_day = (date.fromtimestamp(since) - timedelta(days=1)).strftime("%Y%m%d")
+    stem = touch_record.RECORD_FILENAME.removesuffix(".jsonl")
+    # invariant: the archive is listed last, so a folder archived during the walk is seen in one of its two places.
+    for prefix in ("", ".agents/", ".archive/"):
+        archived = prefix == ".archive/"
+        folder = os.path.join(base, prefix)
+        try:
+            if archived:
+                # an archived folder's name ends in its day, as YYYY-MM-DD or YYYYMMDD.
+                days = ((n, n[-10:].replace("-", "")[-8:]) for n in os.listdir(folder))
+                entries = [(folder + n, True) for n, day in days if day >= first_day or not day.isdigit()]
+            else:
+                # invariant: a rotation renames the live file, so it changes the directory's own time.
+                entries = [(e.path, e.stat().st_mtime >= since) for e in os.scandir(folder) if e.is_dir()]
+        except FileNotFoundError:
+            continue
+        for home, listed in entries:
+            if listed:
+                try:
+                    found = list(os.scandir(home))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                if archived:
+                    # a session archived twice in one day sits inside its first archive folder.
+                    found += [inner for e in found if e.is_dir() for inner in os.scandir(e.path)]
+                members = [e.path for e in found if e.name.startswith(stem) and e.stat().st_mtime >= since]
+            else:
+                live = f"{home}{os.sep}{touch_record.RECORD_FILENAME}"
+                try:
+                    members = [live] if os.stat(live).st_mtime >= since else []
+                except FileNotFoundError:
+                    members = []
+            name = "" if archived else f"{prefix}{os.path.basename(home)}/{touch_record.RECORD_FILENAME}"
+            for member in members:
+                with open(member, "rb") as stream:
+                    raw = stream.read()
+                if raw.endswith(b"\n") and raw.count(b'"kind":"r"') == raw.count(b"\n"):
+                    continue
+                for encoded in _paths_in(raw):
+                    out.setdefault(encoded, []).append((name, raw))
+    return out
+
+
+def _lines_with(raw: bytes, needle: bytes) -> list:
+    """The complete lines of ``raw`` that hold ``needle``."""
+    out, at = [], raw.find(needle)
+    while at != -1:
+        end = raw.find(b"\n", at)
+        if end == -1:
+            break
+        out.append(raw[raw.rfind(b"\n", 0, at) + 1:end])
+        at = raw.find(needle, end)
+    return out
+
+
+def _own_hands(root: Path, homes: list) -> tuple:
+    """``(sessions, agents, drivers)`` of the run chain ``homes``: the sessions that drove it, the agents bound to it,
+    and the headless drivers fired for it, which drive no other run."""
+    from coordinator_core.ops.dispatch_emit import land_run, run_write_prints
+
+    ids = [home.name for home in homes]
+    sessions = set().union(*(land_run._firing_sessions(root, i, None) for i in ids))
+    agents = set().union(*(run_write_prints._bound_agents(root, i) for i in ids))
+    drivers = set().union(*(land_run._fired_driver_sessions(root, i) for i in ids))
+    return sessions, agents, drivers - {land_run._submitter_session(root, i) for i in ids}
+
+
+def _written_by_another(root: Path, home: Path, path: str, claim_sessions: set, claim_agents: set) -> bool:
+    """True when someone other than the run recorded a write of ``path`` since the chain's first stage, or when that
+    cannot be told (``_window``). The run's own are its bound agents, the claiming executor, what a session that drove
+    the run typed itself, and all a headless driver of the run or a session it spawned wrote.
+
+    trap: one session drives several runs, so an agent of it that is not bound to this run is another's."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import land_run
+    from coordinator_core.session import core, touch_record
+    from coordinator_core.session.path_dialect import canonicalize_relative_path
+
+    homes, since = call_io_scope.memo("cli-claim-window", str(home), lambda: _window(root, home.name))
+    base = call_io_scope.memo("cli-claim-hub", str(root), lambda: core.sessions_dir(str(root)))
+    if since is None or not base:
+        return True
+    try:
+        touches = call_io_scope.memo("touches-since", f"{base}\0{since}", lambda: _touches_since(base, since))
+    except OSError:
+        return True
+    key = canonicalize_relative_path(path)
+    needle = b'"path":' + json.dumps(key).encode("ascii")
+    lines = [(name, line) for name, raw in touches.get(needle[8:-1], ()) for line in _lines_with(raw, needle)]
+    if not lines:
+        return False
+    try:
+        sessions, agents, drivers = call_io_scope.memo(
+            "cli-claim-own-hands", str(home), lambda: _own_hands(root, homes),
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable fire record: whose write it was cannot be told
+        return True
+    spawned: dict = {}
+    for name, line in lines:
+        try:
+            event = touch_record.decode_line(line)
+        except touch_record.MalformedRecordLine:
+            continue
+        if (
+            event.verb != touch_record.VERB_TOUCH or event.timestamp < since
+            or not touch_record.kind_blocks_a_peer_commit(event.kind)
+        ):
+            continue
+        owner = touch_record.attribute_sink(base, name)[0] if name else None
+        session, agent = owner or (event.session_id, None)
+        agent = agent or event.agent_id
+        if (agent in agents or agent in claim_agents) if agent else (session in sessions or session in claim_sessions):
+            continue
+        if session in drivers or land_run._spawned_by(session, drivers, spawned):
+            continue
+        return True
+    return False
 
 
 def _record(rdir: Path, entry: dict) -> None:

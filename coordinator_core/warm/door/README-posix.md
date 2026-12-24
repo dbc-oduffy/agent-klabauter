@@ -603,7 +603,8 @@ registry files; a registry it cannot read for certain starts the command.
 ## `hook-run --serve`: one process, many hook calls
 
 The request, answer, no-answer and exit rules are in `README.md`, section "`hook-run --serve`". They hold here
-unchanged. What is specific to this door:
+unchanged, including the optional `out_b64` and `err_b64` answer fields: a caller that needs exact bytes reads them.
+What is specific to this door:
 
 - Each request runs `door_call_main` on its own thread, with a second thread for its deadline. That thread stands in
   for `alarm()`, of which a process has only one.

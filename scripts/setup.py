@@ -6081,35 +6081,19 @@ _AGENT_KLABAUTER_SOURCE_PATH_KEY = "plugin.mirrors.project-makima.source_path"
 
 
 def is_mid_clone(clone: Path) -> bool:
-    """True when `clone`'s `.git` shows a clone or checkout still in flight; reads files, spawns nothing.
+    """`repo_discovery.is_mid_clone`, imported late because the engine joins sys.path at run time."""
+    from coordinator_core.install import repo_discovery
 
-    Positive evidence only (a `.git` with no HEAD is not judged): an unborn HEAD (no fetched
-    branch), a missing index under a born HEAD (checkout unfinished), or a `tmp_pack_*` file.
-    """
-    git_dir = clone / ".git"
-    try:
-        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-    except OSError:
-        return False
-    if next(iter((git_dir / "objects" / "pack").glob("tmp_pack_*")), None) is not None:
-        return True
-    if head.startswith("ref:"):
-        ref = head[4:].strip()
-        if not (git_dir / ref).is_file():
-            try:
-                packed = (git_dir / "packed-refs").read_text(encoding="utf-8")
-            except OSError:
-                packed = ""
-            if not any(line.rstrip().endswith(" " + ref) for line in packed.splitlines()):
-                return True
-    return not (git_dir / "index").is_file()
+    return repo_discovery.is_mid_clone(clone)
 
 
 def install_repo_discovery(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args, *, write=None) -> None:
     """Install-chain step: pin unset `repos.*` keys (and the general-work root) to clones found by origin remote.
 
     Runs in agent and interactive mode alike; never fatal. A set key is never overwritten:
-    the unset check precedes each write because `registry_set` replaces in place.
+    the unset check precedes each write because `registry_set` replaces in place. The
+    general-work keys follow `repo_discovery.resolve_general_work`, which also replaces a
+    key naming a folder that no longer exists.
     """
     print()
     print("--- Install: repo discovery ---")
@@ -6121,6 +6105,10 @@ def install_repo_discovery(repo_root: Path, agent_klabauter_root_resolved: Path,
 
         write = write or machine_resolver.registry_set
         merged = machine_resolver.merged_flat_registry()
+        reason = repo_discovery.unreadable_registry(absent_is_empty=True)
+        if reason:
+            print(f"[ADVISORY] repo discovery skipped, nothing written: {reason}.", file=sys.stderr)
+            return
 
         def is_set(key: str) -> bool:
             return bool(str(merged.get(key) or "").strip())
@@ -6132,8 +6120,7 @@ def install_repo_discovery(repo_root: Path, agent_klabauter_root_resolved: Path,
                 roots.append(Path(str(merged[key])).parent)
         scan_roots = list(dict.fromkeys(roots))
         wanted = repo_discovery.wanted_for_keys(declared)
-        wanted.update(repo_discovery.wanted_for_keys(["repos.general_work"]))
-        wanted = {k: v for k, v in wanted.items() if not is_set(k)}
+        wanted = {k: v for k, v in wanted.items() if not is_set(k) and k not in repo_discovery.GENERAL_WORK_KEYS}
         found, ambiguous = repo_discovery.find_clones(scan_roots, wanted)
         for key, clone in found.items():
             if is_mid_clone(clone):
@@ -6147,84 +6134,49 @@ def install_repo_discovery(repo_root: Path, agent_klabauter_root_resolved: Path,
         if resolve_repo_identity(repo_root) == IDENTITY_AUTHORING and not is_set(_AGENT_KLABAUTER_SOURCE_PATH_KEY):
             write(_AGENT_KLABAUTER_SOURCE_PATH_KEY, str(agent_klabauter_root_resolved))
             print(f"[OK] {_AGENT_KLABAUTER_SOURCE_PATH_KEY} -> {agent_klabauter_root_resolved}")
+        _adopt_general_work(write, machine_resolver.merged_flat_registry())
     except Exception as exc:  # noqa: BLE001 -- discovery must never break the install
         print(f"[ADVISORY] repo discovery skipped ({exc}); re-run scripts/setup.py.", file=sys.stderr)
 
 
-_GENERAL_WORK_REMOTE_KEY = "coordinator.general_work_remote"
-_GENERAL_WORK_ROOT_KEYS = ("repos.general_work", "coordinator.general_work_root")
-_OWNER_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+def _adopt_general_work(write, merged) -> None:
+    """Register a general-work checkout already on this box; the caller has checked the registry parses."""
+    from coordinator_core import machine_resolver
+    from coordinator_core.install import repo_discovery
 
+    def register(key: str, value: str) -> None:
+        write(key, value)
+        _note_change("registry", f"machine-local set {key} = {value}")
+        print(f"[OK] {key} -> {value}")
 
-def _offer_general_work_clone(args: Args, *, registry_get=None, clone=None, ask=None) -> None:
-    """Offer to clone the registered general-work remote when its root is absent; never fatal.
-
-    Interactive runs ask (default yes); a non-interactive run prints the command instead.
-    `registry_get`/`clone`/`ask` are injection seams for tests.
-    """
-    if registry_get is None:
-        from coordinator_core import machine_resolver
-
-        registry_get = machine_resolver.registry_get
-    remote = str(registry_get(_GENERAL_WORK_REMOTE_KEY) or "").strip()
-    root = next((str(v).strip() for k in _GENERAL_WORK_ROOT_KEYS if (v := registry_get(k))), "")
-    if not remote or not root or Path(root).exists():
-        return
-    url = f"https://github.com/{remote}.git" if _OWNER_REPO_RE.match(remote) else remote
-    if url.startswith("-") or root.startswith("-"):
-        print(f"[ADVISORY] general-work remote or root begins with '-'; refusing to pass it to git clone: {remote!r} {root!r}")
-        return
-    command = f"git clone {url} {root}"
-    interactive = _stdin_can_answer() and not getattr(args, "agent_mode", False)
-    if not interactive:
-        print(f"[ADVISORY] general-work remote {remote} is registered but {root} is absent; clone it with: {command}")
-        return
-    if ask is None:
-        def ask(prompt: str) -> str:
-            try:
-                return input(prompt)
-            except (EOFError, RuntimeError):
-                return "n"
-
-    if ask(f"  Clone your general-work remote {remote} into {root}? [Y/n]: ").strip().lower() in ("n", "no"):
-        print(f"[SKIP] general-work clone declined; later: {command}")
-        return
-    if clone is None:
-        from coordinator_core.install.clone_sibling_repo import clone_idempotent as clone
-    try:
-        result = clone(url, root)
-    except Exception as exc:  # noqa: BLE001 -- advisory
-        print(f"[ADVISORY] general-work clone failed ({exc}); run: {command}", file=sys.stderr)
-        return
-    print(f"[OK] general-work cloned -> {result.get('path', root)}")
-    _note_change("general-work", f"cloned {remote} into {root}")
+    repo_discovery.resolve_general_work(machine_resolver.registry_get, register, merged)
 
 
 def install_general_work_ensure(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args, *, ensure=None) -> None:
-    """Install-chain step: run agent-klabauter's own `general-work-root ensure` once; never fatal.
+    """Install-chain step: run `general-work-root ensure` once; never fatal, never creates or clones a root.
 
-    A refused root or a missing script is an [ADVISORY], not an install failure. A registered
-    general-work remote whose root is absent is offered as a clone first.
+    Anything short of a converged checkout is one [ADVISORY] line, not an install failure.
     """
     print()
     print("--- Install: general-work root ---")
     try:
         if str(agent_klabauter_root_resolved) not in sys.path:
             sys.path.insert(0, str(agent_klabauter_root_resolved))
-        _offer_general_work_clone(args)
-    except Exception as exc:  # noqa: BLE001 -- the offer is advisory
-        print(f"[ADVISORY] general-work clone offer skipped ({exc})", file=sys.stderr)
-    try:
         if ensure is None:
             from coordinator_core.install.general_work_ensure import ensure_general_work_root as ensure
         outcome = ensure(agent_klabauter_root_resolved)
     except Exception as exc:
         print(f"[ADVISORY] general-work root ensure skipped ({exc}); re-run scripts/setup.py.", file=sys.stderr)
         return
+    detail = " ".join(str(outcome.detail).splitlines())
     if outcome.status == "ensured":
+        if detail:
+            print(detail)
         print(f"[OK] general-work root ensured ({outcome.root})")
-    else:
-        print(f"[ADVISORY] general-work root {outcome.status}: {outcome.detail}", file=sys.stderr)
+        return
+    if outcome.status == "ambiguous":
+        detail = f"{detail} Found: {', '.join(outcome.matches)}"
+    print(f"[ADVISORY] general-work root {outcome.status}: {detail}", file=sys.stderr)
 
 
 def install_box_capability(agent_klabauter_root_resolved: Path) -> None:

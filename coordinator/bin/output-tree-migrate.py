@@ -5,14 +5,15 @@
 root moves whole by rename; the tracked ones then move in the git index with one write per tree. A dated name
 takes its own month; an undated one takes the month its stem (the name up to the first dot) was first added, so
 a plan and its sidecars stay together, or its mtime when git never held the stem. The tree's REDIRECTS.md
-gets a row for each moved entry whose name does not give its month; the date in a name finds the rest. An entry with uncommitted changes, or one a live or parked run names, is skipped and
-listed. A tree whose REDIRECTS.md is uncommitted is refused, unless the change is this tool's own unfinished
+gets a row for each moved entry whose name does not give its month; the date in a name finds the rest. An entry with uncommitted changes, one a live run names, or one in a parked run's kept work is skipped and
+listed, and the entries of its stem stay with it. A tree whose REDIRECTS.md is uncommitted is refused, unless the change is this tool's own unfinished
 run, which is then completed. Undeclared state trees are listed, never moved. Nothing is committed. Exit 0
 done, 1 conflict, refused tree or failed move, 2 the tool could not run.
 """
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import re
@@ -44,8 +45,9 @@ _CODE_SKIP_PREFIXES = ("docs/", "state/", "archive/", "scratch/", ".coordinator-
 _CODE_MAX_BYTES = 512 * 1024
 _ROW_RE = re.compile(r"^\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*$")
 _INDEX_HEADER = ("| old path | new path |", "| --- | --- |")
-_ENDED_STATES = frozenset({"landed", "closed", "abandoned"})
-_HELD_MARKERS = ("kept.json", "withheld-own-delta.json")
+_ENDED_STATES = frozenset({"landed", "shipped", "closed", "abandoned"})
+_RUN_STAMP_RE = re.compile(r"(?<!\d)(20\d{6}T\d{6})(?!\d)")
+_HELD_MARKERS = ("kept.json", "withheld-own-delta.json", "withheld-prints.json")
 
 
 class MigrateError(Exception):
@@ -160,19 +162,72 @@ def _token_run_ids(root: Path) -> set[str]:
         raise MigrateError(f"cannot read the live run tokens: {exc}") from exc
 
 
-def _run_ended(root: Path, run_dir: Path, run_id: str) -> bool:
-    """The terminal-run rule of coordinator_core/distill/warp_consumed.py."""
-    has_outcome = (run_dir / "run-outcome.json").is_file()
-    if has_outcome and not (run_dir / "halted.json").is_file():
-        return True
-    if not has_outcome and any((run_dir / m).is_file() for m in _HELD_MARKERS):
+def _owner(record: Path) -> object:
+    """The `session_id` in a run record; None when the file is absent. Raises when it is there and cannot be read."""
+    try:
+        return json.loads(record.read_text(encoding="utf-8")).get("session_id")
+    except FileNotFoundError:
+        return None
+
+
+def _given_up(root: Path, run_id: str) -> bool:
+    """True for a run without a recorded end that nobody will take up again: the date in its id is past the engine's
+    horizon for stale runs, no resume can progress it, and the engine says it holds no claim, or no index entry,
+    token, submission or stage names an owner for it. Any doubt answers False: the run stays live."""
+    stamp = _RUN_STAMP_RE.search(run_id)
+    if stamp is None:
         return False
+    try:
+        _engine()
+        from coordinator_core.ops.dispatch_emit import (
+            halted_run, halted_withheld_index, live_run_index, run_terminality, run_token)
+        from coordinator_core.ops.dispatch_emit.halt_resume_record import MISSING, STALLED
+        started = calendar.timegm(time.strptime(stamp.group(1), "%Y%m%dT%H%M%S"))
+        if started >= halted_withheld_index.stale_horizon()[0] / 1_000_000_000:
+            return False
+        marker = halted_run.read_strict(root / "state" / "warp" / run_id)
+        if marker is not None:
+            # invariant: `reconcile=False`, or a dry run would stamp the run's records.
+            verdict = run_terminality.classify_marker(root, run_id, marker, reconcile=False)
+            if not verdict["terminal"] or verdict["resumable"]:
+                return False
+        if live_run_index.run_holds_no_claim(root, run_id):
+            return True
+        index = live_run_index.index_path(root)
+        if index is None:
+            return False
+        raw = live_run_index._bounded_read_with_fallback(root, index, live_run_index.WRITE_DEADLINE_MS)
+        if raw is STALLED or (raw is not MISSING and (run_id.encode() in raw or not json.loads(raw))):
+            return False
+        # trap: the engine's own readers answer an unreadable record like an absent one, which here would free the run.
+        token = run_token._read_rec(root, run_id)
+        if token is None and run_token._present(root, run_id):
+            return False
+        return not ((token or {}).get("session_id")
+                    or _owner(live_run_index.warp_live._submission_path(root, run_id))
+                    or _owner(root / "state" / "warp" / run_id / "run-stage.json"))
+    except Exception:  # noqa: BLE001 -- a run that cannot be judged keeps its files
+        return False
+
+
+def _run_state(root: Path, run_dir: Path, run_id: str) -> str:
+    """`ended`, `parked` (ended, with work kept to land later) or `live`, for a run with no live token."""
+    has_outcome = (run_dir / "run-outcome.json").is_file()
+    has_marker = (run_dir / "halted.json").is_file()
+    if has_outcome and not has_marker:
+        return "ended"
     tracked = _otl().resolve(f"state/run-evidence/{run_id}/outcome.json", root)
     try:
-        state = json.loads((root / tracked).read_text(encoding="utf-8")).get("state")
-    except (OSError, ValueError, AttributeError):
-        return False
-    return isinstance(state, str) and state in _ENDED_STATES
+        state = json.loads((root / tracked).read_text(encoding="utf-8"))["state"]
+    except FileNotFoundError:
+        state = None
+    except (OSError, ValueError, KeyError, TypeError):
+        return "live"
+    if not (isinstance(state, str) and state in _ENDED_STATES):
+        # A recorded state that is no end needs its halt marker to be judged by.
+        if (state is not None and not has_marker) or not _given_up(root, run_id):
+            return "live"
+    return "parked" if any((run_dir / m).is_file() for m in _HELD_MARKERS) else "ended"
 
 
 def _raise_walk(exc: OSError) -> None:
@@ -181,7 +236,8 @@ def _raise_walk(exc: OSError) -> None:
 
 
 def live_names(root: Path, trees: list[str]) -> tuple[dict[str, str], set[str]]:
-    """`({tree entry: run id naming it}, live or parked run ids)` for the given trees."""
+    """`({tree entry: run id naming it}, live run ids)` for the given trees. A parked run holds only the paths
+    its `_HELD_MARKERS` files list: the work that can still land there."""
     warp = root / "state" / "warp"
     try:
         runs = sorted(os.listdir(warp))
@@ -191,13 +247,19 @@ def live_names(root: Path, trees: list[str]) -> tuple[dict[str, str], set[str]]:
         raise MigrateError(f"cannot list {warp}: {exc}") from exc
     ids = _token_run_ids(root)
     proofs = _proofs_folder()
-    live = [r for r in runs
-            if r != proofs and (warp / r).is_dir() and (r in ids or not _run_ended(root, warp / r, r))]
+    states = {r: "live" if r in ids else _run_state(root, warp / r, r)
+              for r in runs if r != proofs and (warp / r).is_dir()}
+    live = [r for r, state in states.items() if state == "live"]
     named: dict[str, str] = {}
     alternation = b"|".join(re.escape(t.encode()) for t in sorted(trees, key=len, reverse=True))
     rx = re.compile(rb"(?<![A-Za-z0-9_-])(" + alternation + rb")/+([^/\s\"'`<>|]+)")
-    for run in live:
-        for dirpath, _dirs, files in os.walk(warp / run, onerror=_raise_walk):
+    for run, state in states.items():
+        if state == "ended":
+            continue
+        for dirpath, dirs, files in os.walk(warp / run, onerror=_raise_walk):
+            if state == "parked":
+                dirs.clear()
+                files = [f for f in files if f in _HELD_MARKERS]
             for name in files:
                 if not name.endswith((".json", ".md")):
                     continue
@@ -336,14 +398,18 @@ def plan_tree(root: Path, tree: str, entries: list[str], named: dict[str, str], 
         return out
     tracked = {_head(tree, p) for p in files if p.startswith(tree + "/")}
     added: dict[str, str] | None = None
+    moves: list = []
+    stay: dict[str, str] = {}  # {stem: an entry of it that does not move}
     for rel in entries:
         name = rel[len(tree) + 1:]
         run = _run_for(rel, named, run_ids)
         if run:
             out.skipped.append(f"{rel} -- named by live run {run}")
+            stay.setdefault(_stem(rel), rel)
             continue
         if rel in dirty:
             out.skipped.append(f"{rel} -- uncommitted: {dirty[rel]}")
+            stay.setdefault(_stem(rel), rel)
             continue
         month = _otl().month_for(tree, name, root)
         if month is None:
@@ -352,6 +418,7 @@ def plan_tree(root: Path, tree: str, entries: list[str], named: dict[str, str], 
             month = added.get(_stem(rel))
             if not month and rel in tracked:
                 out.unshardable.append(f"{rel} -- undated and git log shows no commit adding it")
+                stay.setdefault(_stem(rel), rel)
                 continue
         try:
             stat = os.lstat(root / rel)
@@ -363,14 +430,23 @@ def plan_tree(root: Path, tree: str, entries: list[str], named: dict[str, str], 
         new = f"{tree}/{month}/{name}"
         if os.path.islink(root / rel):
             out.skipped.append(f"{rel} -- symlink: a relative target would break one folder down")
+            stay.setdefault(_stem(rel), rel)
             continue
         if _through_link(root, f"{tree}/{month}"):
             out.conflicts.append(f"{rel} -> {new} -- {tree}/{month} is a symlink")
+            stay.setdefault(_stem(rel), rel)
             continue
         if os.path.lexists(root / new):
             out.conflicts.append(f"{rel} -> {new} -- destination exists")
+            stay.setdefault(_stem(rel), rel)
             continue
-        out.moves.append((rel, new, rel in tracked))
+        moves.append((rel, new, rel in tracked))
+    for move in moves:
+        kept_with = stay.get(_stem(move[0]))
+        if kept_with:
+            out.skipped.append(f"{move[0]} -- kept with {kept_with}")
+        else:
+            out.moves.append(move)
     return out
 
 

@@ -12,6 +12,8 @@ import pytest
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
@@ -76,6 +78,7 @@ def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "repo") -
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{SCRATCH_DIR}/manifest.json\n")
     _write(root, UNLANDED_BY_RUN, "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
+    own_edit_journal.append(record_dir(root, RUN), UNLANDED_BY_RUN, "write", "", "a\n")
     rl.bind(root, RUN, SIZING)
     rl.revise(root, RUN, verbatim="and the second piece")
     monkeypatch.setattr(cr, "_actual_loe", lambda r, s: "S")

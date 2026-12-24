@@ -120,6 +120,7 @@ def _prune_claude_temp_leg(payload_params: dict) -> None:
         args = [str(payload.get("session_id") or "")]
         if repo_root:
             args.append(repo_root)
+        args += ["--trigger", "session-start:startup"]
         spawn_detached(str(_REPO_ROOT), _PRUNER_SCRIPT, args)
     except Exception:
         pass

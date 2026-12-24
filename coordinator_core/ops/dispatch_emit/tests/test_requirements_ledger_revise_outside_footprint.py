@@ -1,4 +1,4 @@
-"""A revise `verbatim` naming a repo file outside a staged run's footprint mints a W row or is refused, never stored silently."""
+"""A revise `verbatim` naming a repo file outside a staged run's footprint widens the run (a W row when it has a plan); an edit-guarded one is refused."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit import halted_run
+from coordinator_core.ops.dispatch_emit import halted_run, in_run_widen
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
@@ -18,6 +18,8 @@ REL = "state/sizings/2026-11-26-outside-verbatim.yaml"
 PLAN_REL = "docs/plans/2026-11-26-outside-verbatim.md"
 INSIDE = "pkg/inside.py"
 OUTSIDE = "pkg/outside.py"
+#: Edit-guarded: the only kind of path a revise still refuses.
+GUARDED = "AGENTS.md"
 
 PLAN = f"""---
 deliverable_id: dlv-outsideverbatim-abc123
@@ -43,7 +45,7 @@ def _stage(repo: Path) -> None:
 
 
 def _files(repo: Path) -> None:
-    for rel in (INSIDE, OUTSIDE):
+    for rel in (INSIDE, OUTSIDE, GUARDED):
         f = repo / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("x = 1\n", encoding="utf-8")
@@ -117,30 +119,37 @@ def test_verbatim_citing_an_outside_file_without_an_edit_verb_is_stored_unchecke
     assert f"the premise was read from {OUTSIDE}" in _register_texts(bound)
 
 
+def test_verbatim_naming_an_ordinary_outside_file_with_no_plan_widens_the_run(unbound: Path) -> None:
+    outcome: dict = {}
+    rl.revise(unbound, RUN, verbatim=f"fix {OUTSIDE}", outcome=outcome)
+    assert "verbatim_refused" not in outcome
+    assert OUTSIDE in in_run_widen.widened_paths(rl.run_dir(unbound, RUN))
+
+
 def test_unwidenable_verbatim_is_refused_in_outcome_and_stored_nowhere(unbound: Path) -> None:
     outcome: dict = {}
-    _, _, added = rl.revise(unbound, RUN, verbatim=f"fix {OUTSIDE}", outcome=outcome)
+    _, _, added = rl.revise(unbound, RUN, verbatim=f"widen the footprint to {GUARDED}", outcome=outcome)
     refused = outcome["verbatim_refused"]
-    assert refused["paths"] == [OUTSIDE] and OUTSIDE in refused["reason"] and "frozen" in refused["reason"]
+    assert refused["paths"] == [GUARDED] and GUARDED in refused["reason"] and "frozen" in refused["reason"]
     assert added is None and rl._inbox(rl.run_dir(unbound, RUN)) == []
 
 
 def test_unwidenable_verbatim_without_an_outcome_raises_loudly(unbound: Path) -> None:
     with pytest.raises(rl.LedgerRefused) as exc:
-        rl.revise(unbound, RUN, verbatim=f"fix {OUTSIDE}")
-    assert OUTSIDE in str(exc.value)
+        rl.revise(unbound, RUN, verbatim=f"widen the footprint to {GUARDED}")
+    assert GUARDED in str(exc.value)
     assert rl._inbox(rl.run_dir(unbound, RUN)) == []
 
 
 def test_handler_reply_carries_a_refused_verbatim_entry_and_no_refire(unbound: Path) -> None:
-    reply = rl._handler({"run_id": RUN, "verbatim": f"fix {OUTSIDE}"}, repo_root=unbound)
+    reply = rl._handler({"run_id": RUN, "verbatim": f"widen the footprint to {GUARDED}"}, repo_root=unbound)
     entries = [r for r in reply["refused"] if r.get("input") == "verbatim"]
-    assert len(entries) == 1 and entries[0]["paths"] == [OUTSIDE] and OUTSIDE in entries[0]["reason"]
+    assert len(entries) == 1 and entries[0]["paths"] == [GUARDED] and GUARDED in entries[0]["reason"]
     assert "next" not in reply and "row" not in "".join(reply.get("applied", ()))
 
 
 def test_unwidenable_verbatim_with_out_of_scope_is_a_ruling_quote_and_is_not_checked(unbound: Path) -> None:
     outcome: dict = {}
     with pytest.raises(rl.LedgerRefused) as exc:
-        rl.revise(unbound, RUN, verbatim=f"fix {OUTSIDE}", out_of_scope=["R1"], outcome=outcome)
-    assert "verbatim_refused" not in outcome and OUTSIDE not in str(exc.value)
+        rl.revise(unbound, RUN, verbatim=f"widen the footprint to {GUARDED}", out_of_scope=["R1"], outcome=outcome)
+    assert "verbatim_refused" not in outcome and GUARDED not in str(exc.value)

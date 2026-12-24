@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import land_remainder as lane
 from coordinator_core.ops.dispatch_emit import land_remainder_contract as contract
 from coordinator_core.ops.dispatch_emit import land_remainder_snapshot as snapshot
 from coordinator_core.ops.dispatch_emit import land_remainder_writeset as writeset
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
@@ -91,7 +92,7 @@ def _freeze(repo: Path, *paths: str) -> str:
 
 
 def test_freeze_replies_a_snapshot_id_and_records_the_blobs(repo) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     sid = _freeze(repo, "a/one.py")
     record = snapshot.load(repo, RUN, sid)
     assert record is not None and set(record["blobs"]) == {"a/one.py"}
@@ -106,7 +107,7 @@ def test_freeze_refuses_a_path_outside_the_write_set(repo) -> None:
 
 
 def test_post_freeze_worktree_edit_is_not_landed(repo, child_spawns) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     sid = _freeze(repo, "a/one.py")
     _write(repo, "a/one.py", EDITED)
     pending = lane.land(repo, {"run_id": RUN, "snapshot_id": sid, "take_frozen": True})
@@ -121,7 +122,7 @@ def test_post_freeze_worktree_edit_is_not_landed(repo, child_spawns) -> None:
 
 
 def test_a_diverged_worktree_is_refused_naming_the_path_and_commits_nothing(repo) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     sid = _freeze(repo, "a/one.py")
     _write(repo, "a/one.py", EDITED)
     before = _git(["rev-parse", "HEAD"], repo)
@@ -133,8 +134,8 @@ def test_a_diverged_worktree_is_refused_naming_the_path_and_commits_nothing(repo
 
 
 def test_an_undiverged_worktree_lands_the_frozen_blobs_without_take_frozen(repo) -> None:
-    _write(repo, "a/one.py", FROZEN)
-    _write(repo, "b/two.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "b/two.py", FROZEN)
     sid = _freeze(repo, "a/one.py", "b/two.py")
     reply = lane.land(repo, {"run_id": RUN, "snapshot_id": sid})
     assert reply["landed"] is True and reply["diverged"] == []
@@ -158,7 +159,7 @@ def test_a_snapshot_with_a_path_outside_the_write_set_is_refused(repo) -> None:
 
 
 def test_a_snapshot_recorded_under_the_wrong_run_lands_and_is_reattributed(repo) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     sid = snapshot.freeze(repo, OTHER_RUN, ["a/one.py"])
     unknown = lane.land(repo, {"run_id": RUN, "snapshot_id": sid})
     assert unknown["refused"] == contract.REFUSED_SNAPSHOT_UNKNOWN
@@ -170,7 +171,7 @@ def test_a_snapshot_recorded_under_the_wrong_run_lands_and_is_reattributed(repo)
 
 
 def test_an_external_snapshot_id_lands_the_given_blob_map(repo, child_spawns) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     blob = _git(["hash-object", "-w", "a/one.py"], repo).strip()
     reply = lane.land(
         repo, {"run_id": RUN, "freeze": True, "frozen_blobs": {"a/one.py": blob}, "snapshot_id": "peer-gate-31"},
@@ -200,7 +201,7 @@ def test_a_non_hex_blob_sha_is_refused_at_freeze(repo) -> None:
 
 
 def test_a_snapshot_id_with_a_path_list_is_refused_at_freeze(repo) -> None:
-    _write(repo, "a/one.py", FROZEN)
+    journaled_write(repo, RUN, "a/one.py", FROZEN)
     reply = lane.land(repo, {"run_id": RUN, "freeze": True, "paths": ["a/one.py"], "snapshot_id": "x1"})
     assert reply["refused"] == "freeze-failed"
     ok = lane.land(repo, {"run_id": RUN, "freeze": True, "paths": ["a/one.py"]})

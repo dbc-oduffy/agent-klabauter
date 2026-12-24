@@ -1,8 +1,10 @@
 """Behavior pins for the Codex SessionStart hook's worker doctrine pointer."""
 import importlib.util
 import json
+import runpy
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,7 +70,7 @@ def test_marker_set_injects_pointer_even_without_a_thread_id(tmp_path, monkeypat
     assert out == {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": hook.WORKER_POINTER}}
 
 
-@pytest.mark.parametrize("value", [None, "", "  "])
+@pytest.mark.parametrize("value", [None, "", "  ", "0", "false", "NO"])
 def test_marker_unset_or_blank_injects_nothing(tmp_path, monkeypatch, value):
     monkeypatch.delenv(wm.WORKER_ENV, raising=False)
     if value is not None:
@@ -76,6 +78,20 @@ def test_marker_unset_or_blank_injects_nothing(tmp_path, monkeypatch, value):
     out = hook.run(PAYLOAD, tmp_path / "peers.json")
     assert "hookSpecificOutput" not in out
     assert hook.run({}, tmp_path / "peers.json") is None
+
+
+@pytest.mark.parametrize("flag", ["1", "yes", " TrUe ", "unknown"])
+def test_truthy_worker_pointer_has_current_document(tmp_path, monkeypatch, flag):
+    monkeypatch.setenv(wm.WORKER_ENV, flag)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json")
+    assert "coordinator/docs/wiki/non-claude-workers/worker-mode.md" in out["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("key", ["agent_id", "agentId"])
+def test_explicit_identity_with_false_flag_gets_worker_pointer(tmp_path, monkeypatch, key):
+    monkeypatch.setenv(wm.WORKER_ENV, "false")
+    out = hook.run({**PAYLOAD, key: "child"}, tmp_path / "peers.json")
+    assert out["hookSpecificOutput"]["additionalContext"] == hook.WORKER_POINTER
 
 
 def test_thread_without_engine_address_registers_nothing(tmp_path, monkeypatch):
@@ -426,12 +442,56 @@ def test_bind_thread_registers_with_the_supplied_holder_and_skips_the_model_chec
     assert (row["codexPid"], row["codexProcStart"]) == (TUI, "tui-start") and calls[0]["source"] == "startup"
 
 
-def test_bind_thread_refuses_a_child_session(tmp_path, engine_allocator):
+@pytest.mark.parametrize("signal", ["agent_id", "role", "parent", "codex", "agy"])
+def test_bind_thread_refuses_a_child_session(tmp_path, engine_allocator, monkeypatch, signal):
     root, registry, calls = engine_allocator
     peers = tmp_path / "peers.json"
-    out = hook.bind_thread({"session_id": THREAD, "cwd": str(tmp_path), "agent_id": "child"}, HOLDER,
+    payload = {"session_id": THREAD, "cwd": str(tmp_path)}
+    monkeypatch.setenv(wm.WORKER_ENV, "false")
+    if signal == "agent_id":
+        payload["agent_id"] = "child"
+    elif signal == "role":
+        monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "reviewer")
+    elif signal == "parent":
+        monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "parent")
+    else:
+        monkeypatch.setenv(wm.WORKER_ENV, signal)
+    out = hook.bind_thread(payload, HOLDER,
                            engine_root=str(root), peers_file=peers, registry_dir=registry)
     assert out is None and calls == [] and not peers.exists()
+
+
+@pytest.mark.parametrize("agent", ["codex", "agy"])
+def test_real_launcher_marker_reaches_worker_consumers(tmp_path, monkeypatch, engine_allocator, agent):
+    from coordinator_core.host_hooks.contract import worker_env_agent_id
+
+    launch = runpy.run_path(str(BIN / "agent-worker-launch.py"))["launch"]
+    root, registry, calls = engine_allocator
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(wm, "preflight", lambda *a, **k: SimpleNamespace(ok=True))
+    branch = wm.worker_branch(agent, "synthetic", "2026-12-24")
+    env = {}
+    observed = []
+
+    def git(cwd, *args):
+        assert cwd == str(tmp_path)
+        return 0, branch if args[0] == "rev-parse" else ""
+
+    def observe(*args):
+        observed.append(env[wm.WORKER_ENV])
+
+    assert launch(agent, [], wm=wm, git=git, execv=observe, environ=env,
+                  native_executable=agent, host="synthetic", today="2026-12-24", platform="linux") == 0
+    assert observed == [agent]
+    assert hook.worker_pointer(env) == hook.WORKER_POINTER
+    assert worker_env_agent_id(THREAD, env) == THREAD
+    monkeypatch.setenv(wm.WORKER_ENV, observed[0])
+    peers = tmp_path / "peers.json"
+    payload = {"session_id": THREAD, "cwd": str(tmp_path)}
+    out = hook.run(payload, peers, registry, engine_root=str(root))
+    assert out["hookSpecificOutput"]["additionalContext"] == hook.WORKER_POINTER
+    assert hook.bind_thread(payload, HOLDER, str(root), peers, registry) is None
+    assert calls == [] and not peers.exists()
 
 
 def test_binding_at_start_then_at_session_start_leaves_one_row_with_one_name(tmp_path, engine_allocator, monkeypatch):

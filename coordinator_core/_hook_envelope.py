@@ -237,6 +237,27 @@ def no_advisory() -> dict:
     return {}
 
 
+_PLAIN_STDOUT_KEY = "plainStdout"
+
+
+def plain_stdout(text: str) -> dict:
+    """An answer hook-run prints as `text` itself, for events whose stdout is read as plain text."""
+    return {_PLAIN_STDOUT_KEY: text}
+
+
+def render_stdout(result: object, event_name: str | None = None) -> str:
+    """The exact stdout for a hook answer: a `plain_stdout` text as is, nothing for an empty
+    PreCompact answer, else one line of JSON."""
+    text = result.get(_PLAIN_STDOUT_KEY) if isinstance(result, dict) else None
+    if isinstance(text, str) and text.strip():
+        return text
+    if event_name == "PreCompact" and not result:
+        return ""
+    import json
+
+    return json.dumps(result) + "\n"
+
+
 def payload_of(params: object) -> dict:
     if not isinstance(params, dict):
         return {}

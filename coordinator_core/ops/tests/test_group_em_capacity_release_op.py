@@ -99,11 +99,17 @@ def test_a_caller_supplied_session_param_is_refused(home: Path, key: str) -> Non
         {"box_id": "x", "run": "go-a", "pids": [0]},
         {"box_id": "x", "run": "go-a", "pids": [True]},
         {"box_id": "x", "run": "go-a", "pids": "12"},
-        {"box_id": "x", "run": "go-a", "extra": 1},
     ],
 )
 def test_a_bad_param_is_an_error_object(home: Path, params: dict) -> None:
     assert "error" in _call(params)
+
+
+def test_an_unknown_param_is_refused_by_name(home: Path) -> None:
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "groupem.capacity_release",
+           "params": {"box_id": "x", "run": "go-a", "extra": 1}}
+    error = asyncio.run(ipc.dispatch_message(msg))["error"]
+    assert error["code"] == ipc.INVALID_PARAMS and "extra" in error["message"]
 
 
 def test_an_end_with_a_live_pid_keeps_the_grant(home: Path) -> None:

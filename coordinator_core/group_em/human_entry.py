@@ -1,8 +1,9 @@
 """
 coordinator_core.group_em.human_entry -- proof that a session's Group EM entry was a human-typed
 `/group-em`, read from the session's own transcript; a Codex session's home-start is read from
-its native rollout's harness-written `session_meta` line, and a Grok session's from its native
-`summary.json`.
+its native rollout's harness-written `session_meta` line, a Grok session's from its native
+`summary.json`, and that of any engine an operator-facing app runs from the app's own start record
+(`operator_start`).
 
 Ported from DoE `coordinator/hooks/scripts/_group_em_human_entry.py` (same names, same return
 shape, so that copy can forward here). The transcript path is derived from the session id and
@@ -69,8 +70,8 @@ HOME_START_REFUSAL_MESSAGE = (
 )
 
 # A `-p`/SDK launch records `sdk-cli`; only an interactive terminal launch records `cli`, so a
-# headless spawn in the home cannot claim the PM's start.
-_INTERACTIVE_ENTRYPOINTS = frozenset({"cli"})
+# headless spawn in the home cannot claim the PM's start. `cockpit` is an operator-start record.
+_INTERACTIVE_ENTRYPOINTS = frozenset({"cli", "cockpit"})
 
 _CWD_NEEDLE = b'"cwd"'
 
@@ -322,6 +323,29 @@ def _grok_start_entry(path: Path, session_id: str) -> dict | None:
     return entry
 
 
+def _operator_start_entry(session_id: str) -> dict | None:
+    """The start an operator made from an app's window. It names the session by its coordinator id,
+    which no engine's own record does, so it answers alone."""
+    from coordinator_core.group_em import operator_start
+
+    record = operator_start.read(session_id)
+    if record is None:
+        return None
+    return {
+        "transcript": str(operator_start.record_path(session_id)),
+        "uuid": session_id,
+        "timestamp": record["started_at"],
+        "cwd": record["cwd"],
+        "harness": record["provider"],
+        "entrypoint": record["host"],
+    }
+
+
+def operator_start_vouches(session_id: str, projects_root: Path | None = None) -> bool:
+    """True when the session's start evidence is an operator-start record, not a transcript."""
+    return not _claude_transcript_paths(session_id, projects_root) and _operator_start_entry(session_id) is not None
+
+
 def earliest_cwd_entry(
     session_id: str,
     projects_root: Path | None = None,
@@ -334,10 +358,17 @@ def earliest_cwd_entry(
     SessionStart attachment, and each file is read only to it. Codex: the rollout's `session_meta`
     first line. Codex rollouts for one id that disagree on cwd or entrypoint yield an entry with
     `contradiction` set. Grok: the session's `summary.json` (`grok_root` defaults to the native
-    store under `GROK_HOME`). Returns `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+    store under `GROK_HOME`). An operator-start record outranks the Codex and Grok records: the
+    app that wrote it runs the engine headless, so the engine's record cannot say who started it.
+    It never outranks a Claude transcript, which can.
+    Returns `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+    claude_paths = _claude_transcript_paths(session_id, projects_root)
+    operator = None if claude_paths else _operator_start_entry(session_id)
+    if operator is not None:
+        return operator
     candidates = [
         entry
-        for entry in (_claude_cwd_entry(path) for path in _claude_transcript_paths(session_id, projects_root))
+        for entry in (_claude_cwd_entry(path) for path in claude_paths)
         if entry is not None
     ]
     candidates += [

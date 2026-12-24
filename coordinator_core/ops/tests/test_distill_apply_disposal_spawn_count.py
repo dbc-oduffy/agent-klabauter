@@ -31,6 +31,7 @@ def _run(n: int, tmp_path: Path, monkeypatch, fail_log_add: bool) -> list[tuple[
     monkeypatch.setattr(mod, "_run_git", fake_run_git)
     monkeypatch.setattr(mod, "_write_denormalizations", fake_write)
     monkeypatch.setattr(mod, "rel_id", lambda p, root: Path(p).name)
+    monkeypatch.setattr(mod, "commit_paths", lambda *a, **k: calls.append(("land",)))
     denorm = [
         {"parent": p.name, "child": c.name, "successor_ref": "x", "provenance_comment": "y"}
         for p, c in zip(parents, tracked)

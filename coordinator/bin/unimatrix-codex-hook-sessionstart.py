@@ -43,10 +43,17 @@ HOOK = "unimatrix-codex-hook-sessionstart"
 NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
+_SIBLINGS: dict = {}
+
+
 def load_sibling(name) -> "ModuleType":
+    cached = _SIBLINGS.get(name)
+    if cached is not None:
+        return cached
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _SIBLINGS[name] = mod
     return mod
 
 
@@ -323,8 +330,8 @@ def drop_peer_rows(peers_file, targets):
 
 
 WORKER_POINTER = (
-    "Worker mode: you were launched by the PM as an autonomous worker on your own branch. "
-    "Doctrine: coordinator-content-repo coordinator/docs/wiki/worker-mode.md (read it before acting)."
+    "Worker mode: you were launched as an autonomous stage worker. "
+    "Doctrine: coordinator/docs/wiki/non-claude-workers/worker-mode.md — stay within declared scope and never call engine_ask.submit."
 )
 
 
@@ -340,10 +347,13 @@ def worker_env_name():
         return "COORDINATOR_AGENT_WORKER"
 
 
-def worker_pointer(env=None):
-    """WORKER_POINTER when the worker env marker is set and non-empty in env, else None."""
+def worker_pointer(env=None, payload=None):
+    """WORKER_POINTER when an explicit worker flag or agent identity is present, else None."""
     env = os.environ if env is None else env
-    return WORKER_POINTER if str(env.get(worker_env_name(), "")).strip() else None
+    payload = payload if isinstance(payload, dict) else {}
+    flag = str(env.get(worker_env_name()) or "").strip().lower()
+    identity = any(isinstance(payload.get(key), str) and payload[key].strip() for key in ("agent_id", "agentId"))
+    return WORKER_POINTER if flag not in ("", "0", "false", "no") or identity else None
 
 
 def resolve_engine_root(explicit) -> tuple:
@@ -495,7 +505,7 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     With engine_root the engine allocates the thread's address first, so publishing is never unbound.
     """
     model_status = verify_startup_model(payload)
-    pointer = worker_pointer()
+    pointer = worker_pointer(payload=payload)
     sid = payload.get("session_id")
     child = _is_child(payload, registry_dir, pointer)
     out = None
@@ -517,7 +527,7 @@ def bind_thread(payload, holder, engine_root=None, peers_file=None, registry_dir
     Applies run()'s child and worker exclusion; engine_root defaults to the registry's engine."""
     if engine_root is None:
         engine_root, _ = resolve_engine_root(None)
-    if _is_child(payload, registry_dir, worker_pointer(), launched=True):
+    if _is_child(payload, registry_dir, worker_pointer(payload=payload), launched=True):
         return None
     sid = payload.get("session_id")
     binding = allocate_engine_address({**payload, "thread_source": "cli"}, engine_root) if engine_root else None

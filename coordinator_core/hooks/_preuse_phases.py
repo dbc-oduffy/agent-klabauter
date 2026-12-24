@@ -56,14 +56,14 @@ _ABANDONED: contextvars.ContextVar[Optional[threading.Event]] = contextvars.Cont
 _HELD: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("preuse_held_verdict", default=None)
 
 
-def hold_verdict(out: Any) -> None:
-    """Record the chain's computed verdict (first call wins; a non-dict or None is not held).
-    A deadline stop or an in-flight abandonment after this answers `out`, not `no_advisory()`.
+def hold_verdict(out: Any, *, latest: bool = False, unfinished: Optional[Callable[[], dict]] = None) -> None:
+    """Record the chain's computed verdict (first call wins unless `latest`; a non-dict or None is not held).
+    A deadline stop or an in-flight abandonment after this answers `out`, not `no_advisory()`; with
+    `unfinished` it answers `unfinished()` instead, called once, for a guard that was still to answer.
     A no-op outside `run_phased`."""
     slot = _HELD.get()
-    if slot is not None and isinstance(out, dict) and "verdict" not in slot:
-        slot["verdict"] = out
-        slot["held"] = True
+    if slot is not None and isinstance(out, dict) and (latest or "verdict" not in slot):
+        slot.update(verdict=out, held=True, unfinished=unfinished)
 
 
 def _told_not_denied(verdict: dict) -> dict:
@@ -84,6 +84,8 @@ def _held_or_no_advisory(slot: dict, params: dict, no_verdict: Optional[Callable
     while node is not None:
         verdict = node.get("verdict")
         if verdict is not None:
+            if node.get("unfinished"):
+                return node["unfinished"]()
             return verdict if node is slot or node.get("held") else _told_not_denied(verdict)
         node = node.get("inner")
     return no_verdict(params) if no_verdict else no_advisory()
@@ -117,15 +119,15 @@ def already_answered() -> bool:
 _LOG_WAIT_SECS = 0.05
 
 
-def log_unjudged(event: dict, cause: str, refused: bool) -> None:
-    """One fail-open log line for a shell command answered without a verdict. Never raises, never holds the answer."""
+def log_unjudged(event: dict, cause: str, refused: bool, op: str = "hooks.preuse_bash_dispatch") -> None:
+    """One fail-open log line for a call answered without a verdict. Never raises, never holds the answer."""
     def write() -> None:
         try:
             from coordinator_core.warm.hook_http import record_failure
 
             detail = f"{cause}; {'refused' if refused else 'allowed, not evaluated'}"
             record_failure(
-                "PreToolUse", "guard-unjudged", detail, event.get("session_id"), "hooks.preuse_bash_dispatch", "no-verdict"
+                "PreToolUse", "guard-unjudged", detail, event.get("session_id"), op, "no-verdict"
             )
         except Exception:  # noqa: BLE001
             pass
@@ -138,6 +140,17 @@ def log_unjudged(event: dict, cause: str, refused: bool) -> None:
         thread.join(_LOG_WAIT_SECS)
     except RuntimeError:  # no thread to be had
         pass
+
+
+def told_unjudged(event: dict, cause: str = "ran past the hook deadline") -> dict:
+    """The answer for a file, agent, search or message call its guards gave no verdict on: allowed, told and logged.
+    A shell call has `preuse_bash_dispatch.no_verdict`, which refuses what cannot be got back. Never raises."""
+    from coordinator_core._hook_envelope import context_only
+
+    tool = str(event.get("tool_name") or "tool")
+    log_unjudged(event, f"the {tool} guards {cause}", False, "hooks.dispatch_event")
+    message = f"coordinator: the {tool} guards did not finish; allowed, not evaluated."
+    return {"systemMessage": message, **context_only("PreToolUse", message)}
 
 
 def past_deadline() -> bool:

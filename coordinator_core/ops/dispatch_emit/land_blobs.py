@@ -227,6 +227,7 @@ def _own_image(root: Path, common: Path, run_id: str, rel: str, head_entry, data
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.ops.dispatch_emit import own_edit_journal
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.own_delta_live import drops_standing
 
     entries = [*own_edit_journal.entries(record_dir(root, run_id)).get(rel, ()), *adopted]
     if not entries:
@@ -248,6 +249,9 @@ def _own_image(root: Path, common: Path, run_id: str, rel: str, head_entry, data
 
     image = own_edit_journal.replay(head, [e for e in entries if held(e)], root=root, path=rel)
     if image is None:
+        return None
+    # invariant: a whole-file write older than a commit replays without that commit's lines.
+    if head is not None and drops_standing(head.replace(b"\r\n", b"\n"), image, lf):
         return None
     return image.replace(b"\n", b"\r\n") if b"\r\n" in data else image
 

@@ -51,7 +51,11 @@ def _claimant_ids(root: Path, run_id: str, rel: str, holders: Mapping[str, bool]
     from coordinator_core.ops.dispatch_emit import run_hunk_claims, run_write_prints, sibling_claims
 
     ids = {h for h in holders if h != run_id}
-    for other, _stamp in sibling_claims._stamped_candidates(root):
+    try:
+        candidates = sibling_claims._stamped_candidates(root)
+    except sibling_claims.LiveIndexUnavailable:  # `holders` still name their hunks
+        candidates = []
+    for other, _stamp in candidates:
         if other != run_id and other not in ids and rel in (run_write_prints.read(root, other) or {}):
             ids.add(other)
     pool = {i: True for i in ids}

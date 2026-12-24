@@ -31,7 +31,7 @@ _RUN_TESTS_TEXT = re.compile(
     r"\b(?:re-?)?run(?:ning)?(?: (?:the|your|all|these|its))?(?: (?:scoped|affected|covering|owed|relevant))? tests?\b",
     re.IGNORECASE,
 )
-_REVERIFY = re.compile(r"Review re-verify|review\.reverify|_reviewReverify")
+_REVERIFY = re.compile(r"Review re-verify|review\.reverify(?!\.(?:sample|changed_since)\b)|_reviewReverify")
 
 #: Text the review composer emits that names the test leg or asks for tests; replaced in the land script.
 _REVIEW_REWRITES = (

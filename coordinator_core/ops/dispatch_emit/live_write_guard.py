@@ -279,7 +279,9 @@ def _own_in_bytes(
     `live` there) and every peer delta is readable and misses it. A hunk any peer holder's delta also reaches (the
     first such holder is its owner), one the run's write print does not vouch for, or any unreadable input is not
     own (unknown holds)."""
-    if not run_id:
+    from coordinator_core.ops.dispatch_emit import sibling_claims
+
+    if not run_id or sibling_claims.LIVE_INDEX_UNAVAILABLE in holders:
         return set(), {}
     try:
         from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -319,16 +321,18 @@ def _declaring_peers(root: Path, run_id: Optional[str], rel: str) -> list[str]:
     """Unlanded runs other than `run_id` and its own earlier attempts whose manifest declares `rel`: the runs
     whose recorded delta may sit in a file a leg has just rewritten. Unlike `sibling_run_claims` this does not
     read the tree's dirt, which is exactly what a dropped hunk erased. A run whose hold on `rel` was released
-    (`dispatch.release_halted_path`) is not listed. Zero spawns; unknown yields none."""
-    try:
-        from coordinator_core.ops.dispatch_emit import release_halted_path, run_hunk_claims, sibling_claims
+    (`dispatch.release_halted_path`) is not listed. Zero spawns; an unknown run list yields `LIVE_INDEX_UNAVAILABLE`."""
+    from coordinator_core.ops.dispatch_emit import release_halted_path, run_hunk_claims, sibling_claims
 
+    try:
         declared = [
             r for r in sibling_claims._unlanded_run_ids(root, run_id)
             if r != run_id and sibling_claims._declares(root, r, rel) and release_halted_path.hold_reason(root, r, rel) is None
         ]
         kin = run_hunk_claims.own_lineage(root, run_id or "", {r: False for r in declared}) if run_id else set()
         return [r for r in declared if r not in kin]
+    except sibling_claims.LiveIndexUnavailable:  # `_own_in_bytes` then takes no hunk for the run's own
+        return [sibling_claims.LIVE_INDEX_UNAVAILABLE]
     except Exception:  # noqa: BLE001 -- unknown peers: the claim scan alone decides
         return []
 

@@ -4,9 +4,9 @@ Notes each Windows background Bash launch, and each call the harness auto-backgr
 (timedOutAfterMs), as backgroundTaskId -> (session, tool_use_id, command, launch mark) in the
 box-wide store, so the PreToolUse(TaskStop) reaper can find the orphan tree that launch left. A
 timed-out read-only search is reaped at the instant; every other call is only recorded. Never
-denies, never raises. Off Windows it is a no-op. A literal detached launch (nohup, trailing &,
-Start-Process) or any run_in_background launch also leaves one session-stamped spawn-ledger row per
-corroborated pid.
+denies, never raises. On every OS a subagent's call first closes its own-edit window; off Windows
+it does nothing else. A literal detached launch (nohup, trailing &, Start-Process) or any
+run_in_background launch also leaves one session-stamped spawn-ledger row per corroborated pid.
 """
 
 from __future__ import annotations
@@ -103,21 +103,17 @@ def _create_time(pid: int) -> "float | None":
         return None
 
 
-def _detached_needles(command: str, run_in_background: bool = False) -> list:
+def _detached_needles(command: str, run_in_background: bool = False, powershell: bool = False) -> list:
     """Argv needles (stem-normalised) of each detached stage: the stage itself (matches a nohup.exe
     wrapper) and its peeled form (matches the wrapped child). A run_in_background launch detaches
     every stage."""
-    from coordinator_core.bash_guards._command_tokenizer import (
-        _peel_command_position,
-        tokenize_full_command,
-    )
+    from coordinator_core.bash_guards._command_tokenizer import _peel_command_position
     from coordinator_core.bash_guards._taskstop_attribution import _argv
     from coordinator_core.ops import _spawn_ledger as ledger
 
-    tokens = tokenize_full_command(command)
-    if tokens is None:
+    stages = ledger.command_stages(command, powershell)
+    if stages is None:
         return []
-    stages = ledger._stages_with_separator(tokens)
     out = []
     for i, (stage, sep) in enumerate(stages):
         if stage[0].rsplit("/", 1)[-1] == "disown":
@@ -160,12 +156,13 @@ def _capture_ledger(payload: dict, tool_input: dict, tool_response: dict, mark: 
     command = _str(tool_input.get("command"))
     session_id = _str(payload.get("session_id"))
     in_bg = tool_input.get("run_in_background") is True
+    powershell = payload.get("tool_name") == "PowerShell"
     if (
         not ledger.valid_session_id(session_id)
-        or ledger.detach_shape(command, run_in_background=in_bg) != "recordable"
+        or ledger.detach_shape(command, run_in_background=in_bg, powershell=powershell) != "recordable"
     ):
         return
-    needles = _detached_needles(command, in_bg)
+    needles = _detached_needles(command, in_bg, powershell)
     if not needles:
         return
     lo, hi = _window(mark)
@@ -213,17 +210,29 @@ def _capture_ledger(payload: dict, tool_input: dict, tool_response: dict, mark: 
             ledger.write_row(ledger.LedgerRow(p.pid, created, session_id, agent_id, _argv(text)))
 
 
+def _close_shell_window(payload: dict) -> None:
+    """Close the own-edit window or writer span of the call that just ran; fails open."""
+    try:
+        from coordinator_core.write_guards import record_run_own_edit
+
+        record_run_own_edit.close_shell_window(payload)
+    except Exception:
+        return
+
+
 @register_op("hooks.taskstop_launch_recorder")
 def _handler(params: dict, repo_root=None) -> dict:
-    """Record a background Bash launch or a timed-out call, and reap a timed-out read-only
-    search at once; always returns no_advisory()."""
+    """Close a subagent's own-edit window, record a background Bash launch or a timed-out call, and reap a
+    timed-out read-only search at once; always returns no_advisory()."""
     payload = payload_of(params)
     mark = _filetime_now()
     try:
-        if sys.platform != "win32":
-            return no_advisory()
         tool_name = payload.get("tool_name")
         if tool_name not in ("Bash", "PowerShell"):
+            return no_advisory()
+        # before the platform return: every OS closes its own-edit windows.
+        _close_shell_window(payload)
+        if sys.platform != "win32":
             return no_advisory()
         tool_input = payload.get("tool_input")
         tool_response = payload.get("tool_response")

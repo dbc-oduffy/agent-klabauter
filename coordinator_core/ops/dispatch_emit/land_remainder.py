@@ -167,6 +167,17 @@ def _land_snapshot(root: Path, run_id: str, params: dict) -> dict:
             "commit-refused", "frozen blobs absent from the object store: " + ", ".join(absent),
             diverged=differs, snapshot_id=sid,
         )
+    from coordinator_core.git.git_objects import read_object
+
+    landing = {p: found[1] for p in paths if (found := read_object(common, blobs[p])) is not None}
+    by_claim: set = set()
+    unrecorded = _unrecorded(
+        root, run_id, paths, landing, {"snapshot_id": sid, "snapshot_run_id": holder}, by_claim=by_claim,
+    )
+    if unrecorded:
+        from coordinator_core.ops.dispatch_emit.write_proof import NO_RECORD_OF_A_WRITE
+
+        return _refusal(NO_RECORD_OF_A_WRITE, f"landing refused: {unrecorded}", diverged=differs, snapshot_id=sid)
     verdict = verify.verify_remainder(root, run_id, [], blobs=blobs)
     if verdict.get("refused"):
         return _reply(
@@ -189,8 +200,31 @@ def _land_snapshot(root: Path, run_id: str, params: dict) -> dict:
     _release_landed_claims(root, paths)
     return _reply(
         landed=True, sha=outcome.sha, retest=verdict.get("retest"), paths=paths, landed_chunks=chunks,
-        diverged=differs, snapshot_id=sid, reattributed=moved,
+        diverged=differs, snapshot_id=sid, reattributed=moved, **_overlaps(root, run_id, paths), **_claimed(by_claim),
     )
+
+
+def _overlaps(root: Path, run_id: str, paths: list[str]) -> dict:
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    out: dict = {}
+    hand_edit_record.add_note(out, "shell_overlaps", lambda: hand_edit_record.overlap_notes(root, run_id, paths))
+    return out
+
+
+def _claimed(by_claim: set) -> dict:
+    return {"landed_by_claim": sorted(by_claim)} if by_claim else {}
+
+
+def _unrecorded(root: Path, run_id: str, paths: list[str], landing: Optional[dict] = None, snapshot: Optional[dict] = None, *, by_claim: set) -> str:
+    """The refusal text when no record shows the run wrote the bytes of a path (``landing``, else the worktree's), or
+    deleted it; '' when all are its own. ``by_claim`` (out-param) receives the paths a CLI write claim proves."""
+    from coordinator_core.ops.dispatch_emit import write_proof
+    from coordinator_core.ops.dispatch_emit.refire_own_delta_union import own_delta_union
+
+    union = own_delta_union(root, run_id)
+    left = write_proof.unproven(root, run_id, paths, union, whole=True, landing=landing, by_claim=by_claim)
+    return write_proof.remedy(root, run_id, left, union, landing=landing, snapshot=snapshot) if left else ""
 
 
 def land(root: Path, params: dict) -> dict:
@@ -238,6 +272,12 @@ def land(root: Path, params: dict) -> dict:
     if not to_stage:
         return _reply(omitted=omitted_reply, nothing_to_commit=True)
 
+    by_claim: set = set()
+    unrecorded = _unrecorded(root, run_id, to_stage, by_claim=by_claim)
+    if unrecorded:
+        from coordinator_core.ops.dispatch_emit.write_proof import NO_RECORD_OF_A_WRITE
+
+        return _refusal(NO_RECORD_OF_A_WRITE, f"landing refused: {unrecorded}", omitted=omitted_reply)
     verdict = verify.verify_remainder(root, run_id, to_stage)
     if verdict.get("refused"):
         return _reply(
@@ -267,7 +307,8 @@ def land(root: Path, params: dict) -> dict:
     _release_landed_claims(root, paths + deleted)
     return _reply(
         landed=True, sha=outcome.sha, omitted=omitted_reply, retest=verdict.get("retest"),
-        paths=sorted(paths + deleted), landed_chunks=chunks,
+        paths=sorted(paths + deleted), landed_chunks=chunks, **_overlaps(root, run_id, paths + deleted),
+        **_claimed(by_claim),
     )
 
 

@@ -1,4 +1,5 @@
-"""`own_hunk_candidate.candidate`: a peer that landed, or whose recorded delta is already in HEAD, never owns a hunk."""
+"""`own_hunk_candidate.candidate`: a peer that landed, or whose recorded delta is already in HEAD, never owns a hunk.
+A line HEAD lacks and only a landed run recorded is not the current run's either: nobody is proven to own it."""
 
 from __future__ import annotations
 
@@ -87,9 +88,21 @@ def test_a_peer_recorded_landed_never_owns_the_hunk(repo):
 
     res = _candidate(repo)
 
+    assert res["refused"] == ohc.NO_EVIDENCE
+    assert [f["owner"] for f in res["foreign"]] == [ohc.UNKNOWN_OWNER]
+    assert PEER not in ohc._peer_dirs(repo, OWN, X)
+
+
+def test_a_landed_peers_line_the_run_recorded_too_is_the_runs_own(repo):
+    _peer_keeps_the_hunk(repo, PEER, _body(x30="x_30 = 'HUNK'"))
+    _peer_keeps_the_hunk(repo, OWN, _body(x30="x_30 = 'HUNK'"))
+    (_rdir(repo, PEER) / "halted.json").write_text(
+        json.dumps({"run_id": PEER, "status": "landed", "sha": "a7bf000aee"}), encoding="utf-8")
+
+    res = _candidate(repo)
+
     assert res["excluded"] == []
     assert res["bytes"] == _body(x30="x_30 = 'HUNK'")
-    assert PEER not in ohc._peer_dirs(repo, OWN, X)
 
 
 def test_a_peer_whose_recorded_delta_is_already_in_head_never_owns_the_hunk(repo):
@@ -112,7 +125,7 @@ def test_an_unreadable_liveness_check_keeps_the_peer(repo, monkeypatch):
     def boom(*_a, **_k):
         raise OSError("unreadable")
 
-    monkeypatch.setattr(hunk_provenance, "_co_owner_live", boom)
+    monkeypatch.setattr(hunk_provenance, "_delta_in_head", boom)
 
     assert PEER in ohc._peer_dirs(repo, OWN, X)
     assert _candidate(repo)["owner"] == PEER

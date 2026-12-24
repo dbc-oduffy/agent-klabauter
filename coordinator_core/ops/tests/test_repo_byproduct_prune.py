@@ -121,7 +121,10 @@ def test_end_to_end(tmp_path, monkeypatch):
     _unit(root, "scratch/warp/done", 40)
     _unit(root, "scratch/warp/live", 40)
 
+    spawned: list = []
+
     def _no_spawn(*a, **k):
+        spawned.append(a)
         raise AssertionError("subprocess spawned during run_prune")
 
     monkeypatch.setattr(subprocess, "Popen", _no_spawn)
@@ -130,6 +133,7 @@ def test_end_to_end(tmp_path, monkeypatch):
     result = prune.run_prune(root, now=NOW)
     spent = time.process_time() - p0
 
+    assert sum("grep" in call[0] for call in spawned) <= 1
     assert result.get("error") is None, result
     assert result["ran"] is True
     assert result["process_ms"] / 1000 < prune.BUDGET_SECONDS
@@ -264,7 +268,9 @@ def test_spawn_if_due(tmp_path):
     stale = time.time() - prune.THROTTLE_SECONDS - 10
     os.utime(_stamp(root), (stale, stale))
     assert prune.spawn_if_due(str(root), spawn=lambda *a: calls.append(a) or True) is True
-    assert calls == [(str(root), "coordinator_core/ops/repo_byproduct_prune.py", [])]
+    assert calls == [
+        (str(root), "coordinator_core/ops/repo_byproduct_prune.py", ["--trigger", "session-start:startup"])
+    ]
     assert prune.spawn_if_due(str(root), spawn=lambda *a: (_ for _ in ()).throw(RuntimeError())) is False
 
 
@@ -280,7 +286,7 @@ def test_budget_exhaustion_leaves_stamp_unwritten_and_runs_no_subprocess(tmp_pat
 
     monkeypatch.setattr(subprocess, "Popen", _no_spawn)
     result = prune.run_prune(root, now=NOW, budget=0.05)
-    assert result == {"ran": False, "budget_exhausted": True}
+    assert (result["ran"], result["budget_exhausted"]) == (False, True)
     assert not _stamp(root).exists()
 
 
@@ -307,7 +313,7 @@ def test_oversized_unit_is_removed_across_budget_exhausted_runs(tmp_path, monkey
         counts.append(_count())
         if result.get("ran"):
             break
-        assert result == {"ran": False, "budget_exhausted": True}
+        assert (result["ran"], result["budget_exhausted"]) == (False, True)
         assert counts[-1] < counts[-2], counts
     assert result["ran"] is True, counts
     assert not big.exists()
@@ -323,6 +329,57 @@ def test_main_runs_in_cwd_repo(tmp_path, monkeypatch):
     monkeypatch.chdir(root)
     assert prune.main(["repo_byproduct_prune.py", "--force"]) == 0
     assert not (root / "scratch/old").exists()
+
+
+def _rows(root: Path) -> "list[dict]":
+    log = root / ".coordinator-local" / "deletions.jsonl"
+    return [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def test_row_is_logged_before_the_removal_and_a_dry_run_logs_none(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0)
+    root = _make_repo(tmp_path)
+    _unit(root, "scratch/old", 100)
+    prune.run_prune(root, now=NOW, apply=False, force=True)
+    assert _rows(root) == []
+
+    seen: list = []
+    real = prune._remove
+
+    def spy(path, budget):
+        seen.append([(r["path"], r["deleter"], r["event"]) for r in _rows(root)])
+        return real(path, budget)
+
+    monkeypatch.setattr(prune, "_remove", spy)
+    monkeypatch.chdir(root)
+    assert prune.main(["repo_byproduct_prune.py", "--force", "--trigger", "session-start:resume"]) == 0
+    assert seen[-1] == [("scratch/old", "repo_byproduct_prune", "deleting")]
+    assert [r["trigger"] for r in _rows(root)] == ["session-start:resume"]
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_codex_scratch_stays_only_while_a_worker_is_live(tmp_path, monkeypatch, live):
+    from coordinator_core.ops import deletion_journal
+
+    _small_policy(monkeypatch, keep=0)
+    monkeypatch.setattr(deletion_journal, "codex_scratch_in_use", lambda root: live)
+    root = _make_repo(tmp_path)
+    for name in ("codex-home", "codex-tmp", "old"):
+        _unit(root, f"scratch/{name}", 100)
+    prune.run_prune(root, now=NOW, force=True)
+    assert (root / "scratch/codex-home").exists() is live
+    assert (root / "scratch/codex-tmp").exists() is live
+    assert not (root / "scratch/old").exists()
+
+
+def test_budget_stop_still_reports_the_journal(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0)
+    root = _make_repo(tmp_path)
+    _unit(root, "scratch/old", 100)
+    monkeypatch.setattr(prune, "_remove", lambda path, budget: False)
+    result = prune.run_prune(root, now=NOW, force=True)
+    assert result["budget_exhausted"] is True
+    assert [t["path"] for t in result["tracked_deleted"]] == ["scratch/old"]
 
 
 def test_module_has_no_shell_out():

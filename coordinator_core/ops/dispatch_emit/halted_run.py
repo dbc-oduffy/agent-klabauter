@@ -691,10 +691,18 @@ def _write(record_dir: Path, payload: dict, *, mirror: bool = True, computed_com
         edits = _fixture_edits(record_dir, leg)
         if edits:
             payload = {**payload, HALT_FIXTURE_EDITS_FIELD: edits}
-    marker_bytes = _marker_bytes(target, payload, computed_command)
-    if marker_bytes is not None:
-        payload = json.loads(marker_bytes)
-        atomic_write_bytes(target, marker_bytes)
+    from coordinator_core.ops.dispatch_emit.ask_contract import run_stage_section
+
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(run_stage_section(Path(record_dir)))
+        except OSError:
+            # A stalled admission cannot suppress durable halt evidence.
+            pass
+        marker_bytes = _marker_bytes(target, payload, computed_command)
+        if marker_bytes is not None:
+            payload = json.loads(marker_bytes)
+            atomic_write_bytes(target, marker_bytes)
     call_io_scope.invalidate(path=target)
     from coordinator_core.ops.dispatch_emit import halted_withheld_index
 
@@ -1352,11 +1360,13 @@ def halt_reason_for(halted: str) -> str:
     return _KIND_REASONS.get(halted) or f"run halted at stage {halted}; the halting stage gave no detail"
 
 
+#: Equal to `ask_compose.NO_RUN_TOKEN_COMMIT_REASON`; spelled here so a halt never imports `ask_compose`.
+NO_RUN_TOKEN_COMMIT_REASON = "commit stage skipped: no run token"
+
+
 def _reason_with_no_token_recovery(reason: object, resume_command: object) -> object:
     """`reason` with the one-call recovery appended when it is the no-run-token commit skip: that call recomposes the
     run's resume script and carries a token, and the finished rows stay credited. Any other reason is returned as is."""
-    from coordinator_core.ops.dispatch_emit.ask_compose import NO_RUN_TOKEN_COMMIT_REASON
-
     if not (isinstance(reason, str) and reason.startswith(NO_RUN_TOKEN_COMMIT_REASON)):
         return reason
     if not (isinstance(resume_command, str) and resume_command) or resume_command in reason:

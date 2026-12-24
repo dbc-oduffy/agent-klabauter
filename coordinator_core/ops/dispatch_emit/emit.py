@@ -417,6 +417,7 @@ from coordinator_core.ops.dispatch_emit.row_excerpts import (
 from coordinator_core.ops.dispatch_emit import symbol_context as _symbol_context
 from coordinator_core.ops.dispatch_emit import fanout_cost as _fanout
 from coordinator_core.ops.dispatch_emit.agent_sidecar import (
+    SIDECAR_ROOT as _SIDECAR_ROOT,
     sidecar_clause as _sidecar_clause,
     sidecar_clause_js as _sidecar_clause_js,
     sidecar_dir as _sidecar_dir,
@@ -4144,15 +4145,32 @@ _CONT_TEXT_JS = (
     "  function _contText(c, prefix) {\n"
     "    return '\\n\\nContinue from ' + c.path + '; the work it records is done; do not redo it. "
     "Read that checkpoint first. If you too reach the context ceiling, write the next checkpoint at ' "
-    f"+ prefix + (c.n + 1) + '.md and reply `{CHECKPOINT_STATUS}: <that path>`.';\n"
+    f"+ prefix + c.next + '.md and reply `{CHECKPOINT_STATUS}: <that path>`.';\n"
     "  }\n"
 )
+
+#: `_ckptOf(id, plan, said, from)`: the checkpoint a reply names, `{path, n}`, or null. It is row `id`'s own, in this
+#: plan's sidecar folder, and numbered `from` or higher: never another row's, never the same one twice. A number past
+#: the asked one is accepted, because an earlier run of the plan can have left that file. `path` is always the
+#: repo-relative one, so an absolute path into another checkout never sends the next executor there.
+_CKPT_OF_JS = r"""  function _ckptOf(id, plan, said, from) {
+    const slug = (x) => String(x).replace(/[^A-Za-z0-9._-]/g, '-');
+    const f = /^(.*?\.checkpoint-\d+\.md)[.,;:!?)\]}>'\u2019]*(?:\\*$|\\+[nrt])/.exec(String(said));
+    const p = f ? f[1].replace(/\\+/g, '/') : '';
+    const at = p.lastIndexOf('@ROOT@');
+    if (at < 0 || !/^(?:(?:\.\/)*|(?:[A-Za-z]:|~)?\/(?:.*\/)?)$/.test(p.slice(0, at))) return null;
+    const m = /^([^\/]+)\/([^\/]+)\/([^\/]+)\.checkpoint-([1-9]\d*)\.md$/.exec(p.slice(at + '@ROOT@'.length));
+    if (!m || m[2] !== slug(id) || m[3] !== id || Number(m[4]) < from) return null;
+    if (plan && m[1] !== slug(plan.split(/[\\\/]/).pop().replace(/(?!^)\.[^.]*$/, ''))) return null;
+    return { path: p.slice(at), n: Number(m[4]) };
+  }
+""".replace("@ROOT@", f"{_SIDECAR_ROOT}/{_SIDECAR_WORKFLOW}/")
 
 
 def _continuation_clause_js(cont: str, checkpoint_prefix: str) -> str:
     """JS expression of the text appended to a row prompt for its n-th continuation executor.
 
-    ``cont`` is the JS expression of the row's ``{n, path}`` continuation record;
+    ``cont`` is the JS expression of the row's ``{n, path, next}`` continuation record;
     ``checkpoint_prefix`` is the checkpoint path up to its number."""
     return f"_contText({cont}, {_js_string_literal(checkpoint_prefix)})"
 
@@ -4168,7 +4186,7 @@ def _agent_call_over(
     """``agent(<prompt>, {...})`` run as ``row``'s agent type and model, labelled ``work:<label_id>``.
 
     ``checkpoint_prefix`` makes the call continuable: ``_runRow`` sets ``_contOf[<label_id>]`` to
-    ``{n, path}`` before it re-runs the closure, and a call that finds it set appends the
+    ``{n, path, next}`` before it re-runs the closure, and a call that finds it set appends the
     continuation clause and is labelled as the row's n-th continuation."""
     row_agent_type = _row_agent_type(row)
     model_override, dropped = effective_agent_model(row_agent_type, row.agent_model)
@@ -6205,7 +6223,7 @@ def _run_row_helper_js(
         f"  const _BG_REFUSAL_RE = {_BG_REFUSAL_JS_RE};\n"
         f"  const _headOf = (t) => {{ const i = t.search({_INBAND_HEAD_JS_RE}); return i > 0 ? t.slice(0, i) : t; }};\n"
         "  const _contOf = {};\n"
-        f"{_CONT_TEXT_JS}"
+        f"{_CONT_TEXT_JS}{_CKPT_OF_JS}"
         # The structured reply line is the only gate-owed signal; a BLOCKED reply
         # carrying it is still BLOCKED.
         "  function _gateOwedOf(t) {\n"
@@ -6467,14 +6485,19 @@ def _run_row_helper_js(
         "      for (;;) {\n"
         "        const _ck = _CHECKPOINT_RE.exec(_headOf(typeof result === 'string' ? result : JSON.stringify(result ?? null)));\n"
         "        if (!_ck) break;\n"
-        f"        if (!(id in _contOf) || _ckpts >= {MAX_CONTINUATIONS}) {{\n"
-        "          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _ck[1];\n"
+        "        const _cp = _ckptOf(id, plan || (typeof _planRel === 'string' ? _planRel : ''), _ck[1], (_contOf[id] ? _contOf[id].next : 1));\n"
+        "        if (!_cp) {\n"
+        "          if (!_DEP_ANY_STATUS_RE.test(typeof result === 'string' ? result : JSON.stringify(result ?? null))) result = 'PARTIAL: the checkpoint named is not a new one of row ' + id + ': ' + _ck[1].slice(0, 200);\n"
         "          break;\n"
         "        }\n"
-        "        if (await _cancelCheck()) break;\n"
+        f"        if (!(id in _contOf) || _ckpts >= {MAX_CONTINUATIONS}) {{\n"
+        "          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _cp.path;\n"
+        "          break;\n"
+        "        }\n"
+        "        if (await _cancelCheck()) { result = 'PARTIAL: run cancelled at checkpoint ' + _cp.path; break; }\n"
         "        _ckpts++;\n"
-        "        log(id + ': checkpoint ' + _ck[1] + ', continuation ' + _ckpts);\n"
-        "        _contOf[id] = { n: _ckpts, path: _ck[1] };\n"
+        "        log(id + ': checkpoint ' + _cp.path + ', continuation ' + _ckpts);\n"
+        "        _contOf[id] = { n: _ckpts, path: _cp.path, next: _cp.n + 1 };\n"
         "        result = _captureWork(id, await run());\n"
         "      }\n"
         "      if (typeof reroute === 'function') {\n"
@@ -6512,7 +6535,7 @@ def _run_row_helper_js(
         "    let _rowFailReason = '';\n"
         # A hook-forced continuation can leave the worker's final turn empty: one status-only re-ask
         # before the row is declared to have returned nothing.
-        "    if (result == null && !_rowError) {\n"
+        "    if (result == null && !_rowError && !(await _cancelCheck())) {\n"
         "      try {\n"
         "        const _lost = await agent('Row ' + id + ' reported its work, but its final reply reached the engine empty. "
         "Inspect what the row wrote (its report sidecar and the changed files) and reply with ONLY one line: "
@@ -6550,7 +6573,7 @@ def _run_row_helper_js(
         # work counts, and a BLOCKED answer to it is dropped so the empty turn is never graded.
         "    let _noStatusHead = '';\n"
         "    let _reaskPartial = false;\n"
-        f"    if (result != null && !{_NON_DONE_STATUS_JS_RE}.test(_text) && !{_ANY_STATUS_JS_RE}.test(_text) && !_trVerdictOf(_text) && _abstainOf(_text) === null) {{\n"
+        f"    if (result != null && !{_NON_DONE_STATUS_JS_RE}.test(_text) && !{_ANY_STATUS_JS_RE}.test(_text) && !_trVerdictOf(_text) && _abstainOf(_text) === null && !(await _cancelCheck())) {{\n"
         "      const _raw = typeof result === 'string' ? result : _text;\n"
         "      _noStatusHead = _raw.split(_REASON_SPLIT_RE).map((l) => l.trim()).find((l) => l) || '';\n"
         "      _noStatusHead = _noStatusHead.slice(0, 200);\n"
@@ -6613,7 +6636,7 @@ def _run_row_helper_js(
         "      if (_rowFailed && plan) {\n"
         "        _haltedPlans.add(plan);\n"
         "        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _rowFailReason);\n"
-        "      } else if (_rowFailed && !(_halted && typeof _halted === 'object')) {\n"
+        "      } else if (_rowFailed && !_cancelled && !(_halted && typeof _halted === 'object')) {\n"
         "        _halted = _rowFailReason;\n"
         "      }\n"
         "    }\n"
@@ -8350,7 +8373,7 @@ def _found_material_present(repo_root: Path, run_id: str) -> bool:
     return True
 
 
-_OUTAGE_BASIS_MARKERS = ("example-retrieval-repo unreachable", "no band searched")
+_OUTAGE_BASIS_MARKERS = ("project-rag unreachable", "no band searched")
 
 
 def _basis_records_outage(run_dir: Path) -> bool:
@@ -9899,7 +9922,7 @@ _AT_HEAD_GREEN_JS_RE = r"/(?<!not )(?<!n't )(?<!cannot )(?<!\b0 )\bpass(?:ed|es)
 
 #: A ``CHECKPOINT: <path>`` status line leading the reply or any line of it; group 1 is the path.
 _CHECKPOINT_JS_RE = (
-    rf'/{_LINE_START_JS}\s*[*_`]{{0,2}}{CHECKPOINT_STATUS}[*_`]{{0,2}}:\s*`?([^\s`"*\\]+)/'
+    rf'/{_LINE_START_JS}\s*[*_`]{{0,2}}{CHECKPOINT_STATUS}[*_`]{{0,2}}:\s*`?([^\s`"*]+)/'
 )
 
 #: The BLOCKED subset of ``_NON_DONE_STATUS_JS_RE``: a chunk matching it goes

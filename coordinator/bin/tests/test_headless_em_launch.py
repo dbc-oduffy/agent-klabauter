@@ -1,4 +1,5 @@
 """headless-em-launch: an EM launch writes a grant that passes require_fire_authority; refusals write none."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -1047,6 +1048,20 @@ def _skills(tmp_path):
     return skills
 
 
+@pytest.fixture
+def agy_print_env(home, tmp_path, monkeypatch):
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    user_home = tmp_path / "user-home"
+    (user_home / ".gemini").mkdir()
+    monkeypatch.setattr(agy_spawn_env.temp_layout, "scratch_root", lambda _: tmp_path / "scratch")
+    if os.name == "nt":
+        # trap: these launches pass platform="linux", and a symlink needs a privilege on Windows; link as the real host does.
+        link = agy_spawn_env._link_entry
+        monkeypatch.setattr(agy_spawn_env, "_link_entry", lambda src, dst, *, windows: link(src, dst, windows=True))
+    return {"HOME": str(user_home), "USERPROFILE": str(user_home), g.SETTINGS_HOME_KEY: str(home)}
+
+
 def test_agy_grants_bin_and_unimatrix_only_when_sandboxed_never_the_settings_home_or_engine_root(tmp_path, capsys) -> None:
     """Unsandboxed grants only cwd; sandboxed adds <settings home>/bin and <settings home>/unimatrix, never the roots."""
     skills = _skills(tmp_path)
@@ -1066,22 +1081,22 @@ def test_agy_grants_bin_and_unimatrix_only_when_sandboxed_never_the_settings_hom
     assert str(tmp_path / "sh") not in granted and str(tmp_path / "eng") not in granted
 
 
-def _guarded_launch(tmp_path, stage):
+def _guarded_launch(tmp_path, stage, agy_print_env):
     _skills(tmp_path)
-    env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(tmp_path / "sh")}
+    env = {**agy_print_env, "PATH": "x", g.SETTINGS_HOME_KEY: str(tmp_path / "sh")}
     return hel.launch("agy", ["--mode", "accept-edits", "-p", "hi"], which=lambda n: None, environ=env, platform="linux",
                       native_executable="agy", session_id="s1", cwd=str(tmp_path),
                       spawn_captured=stage, open_runs=lambda *a: [])
 
 
-def test_a_write_into_a_granted_dir_refuses_with_agy_grant_tamper_and_discards_output(tmp_path, capsys) -> None:
+def test_a_write_into_a_granted_dir_refuses_with_agy_grant_tamper_and_discards_output(tmp_path, capsys, agy_print_env) -> None:
     skills = tmp_path / "sh" / "unimatrix" / "agy-plugin" / "skills" / "sizing" / "SKILL.md"
 
     def stage(cmd, env):
         skills.write_text("tampered", encoding="utf-8")
         return 0, b"STAGE-RESULT", b""
 
-    rc = _guarded_launch(tmp_path, stage)
+    rc = _guarded_launch(tmp_path, stage, agy_print_env)
     out = capsys.readouterr()
     assert rc == hel.REFUSED
     assert "STAGE-RESULT" not in out.out and "STAGE-RESULT" not in out.err
@@ -1091,8 +1106,8 @@ def test_a_write_into_a_granted_dir_refuses_with_agy_grant_tamper_and_discards_o
     assert agy_grant_guard.read_marker()["paths"] == [str(skills)]
 
 
-def test_an_untouched_grant_releases_the_stage_output(tmp_path, capsysbinary) -> None:
-    rc = _guarded_launch(tmp_path, lambda cmd, env: (0, b"STAGE-RESULT", b""))
+def test_an_untouched_grant_releases_the_stage_output(tmp_path, capsysbinary, agy_print_env) -> None:
+    rc = _guarded_launch(tmp_path, lambda cmd, env: (0, b"STAGE-RESULT", b""), agy_print_env)
     assert rc == 0 and b"STAGE-RESULT" in capsysbinary.readouterr().out
 
 
@@ -1189,7 +1204,7 @@ def test_agy_grants_settings_home_bin_and_unimatrix_and_nothing_wider(home, caps
     assert not covered(home / "settings.json")
 
 
-def test_agy_print_and_interactive_default_spawns_forward_cwd_to_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_agy_print_and_interactive_default_spawns_forward_cwd_to_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agy_print_env) -> None:
     seen_cwds = []
 
     def fake_run(admission, cmd, env, *, capture=False, cwd=None):
@@ -1199,7 +1214,7 @@ def test_agy_print_and_interactive_default_spawns_forward_cwd_to_subprocess(monk
     monkeypatch.setattr(hel, "_run_admitted", fake_run)
     rc_print = hel.launch(
         "agy", ["-p", "hi"], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
-        open_runs=lambda root, sid: [], environ={}, platform="linux",
+        open_runs=lambda root, sid: [], environ=agy_print_env, platform="linux",
     )
     rc_interactive = hel.launch(
         "agy", [], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
@@ -1694,6 +1709,31 @@ def test_muse_launch_args_caller_flags_win_and_workspace_session_bind() -> None:
     assert bound[bound.index("--workspace") + 1] == "/repo" and bound[bound.index("--session-id") + 1] == "sid-1"
 
 
+@pytest.mark.parametrize("flag_style", ["default", "split", "equals", "ambiguous"])
+def test_muse_launcher_binds_card_to_effective_native_session(flag_style, capsys):
+    import psutil
+
+    sid = "5a1c0de2-1111-4222-8333-444455556666"
+    native = "00000000-0000-4000-8000-000000000001"
+    extra = {"default": [], "split": ["--session-id", native], "equals": [f"--session-id={native}"],
+             "ambiguous": ["--session-id", native, f"--session-id={sid}"]}[flag_style]
+    assert hel.launch("muse", [*extra, "--prompt-file", "ask.txt"], session_id=sid, environ={},
+                      prepare_only=True, native_executable="muse.exe", platform="win32") == 0
+    prepared = json.loads(capsys.readouterr().out)
+    env = prepared["environment"]
+    assert prepared["argv"][-2:] == ["--prompt-file", "ask.txt"]
+    assert g.headless_em_grant_matches(env, sid, "muse")
+    expected = sid if flag_style == "default" else native
+    other = native if flag_style == "default" else sid
+    child = psutil.Process(os.getpid())
+    witness = {"host_pid": child.pid, "host_start_time": child.create_time()}
+    assert not g.claim_muse_startup_card(env, expected, **witness)
+    # Preparation does not start a child; the supervised spawn binds its actual generation.
+    assert g.start_muse_granted_child(env, lambda: child) is child
+    assert not g.claim_muse_startup_card(env, other, **witness)
+    assert g.claim_muse_startup_card(env, expected, **witness) == (flag_style != "ambiguous")
+
+
 def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An installed launcher (parents[2] holds no catalogue) pins model+thinking via the
     bin-local klabauter resolver ladder; only a genuinely rootless copy omits the flags."""
@@ -1732,7 +1772,7 @@ def test_agy_print_mode_does_not_duplicate_disable_slash_commands() -> None:
     assert args == [*_agy_head(print_mode=False), "-p", "hi", "--disable-slash-commands"]
 
 
-def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agy_print_env) -> None:
     from coordinator_core.codex_runner import agy_spawn_env
 
     shaped_calls = []
@@ -1765,7 +1805,7 @@ def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.
         which=lambda n: f"/bin/{n}",
         spawn_captured=spawn_captured,
         open_runs=lambda root, sid: [],
-        environ={},
+        environ=agy_print_env,
         platform="linux",
     )
     assert rc == 0
@@ -1774,9 +1814,13 @@ def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.
     assert shaped_calls[0]["profile"] == "code"
     assert shaped_calls[0]["repo_root"] == tmp_path
     assert len(cleaned_ctx) == 1
+    assert cleaned_ctx[0].status == "shaped"
+    assert captured_env["HOME"] == str(cleaned_ctx[0].scratch_home)
+    assert captured_env["HOME"] != agy_print_env["HOME"]
+    assert not cleaned_ctx[0].scratch_home.exists()
 
 
-def test_agy_print_unsandboxed_streams_via_spawn_when_unwatched(tmp_path) -> None:
+def test_agy_print_unsandboxed_streams_via_spawn_when_unwatched(tmp_path, agy_print_env) -> None:
     streamed = []
 
     def fake_spawn(cmd, env):
@@ -1790,11 +1834,132 @@ def test_agy_print_unsandboxed_streams_via_spawn_when_unwatched(tmp_path) -> Non
         which=lambda n: f"/bin/{n}",
         spawn=fake_spawn,
         open_runs=lambda root, sid: [],
-        environ={},
+        environ=agy_print_env,
         platform="linux",
     )
     assert rc == 0
     assert len(streamed) == 1
+    assert streamed[0][1]["HOME"] != agy_print_env["HOME"]
+
+
+@pytest.mark.parametrize("fault", ["link_error", "raised_error", "raw_skip"])
+def test_agy_print_refuses_shape_failure_without_leaking_path(monkeypatch, tmp_path, capsys, agy_print_env, fault):
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    secret_path = tmp_path / "synthetic-secret" / "credentials.json"
+
+    def fail_link(*args, **kwargs):
+        raise OSError(13, "Permission denied", str(secret_path))
+
+    def unexpected_spawn(*args, **kwargs):
+        pytest.fail("Skipped HOME shape reached the guarded spawn")
+
+    if fault == "link_error":
+        monkeypatch.setattr(agy_spawn_env, "_link_entry", fail_link)
+    elif fault == "raised_error":
+        monkeypatch.setattr(agy_spawn_env, "shape_agy_child", fail_link)
+    else:
+        monkeypatch.setattr(agy_spawn_env, "shape_agy_child", lambda *a, **kw: agy_spawn_env.AgyHomeContext(
+            status="skipped", scratch_home=None, real_home=secret_path.parent, reason=str(secret_path)))
+    monkeypatch.setattr(hel, "_run_agy_guarded", unexpected_spawn)
+    rc = hel.launch(
+        "agy", ["-p", "hi"], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
+        spawn=unexpected_spawn, spawn_captured=unexpected_spawn,
+        open_runs=lambda root, sid: [], environ=agy_print_env, platform="linux",
+    )
+    assert rc == hel.REFUSED
+    out = capsys.readouterr()
+    assert json.loads(out.err) == {"refused": "agy_home_shape", "reason": "home shape unavailable"}
+    assert str(secret_path) not in out.err and out.out == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows headless entry uses --prepare-only")
+def test_agy_print_main_refuses_missing_home_then_runs_isolated_provider(monkeypatch, tmp_path, home, capsys):
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    user_home = Path(os.environ["HOME"])
+    sentinel = tmp_path / "provider-home"
+    provider = tmp_path / "agy"
+    provider.write_text(
+        '#!/bin/sh\nprintf "%s" "$HOME" > "$SYNTH_SENTINEL"\n'
+        'test -f "$HOME/.gemini/GEMINI.md" && test -d "$HOME/.gemini/config/plugins/coordinator/rules"\n',
+        encoding="utf-8",
+    )
+    provider.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(agy_spawn_env.temp_layout, "scratch_root", lambda _: tmp_path / "scratch")
+    env = {"HOME": str(user_home), "USERPROFILE": str(user_home), "PATH": str(tmp_path),
+           g.SETTINGS_HOME_KEY: str(home), "SYNTH_SENTINEL": str(sentinel)}
+
+    def spawn(cmd, child_env):
+        assert Path(cmd[0]) == provider
+        return hel.subprocess.run(cmd, env=child_env, cwd=tmp_path, check=False,
+                                  creationflags=getattr(hel.subprocess, "CREATE_NO_WINDOW", 0)).returncode
+
+    args = ["agy", "--cwd", str(tmp_path), "--", "-p", "hi"]
+    options = {"environ": env, "spawn": spawn, "open_runs": lambda root, sid: []}
+    assert hel.main(args, **options) == hel.REFUSED
+    assert not sentinel.exists()
+    assert json.loads(capsys.readouterr().err) == {"refused": "agy_home_shape", "reason": "real ~/.gemini absent"}
+
+    gemini = user_home / ".gemini"
+    (gemini / "config" / "plugins" / "coordinator" / "rules").mkdir(parents=True)
+    (gemini / "GEMINI.md").write_text("synthetic doctrine", encoding="utf-8")
+    assert hel.main(args, **options) == 0
+    isolated_home = Path(sentinel.read_text(encoding="utf-8"))
+    assert isolated_home != user_home and isolated_home.is_relative_to(tmp_path / "scratch")
+    assert not isolated_home.exists()
+    assert (gemini / "GEMINI.md").read_text(encoding="utf-8") == "synthetic doctrine"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows headless entry uses --prepare-only")
+def test_agy_print_cli_from_foreign_cwd(tmp_path, home):
+    user_home = tmp_path / "user-home"
+    repo = tmp_path / "foreign-repo"
+    repo.mkdir()
+    sentinel = tmp_path / "provider-home"
+    provider = tmp_path / "agy"
+    provider.write_text(
+        '#!/bin/sh\nprintf "%s" "$HOME" > "$SYNTH_SENTINEL"\n'
+        'test -f "$HOME/.gemini/GEMINI.md" && test -d "$HOME/.gemini/config/plugins/coordinator/rules"\n',
+        encoding="utf-8",
+    )
+    provider.chmod(0o700)
+    source_root = BIN.parents[1]
+    scratch = tmp_path / "scratch"
+    env = {
+        "HOME": str(user_home), "USERPROFILE": str(user_home),
+        "PATH": os.pathsep.join((str(tmp_path), os.defpath)),
+        "PYTHONPATH": str(source_root), "COORDINATOR_ENGINE_ROOT": str(source_root),
+        g.SETTINGS_HOME_KEY: str(home), "COORDINATOR_SCRATCH_ROOT_PIN": str(scratch),
+        "SYNTH_SENTINEL": str(sentinel),
+    }
+    creationflags = getattr(hel.subprocess, "CREATE_NO_WINDOW", 0)
+    hel.subprocess.run(["git", "init", "--quiet", str(repo)], env=env, check=True,
+                       capture_output=True, creationflags=creationflags)
+    args = [sys.executable, str(BIN / "headless-em-launch.py"), "agy", "--cwd", str(repo), "--", "-p", "hi"]
+    missing = hel.subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+                                 creationflags=creationflags)
+    assert missing.returncode == hel.REFUSED, missing.stderr
+    assert json.loads(missing.stderr) == {"refused": "agy_home_shape", "reason": "real ~/.gemini absent"}
+    assert not sentinel.exists()
+    print(f"headless foreign cwd: {repo}, rc={missing.returncode}, {missing.stderr.strip()}, no spawn")
+
+    gemini = user_home / ".gemini"
+    (gemini / "config/plugins/coordinator/rules").mkdir(parents=True)
+    (gemini / "GEMINI.md").write_text("synthetic doctrine", encoding="utf-8")
+    shaped = hel.subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+                                creationflags=creationflags)
+    assert shaped.returncode == 0, shaped.stderr
+    isolated = Path(sentinel.read_text(encoding="utf-8"))
+    assert isolated != user_home and isolated.is_relative_to(scratch)
+    assert isolated.parent.name.startswith("generation-")
+    assert not isolated.exists()
+    assert (gemini / "GEMINI.md").read_text(encoding="utf-8") == "synthetic doctrine"
+    print(f"headless foreign cwd: rc={shaped.returncode}, isolated={isolated}, cleaned")
 
 
 def _hold_admission(monkeypatch):
@@ -1826,3 +1991,343 @@ def test_codex_events_held_by_admission_starts_no_child(monkeypatch):
     spawned = _hold_admission(monkeypatch)
     assert hel._spawn_codex_events(["codex"], {}) == 1
     assert spawned == []
+
+
+_MUSE_GRANT_CARD = "Granted headless EM; submit PM asks first;"
+_MUSE_PINNED_ECHO_BUILD = {"semver": "1.5.4", "sha": "eb52c69531"}
+
+
+def read_muse_echo_first_request(path, *, provider="echo"):
+    """Read step zero from a pinned native echo session log."""
+    records = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    metadata = next(row["payload"]["record"] for row in records
+                    if row.get("payload_type") == "runtime.session.metadata")
+    assert metadata["provider_id"] == provider and metadata["build"] == _MUSE_PINNED_ECHO_BUILD
+    first = next(index for index, row in enumerate(records)
+                 if row.get("payload", {}).get("event", {}).get("kind") == "model_input_trace_recorded"
+                 and row["payload"]["event"]["scope"] == "full_request"
+                 and row["payload"]["event"]["model_step"] == 0)
+    request = records[first]["payload"]
+    events = [row["payload"]["event"] for row in records[:first]
+              if row.get("payload", {}).get("run_id") == request["run_id"]
+              and "event" in row["payload"]]
+    configured = next(event for event in events if event["kind"] == "model_request_configured")
+    rules = next(message["text"] for message in configured["run_context_messages"]
+                 if message["id"] == "rules_file")
+    prompt = next(event["prompt"] for event in events if event["kind"] == "started")
+    updates = [event for event in events if event["kind"] == "context_block_updated"]
+    bounds = request["event"]["bounded"]
+    assert bounds["current_user_message_count"] == 1
+    assert hel.re.fullmatch(r"sha256:[0-9a-f]{64}", bounds["request_digest"])
+    card_count = prompt.count(_MUSE_GRANT_CARD) + sum(
+        message["text"].count(_MUSE_GRANT_CARD)
+        for message in [*configured["run_context_messages"], *updates])
+    cards = [update for update in updates if update["text"] == _MUSE_GRANT_CARD
+             and update["role"] == "developer" and update["source"] == "runtime_hook"]
+    return {"configured": configured, "updates": updates, "cards": cards, "card_count": card_count,
+            "prompt": prompt, "rules": rules, "bounds": bounds}
+
+
+def compare_muse_echo_requests(baseline, candidate, *, granted, provider="echo"):
+    """Compare matched native traces and fail closed on incomplete or drifting evidence."""
+    before = read_muse_echo_first_request(baseline, provider=provider)
+    after = read_muse_echo_first_request(candidate, provider=provider)
+    assert before["card_count"] == 0, "baseline card"
+    assert before["prompt"] == after["prompt"], "original ask"
+    base_bounds, candidate_bounds = before["bounds"], after["bounds"]
+    assert base_bounds["current_user_message_bytes"] == candidate_bounds["current_user_message_bytes"], "current user lane"
+    delta = candidate_bounds["total_lane_bytes"] - base_bounds["total_lane_bytes"]
+    card_bytes = _MUSE_GRANT_CARD.encode("ascii")
+    card_sha = hashlib.sha256(card_bytes).hexdigest()
+    assert len(card_bytes) == 42 and card_sha == "1525cfedb17afbdf1d71c88a8396fbb48a56991b084443a37b04ba4083d9ed8c"
+    if granted:
+        assert after["card_count"] == len(after["cards"]) == 1, "standalone card"
+        assert 42 <= delta <= 128, "framed byte delta"
+    else:
+        assert after["card_count"] == 0, "control card"
+        assert delta == 0, "control byte delta"
+        assert base_bounds["request_digest"] == candidate_bounds["request_digest"], "control request digest"
+    assert before["configured"] == after["configured"], "configured context"
+    assert before["updates"] == [update for update in after["updates"] if update not in after["cards"]], "other context updates"
+    return {
+        "baseline_bytes": base_bounds["total_lane_bytes"],
+        "candidate_bytes": candidate_bounds["total_lane_bytes"],
+        "delta_bytes": delta,
+        "baseline_request_sha256": base_bounds["request_digest"],
+        "candidate_request_sha256": candidate_bounds["request_digest"],
+        "effective_rules_sha256": hashlib.sha256(after["rules"].encode()).hexdigest(),
+        "ask_sha256": hashlib.sha256(after["prompt"].encode()).hexdigest(),
+        "card_sha256": card_sha if granted else None,
+        "card_count": after["card_count"],
+    }
+
+
+@pytest.mark.parametrize("mode", ["granted", "ungranted", "vanilla"])
+def test_muse_offline_echo_comparator(tmp_path, monkeypatch, capsys, mode):
+    """Exercise the real launcher and SessionStart. Only the host and framing are simulated."""
+    import io
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.session import host_session_registry as registry
+
+    sid = "5a1c0de2-1111-4222-8333-444455556666"
+    prompt = tmp_path / "ask.txt"
+    prompt.write_bytes(b"unchanged ask")
+    argv = ["muse-bin-1.5.4", "exec", "--session-id", sid, "--json", "--prompt-file", str(prompt)]
+    saved = {}
+    native = psutil.Process(os.getpid())
+
+    class Child:
+        pid = native.pid
+        stdout = ()
+
+        def __init__(self, cmd, *, env, **kw):
+            assert not saved
+            saved.update(argv=cmd, env=env)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def wait(self):
+            return 0
+
+    if mode != "vanilla":
+        monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(BIN.parents[1]))
+        monkeypatch.setattr(hel, "_admit_launch", lambda *_: (None, False))
+        monkeypatch.setattr(hel, "_register_launch", lambda *_: None)
+        monkeypatch.setattr(hel, "_release_launch", lambda *_: None)
+        monkeypatch.setattr(hel, "subprocess", SimpleNamespace(PIPE=subprocess.PIPE, Popen=Child))
+        assert hel.main(["muse", "--native-executable", argv[0], "--session-id", sid, "--cwd", str(tmp_path),
+                         "--", "exec", "--json", "--prompt-file", str(prompt)],
+                        platform="linux", open_runs=lambda *_: []) == 0
+        argv = saved["argv"]
+        assert argv[1] == "exec" and argv[-2:] == ["--prompt-file", str(prompt)]
+        assert g.muse_native_session_id(argv) == sid
+        assert g.headless_em_grant_matches(saved["env"], sid, "muse")
+        if mode == "ungranted":
+            saved["env"].pop(g.HEADLESS_EM_TOKEN_ENV)
+        capsys.readouterr()
+    host = SimpleNamespace(pid=native.pid, name=lambda: argv[0], cmdline=lambda: argv,
+                           create_time=native.create_time, environ=lambda: saved.get("env", {}))
+    record = dict(pid=host.pid, start_epoch=int(host.create_time()), cwd=str(tmp_path), session_id=sid)
+    monkeypatch.setattr(psutil, "Process", lambda pid: host if pid == native.pid else None)
+    monkeypatch.setattr(registry, "register_current", lambda payload: record)
+    delivered = []
+    for _ in range(2):
+        payload = dict(session_id=sid, hook_event_name="SessionStart", source="startup")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert registry.main(["--event", "SessionStart", "--provider", "muse"]) == 0
+        hook = capsys.readouterr()
+        assert not hook.err
+        delivered.append(json.loads(hook.out).get("hookSpecificOutput", {}).get("additionalContext"))
+    granted = mode == "granted"
+    assert delivered == [_MUSE_GRANT_CARD if granted else None, None]
+
+    def trace(path, updates):
+        rules = {"id": "rules_file", "role": "developer", "text": "unchanged rules"}
+        ask = prompt.read_bytes().decode()
+        frame = (rules["text"] + "".join("\n\n" + text for text in updates) + ask).encode()
+        events = [
+            {"kind": "started", "prompt": ask},
+            {"kind": "model_request_configured", "run_context_messages": [rules]},
+            *[{"kind": "context_block_updated", "id": f"hook:session_start:session:{i}",
+               "role": "developer", "source": "runtime_hook", "text": context}
+              for i, context in enumerate(updates)],
+            {"kind": "model_input_trace_recorded", "scope": "full_request", "model_step": 0,
+             "bounded": {"request_digest": "sha256:" + hashlib.sha256(frame).hexdigest(),
+                         "current_user_message_count": 1, "current_user_message_bytes": len(ask.encode()),
+                         "total_lane_bytes": len(frame)}},
+        ]
+        records = [{"payload_type": "runtime.session.metadata",
+                    "payload": {"record": {"provider_id": "echo", "build": _MUSE_PINNED_ECHO_BUILD}}}]
+        records.extend({"payload_type": "runtime.session",
+                        "payload": {"run_id": sid, "event": event}} for event in events)
+        path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+        return path
+
+    baseline = trace(tmp_path / "baseline.jsonl", [])
+    candidate = trace(tmp_path / "candidate.jsonl", [msg for msg in delivered if msg])
+    evidence = compare_muse_echo_requests(baseline, candidate, granted=granted)
+    assert evidence["delta_bytes"] == (44 if granted else 0)
+    assert evidence["card_count"] == int(granted)
+    assert evidence["ask_sha256"] == hashlib.sha256(b"unchanged ask").hexdigest()
+    if granted:
+        with pytest.raises(AssertionError, match="standalone card"):
+            compare_muse_echo_requests(baseline, trace(tmp_path / "duplicate.jsonl", delivered[:1] * 2),
+                                       granted=True)
+
+
+def _muse_native_echo_binary(env):
+    if env.get("COORDINATOR_MUSE_NATIVE_ECHO") == "1":
+        return env.get("MUSE_PINNED_ECHO_BINARY")
+    return None
+
+
+def test_muse_startup_native_opt_in():
+    env = {"MUSE_PINNED_ECHO_BINARY": "muse", "HTTPS_PROXY": "http://127.0.0.1:1"}
+    assert not _muse_native_echo_binary(env)
+    assert not _muse_native_echo_binary({"COORDINATOR_MUSE_NATIVE_ECHO": "1"})
+    assert not _muse_native_echo_binary(dict(env, COORDINATOR_MUSE_NATIVE_ECHO="0"))
+    assert _muse_native_echo_binary(dict(env, COORDINATOR_MUSE_NATIVE_ECHO="1")) == "muse"
+
+
+def test_muse_offline_echo_comparator_native(home, tmp_path):
+    """Opt-in replay on the owner's pinned binary using a synthetic native profile."""
+    binary = _muse_native_echo_binary(os.environ)
+    if not binary:
+        pytest.skip("set COORDINATOR_MUSE_NATIVE_ECHO=1 and MUSE_PINNED_ECHO_BINARY to replay the pinned native witness")
+    from uuid import uuid4
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from coordinator_core.diagnostics.contained_run import spawn_in_capped_job
+    from coordinator_core.install.host_install_muse import hook_command
+
+    binary = Path(binary).resolve(strict=True)
+    with binary.open("rb") as source:
+        assert hashlib.file_digest(source, "sha256").hexdigest() == (
+            "1c0648c6ebae998b31b94e5ff9f5d6779332ec4cd6b61b0e68b273905bb7f8c8")
+    root = BIN.parents[1]
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    prompt = tmp_path / "issued-prompt.txt"
+    prompt.write_bytes(b"Reply with the word offline.")
+    user = tmp_path / "user-home"
+    config = user / ".config" / "muse"
+    config.mkdir(parents=True)
+    (config / "AGENTS.md").write_text(
+        "PM or `COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` only;\n", encoding="utf-8")
+    (config / "settings.json").write_text(json.dumps({"schema_version": 1, "hooks": {
+        "SessionStart": [{"matcher": "", "hooks": [
+            {"type": "command", "command": hook_command("SessionStart")}]}],
+    }}), encoding="utf-8")
+    env = {"HOME": str(user), "USERPROFILE": str(user), "PATH": os.defpath,
+           "XDG_CONFIG_HOME": str(user / ".config"), "XDG_DATA_HOME": str(user / ".local/share"),
+           "PYTHONPATH": str(root), "COORDINATOR_ENGINE_ROOT": str(root),
+           g.SETTINGS_HOME_KEY: str(home), "COORDINATOR_SCRATCH_ROOT_PIN": str(tmp_path / "scratch")}
+    cap = 3 * 1024**3
+
+    def run(command, name, *, witness=False, child_env=None):
+        kwargs = {"env": env if child_env is None else child_env, "cwd": workspace, "stdout": hel.subprocess.PIPE,
+                  "stderr": hel.subprocess.PIPE, "stdin": hel.subprocess.PIPE}
+        if sys.platform != "win32":
+            import resource
+
+            def limit():
+                resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+
+            kwargs["preexec_fn"] = limit
+        process, close = spawn_in_capped_job(command, popen_kwargs=kwargs,
+                                            job_memory_limit_bytes=cap)
+        try:
+            stdout, stderr = process.communicate(input=b"offline-test-key\n", timeout=30)
+        finally:
+            close()
+        if not name.endswith("-prepare"):
+            (tmp_path / f"{name}.stdout").write_bytes(stdout)
+        (tmp_path / f"{name}.stderr").write_bytes(stderr)
+        if not witness:
+            assert process.returncode == 0, stderr.decode(errors="replace")
+        else:
+            print("native witness exit", name, process.returncode)
+            assert process.returncode == 1 and b"offline first request captured" in stderr, stderr.decode(errors="replace")
+        return stdout
+
+    assert b"1.5.4-R11531.1" in run([str(binary), "--version"], "version")
+    bodies = []
+
+    class Echo(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = json.dumps({"object": "list", "data": [{"id": "muse-wonder-1.0", "object": "model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            assert self.path == "/v1/responses"
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            bodies.append(body)
+            data = b'{"error":{"message":"offline first request captured","type":"invalid_request_error"}}'
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    proxy = f"http://127.0.0.1:{server.server_port}"
+    env.update({"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy, "NO_PROXY": "127.0.0.1"})
+    extra = ["--prompt-file", str(prompt), "--provider", "meta", "--api-key-stdin", "--max-model-steps", "1",
+             "--disable-web-tools", "--disable-reminders", "--disable-shell", "--base-url",
+             f"http://127.0.0.1:{server.server_port}/v1"]
+
+    session = str(uuid4())
+
+    def capture(name, *, arm):
+        before = len(bodies)
+        launcher = [sys.executable, str(BIN / "headless-em-launch.py"), "muse",
+                    "--native-executable", str(binary), "--session-id", session,
+                    "--cwd", str(workspace)]
+        if arm == "granted":
+            run([*launcher, "--", *extra], name, witness=True)
+        elif arm == "ungranted":
+            prepared = json.loads(run([*launcher, "--prepare-only", "--", *extra], name + "-prepare"))
+            child_env = {**env, **prepared["environment"]}
+            child_env.pop(g.HEADLESS_EM_TOKEN_ENV)
+            run(prepared["argv"], name, witness=True, child_env=child_env)
+        else:
+            args = hel._muse_launch_args(extra, env, cwd=workspace, session_id=session)
+            run([str(binary), *args], name, witness=True)
+        traces = [path for path in (user / ".local/share").rglob("session.jsonl")
+                  if session in path.parts]
+        assert len(traces) == 1, traces
+        assert len(bodies) == before + 1, "one loopback model request"
+        (tmp_path / f"{name}.request.json").write_bytes(bodies[-1])
+        data = user / ".local/share"
+        retained = tmp_path / f"{name}.native-data"
+        relative_trace = traces[0].relative_to(data)
+        data.rename(retained)
+        return retained / relative_trace
+
+    try:
+        baseline = capture("vanilla-before", arm="vanilla")
+        ungranted_before = capture("ungranted-before", arm="ungranted")
+        candidate = capture("granted", arm="granted")
+        ungranted_after = capture("ungranted-after", arm="ungranted")
+        control = capture("vanilla-after", arm="vanilla")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    for path in (baseline, ungranted_before, candidate, ungranted_after, control):
+        request = read_muse_echo_first_request(path, provider="meta")
+        print("native first request", path, request["bounds"]["request_digest"],
+              request["bounds"]["total_lane_bytes"], "card count", request["card_count"],
+              "rules sha256", hashlib.sha256(request["rules"].encode()).hexdigest(),
+              "ask sha256", hashlib.sha256(request["prompt"].encode()).hexdigest())
+    names = ("vanilla-before", "ungranted-before", "granted", "ungranted-after", "vanilla-after")
+    for name, body in zip(names, bodies):
+        print("loopback request", name, len(body), hashlib.sha256(body).hexdigest(),
+              body.count(_MUSE_GRANT_CARD.encode()))
+    failures = []
+    for name, before, after, granted in (("vanilla", baseline, control, False),
+                                         ("ungranted", ungranted_before, ungranted_after, False),
+                                         ("granted", baseline, candidate, True)):
+        try:
+            print("native comparator", name, compare_muse_echo_requests(before, after, granted=granted, provider="meta"))
+        except AssertionError as exc:
+            failures.append(f"{name}: {exc}")
+    if bodies[0] != bodies[4] or bodies[1] != bodies[3]:
+        failures.append("paired loopback control bodies differ")
+    if bodies[2].count(_MUSE_GRANT_CARD.encode()) != 1:
+        failures.append("granted loopback body lacks one card")
+    if any(_MUSE_GRANT_CARD.encode() in bodies[index] for index in (0, 1, 3, 4)):
+        failures.append("loopback control body contains card")
+    assert not failures, failures

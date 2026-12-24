@@ -676,19 +676,13 @@ def test_failed_commit_restores_the_prior_watermark(tmp_path: Path, monkeypatch:
     manifest = _manifest([_eligible_row("archive/handoffs/eligible.md")])
     _stage_pending_watermark(tmp_path, manifest["run_id"], cursor="c")
 
-    real_run_git = mod._run_git
-
-    async def failing_commit(*args, **kwargs):
-        if "commit" in args:
-            return 1, b"", b"boom"
-        return await real_run_git(*args, **kwargs)
-
-    monkeypatch.setattr(mod, "_run_git", failing_commit)
+    _fail_commit(monkeypatch)
     _run(apply_disposal_manifest(tmp_path, _stamped(manifest), harvest_committed_sha=shas["harvest"]))
 
     assert prior.read_text(encoding="utf-8") == '{"base_sha": "old"}\n'
 
 
+@_requires_rg
 def test_exception_on_commit_restores_the_prior_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import distill_apply_disposal as mod
 
@@ -701,17 +695,14 @@ def test_exception_on_commit_restores_the_prior_watermark(tmp_path: Path, monkey
     manifest = _manifest([_eligible_row("archive/handoffs/eligible.md")])
     _stage_pending_watermark(tmp_path, manifest["run_id"], cursor="c")
 
-    real_run_git = mod._run_git
+    _fail_commit(monkeypatch, error=RuntimeError("boom"))
+    result = _run(
+        apply_disposal_manifest(tmp_path, _stamped(manifest), harvest_committed_sha=shas["harvest"])
+    )
 
-    async def raising_commit(*args, **kwargs) -> tuple[int, bytes, bytes]:
-        if "commit" in args:
-            raise RuntimeError("boom")
-        return await real_run_git(*args, **kwargs)
-
-    monkeypatch.setattr(mod, "_run_git", raising_commit)
-    with pytest.raises(RuntimeError):
-        _run(apply_disposal_manifest(tmp_path, _stamped(manifest), harvest_committed_sha=shas["harvest"]))
-
+    assert result.deleted_tracked == []
+    assert "commit-failed: RuntimeError: boom" in result.failed[0]["reason"]
+    assert (tmp_path / "archive" / "handoffs" / "eligible.md").exists()
     assert prior.read_text(encoding="utf-8") == '{"base_sha": "old"}\n'
 
 
@@ -1263,10 +1254,9 @@ def test_denorm_compute_apply_plan_alone_writes_nothing(tmp_path: Path) -> None:
 
 
 @_requires_rg
-def test_main_index_resync_collapses_to_one_call_not_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC-7 — counted demonstration: the main-index resync after a
-    multi-survivor tracked delete must cost ONE `git update-index`
-    subprocess call, not one per reaped/denorm/log path."""
+def test_landing_spawns_no_commit_or_index_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commit and the shared-index publish happen in process, trailer included."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", _SID)
     shas = _init_repo_with_commits(tmp_path)
     for name in ("second", "third"):
         candidate = tmp_path / "archive" / "handoffs" / f"{name}.md"
@@ -1288,11 +1278,10 @@ def test_main_index_resync_collapses_to_one_call_not_per_path(tmp_path: Path, mo
     stamped = _stamped(manifest)
 
     real_exec = asyncio.create_subprocess_exec
-    update_index_calls: list[tuple] = []
+    spawned: list[tuple] = []
 
     async def _counting_exec(*args, **kwargs) -> Process:
-        if "update-index" in args:
-            update_index_calls.append(args)
+        spawned.append(args)
         return await real_exec(*args, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _counting_exec)
@@ -1309,112 +1298,9 @@ def test_main_index_resync_collapses_to_one_call_not_per_path(tmp_path: Path, mo
         ]
     )
     assert result.failed == []
-    assert len(update_index_calls) == 1, (
-        f"expected ONE batched `git update-index`, got {len(update_index_calls)}: "
-        f"{update_index_calls}"
-    )
-    for name in ("eligible.md", "second.md", "third.md"):
-        assert any(name in str(arg) for arg in update_index_calls[0])
-
-
-@_requires_rg
-def test_main_index_resync_retries_through_lock_contention(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC-8 — retry composed locally via
-    `coordinator_core.ops.fleet._common._update_index_with_retry` (see this
-    module's in-code note, above the resync call site, for the rejected
-    `git_native` route): a transient `.git/index.lock` collision on the
-    main-index resync is retried and actually SUCCEEDS, rather than
-    burning its only attempt and leaving the main index stale."""
-    shas = _init_repo_with_commits(tmp_path)
-    manifest = _manifest([_eligible_row("archive/handoffs/eligible.md")])
-    stamped = _stamped(manifest)
-
-    real_exec = asyncio.create_subprocess_exec
-    attempts = {"update-index": 0}
-
-    class _FakeLockedProc:
-        returncode = 128
-
-        async def communicate(self):
-            return b"", b"fatal: Unable to create '.../.git/index.lock': File exists."
-
-    async def _flaky_exec(*args, **kwargs):
-        if "update-index" in args:
-            attempts["update-index"] += 1
-            if attempts["update-index"] < 3:
-                return _FakeLockedProc()
-        return await real_exec(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _flaky_exec)
-
-    result = _run(
-        apply_disposal_manifest(tmp_path, stamped, harvest_committed_sha=shas["harvest"])
-    )
-
-    assert result.deleted_tracked == ["archive/handoffs/eligible.md"]
-    assert result.failed == []
-    assert attempts["update-index"] == 3, (
-        "expected exactly 2 lock-contention retries before success"
-    )
-    # Main index actually converged -- a clean status proves the resync
-    # eventually SUCCEEDED, not merely that its non-fatal failure was
-    # swallowed.
-    assert _git("status", "--porcelain", cwd=tmp_path) == ""
-
-
-@_requires_rg
-def test_main_index_resync_persistent_failure_log_is_honest_about_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """On a persistent (retry-
-    exhausted) resync failure, the error log must NOT claim every batched
-    path is confirmed affected (git update-index applies positionally and
-    can partially succeed before failing on a later path). The message must
-    (a) frame the path list as the attempted batch, not a confirmed-dirty
-    list, and (b) surface git's own stderr."""
-    import logging
-
-    shas = _init_repo_with_commits(tmp_path)
-    manifest = _manifest([_eligible_row("archive/handoffs/eligible.md")])
-    stamped = _stamped(manifest)
-
-    real_exec = asyncio.create_subprocess_exec
-
-    class _FakeLockedProc:
-        returncode = 128
-
-        async def communicate(self):
-            return (
-                b"",
-                b"fatal: Unable to create '.../.git/index.lock': File exists.",
-            )
-
-    async def _always_locked_exec(*args, **kwargs):
-        if "update-index" in args:
-            return _FakeLockedProc()
-        return await real_exec(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _always_locked_exec)
-
-    with caplog.at_level(logging.ERROR, logger="coordinator_core.ops.distill_apply_disposal"):
-        result = _run(
-            apply_disposal_manifest(tmp_path, stamped, harvest_committed_sha=shas["harvest"])
-        )
-
-    # The tracked delete + commit itself is unaffected -- the resync failure
-    # is non-fatal by design (mirrors rm_and_commit's posture).
-    assert result.deleted_tracked == ["archive/handoffs/eligible.md"]
-
-    resync_records = [
-        r for r in caplog.records if "main-index resync FAILED" in r.getMessage()
-    ]
-    assert len(resync_records) == 1
-    message = resync_records[0].getMessage()
-    # Honest framing: the path list is the attempted batch, not confirmed-dirty.
-    assert "not all necessarily affected" in message
-    assert "positionally" in message
-    # git's own stderr is surfaced, not swallowed.
-    assert "index.lock" in message
+    assert not [a for a in spawned if "commit" in a or "update-index" in a], spawned
+    assert _git("status", "--porcelain", "--untracked-files=no", cwd=tmp_path) == ""
+    assert "Session-Id: " in _git("log", "-1", "--format=%B", cwd=tmp_path)
 
 
 @_requires_rg
@@ -1671,8 +1557,9 @@ def _init_repo_with_warp_runs(tmp_path: Path) -> str:
         (run / "own-edits.jsonl").write_text(json.dumps(edit) + "\n", encoding="utf-8")
         (run / "spine.md").write_text("spine\n", encoding="utf-8")
         (run / "run-outcome.json").write_text("{}", encoding="utf-8")
+        (run / "run-stage.json").write_text('{"stage": "landed"}', encoding="utf-8")
     log = tmp_path / "state" / "distillation-log.md"
-    log.write_text("## Run r1\n- state/warp/ask-consumed/spine.md -> DISTILLED, fate (run: r1)\n",
+    log.write_text("## Run r1\n- state/warp/ask-consumed/ -> EPHEMERAL, fate (run: r1)\n",
                    encoding="utf-8")
     _git("add", "--", "state/warp", "state/distillation-log.md", cwd=tmp_path)
     _git("commit", "-q", "-m", "harvest commit", cwd=tmp_path)
@@ -1704,6 +1591,7 @@ def test_apply_removes_the_consumed_warp_run_and_keeps_the_unconsumed_one(
     assert sorted(cleanup["removed_paths"]) == [
         "state/warp/ask-consumed/own-edits.jsonl",
         "state/warp/ask-consumed/run-outcome.json",
+        "state/warp/ask-consumed/run-stage.json",
         "state/warp/ask-consumed/spine.md",
     ]
     assert {k["run"]: k["reason"] for k in cleanup["kept"]} == {"ask-unlogged": "not-consumed"}
@@ -1746,17 +1634,17 @@ def _grow_old_log(root: Path) -> None:
     _git("commit", "-q", "-m", "grow log", cwd=root)
 
 
-def _fail_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fail_commit(monkeypatch: pytest.MonkeyPatch, before=None, error: Exception | None = None) -> None:
+    """Make the landing raise (`CommitRefused` unless `error`), after running `before`."""
+    from coordinator_core.git.commit import CommitRefused
     from coordinator_core.ops import distill_apply_disposal as mod
 
-    real_run_git = mod._run_git
+    def failing_commit(*args, **kwargs):
+        if before is not None:
+            before()
+        raise error or CommitRefused("boom")
 
-    async def failing_commit(*args, **kwargs):
-        if "commit" in args:
-            return 1, b"", b"boom"
-        return await real_run_git(*args, **kwargs)
-
-    monkeypatch.setattr(mod, "_run_git", failing_commit)
+    monkeypatch.setattr(mod, "commit_paths", failing_commit)
 
 
 def _apply(root: Path, harvest: str):
@@ -1899,6 +1787,41 @@ def test_a_log_that_cannot_take_the_rows_deletes_nothing(
 
     assert (tmp_path / _CANDIDATE).exists() and untracked.exists()
     assert (tmp_path / _OLD_LOG).read_bytes() == old
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_extra_writes_alone_commit_or_return_to_their_prior_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    from coordinator_core.ops.distill_apply_disposal import _delete_tracked_and_append_log
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", _SID)
+    _git("init", "-q", "-b", "main", cwd=tmp_path)
+    _git("config", "user.email", "t@example.com", cwd=tmp_path)
+    _git("config", "user.name", "T", cwd=tmp_path)
+    changed = tmp_path / "changed.md"
+    changed.write_bytes(b"before\n")
+    _git("add", "--", "changed.md", cwd=tmp_path)
+    _git("commit", "-q", "-m", "seed", cwd=tmp_path)
+    head = _git("rev-parse", "HEAD", cwd=tmp_path)
+    new = tmp_path / "new.md"
+    changed.write_bytes(b"after\n")
+    new.write_bytes(b"new\n")
+    if refused:
+        _fail_commit(monkeypatch)
+
+    committed, _dw, _df, failed = _run(_delete_tracked_and_append_log(
+        tmp_path, [], tmp_path / "log.md", [], "test: records",
+        extra_writes={changed: b"before\n", new: None},
+    ))
+
+    if refused:
+        assert committed == [] and sorted(f["path"] for f in failed) == ["changed.md", "new.md"]
+        assert changed.read_bytes() == b"before\n" and not new.exists()
+        assert _git("rev-parse", "HEAD", cwd=tmp_path) == head
+    else:
+        assert sorted(committed) == ["changed.md", "new.md"] and failed == []
+        assert _git("status", "--porcelain", "--", "changed.md", "new.md", cwd=tmp_path) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -2137,15 +2060,9 @@ def test_commit_failure_keeps_another_writers_rows_and_names_the_log(
     from coordinator_core.ops import distill_apply_disposal as mod
 
     repo, _outside, harvest = _hostile_repo(tmp_path)
-    real_run_git = mod._run_git
-
-    async def commit_after_peer_append(*args, **kwargs):
-        if "commit" in args:
-            _log_append.append_row(repo / _OLD_LOG, "peer.md", "SKIP", "peer", "peer-run")
-            return 1, b"", b"boom"
-        return await real_run_git(*args, **kwargs)
-
-    monkeypatch.setattr(mod, "_run_git", commit_after_peer_append)
+    _fail_commit(monkeypatch, before=lambda: _log_append.append_row(
+        repo / _OLD_LOG, "peer.md", "SKIP", "peer", "peer-run"
+    ))
 
     result = _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)])
 
@@ -2155,6 +2072,7 @@ def test_commit_failure_keeps_another_writers_rows_and_names_the_log(
     assert (repo / _CANDIDATE).exists()
 
 
+@_requires_rg
 def test_a_cancelled_commit_undoes_the_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import distill_apply_disposal as mod
 
@@ -2162,19 +2080,22 @@ def test_a_cancelled_commit_undoes_the_append(tmp_path: Path, monkeypatch: pytes
     before = _log_text(repo)
     real_run_git = mod._run_git
 
-    async def cancelled_commit(*args, **kwargs):
-        if "commit" in args:
+    async def cancelled_after_log_stage(*args, **kwargs):
+        result = await real_run_git(*args, **kwargs)
+        if args[0] == "add" and any("distillation-log" in a for a in args):
             raise asyncio.CancelledError
-        return await real_run_git(*args, **kwargs)
+        return result
 
-    monkeypatch.setattr(mod, "_run_git", cancelled_commit)
+    monkeypatch.setattr(mod, "_run_git", cancelled_after_log_stage)
 
     with pytest.raises(asyncio.CancelledError):
         _apply_rows(repo, harvest, [_eligible_row(_CANDIDATE)])
 
     assert _log_text(repo) == before
+    assert (repo / _CANDIDATE).exists()
 
 
+@_requires_rg
 def test_a_leftover_partial_batch_refuses_before_any_delete(tmp_path: Path) -> None:
     repo, _outside, harvest = _hostile_repo(tmp_path)
     untracked = _add_candidate(repo, _UNTRACKED, tracked=False)

@@ -25,6 +25,11 @@ FOUND = "found"
 REMOVED = "removed"
 UNSEEN = "unseen"
 
+GUARD_LANE = "hook-guard"
+ADVISORY_LANE = ""
+
+_ADVISORY_WORD = "--advisory"
+_REPEATABLE_WORD = "--repeatable"
 _SETTINGS_NAMES = ("settings.json", "settings.local.json")
 _INTERPRETERS = frozenset({"py", "node", "bash", "sh", "pwsh", "powershell", "cmd"})
 _SCRIPT_SUFFIXES = (".cmd", ".bat", ".ps1", ".sh", ".py")
@@ -41,7 +46,8 @@ class Registration(NamedTuple):
     """One `type: command` hook. `args` is None for the single-string command form.
 
     `command`/`args` are expanded; `raw_command`/`raw_args` are as written. `plugin_root` is set only
-    for a plugin's hook. `timeout` is the registration's own, in seconds, when it gives one.
+    for a plugin's hook. `timeout` is the registration's own, in seconds, when it gives one, and
+    `on_failure` is the entry's `onFailure` as written.
     """
 
     source: Path
@@ -54,6 +60,7 @@ class Registration(NamedTuple):
     plugin_root: Optional[Path] = None
     raw_command: str = ""
     raw_args: Optional[tuple[str, ...]] = None
+    on_failure: Optional[str] = None
 
 
 class SourceError(NamedTuple):
@@ -199,6 +206,7 @@ def _from_hooks(
                     yield SourceError(source, f"hooks.{event} has a command hook of the wrong shape")
                     continue
                 timeout = entry.get("timeout")
+                on_failure = entry.get("onFailure")
                 raw_args = None if args is None else tuple(str(a) for a in args)
                 yield Registration(
                     source,
@@ -211,6 +219,7 @@ def _from_hooks(
                     plugin_root,
                     command,
                     raw_args,
+                    on_failure if isinstance(on_failure, str) else None,
                 )
 
 
@@ -397,20 +406,45 @@ def starts_interpreter(registration: Registration) -> bool:
     return interpreter_call(registration) is not None
 
 
-def _route_words(registration: Registration) -> Optional[RouteCommand]:
-    """The unexpanded words after the route op: one script path, or `-- <interpreter> <script> [args]`.
-    None for any other shape, interpreter options included."""
+def _guard_count(rest: list[str]) -> int:
+    """invariant: counts as `door_guard_count` in `warm/door/door.c` does."""
+    paths = rest[:-1]
+    if not paths or rest[-1] != _REPEATABLE_WORD or any(p.startswith("-") for p in paths):
+        return 0
+    if len(paths) > 1 and not all(p.lower().endswith(".py") for p in paths):
+        return 0
+    return len(paths)
+
+
+def _route_line(registration: Registration) -> Optional[tuple[Optional[str], tuple[RouteCommand, ...]]]:
     command = registration.raw_command or registration.command
     args = registration.raw_args if registration.raw_command else registration.args
     for words in _segments_of(command, args):
         if ROUTE_OP not in words:
             continue
-        rest = words[words.index(ROUTE_OP) + 1 :]
-        if rest and rest[0] != "--":
-            return RouteCommand(None, rest[0], ())
-        if len(rest) >= 3 and not rest[2].startswith("-"):
-            return RouteCommand(rest[1], rest[2], tuple(rest[3:]))
+        at = words.index(ROUTE_OP)
+        advisory, rest = _ADVISORY_WORD in words[:at], words[at + 1 :]
+        lane = ADVISORY_LANE if advisory else GUARD_LANE if _guard_count(rest) else None
+        if rest and rest[0] not in ("--", _REPEATABLE_WORD):
+            paths = rest[:-1] if not advisory and _guard_count(rest) > 1 else rest[:1]
+            return lane, tuple(RouteCommand(None, path, ()) for path in paths)
+        if len(rest) >= 3 and rest[0] == "--" and not rest[2].startswith("-"):
+            return lane, (RouteCommand(rest[1], rest[2], tuple(rest[3:])),)
     return None
+
+
+def _route_commands(registration: Registration) -> tuple[RouteCommand, ...]:
+    """What a route line names: each path of a `--repeatable` line, else the first path or the
+    `-- <interpreter> <script> [args]` command. Empty for any other shape, interpreter options included."""
+    line = _route_line(registration)
+    return () if line is None else line[1]
+
+
+def route_lane(registration: Registration) -> Optional[str]:
+    """`ADVISORY_LANE` for an `--advisory` route line, `GUARD_LANE` for a `--repeatable` one, and None
+    for a line the door starts directly or that is no route."""
+    line = _route_line(registration)
+    return None if line is None else line[0]
 
 
 def _script_path(
@@ -500,9 +534,7 @@ def _scan(home: Path, project_root: Path) -> _Scan:
         if isinstance(item, SourceError):
             errors.append(item)
             continue
-        words = _route_words(item)
-        if words is not None:
-            routes.append((item, words))
+        routes.extend((item, words) for words in _route_commands(item))
     scan = _Scan(tuple(routes), tuple(errors), stamps)
     _remember(home, project_root, scan.routes)
     if errors:
@@ -562,12 +594,12 @@ def _still_names(
         for item in _from_hooks(block, source, source.parent, plugin_root, project_root, None):
             if isinstance(item, SourceError):
                 return True
-            words = _route_words(item)
-            if words is None or item.event != event:
+            if item.event != event:
                 continue
-            script = _script_path(words.script, plugin_root, project_root, env)
-            if script is None or _path_key(script) == wanted:
-                return True
+            for words in _route_commands(item):
+                script = _script_path(words.script, plugin_root, project_root, env)
+                if script is None or _path_key(script) == wanted:
+                    return True
     return False
 
 
@@ -617,7 +649,8 @@ def _matches(matcher: str, subject: Optional[str]) -> bool:
 def route_registrations(
     caller_env: Mapping[str, str], project_root: Path
 ) -> list[tuple[Registration, RouteCommand]]:
-    """Every registration of the route this caller and project can see, its command expanded."""
+    """Every registration of the route this caller and project can see, its command expanded: one
+    pair per script a registration names."""
     home = caller_config_home(caller_env)
     if home is None:
         return []

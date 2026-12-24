@@ -30,9 +30,9 @@ RELAY_AGENT_TYPES: frozenset[str] = frozenset({"coordinator:op-relay", "coordina
 READ_AGENT_TYPES: frozenset[str] = frozenset({
     "coordinator:code-reviewer", "coordinator:staff-eng", "coordinator:staff-ux", "coordinator:staff-data-sci",
     "coordinator:plan-reviewer", "coordinator:overengineering-reviewer", "coordinator:falsifier-integrity-reviewer",
-    "coordinator:reviewer", "coordinator:review", "coordinator:plan-coverage-checker", "coordinator:docs-checker",
+    "coordinator:reviewer", "coordinator:review", "coordinator:docs-checker",
     "coordinator:prior-art-checker", "coordinator:premise-checker", "coordinator:delivery-verifier",
-    "coordinator:exit-criterion-judge", "coordinator:criterion-judge",
+    "coordinator:criterion-judge",
 })
 
 FAMILY_ALIASES: dict[str, str] = {"vibe": "mistral"}
@@ -188,3 +188,14 @@ def agy_omits_mcp(profile: str, *, has_example_retrieval_repo: bool) -> bool:
     """
     _, canonical_profile = _key("agy", profile)
     return canonical_profile == "relay" or not has_example_retrieval_repo
+
+
+def vibe_omits_mcp(profile: str, *, withheld: bool = False) -> bool:
+    """Whether a Mistral/Vibe worker omits MCP (`VIBE_ENABLE_MCP=false`) for `profile` or an explicit repo opt-out."""
+    _, canonical_profile = _key("mistral", profile)
+    return canonical_profile == "relay" or withheld
+
+
+def muse_isolation(*, enabled: bool = False) -> tuple[str, ...]:
+    """Non-start-context Muse CLI isolation flags (`--no-session-log`) when `enabled`."""
+    return MUSE_ISOLATION if enabled else ()

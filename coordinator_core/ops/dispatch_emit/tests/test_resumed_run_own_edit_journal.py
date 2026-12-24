@@ -101,6 +101,7 @@ def _misses(repo: Path, run_id: str) -> list:
 def test_halted_run_resumed_journals_a_resumed_workers_edit(repo: Path) -> None:
     _halt(repo)
     reply = _resume(repo)
+    run_write_prints.bind_leg(repo, RUN, "worker-c7")
 
     _edit(repo, C7_FILES[0], "worker-c7")
 
@@ -118,6 +119,8 @@ def test_18c8b2_c7_hookup_edits_after_halt_and_resume_journal_despite_a_peer_run
     run_token.mint(repo, PEER, "state/warp/peer/script.workflow.mjs", session_id=SESSION)
     _halt(repo)
     _resume(repo)
+    for run in (RUN, PEER):
+        run_write_prints.bind_leg(repo, run, "worker-c7")
 
     for rel in C7_FILES:
         _edit(repo, rel, "worker-c7")

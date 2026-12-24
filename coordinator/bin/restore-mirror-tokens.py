@@ -14,8 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO))
+ENGINE_ROOT = REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ENGINE_ROOT))
 
 from coordinator_core.percolate import mirror_restore  # noqa: E402
 

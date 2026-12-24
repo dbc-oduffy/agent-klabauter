@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER,
 from coordinator_core.ops.dispatch_emit.spine_read import InvalidFieldTypeError, read_spine
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.wave_map import build_waves
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -64,6 +65,7 @@ def _land(root: Path, row_id: str, monkeypatch: pytest.MonkeyPatch, source: str 
     marker = f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt"
     # The ask's own bookkeeping chunk (the sizing record) is the one path a real marker carries beside a pathless row.
     sizing = json.dumps({"status": "routed", "requirement_register": {"rows": [{"id": "R1", "source_text": source}]}})
+    journaled_write(root, RUN, SIZING, sizing)
     prod._author(root, SIZING, sizing)
     request = CommitRequest(
         chunks=(ChunkCommit(id=row_id, title="t", paths=()), ChunkCommit(id="SZ", title="sizing record", paths=(SIZING,))),

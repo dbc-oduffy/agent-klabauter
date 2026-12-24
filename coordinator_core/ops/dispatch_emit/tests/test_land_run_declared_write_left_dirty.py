@@ -11,7 +11,9 @@ import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run, run_token
+from coordinator_core.ops.dispatch_emit import own_edit_journal
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
@@ -116,6 +118,8 @@ def _land(root: Path, *, hand_commit: bool) -> dict:
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
+    own_edit_journal.append(record_dir(root, RUN), DOC, "write", "", "doc\n")
+    own_edit_journal.append(record_dir(root, RUN), CODE, "edit", "a = 0\n", "a = 1\n")
     token = run_token.mint(root, RUN, f"{RUN}.mjs", session_id=SELF)
     return land_run._handler(
         {

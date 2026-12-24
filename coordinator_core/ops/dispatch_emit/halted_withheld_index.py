@@ -786,7 +786,8 @@ def entries(repo_root: Path, unreadable: Optional[set] = None) -> dict:
             bad.add(run_id)
     if unreadable is not None:
         unreadable.update(bad)
-    if not state and time.time_ns() - dir_ns > _SNAPSHOT_SETTLE_NS:
+    # invariant: an index `rebuild` could not finish is never kept, or a run that halts later stays unlisted.
+    if not state and time.time_ns() - dir_ns > _SNAPSHOT_SETTLE_NS and (index / SENTINEL).exists():
         _SNAPSHOT[key] = (dir_ns, dict(out), frozenset(bad))
     else:
         _SNAPSHOT.pop(key, None)

@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.testing.git_write import write_seen_by_git
 from coordinator_core.win_portability import no_console_creationflags
@@ -112,6 +113,7 @@ def replay(tmp_path, monkeypatch):
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="wire the preflight", paths=DECLARED, report=REPORT),))
     _write(root, f"{run_dir}/commit-request.txt", render_marker(request) + "\n")
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{rec}/manifest.json\n")
+    journaled_write(root, RUN, CHANGED, "# hermetic snapshot tests\n")
     write_seen_by_git(root / CHANGED, "# hermetic snapshot tests\n", newline="\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, sizing)

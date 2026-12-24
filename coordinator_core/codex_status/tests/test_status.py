@@ -1016,3 +1016,28 @@ def test_cli_prints_each_missing_input_after_the_line_and_json_carries_them(tmp_
     assert status_main.main(["--session-id", ROOT, "--json"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 1 and json.loads(out[0])["missing_inputs"]
+
+
+def test_rewind_for_repricing_and_workflow_coverage_retain_full_seen_history(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import model as cs_model
+
+    rollout = tmp_path / "rollout.jsonl"
+    rows = [metadata(ROOT), context("t-known", "gpt-6.1-sol"), usage(1000, 500, 100)]
+    rows += [context("t-pending", "future-gpt-model"), usage(200, 100, 20, turn_total={"input_tokens": 1200, "cached_input_tokens": 600, "output_tokens": 120, "total_tokens": 1320})]
+    write(rollout, rows)
+
+    state = empty(ROOT)
+    advance(state, [rollout])
+    before = summary(state)
+    assert before["priced_events"] == 1 and before["unpriced_events"] == 1
+    first_usd = before["usd"]
+
+    orig_family = cs_model.model_family
+    orig_estimate = cs_model.estimate_usd
+    monkeypatch.setattr(cs_model, "model_family", lambda m: "gpt-6.1-sol" if m == "future-gpt-model" else orig_family(m))
+    monkeypatch.setattr(cs_model, "estimate_usd", lambda m, u, s=None: orig_estimate("gpt-6.1-sol" if m == "future-gpt-model" else m, u, s))
+
+    advance(state, [rollout])
+    after = summary(state)
+    assert after["priced_events"] == 2 and after["unpriced_events"] == 0
+    assert after["usd"] == pytest.approx(first_usd * 1.2)

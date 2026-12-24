@@ -167,6 +167,26 @@ def test_queued_path_delay_is_bound_to_the_next_prompt_hook(env, capsys):
     assert not (muse._legs() / f"{sid}.queue").exists()
 
 
+def test_custody_reaping_preserves_undelivered_records(env, monkeypatch):
+    muse, _, _ = env
+    monkeypatch.setattr(muse, "CUSTODY_MAX_FILES", 2)
+    custody = muse._custody_dir()
+    names = ("old.stranded", "old.queued", "old.delivered", "old.retired",
+             "new.delivered", "new.retired")
+    for index, name in enumerate(names):
+        path = custody / name
+        path.write_text(name, encoding="utf-8")
+        os.utime(path, (100 + index * 10, 100 + index * 10))
+        if name == "old.retired":
+            assert {p.name for p in muse._custody_dir().iterdir()} == set(names[:4])
+
+    assert {p.name for p in muse._custody_dir().iterdir()} == {
+        "old.stranded", "old.queued", "new.delivered", "new.retired",
+    }
+    for name in ("old.stranded", "old.queued"):
+        assert (custody / name).read_text(encoding="utf-8") == name
+
+
 def test_cross_box_muse_prefix_send_is_worded_by_delivery_state_from_the_far_row(monkeypatch, capsys):
     rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "muse-01a2319b.gipsy",
                              "reached_box": "gipsy"}, "muse-01a2319b.gipsy",

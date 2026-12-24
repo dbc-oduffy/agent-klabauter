@@ -28,6 +28,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -128,7 +129,7 @@ def _write_predecessor(root: Path) -> None:
 
 def _prepare_ask_commit(root: Path) -> None:
     marker = f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt"
-    _write(root, "a.py", "a\n")
+    journaled_write(root, RUN, "a.py", "a\n")
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=("a.py",)),), plan_path=PLAN)
     _write(root, marker, render_marker(request) + "\n")
     manifest = StageManifest(
@@ -291,7 +292,7 @@ def _author_review_edit(root: Path) -> None:
     run's ``submission.json`` ``submitted_at``."""
     from coordinator_core.session import core, touch_record
 
-    _write(root, REVIEW_FILE, "# edited by review\n")
+    journaled_write(root, RUN, REVIEW_FILE, "# edited by review\n")
     hub = Path(core.sessions_dir(str(root)))
     agent_dir = hub / ".agents" / _REVIEW_AGENT
     agent_dir.mkdir(parents=True)

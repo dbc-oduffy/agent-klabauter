@@ -1,6 +1,6 @@
-"""An unattributed hunk (no run claims it) sharing lines with a run's own hunk no longer refuses
-own-hunk-stage-refused: the path stages whole and the clean-overlay verify judges it. A proven peer's overlap
-and an unreadable path still refuse."""
+"""An unattributed hunk (no run claims it) beside a run's own hunk no longer refuses own-hunk-stage-refused: the
+run's own hunk lands and the unattributed line, which no record holds, stays in the worktree. A proven peer's
+overlap and an unreadable path still refuse."""
 
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ def test_an_unattributed_hunk_sharing_a_block_with_an_own_hunk_does_not_refuse_t
 
     assert out.get("refused") != "own-hunk-stage-refused", out
     assert out.get("committed") is True, out
-    assert _git(repo, "show", f"HEAD:{TARGET}") == OWN_ADJACENT
+    assert _git(repo, "show", f"HEAD:{TARGET}") == SEED.replace("line6\n", "own6a\nown6b\n")
+    assert (repo / TARGET).read_text(encoding="utf-8") == OWN_ADJACENT
 
 
 def test_the_filter_drops_only_unattributed_overlaps():

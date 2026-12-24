@@ -226,10 +226,12 @@ def prune(
     drain bounds; a caller on a latency-sensitive path passes smaller ones. `budget_seconds` bounds
     the scan phase, then the clearable check and delete phase together (the check gets the first half),
     so one pass can take up to twice it, plus the overrun of one check batch.
-    With `apply=False` nothing is deleted and the counts are what would go."""
+    With `apply=False` nothing is deleted and the counts are what would go. Each run folder is
+    journaled before its first file goes; a non-empty journal report is merged into the result."""
     result = {"files": 0, "runs": 0}
+    journal = None
     try:
-        from coordinator_core.distill.warp_consumed import distill_read_runs
+        from coordinator_core.distill.warp_consumed import RECORD_FILE, distill_read_runs, record_needed
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
         from coordinator_core.ops.state_commit_policy import (
             CROSS_BOX_RECORD_FILES,
@@ -273,7 +275,8 @@ def prune(
             if not _ended(root, record_root, name, newest, starts, floor):
                 scanned += 1
                 continue
-            doomed = _doomed(run_dir, f"{record_root}/{name}", files, tracked, keep)
+            kept_record = {RECORD_FILE} if record_needed(run_dir) else set()
+            doomed = _doomed(run_dir, f"{record_root}/{name}", files, tracked, keep | kept_record)
             if not doomed:
                 continue
             scanned += 1
@@ -283,6 +286,10 @@ def prune(
         cited = _cited(root, frozenset(item[0] for item in eligible))
         if cited is None:
             return result
+        if apply:
+            from coordinator_core.ops.deletion_journal import DeletionJournal
+
+            journal = DeletionJournal(root, "state_run_prune", roots=[record_root])
         delete_deadline = time.monotonic() + budget
         token = _CHECK_DEADLINE.set(delete_deadline - budget / 2)
         try:
@@ -294,16 +301,30 @@ def prune(
                 continue
             if time.monotonic() > delete_deadline:
                 break
-            removed = 0
+            victims = []
             for path in doomed:
                 try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                if st.st_mtime < thin_cutoff:
+                    victims.append((path, st.st_size))
+            if victims and journal is not None:
+                journal.before([(run_dir, sum(size for _p, size in victims))])
+            removed = 0
+            failure = None
+            for path, _size in victims:
+                try:
+                    # trap: the journal write sits between the first look and here; a touched file stays.
                     if os.lstat(path).st_mtime >= thin_cutoff:
                         continue
                     if apply:
                         os.unlink(path)
                     removed += 1
-                except OSError:
-                    continue
+                except OSError as exc:
+                    failure = exc
+            if victims and journal is not None:
+                journal.after(run_dir, error=failure)
             if apply:
                 for d in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
                     try:
@@ -319,4 +340,17 @@ def prune(
                 result["runs"] += 1
     except Exception:  # noqa: BLE001 -- unattended housekeeping never fails loud
         pass
+    if journal is not None:
+        report = journal.finish()
+        # trap: a run folder keeps its tracked files, so report only those actually gone.
+        gone = []
+        for entry in report["tracked_deleted"]:
+            if isinstance(entry["tracked"], list):
+                missing = [n for n in entry["tracked"] if not os.path.lexists(os.path.join(repo_root, n))]
+                if not missing:
+                    continue
+                entry = dict(entry, tracked=missing)
+            gone.append(entry)
+        report["tracked_deleted"] = gone
+        result.update({k: v for k, v in report.items() if v})
     return result

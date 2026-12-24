@@ -115,13 +115,13 @@ def test_a_crlf_worktree_over_a_journaled_edit_derives_an_lf_image_without_peer_
     assert got.image == _text({8: "OWN"})
 
 
-def test_an_unjournaled_bash_rewrite_of_a_journaled_block_wins_with_the_worktree_bytes(repo: Path) -> None:
+def test_an_unjournaled_bash_rewrite_of_a_journaled_block_is_not_taken(repo: Path) -> None:
     _put(repo, SHARED, _text({2: "PEER", 8: "BASHED"}))
     _journal(repo, SHARED, "edit", "line8", "OWN")
 
     got = _derive(repo, SHARED)[SHARED]
 
-    assert got.image == _text({8: "BASHED"})
+    assert got.image == _text({8: "OWN"})
 
 
 def test_a_journaled_edit_the_worktree_no_longer_holds_is_dropped(repo: Path) -> None:
@@ -143,6 +143,60 @@ def test_a_whole_file_write_derives_the_replayed_journal_never_a_peers_later_hun
     assert got.image == _text({8: "FIXED"})
 
 
+def test_a_whole_file_write_older_than_a_commit_keeps_the_lines_that_commit_added(repo: Path) -> None:
+    _journal(repo, SHARED, "write", "", _text({8: "OWN"}).decode())
+    _put(repo, SHARED, _text({2: "PEER"}))
+    _commit(repo, "a peer lands line 2 after the run's write")
+    _put(repo, SHARED, _text({2: "PEER", 8: "OWN"}))
+
+    got = _derive(repo, SHARED)[SHARED]
+
+    assert (got.image, got.reason) == (_text({2: "PEER", 8: "OWN"}), "")
+
+
+def test_a_whole_file_write_that_collides_with_a_later_commit_has_no_image(repo: Path) -> None:
+    _journal(repo, SHARED, "write", "", "run\n")
+    _put(repo, SHARED, _text({2: "PEER"}))
+    _commit(repo, "a peer lands line 2 after the run's write")
+    _put(repo, SHARED, _text({2: "PEER", 8: "LATER"}))
+
+    got = _derive(repo, SHARED)[SHARED]
+
+    assert got.image is None
+    assert "older than a commit" in got.reason
+
+
+def test_a_whole_file_write_that_deletes_a_line_still_deletes_it(repo: Path) -> None:
+    cut = _text().replace(b"line5\n", b"")
+    _journal(repo, SHARED, "write", "", cut.decode())
+    _put(repo, SHARED, cut + b"peer tail\n")
+
+    assert _derive(repo, SHARED)[SHARED].image == cut
+
+
+def test_a_live_siblings_recut_refuses_a_write_older_than_a_commit(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_blobs
+
+    _journal(repo, SHARED, "write", "", _text().decode())
+    _put(repo, SHARED, _text() + b"PEER\n")
+    _commit(repo, "a peer appends a line after the run's write")
+    entry = (0o100644, _git(["rev-parse", f"HEAD:{SHARED}"], repo))
+
+    image = land_blobs._own_image(repo, resolve_git_common_dir(repo), RUN, SHARED, entry, _text() + b"PEER\nMORE\n")
+
+    assert image is None
+
+
+def test_a_journal_that_does_not_replay_never_images_the_path_as_head(repo: Path) -> None:
+    for line in ("FIRST", "SECOND"):
+        _journal(repo, SHARED, "write", "", _text({8: line}).decode(), agent_id="codex")
+    _put(repo, SHARED, _text({8: "THIRD"}))
+
+    got = _derive(repo, SHARED)[SHARED]
+
+    assert got.image is None and got.reason
+
+
 def test_a_path_present_at_base_with_no_journal_baseline_or_record_has_no_own_delta(repo: Path) -> None:
     _put(repo, SHARED, _text({2: "PEER"}))
 
@@ -162,6 +216,53 @@ def test_the_baseline_pre_to_post_merge_names_the_runs_hunk_over_a_moved_head(re
 
     assert got.source == own_delta_live.SOURCE_BASELINE
     assert got.image == _text({8: "OWN"})
+
+
+def _over_a_foreign_line(root: Path, worktree: bytes, **foreign: str) -> None:
+    """A foreign line stood uncommitted above line 2 at the run's start; the run's journal rewrites both into one."""
+    before = _text({2: "PEER\nline2", **{int(k[1:]): v for k, v in foreign.items()}})
+    pre_sha = write_object(resolve_git_common_dir(root), b"blob", before)
+    _put(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps({"write_baseline": {SHARED: pre_sha}}).encode())
+    _journal(root, SHARED, "edit", "PEER\nline2\n", "OWN\n")
+    _put(root, SHARED, worktree)
+
+
+def test_a_foreign_line_the_run_wrote_over_leaves_the_runs_line(repo: Path) -> None:
+    _over_a_foreign_line(repo, _text({2: "OWN"}))
+
+    assert _derive(repo, SHARED)[SHARED].image == _text({2: "OWN"})
+
+
+def test_a_line_nobody_recorded_beside_the_rewritten_one_leaves_no_image(repo: Path) -> None:
+    _over_a_foreign_line(repo, _text({2: "OWN", 8: "HAND"}))
+
+    assert _derive(repo, SHARED)[SHARED].image is None
+
+
+def test_a_foreign_line_of_the_baseline_beside_the_rewritten_one_leaves_no_image(repo: Path) -> None:
+    _over_a_foreign_line(repo, _text({2: "OWN", 8: "PEER8"}), l8="PEER8")
+
+    assert _derive(repo, SHARED)[SHARED].image is None
+
+
+def test_a_line_somebody_else_deleted_before_the_run_is_not_deleted_by_its_rewrite(repo: Path) -> None:
+    _put(repo, SHARED, b"a\nb\nc\n")
+    base = _commit(repo, "a b c")
+    _put(repo, f"{RECORD_DIR_ROOT}/{RUN}/halted.json", json.dumps({"status": "halted", "run_base_sha": base}).encode())
+    pre_sha = write_object(resolve_git_common_dir(repo), b"blob", b"a\nc\n")
+    _put(repo, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps({"write_baseline": {SHARED: pre_sha}}).encode())
+    _journal(repo, SHARED, "edit", "a\nc\n", "a\nC\n")
+    _put(repo, SHARED, b"a\nC\n")
+
+    assert _derive(repo, SHARED)[SHARED].image is None
+
+
+def test_a_line_committed_since_the_runs_base_is_never_reverted_by_a_rewrite(repo: Path) -> None:
+    _put(repo, SHARED, _text({2: "LATER"}))
+    _commit(repo, "later")
+    _over_a_foreign_line(repo, _text({2: "OWN"}))
+
+    assert _derive(repo, SHARED)[SHARED].image is None
 
 
 def test_a_baseline_equal_to_head_names_no_own_hunk(repo: Path) -> None:

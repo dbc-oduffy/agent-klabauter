@@ -163,6 +163,7 @@ def test_registration_plan_is_json_and_covers_every_root(monkeypatch, tmp_path):
     for slug, root in plan["roots"].items():
         assert plan["register_argv"][slug][-3:] == ["--register-only", "--project-root", root]
         assert "--non-interactive" in plan["index_argv"][slug]
+        assert Path(plan["index_argv"][slug][1]).name == f"{plan['module_prefix']}_cli.py"
     assert plan["extractor_argv"][:4] == ["/pin/python", "-m", "pip", "install"]
 
 

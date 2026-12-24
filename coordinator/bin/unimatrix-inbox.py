@@ -235,13 +235,25 @@ def entry_refusal(entry, a):
     return None
 
 
+LOG_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _open_log(log_path: str):
+    try:
+        if os.path.getsize(log_path) > LOG_MAX_BYTES:
+            os.replace(log_path, f"{log_path}.1")
+    except OSError:
+        pass
+    return open(log_path, "a", encoding="utf-8", buffering=1)
+
+
 def main(argv=None):
     global log
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["mux"]:
         return mux_main(argv[1:])
     a = parse_args(argv)
-    log = open(a.log, "a", encoding="utf-8", buffering=1)
+    log = _open_log(a.log)
     try:
         _run(a)
     except Exception:
@@ -648,7 +660,7 @@ class MuxFeed:
 def mux_main(argv):
     global log
     a = parse_mux_args(argv)
-    log = open(a.log, "a", encoding="utf-8", buffering=1)
+    log = _open_log(a.log)
     try:
         _mux_run(a)
     except Exception:

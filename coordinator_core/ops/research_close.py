@@ -1528,7 +1528,16 @@ def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) 
             raise ResearchEvidenceRefused("missing_answer")
         visible = _LINK_REFERENCE.sub("", "\n".join(by_heading[heading]))
         lines = [line for line in visible.splitlines() if not indented.match(line)]
-        citations = [line.removeprefix("Evidence:").strip() for line in lines if line.startswith("Evidence:")]
+        citations = [
+            part.strip()
+            for line in lines
+            if line.startswith("Evidence:")
+            for part in (
+                [p for p in line.removeprefix("Evidence:").split(";") if p.strip()] or [""]
+                if ";" in line
+                else [line.removeprefix("Evidence:")]
+            )
+        ]
         answer = [line if not line.startswith(("#", ">", "Evidence:")) else "" for line in lines]
         if heading not in block_answers and not _answer_has_text(parser, answer):
             raise ResearchEvidenceRefused("missing_output")

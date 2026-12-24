@@ -67,6 +67,127 @@ def test_main_accepts_provider_muse(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert seen and seen[0]["provider"] == "muse"
 
 
+@pytest.mark.parametrize("control", [
+    "none", "worker", "hook_worker", "named_worker", "named_hook_worker", "resume", "compact", "wrong_session",
+    "wrong_launch", "foreign_host", "env_only", "other_family", "stale", "wrong_argv", "malformed", "missing_token",
+])
+def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys, control):
+    import psutil
+    from coordinator_core.ops.workflow_fire import headless_em_grant as grant
+
+    observed_sid = "00000000-0000-4000-8000-000000000001" if control == "wrong_argv" else SID_MUSE
+    argv = ["muse-bin-1.5.4", "exec", "--session-id", observed_sid]
+    host = _proc(argv[0], argv)
+    _isolate(tmp_path, monkeypatch, [host])
+    process = psutil.Process
+    monkeypatch.setattr(psutil, "Process", lambda pid: host if pid == host.pid else process(pid))
+    sid = "launcher"
+    family = "codex" if control == "other_family" else "muse"
+    token = grant.write_headless_em_grant(sid, family, muse_session_id=SID_MUSE if family == "muse" else None)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", sid)
+    monkeypatch.setenv(grant.HEADLESS_EM_TOKEN_ENV, token)
+    grant.start_muse_granted_child(registry.os.environ, lambda: host)
+    if control in ("worker", "named_worker"):
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1" if control == "worker" else "muse")
+    elif control == "env_only":
+        grant.grant_path(sid).unlink()
+    elif control == "malformed":
+        grant.grant_path(sid).write_text("{", encoding="utf-8")
+    elif control == "missing_token":
+        monkeypatch.delenv(grant.HEADLESS_EM_TOKEN_ENV)
+    elif control == "stale":
+        grant.write_headless_em_grant(sid, "muse", muse_session_id=SID_MUSE)
+    elif control == "wrong_launch":
+        monkeypatch.setenv("COORDINATOR_SESSION_ID", "other-launch")
+    host_env = dict(registry.os.environ)
+    host.environ = lambda: host_env
+    monkeypatch.delenv(grant.HEADLESS_EM_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
+    monkeypatch.delenv("COORDINATOR_AGENT_WORKER", raising=False)
+    if control in ("hook_worker", "named_hook_worker"):
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1" if control == "hook_worker" else "executor")
+    native_sid = "00000000-0000-4000-8000-000000000001" if control == "wrong_session" else SID_MUSE
+    payload = {"session_id": native_sid, "cwd": str(tmp_path), "hook_event_name": "SessionStart",
+               "source": control if control in ("resume", "compact") else "startup"}
+
+    def invoke():
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        assert registry.main(["--event", "SessionStart", "--provider", "muse"]) == 0
+        output = capsys.readouterr()
+        assert output.err == ""
+        return json.loads(output.out)
+
+    if control == "foreign_host":
+        foreign = _proc(argv[0], argv, pid=host.pid + 1)
+        foreign.environ = lambda: host_env
+        monkeypatch.setattr(psutil, "Process", lambda pid: foreign if pid == foreign.pid else
+                            host if pid == host.pid else SimpleNamespace(parents=lambda: [foreign]))
+        assert invoke() == {}
+        monkeypatch.setattr(psutil, "Process", lambda pid: host if pid == host.pid else process(pid))
+    first = invoke()
+    if control in ("none", "foreign_host"):
+        assert first == {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                         "additionalContext": "Granted headless EM; submit PM asks first;"}}
+        assert grant.headless_em_grant_matches(host_env, sid, "muse")
+    else:
+        assert first == {}
+    assert invoke() == {}
+
+
+@pytest.mark.parametrize("kind", ["shim", "same_pid_stale_birth", "log_error", "claim_error", "registration_error"])
+def test_muse_session_start_card_reports_only_authenticated_pid_changes(tmp_path, monkeypatch, capsys, kind):
+    import psutil
+    from coordinator_core.hooks.support import friction_log
+    from coordinator_core.ops.workflow_fire import headless_em_grant as grant
+
+    host = _proc("muse-bin-1.5.4", ["muse-bin-1.5.4", "exec", "--session-id", SID_MUSE])
+    _isolate(tmp_path, monkeypatch, [host])
+    child = _proc("muse", pid=host.pid if kind == "same_pid_stale_birth" else host.pid + 1,
+                  create_time=host.create_time() - 1)
+    token = grant.write_headless_em_grant("launcher", "muse", muse_session_id=SID_MUSE)
+    env = {"COORDINATOR_SESSION_ID": "launcher", grant.HEADLESS_EM_TOKEN_ENV: token}
+    monkeypatch.setattr(psutil, "Process", lambda pid: child)
+    grant.start_muse_granted_child(env, lambda: child)
+    process = lambda pid: host if pid == host.pid else SimpleNamespace(parents=lambda: [host])
+    monkeypatch.setattr(psutil, "Process", process)
+    host.environ = lambda: env
+    reports = []
+
+    def fault(*args, **kwargs):
+        raise OSError("private detail")
+
+    def log(*args):
+        reports.append(args)
+        if kind == "log_error":
+            fault()
+
+    monkeypatch.setattr(friction_log, "record_friction", log)
+    if kind == "registration_error":
+        monkeypatch.setattr(registry, "register_current", fault)
+    if kind == "claim_error":
+        monkeypatch.setattr(grant, "claim_muse_startup_card", fault)
+    payload = {"session_id": SID_MUSE, "cwd": str(tmp_path), "hook_event_name": "SessionStart", "source": "startup"}
+
+    def invoke():
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        assert registry.main(["--event", "SessionStart", "--provider", "muse"]) == 0
+        out = capsys.readouterr()
+        assert json.loads(out.out) == {} and not out.err
+
+    env[grant.HEADLESS_EM_TOKEN_ENV] = "ungranted"
+    invoke()
+    assert reports == []
+    env[grant.HEADLESS_EM_TOKEN_ENV] = token
+    invoke()
+    if kind in ("shim", "log_error"):
+        assert len(reports) == 1
+        event, message, phase, cwd = reports[0]
+        assert event == "muse-launch-grant" and phase == "SessionStart" and cwd
+        assert message == "Muse startup skipped the card because the launcher and host PIDs differ"
+    else:
+        assert not reports
+
+
 def test_muse_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate(tmp_path, monkeypatch, [_proc("zsh", pid=600), _proc("muse-bin-1.2.3", pid=601)])
     cwd = tmp_path / "agent-klabauter"

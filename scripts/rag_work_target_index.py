@@ -4,6 +4,10 @@
 Usage:
     rag_work_target_index.py [KEYS]   # index; KEYS = "repos.a" or "repos.a,repos.b"
     rag_work_target_index.py --status # print the readiness file; exit 0 only when ready
+    rag_work_target_index.py --help
+
+Anything else on the command line, a key that is not `repos.<name>` or one that names no
+checkout is refused (exit 2) before the readiness file is touched.
 
 KEYS defaults to the session focus variable (`cloud_setup.SESSION_FOCUS_ENV`), which is
 read here because a session runs this with its own environment. Each key resolves to a
@@ -25,6 +29,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -32,6 +38,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_setup  # noqa: E402
+import rag_fleet_register  # noqa: E402
+
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))
+from coordinator_core import machine_local_spawn  # noqa: E402
 
 STATUS_PATH = Path("/root/rag-work-target-readiness.json")
 LOG_PATH = Path("/root/rag-work-target-index.log")
@@ -54,11 +64,30 @@ def parse_targets(raw: str | None) -> list[str]:
     return seen
 
 
+_KEY_RE = re.compile(r"repos\.[A-Za-z0-9_.]+")
+
+
+def malformed_targets(keys: list[str]) -> list[str]:
+    return [key for key in keys if not _KEY_RE.fullmatch(key)]
+
+
+def _registry_root(key: str) -> str | None:
+    """`key` as the machine-local registry holds it: the read a session's own `machine-local get` makes."""
+    try:
+        out = machine_local_spawn.run_bounded([*cloud_setup._machine_local_argv(), "get", key])
+    except OSError:
+        return None
+    if out is None:
+        return None
+    value = out.stdout.strip()
+    return value if out.returncode == 0 and value and Path(value).is_dir() else None
+
+
 def resolve_roots(keys: list[str], known: dict[str, str] | None = None) -> dict[str, str | None]:
-    """Each key's checkout path, or None when nothing mounted answers to it."""
+    """Each key's checkout path: `known`, else a mounted checkout, else the registry; None when none answers."""
     mounted = {k: str(v) for k, v in cloud_setup.mounted_sibling_checkouts().items()}
     mounted.update(known or {})
-    return {key: mounted.get(key) for key in keys}
+    return {key: mounted.get(key) or _registry_root(key) for key in keys}
 
 
 def read_status(path: Path | None = None) -> dict | None:
@@ -103,14 +132,45 @@ def initial_status(roots: dict[str, str | None], rag_root: str) -> dict:
 #: proxy otherwise leaves the worker status at "indexing" forever. Probes use PROBE_TIMEOUT_S.
 RUN_TIMEOUT_S = 1800.0
 PROBE_TIMEOUT_S = 30.0
+KILL_WAIT_S = 5.0
 _TIMEOUT_RC = 124
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """End `proc` and everything it started, and wait (bounded) for the group to be gone."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=PROBE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # popup-intentional-last-resort: cloud-only script
+        proc.kill()
+        proc.wait(timeout=KILL_WAIT_S)
+        return
+    deadline = time.monotonic() + KILL_WAIT_S
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=KILL_WAIT_S)
+        while time.monotonic() < deadline:
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_tree(argv: list[str], log, *, cwd: str | None = None, timeout: float | None = None) -> int:
+    """Run one command, output to `log`. trap: `subprocess.run(timeout=)` kills only the direct
+    child; here a timeout or a signal that unwinds this process ends every descendant first."""
+    isolation = {} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **isolation)  # popup-intentional-last-resort: cloud-only script
+    try:
+        return proc.wait(timeout=RUN_TIMEOUT_S if timeout is None else timeout)
+    except BaseException:
+        _kill_tree(proc)
+        raise
 
 
 def _run(argv: list[str], log) -> int:
     log.write(f"\n$ {' '.join(argv)}\n".encode())
     log.flush()
     try:
-        return subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S).returncode  # popup-intentional-last-resort: cloud-only script
+        return run_tree(argv, log)
     except subprocess.TimeoutExpired:
         log.write(f"timed out after {RUN_TIMEOUT_S:.0f}s\n".encode())
         log.flush()
@@ -185,26 +245,18 @@ def _write_profile_missing() -> bool:
         return True
 
 
-def _log_probe_failure(msg: str) -> None:
-    try:
-        with open(LOG_PATH, "ab") as log:
-            log.write((msg + "\n").encode())
-    except OSError:
-        pass
+def write_profile_argv(rag_root: str) -> list[str]:
+    # external-constraint: `--use-pep517` (the host's own installers pass it): an sdist without
+    # pyproject.toml otherwise builds through `setup.py bdist_wheel` against the distro setuptools.
+    return [sys.executable, "-m", "pip", "install", "-q", "--use-pep517", "-e", f"{rag_root}[write]",
+            "-c", str(Path(rag_root) / f"{cloud_setup.RETRIEVAL_MODULE_PREFIX}_scripts" / "constraints.txt"),
+            "--extra-index-url", "https://download.pytorch.org/whl/cpu"]
 
 
-def detect_kind(rag_root: str, root: str) -> str:
-    """example-retrieval-repo's own kind detection for `root`; `index --non-interactive` refuses any other."""
-    probe = "import sys;from pathlib import Path;from project_rag_core.project_type import detect;print(detect(Path(sys.argv[1])))"
-    try:
-        out = subprocess.run([sys.executable, "-c", probe, root], cwd=rag_root, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S)  # popup-intentional-last-resort: cloud-only script
-    except subprocess.TimeoutExpired:
-        _log_probe_failure(f"detect_kind timed out for {root}")
-        return "generic"
-    if out.returncode != 0:
-        _log_probe_failure(f"detect_kind failed for {root}: {out.stderr.strip()[-500:]}")
-        return "generic"
-    return out.stdout.strip()
+def index_argv(cli: str, root: str, kind: str | None) -> list[str]:
+    """The structural lite pass for `root`."""
+    return [sys.executable, cli, "index", "--project-root", root, *rag_fleet_register.kind_mode_args(kind),
+            "--require-uproject", "false", f"--producers={LITE_PRODUCERS}"]
 
 
 def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> dict:
@@ -218,12 +270,12 @@ def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> 
             status["phase"] = "write_profile"
             write_status(status)
             started = time.monotonic()
-            rc = _run(
-                [sys.executable, "-m", "pip", "install", "-q", "--use-pep517", "-e", f"{rag_root}[write]",
-                 "-c", str(Path(rag_root) / "project_rag_scripts" / "constraints.txt"),
-                 "--extra-index-url", "https://download.pytorch.org/whl/cpu"],
-                log,
-            )
+            with cloud_setup.interpreter_install_lock(RUN_TIMEOUT_S) as held:
+                if held:
+                    rc = _run(write_profile_argv(rag_root), log)
+                else:
+                    log.write(b"write profile not installed: another install held the interpreter throughout\n")
+                    rc = _TIMEOUT_RC
             status["write_profile"] = {"rc": rc, "elapsed_s": round(time.monotonic() - started, 1)}
         status["phase"] = "index"
         for key, entry in status["targets"].items():
@@ -236,16 +288,16 @@ def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> 
             entry["state"] = "indexing"
             write_status(status)
             started = time.monotonic()
-            entry["kind"] = detect_kind(rag_root, entry["root"])
-            base = [sys.executable, cli, "index", "--project-root", entry["root"], "--kind", entry["kind"]]
-            rc = _run([*base, "--register-only"], log)
+            kind = rag_fleet_register.detect_kind(
+                sys.executable, rag_root, entry["root"], cloud_setup.RETRIEVAL_MODULE_PREFIX, log)
+            entry["kind"] = kind or "host-detected"
+            rc = _run([sys.executable, cli, "index", "--project-root", entry["root"], "--register-only"], log)
             if rc == 0:
                 entry["source"] = "bundle"
                 rc = pull_bundle(cli, entry["root"], log)
                 if rc == _PULL_NO_BUNDLE:
                     entry["source"] = "scratch"
-                    rc = _run([*base, "--require-uproject", "false", "--non-interactive",
-                               f"--producers={LITE_PRODUCERS}"], log)
+                    rc = _run(index_argv(cli, entry["root"], kind), log)
                 elif rc != 0:
                     entry["reason"] = f"pull-repo-bundle exited {rc}; not reindexing locally, see log"
             entry.update(state="ready" if rc == 0 else "failed", rc=rc,
@@ -257,10 +309,16 @@ def run(keys: list[str], rag_root: str, known: dict[str, str] | None = None) -> 
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["--status"]:
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if argv == ["--status"]:
         status = read_status()
         print(json.dumps(status, indent=2) if status else f"no readiness file at {STATUS_PATH}")
         return 0 if status and status.get("verdict") == "ready" else 1
+    if len(argv) > 1 or any(arg.startswith("-") for arg in argv):
+        print(f"[rag_work_target_index] refusing: unrecognised arguments {argv}; see --help", file=sys.stderr)
+        return 2
     ok, reason = cloud_setup.host_precondition_met()
     if not ok:
         print(f"[rag_work_target_index] refusing: {reason}")
@@ -270,7 +328,16 @@ def main(argv: list[str]) -> int:
     if not keys or rag_root is None:
         print("[rag_work_target_index] nothing to do: no target keys, or no example-retrieval-repo checkout")
         return 2
-    status = run(keys, str(rag_root))
+    roots = {} if malformed_targets(keys) else resolve_roots(keys)
+    refused = malformed_targets(keys) or [key for key, root in roots.items() if not root]
+    if refused:
+        print(
+            f"[rag_work_target_index] refusing: {', '.join(refused)} names no checkout; nothing was changed. "
+            f"Mounted: {', '.join(sorted(cloud_setup.mounted_sibling_checkouts())) or 'none'}",
+            file=sys.stderr,
+        )
+        return 2
+    status = run(keys, str(rag_root), roots)
     print(json.dumps(status, indent=2))
     return 0 if status["verdict"] == "ready" else 1
 

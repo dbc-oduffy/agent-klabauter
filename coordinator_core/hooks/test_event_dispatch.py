@@ -8,16 +8,25 @@ import threading
 import time
 import uuid
 
+import pytest
+
 from coordinator_core import _hook_envelope as env
 from coordinator_core.hooks import event_dispatch as ed
 from coordinator_core.ops._registry_map import OP_MODULE_MAP
 
+_SPAWN = "hooks.plugin_leg_guard_runaway_spawn"
+_FAMILY = "hooks.plugin_leg_guard_family_stage_prompt_preamble"
+_WRITE = "hooks.plugin_leg_preuse_write_dispatch"
+_CONFIG = "hooks.plugin_leg_pretooluse_config_abs_path_guard"
+_ROUTE = "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"
+_README = "hooks.plugin_leg_postuse_split_readme_autosync"
+
 
 def _stub_ops(monkeypatch, table):
-    """Route `get_op_handler` to in-test handlers keyed by op name."""
+    """Route `get_op_handler` to in-test handlers keyed by op name; an op not named answers nothing."""
     from coordinator_core import ipc
 
-    monkeypatch.setattr(ipc, "get_op_handler", lambda name, msg=None: table.get(name))
+    monkeypatch.setattr(ipc, "get_op_handler", lambda name, msg=None: table.get(name, lambda e: {}))
 
 
 def test_dispatch_event_unmatched_event_answers_no_advisory():
@@ -57,6 +66,7 @@ def test_dispatch_event_stops_at_first_deny_and_skips_later_ops(monkeypatch):
     _stub_ops(
         monkeypatch,
         {
+            "hooks.guard_agent_route_admission": lambda e: {},
             "hooks.guard_brief_prescribed_method": op("a", deny),
             "hooks.nudge_em_agent_dispatch": op("b", {}),
             "hooks.preuse_agent_dispatch": op("c", {}),
@@ -66,7 +76,7 @@ def test_dispatch_event_stops_at_first_deny_and_skips_later_ops(monkeypatch):
     assert ran == ["a"]
 
 
-def test_dispatch_event_raising_op_is_skipped_fail_open(monkeypatch):
+def test_dispatch_event_raising_guard_is_told_and_the_later_ops_still_run(monkeypatch):
     def boom(e):
         raise RuntimeError("x")
 
@@ -78,7 +88,9 @@ def test_dispatch_event_raising_op_is_skipped_fail_open(monkeypatch):
         },
     )
     out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
-    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] kept"
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert context.endswith("\n[coordinator] kept") and "the shell guards crashed; allowed, not evaluated." in context
+    assert "permissionDecision" not in out["hookSpecificOutput"]
 
 
 def test_dispatch_event_holds_a_deny_in_the_outer_slot(monkeypatch):
@@ -87,13 +99,13 @@ def test_dispatch_event_holds_a_deny_in_the_outer_slot(monkeypatch):
     deny = env.deny("PreToolUse", "held")
     seen = []
     real = pp.hold_verdict
-    monkeypatch.setattr(pp, "hold_verdict", lambda out: (seen.append(out), real(out)))
+    monkeypatch.setattr(pp, "hold_verdict", lambda out, **how: (seen.append(out), real(out, **how)))
     _stub_ops(monkeypatch, {"hooks.preuse_bash_dispatch": lambda e: deny})
     assert ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"}) == deny
     assert seen == [deny]
 
 
-def test_dispatch_event_deadline_between_ops_answers_no_advisory_when_nothing_held(monkeypatch):
+def test_dispatch_event_deadline_after_the_guards_answers_what_they_said(monkeypatch):
     from coordinator_core.hooks import _preuse_phases as pp
 
     deny = env.deny("PreToolUse", "held")
@@ -105,7 +117,7 @@ def test_dispatch_event_deadline_between_ops_answers_no_advisory_when_nothing_he
             raise pp.DeadlineStop(phase)
 
     monkeypatch.setattr(pp, "check_deadline", fake_check)
-    # First op answers an advisory then the deadline trips before op two; nothing was held -> {}.
+    # The only guard answered an advisory; the deadline trips before the next op.
     _stub_ops(
         monkeypatch,
         {
@@ -113,7 +125,8 @@ def test_dispatch_event_deadline_between_ops_answers_no_advisory_when_nothing_he
             "hooks.em_submit_injection": lambda e: deny,
         },
     )
-    assert ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"}) == {}
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
+    assert out["hookSpecificOutput"] == {"hookEventName": "PreToolUse", "additionalContext": "[coordinator] a"}
 
 
 def test_workflow_row_resolves_in_manifest_order():
@@ -193,6 +206,7 @@ def test_no_op_is_listed_twice_for_one_frame():
 def test_stop_composed_and_script_only_legs_have_no_row():
     stop = ed.ops_for("Stop")
     assert stop == ("hooks.stop_dispatch", "hooks.guard_turn_intent")
+    assert not [op for op in stop if op.startswith("hooks.plugin_leg_")]
     rowed = {op for row in ed.EVENT_TABLE for op in row.ops}
     assert not rowed & {
         "hooks.guard_manufactured_blocker",
@@ -231,6 +245,8 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
         "hooks.em_submit_injection",
         "hooks.preuse_python_thread_caps",
         "hooks.preuse_bash_bulk_cpu_priority",
+        _SPAWN,
+        _FAMILY,
     )
     assert ed.ops_for("PreToolUse", "PowerShell") == (  # no em_submit_injection
         "hooks.preuse_bash_dispatch",
@@ -238,6 +254,8 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
         "hooks.em_presubmit_advisory",
         "hooks.preuse_python_thread_caps",
         "hooks.preuse_bash_bulk_cpu_priority",
+        _SPAWN,
+        _FAMILY,
     )
     assert ed.ops_for("PreToolUse", "BashX") == ()
     assert ed.ops_for("PreToolUse", "Skill") == ("hooks.em_submit_injection", "hooks.preuse_skill_dispatch")
@@ -250,6 +268,8 @@ def test_write_tools_count_the_probe_before_the_write_guards_run():
         assert ed.ops_for("PreToolUse", tool) == (
             "hooks.em_presubmit_advisory",
             "hooks.preuse_write_dispatch",
+            _WRITE,
+            *(() if tool == "NotebookEdit" else (_CONFIG,)),
         )
 
 
@@ -350,9 +370,10 @@ def test_new_rows_resolve_in_manifest_order():
         "hooks.postuse_stop_family_dispatch",
         "hooks.postuse_declaration_gate",
         "hooks.postuse_advisory_dispatch",
+        _README,
     )
     for tool in ("Bash", "PowerShell"):
-        assert ed.ops_for("PreToolUse", tool)[-1] == "hooks.preuse_bash_bulk_cpu_priority"
+        assert ed.ops_for("PreToolUse", tool)[-3:] == ("hooks.preuse_bash_bulk_cpu_priority", _SPAWN, _FAMILY)
     for op in (
         "hooks.block_group_em_agent_cap_grant",
         "hooks.rewrite_sendmessage_peer_name",
@@ -537,3 +558,336 @@ def test_allow_is_dropped_outside_the_agent_rewrite(monkeypatch):
     _stub_ops(monkeypatch, {"hooks.preuse_agent_dispatch": allow(False)})
     out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Agent"})
     assert "permissionDecision" not in out["hookSpecificOutput"]
+
+
+def test_each_script_leg_is_named_on_each_registered_tool():
+    registered = {
+        ("PreToolUse", "Bash"): [_SPAWN, _FAMILY],
+        ("PreToolUse", "PowerShell"): [_SPAWN, _FAMILY],
+        ("PreToolUse", "Write"): [_WRITE, _CONFIG],
+        ("PreToolUse", "Edit"): [_WRITE, _CONFIG],
+        ("PreToolUse", "MultiEdit"): [_WRITE, _CONFIG],
+        ("PreToolUse", "NotebookEdit"): [_WRITE],
+        ("PostToolUse", "Write"): [_README],
+        ("PostToolUse", "Edit"): [_README],
+        ("PostToolUse", "MultiEdit"): [_README],
+        ("PostToolUse", "SendMessage"): [_ROUTE],
+        ("PostToolUseFailure", "SendMessage"): [_ROUTE],
+    }
+    for (event, tool), legs in registered.items():
+        ops = ed.ops_for(event, tool)
+        assert [op for op in ops if op.startswith("hooks.plugin_leg_")] == legs, (event, tool)
+        if event != "PreToolUse":
+            assert ops[-1] == legs[0], (event, tool)
+
+
+def test_no_engine_op_follows_a_plugin_leg():
+    tools = {t for row in ed.EVENT_TABLE for t in row.matcher.split("|")} | {"mcp__project-rag__project_file"}
+    for event in _REGISTERED_EVENTS:
+        for tool in tools:
+            legs = [op.startswith("hooks.plugin_leg_") for op in ed.ops_for(event, tool)]
+            assert legs == sorted(legs), (event, tool)
+
+
+def _spends_the_frame(ran):
+    from coordinator_core.hooks import _preuse_phases as pp
+
+    def _h(e):
+        ran.append(e)
+        while not pp.past_deadline():
+            time.sleep(0.02)
+        return env.no_advisory()
+
+    return _h
+
+
+def test_a_plugin_leg_that_spends_the_frame_costs_no_engine_check_its_deny(monkeypatch):
+    from coordinator_core.hooks import _preuse_phases as pp
+
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: 3.0)
+    ran = []
+    deny = env.deny("PreToolUse", "editor")
+    _stub_ops(monkeypatch, {_SPAWN: _spends_the_frame(ran), "hooks.guard_editor_python_direct": lambda e: deny})
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "x"}})
+    assert out == deny
+    assert ran == []
+
+
+@pytest.mark.parametrize("how", ["spends", "hangs"])
+def test_a_plugin_leg_that_spends_the_frame_loses_no_engine_rewrite(monkeypatch, stuck, how):
+    from coordinator_core.hooks import _preuse_phases as pp
+
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: 3.0)
+    leg = stuck[0] if how == "hangs" else _spends_the_frame([])
+    rewrite = env.rewrite_input("PreToolUse", {"command": "capped"})
+    _stub_ops(monkeypatch, {_SPAWN: leg, "hooks.preuse_python_thread_caps": lambda e: rewrite})
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "x"}})
+    assert out["hookSpecificOutput"]["updatedInput"] == {"command": "capped"}
+
+
+def _sleeping(seconds, answer):
+    def _h(e):
+        time.sleep(seconds)
+        return answer
+
+    return _h
+
+
+@pytest.fixture
+def stuck():
+    """A handler that answers only once the test is over, and the events it has finished."""
+    release, finished = threading.Event(), []
+
+    def _h(e):
+        release.wait(30)
+        finished.append(e)
+        return env.context_only("PreToolUse", "late")
+
+    yield _h, finished
+    release.set()
+
+
+def test_a_stuck_advisory_leg_does_not_delay_a_later_deny(monkeypatch, stuck):
+    from coordinator_core.telemetry import op_row_fields
+
+    handler, finished = stuck
+    deny = env.deny("PreToolUse", "guard")
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.em_presubmit_advisory": handler,
+            "hooks.preuse_write_dispatch": lambda e: deny,
+        },
+    )
+    token = op_row_fields.begin()
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Write"})
+    fields = op_row_fields.drain(token)
+    assert out == deny
+    assert finished == []
+    assert fields["advisory_over_budget"] == "hooks.em_presubmit_advisory"
+
+
+def test_two_stuck_advisory_legs_share_one_budget(monkeypatch, stuck):
+    from coordinator_core.telemetry import op_row_fields
+
+    handler, finished = stuck
+    waits, real = [], ed._call_within
+
+    def recorded(seconds, *args):
+        waits.append(seconds)
+        return real(seconds, *args)
+
+    monkeypatch.setattr(ed, "_call_within", recorded)
+    deny = env.deny("PreToolUse", "guard")
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.guard_agent_route_admission": lambda e: {},
+            "hooks.guard_ue_specialist_advisory": handler,
+            "hooks.guard_brief_prescribed_method": lambda e: {},
+            "hooks.nudge_em_agent_dispatch": handler,
+            "hooks.preuse_agent_dispatch": lambda e: deny,
+        },
+    )
+    token = op_row_fields.begin()
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Agent"})
+    fields = op_row_fields.drain(token)
+    assert out == deny
+    assert finished == []
+    assert waits[0] == ed._ADVISORY_BUDGET_S and waits[-1] < 0.1
+    assert fields["advisory_over_budget"] == "hooks.guard_ue_specialist_advisory,hooks.nudge_em_agent_dispatch"
+
+
+def test_an_advisory_leg_inside_the_budget_still_answers_and_rewrites(monkeypatch):
+    seen = []
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.em_presubmit_advisory": lambda e: env.rewrite_input("PreToolUse", {"file_path": "b"}),
+            "hooks.preuse_write_dispatch": lambda e: seen.append(e["tool_input"]),
+        },
+    )
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a"}})
+    assert seen == [{"file_path": "b"}]
+    assert out["hookSpecificOutput"]["updatedInput"] == {"file_path": "b"}
+
+
+def test_a_deadline_stop_in_a_capped_leg_stops_the_chain(monkeypatch):
+    from coordinator_core.hooks import _preuse_phases as pp
+
+    ran = []
+
+    def stop(e):
+        raise pp.DeadlineStop("x")
+
+    _stub_ops(
+        monkeypatch,
+        {"hooks.em_presubmit_advisory": stop, "hooks.preuse_write_dispatch": lambda e: ran.append(e)},
+    )
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Write"})
+    assert "the Write guards did not finish; allowed, not evaluated." in out["systemMessage"]
+    assert ran == []
+
+
+def test_advisory_legs_after_the_last_deny_leg_are_not_capped(monkeypatch):
+    _stub_ops(monkeypatch, {"hooks.preuse_python_thread_caps": _sleeping(0.8, env.context_only("PreToolUse", "slow"))})
+    out = ed.dispatch_event({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
+    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] slow"
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
+def test_a_route_leg_that_waits_to_the_deadline_loses_no_earlier_answer(monkeypatch, event):
+    from coordinator_core.hooks import _preuse_phases as pp
+
+    monkeypatch.setattr(pp, "_door_deadline_s", lambda: 3.0)
+
+    def waits(e):
+        while not pp.past_deadline():
+            time.sleep(0.02)
+        return env.context_only(event, "route")
+
+    earlier = "hooks.postuse_subagent_compaction_warning"
+    if event == "PostToolUseFailure":
+        earlier = "hooks.postusefailure_path_fault_advisory"
+    _stub_ops(monkeypatch, {earlier: lambda e: env.context_only(event, "earlier"), _ROUTE: waits})
+    out = ed.dispatch_event({"hook_event_name": event, "tool_name": "SendMessage"})
+    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] earlier\n[coordinator] route"
+
+
+def test_a_plugin_leg_judges_the_command_as_the_caller_sent_it(monkeypatch):
+    sent = "nohup python x.py &"
+    seen = {}
+
+    def spawn(event):
+        seen["leg"] = event["tool_input"]["command"]
+        return env.deny("PreToolUse", "detached") if seen["leg"] == sent else env.no_advisory()
+
+    def later(event):
+        seen["later"] = event["tool_input"]["command"]
+        return env.no_advisory()
+
+    first = ed.ops_for("PreToolUse", "Bash")[0]
+    assert first != _SPAWN
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sent}}
+    table = {first: lambda e: env.rewrite_input("PreToolUse", {"command": f"nice -n 10 {sent}"}), _SPAWN: spawn}
+    _stub_ops(monkeypatch, table)
+    out = ed.dispatch_event(event)
+    assert seen["leg"] == sent
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    _stub_ops(monkeypatch, {first: table[first], "hooks.preuse_python_thread_caps": later})
+    ed.dispatch_event(event)
+    assert seen["later"] == f"nice -n 10 {sent}"
+
+
+def _stub_subagent_legs(monkeypatch, answer):
+    """Stub the SubagentStart leg modules; returns the calls seen, in order."""
+    from coordinator_core.hooks import subagent_start_leg as leg
+    from coordinator_core.hooks.support import code_intel_push as push
+
+    calls = []
+    monkeypatch.setattr(leg, "effective_type", lambda e: "reviewer")
+    monkeypatch.setattr(push, "code_intel_push", lambda *a: calls.append(("push", a)) or "duty")
+
+    def fake_answer(event, text=""):
+        calls.append(("answer", text))
+        return answer()
+
+    monkeypatch.setattr(leg, "subagent_start_answer", fake_answer)
+    return calls
+
+
+def test_subagent_start_runs_bookkeeping_and_start_text_once_and_joins_the_notice(monkeypatch):
+    calls = _stub_subagent_legs(monkeypatch, lambda: env.context_only("SubagentStart", "start"))
+
+    def never(e):
+        raise AssertionError("registered handler ran for a mapped leg")
+
+    _stub_ops(
+        monkeypatch,
+        {
+            "hooks.track_dispatched_agents": never,
+            "hooks.cater_subagent_start": never,
+            "hooks.subagent_start_unreal_training_notice": lambda e: env.context_only("SubagentStart", "notice"),
+        },
+    )
+    event = {"hook_event_name": "SubagentStart", "cwd": "c", "agent_type": "name", "plugin_root": "root"}
+    out = ed.dispatch_event(event)
+    assert calls == [("push", ("c", "name", "reviewer", "root")), ("answer", "duty")]
+    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] start\n[coordinator] notice"
+
+
+def test_subagent_start_leg_that_raises_answers_nothing(monkeypatch):
+    def boom():
+        raise RuntimeError("x")
+
+    _stub_subagent_legs(monkeypatch, boom)
+    _stub_ops(monkeypatch, {})
+    assert ed.dispatch_event({"hook_event_name": "SubagentStart", "plugin_root": "root"}) == {}
+
+
+def test_subagent_start_text_survives_a_deadline_stop_at_a_later_row(monkeypatch):
+    from coordinator_core.hooks import _preuse_phases as phases
+
+    _stub_subagent_legs(monkeypatch, lambda: env.context_only("SubagentStart", "start"))
+    _stub_ops(monkeypatch, {})
+
+    def stop_at_the_notice(phase):
+        if phase == "hooks.subagent_start_unreal_training_notice":
+            raise phases.DeadlineStop(phase)
+
+    monkeypatch.setattr(phases, "check_deadline", stop_at_the_notice)
+    out = ed.dispatch_event({"hook_event_name": "SubagentStart", "plugin_root": "root"})
+    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] start"
+
+
+def test_a_raising_duty_text_does_not_skip_the_bookkeeping(monkeypatch):
+    from coordinator_core.hooks.support import code_intel_push as push
+
+    calls = _stub_subagent_legs(monkeypatch, lambda: env.context_only("SubagentStart", "start"))
+
+    def boom(*a):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(push, "code_intel_push", boom)
+    _stub_ops(monkeypatch, {})
+    out = ed.dispatch_event({"hook_event_name": "SubagentStart", "plugin_root": "root"})
+    assert calls == [("answer", "")]
+    assert out["hookSpecificOutput"]["additionalContext"] == "[coordinator] start"
+
+
+def test_precompact_answers_plain_text_with_no_decision(monkeypatch):
+    from coordinator_core.hooks import context_pressure_precompact as pre
+
+    monkeypatch.setattr(pre, "run", lambda raw: "PM turns: here")
+    out = ed.dispatch_event({"hook_event_name": "PreCompact", "trigger": "manual"})
+    assert out == {"plainStdout": "PM turns: here"}
+    assert "decision" not in out and "continue" not in out
+
+
+def test_precompact_blank_or_raising_leg_reads_the_whole_event_and_answers_nothing(monkeypatch):
+    import json
+
+    from coordinator_core.hooks import context_pressure_precompact as pre
+
+    event = {"hook_event_name": "PreCompact", "trigger": "manual"}
+    seen = []
+
+    def blank(raw):
+        seen.append(json.loads(raw))
+        return "  "
+
+    monkeypatch.setattr(pre, "run", blank)
+    assert ed.dispatch_event(event) == {}
+
+    def boom(raw):
+        seen.append(json.loads(raw))
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(pre, "run", boom)
+    assert ed.dispatch_event(event) == {}
+    assert seen == [event, event]
+
+
+def test_merge_passes_plain_stdout_through_as_a_top_level_key():
+    assert ed.merge_envelopes("PreCompact", [env.plain_stdout("line")]) == {"plainStdout": "line"}

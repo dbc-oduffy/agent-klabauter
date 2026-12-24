@@ -83,7 +83,7 @@ from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_c
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM as _CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.dispatch_emit import run_end_validation as _run_end_validation
 from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_REFUSED
-from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE, GROUP_HEADER_TAIL, GROUP_MEMBER_RESULT_JS, FanoutCost, with_fanout
+from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE, GROUP_CHECKPOINT_CLAUSE, GROUP_HEADER_TAIL, GROUP_MEMBER_RESULT_JS, FanoutCost, with_fanout
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import REVIEWER_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import reviewer_return_js as _reviewer_return_js
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief, brief_decl_js
@@ -2208,9 +2208,10 @@ _LEDGER_SIZE_RULE = (
 #: post-commit act, is owed to them. The verifier is told to set `owed_by` and often leaves it off, which
 #: halted code-complete runs and parked their blobs behind a leg only the EM can run. Runs before
 #: `_postCommitActs` is declared, so it carries its own copy of the acts.
+_HAS_OWED_BY_JS = "(i.owed_by != null && i.owed_by !== '' && (!Array.isArray(i.owed_by) || i.owed_by.length > 0))"
 OWED_BY_DERIVE_JS = (
     "for (const i of (_ledger?.items ?? [])) {\n"
-    "      if (!i || i.status !== 'not_met' || i.withheld_by || (Array.isArray(i.owed_by) && i.owed_by.length)) continue;\n"
+    f"      if (!i || i.status !== 'not_met' || i.withheld_by || {_HAS_OWED_BY_JS}) continue;\n"
     "      const rem = Array.isArray(i.remaining) ? i.remaining.map(String) : [];\n"
     "      const owedIds = [...(_manifest?.owed ?? []), ...(_manifest?.gated ?? []), ...(_manifest?.slot_withheld ?? [])]"
     ".map((o) => String(o.id));\n"
@@ -2248,7 +2249,8 @@ _LEDGER_DOC_WRITES_RULE = (
 #: leg) becomes `inconclusive`, which `_ledgerBlocking` still holds open but never remediates as a gap.
 STALL_ONLY_COERCE_JS = (
     "for (const i of (_ledger?.items ?? [])) { "
-    "if (i && i.status === 'not_met' && i.stall_only === true) { i.status = 'inconclusive'; delete i.remaining; } }"
+    f"if (i && i.status === 'not_met' && i.stall_only === true && !{_HAS_OWED_BY_JS}) "
+    "{ i.status = 'inconclusive'; delete i.remaining; } }"
 )
 _GATED_IDS_JS = "(((_manifest?.gated ?? []).map((g) => g.id).join(', ')) || 'none')"
 _OWED_IDS_JS = "(((_manifest?.owed ?? []).map((o) => o.id).join(', ')) || 'none')"
@@ -2654,7 +2656,16 @@ _ADOPT_STAGE_REPLY_HEAD_JS = (
     # the refusal there. The manifest is only ever the sidecar text that matched its handle.
     # An absent reply re-runs the stage once through `_stageRecover` (a fresh agent: a replayed one would
     # return the cached, stage-less result again).
-    "  const _adoptStageReply = async (r, soft) => {\n"
+    "  const _validReplanHandle = (h) => h && typeof h.path === 'string' && h.path !== '' "
+    "&& typeof h.sha256 === 'string' && /^[0-9a-f]{64}$/.test(h.sha256) && Number.isInteger(h.bytes) && h.bytes >= 0;\n"
+    "  const _adoptStageReply = async (r, soft, replacing) => {\n"
+    "    if (replacing) {\n"
+    "      if (!r || typeof r !== 'object' || Array.isArray(r)) "
+    "{ _noFoldCause = 'stage_reply absent from the agent return'; return; }\n"
+    "      if (!r?.error && !r?.parked && !_validReplanHandle(r?.manifest_handle)) "
+    "{ _relayGap = 'invalid replan manifest_handle'; return; }\n"
+    "      _stageRecovered = false;\n"
+    "    }\n"
     "    let _recHere = false;\n"
     f"    if ((r === null || r === undefined || typeof r === 'string' || (typeof r === 'object' && !Array.isArray(r) && !r.manifest_handle && !r.error && !r.{PARKED_REPLY_KEY})) "
     "&& !soft && !_stageRecovered && !_stagedManifest && typeof _stageRecover === 'function') "
@@ -2693,6 +2704,11 @@ _ADOPT_STAGE_REPLY_LAUNCHER_JS = (
     "        if (!soft && !_stageRecovered && typeof _stageRecover === 'function') {\n"
     "          _stageRecovered = true; const _rec = await _stageRecover(); const _rr = _rec ? _rec.stage_reply : null;\n"
     "          if (_rr && typeof _rr === 'object' && _rr.manifest_handle && typeof _rr.twin_path === 'string') _tr = _rr;\n"
+    "        }\n"
+    "        if (replacing) {\n"
+    "          const prev = replacing.previous;\n"
+    "          if (!_validReplanHandle(_tr.manifest_handle) || (_tr.manifest_handle.sha256 === prev?.sha256 "
+    "&& r.manifest_handle.sha256 !== prev.sha256)) { _relayGap = 'invalid replan recovery'; return; }\n"
     "        }\n"
     "        _stagePending = { handle: _tr.manifest_handle, ...(typeof _tr.twin_path === 'string' ? { twin_path: _tr.twin_path } : {}) };\n"
     "      }\n"
@@ -4785,8 +4801,10 @@ def _reopen_verify_js() -> str:
         "        _fresh = _verify;\n"
         "      } finally { _vOnly = null; _vMissing = _prevMissing; _verify = _prev; }\n"
         "      if (!_fresh || !Array.isArray(_fresh.items)) return false;\n"
-        "      const _got = _fresh.items.filter((i) => i && _want.includes(String(i.id)));\n"
-        "      _prev.items = [..._prev.items.filter((i) => !(i && _want.includes(String(i.id)))), ..._got];\n"
+        "      const _current = _ledger?.items ?? _prev.items;\n"
+        "      const _got = _carryOwed(_current, "
+        "_fresh.items.filter((i) => i && _want.includes(String(i.id))));\n"
+        "      _prev.items = [..._current.filter((i) => !(i && _want.includes(String(i.id)))), ..._got];\n"
         "      _ledger = { all_of_pm_ask: _prev.all_of_pm_ask === true, items: _prev.items, "
         "conflicts: Array.isArray(_prev.conflicts) ? _prev.conflicts : [] };\n"
         "      return true;\n"
@@ -4903,7 +4921,7 @@ _EXEC_NULL_REPLY_JS = (
     "  function _nullReply(r) { return r == null || (typeof r === 'string' && r.trim() === ''); }\n"
     "  async function _execRetryNull(id, call) {\n"
     "    let r = await call();\n"
-    "    if (!_nullReply(r)) return r;\n"
+    "    if (!_nullReply(r) || await _cancelCheck()) return r;\n"
     "    r = await call();\n"
     "    if (!_nullReply(r)) return r;\n"
     "    const msg = 'the executor returned a null or empty reply twice on row ' + id;\n"
@@ -5464,7 +5482,9 @@ TEST_INFRA_COERCE_JS = (
     "const ps = _tiPaths(row?.argv); return ps.length > 0 && ps.every((p) => _tiTargets.some((t) => p === t || p.startsWith(t + '/'))); }); };\n"
     "      const _tiBad = [];\n"
     "      for (const i of _tiFlagged) {\n"
-    "        if (_tiPassed && _tiCovered(i)) { i.status = 'met'; delete i.remaining; i.tests_from = 'test-leg'; }\n"
+    "        if (_tiPassed && _tiCovered(i)) { "
+    f"if (!{_HAS_OWED_BY_JS}) {{ i.status = 'met'; delete i.remaining; i.tests_from = 'test-leg'; }} "
+    "else i.status = 'not_met'; }\n"
     "        else _tiBad.push(i);\n"
     "      }\n"
     "      if (_tiBad.length && !_halted) {\n"
@@ -5866,7 +5886,7 @@ _LEDGER_RECOVER_JS = r"""
       _stampForeign();
       const blocking = _ledgerBlocking(_ledger);
       const cands = blocking.filter((i) => Array.isArray(i.remaining) && i.remaining.length > 0
-        && !i.remaining.every((a) => _postCommitActs.includes(a)) && !(Array.isArray(i.owed_by) && i.owed_by.length > 0));
+        && !i.remaining.every((a) => _postCommitActs.includes(a)) && !__HAS_OWED_BY__);
       if (!cands.length) return;
       const heldIds = [...(_manifest.gated ?? []), ...(_manifest.slot_withheld ?? [])].map((g) => String(g.id)).concat((_manifest.held_ids ?? []).map(String));
       const plan = _reopenPlan(cands, mrows, failed, heldIds);
@@ -5977,7 +5997,7 @@ _LEDGER_RECOVER_JS = r"""
         }
         if (_halted) return;
         if (rv && Array.isArray(rv.items)) {
-          for (const it of rv.items) {
+          for (const it of _carryOwed(_ledger.items, rv.items)) {
             if (!it || !ids.includes(it.id)) continue;
             const at = _ledger.items.findIndex((x) => x && x.id === it.id);
             if (at >= 0) _ledger.items[at] = it; else _ledger.items.push(it);
@@ -6086,6 +6106,7 @@ def _ledger_recover_js(
     )
     return (
         _LEDGER_RECOVER_JS.replace("__NOPROGRESS__", _lit(NO_PROGRESS))
+        .replace("__HAS_OWED_BY__", _HAS_OWED_BY_JS)
         .replace("__XS__", _lit(ARM_XS))
         .replace("__TEST__", test_var)
         .replace("__RECDIR__", _lit(record_dir))
@@ -6181,7 +6202,7 @@ _REMNANT_COMPLETE_JS = r"""
           if (rmDocsWanted && Array.isArray(rv.doc_paths)) _docs = { doc_paths: rv.doc_paths, note_path: rv.note_path ?? null, stale_docs: Array.isArray(rv.stale_docs) ? rv.stale_docs : [] };
           __JUDGE__
           if (Array.isArray(rv.items)) {
-            _ledger = { all_of_pm_ask: rv.all_of_pm_ask === true, items: rv.items, conflicts: Array.isArray(rv.conflicts) ? rv.conflicts : [] };
+            _ledger = { all_of_pm_ask: rv.all_of_pm_ask === true, items: _carryOwed(_ledger?.items, rv.items), conflicts: Array.isArray(rv.conflicts) ? rv.conflicts : [] };
             _normaliseLedger();
             __RECONCILE__
           }
@@ -6201,7 +6222,7 @@ _REMNANT_COMPLETE_JS = r"""
           if (_halted) return;
           const _met = (r) => r && typeof r === 'object' && rejudge.includes(r.id) && r.status === 'met' && typeof r.evidence === 'string' && r.evidence.trim() !== '';
           if (rj && typeof rj === 'object' && Array.isArray(rj.items)) {
-            const byId = Object.fromEntries(rj.items.filter(_met).map((r) => [r.id, r]));
+            const byId = Object.fromEntries(_carryOwed(_ledger.items, rj.items.filter(_met)).map((r) => [r.id, r]));
             _ledger = { ..._ledger, items: _ledger.items.map((i) => (i && byId[i.id] ? { ...i, ...byId[i.id] } : i)) };
             _normaliseLedger();
           }
@@ -6356,7 +6377,8 @@ _NO_CHANGE_HALT_JS = (
 #: `met`; with no evidence or a red/absent test leg it stays `not_met` and `_ledgerBlocking` holds it.
 NOT_MET_NO_REMAINING_MET_JS = (
     "for (const i of (_ledger?.items ?? [])) {\n"
-    "      if (!i || i.status !== 'not_met' || (Array.isArray(i.remaining) && i.remaining.some((r) => String(r ?? '').trim()))) continue;\n"
+    f"      if (!i || i.status !== 'not_met' || {_HAS_OWED_BY_JS} || "
+    "(Array.isArray(i.remaining) && i.remaining.some((r) => String(r ?? '').trim()))) continue;\n"
     "      const _nrEv = [i.evidence, [].concat(i.root_read ?? []).join(', ')].map((x) => String(x ?? '').trim()).filter(Boolean).join('; ');\n"
     "      if (!_nrEv || typeof _testResult === 'undefined' || !['pass', 'pass-with-skips'].includes(_testResult?.status)) continue;\n"
     "      i.status = 'met'; delete i.remaining; i.reason = 'met: verdict named no remaining line; evidence ' + _nrEv;\n"
@@ -10347,7 +10369,8 @@ def compose_ask_script(
         else:
             b.append(
             "  if (_ledgerOwes && !_stageRefusal) { const _gateStaged = _stagedManifest; const _gateGap = _relayGap; "
-            "const _gateDisk = _diskHalt; _stagedManifest = null; _relayGap = null; _diskHalt = null; "
+            "const _gateDisk = _diskHalt; const _gatePending = _stagePending; const _gateRecovered = _stageRecovered; "
+            "_stagedManifest = null; _relayGap = null; _diskHalt = null; _stagePending = null; "
             f"const _unclaimedOwed = ({_rl0}?.{RESUME_LEDGER_UNCLAIMED_FIELD} ?? []).length > 0; "
             "let _replanned = null; "
             f"_replanned = await {replan_call}; "
@@ -10355,10 +10378,16 @@ def compose_ask_script(
             ".filter((s) => typeof s === 'string' && s.trim()); "
             "const _ledgerRetired = Array.isArray(_replanned?.retired_rows) "
             "? _replanned.retired_rows.filter((s) => typeof s === 'string' && s.trim()) : []; "
-            "if (_ledgerAdded.length || _ledgerRetired.length || (_pivotResume && _replanned?.stage_reply)) { _ledgerExec = true; "
-            "await _adoptStageReply(_replanned?.stage_reply); } "
+            "const _prevHandle = _gatePending?.handle ?? "
+            + ("_STAGED_INLINE?.full_handle ?? _STAGED_INLINE?.handle" if launcher_child else "_gate.stage_reply?.manifest_handle")
+            + "; const _reply = _replanned?.stage_reply; "
+            "if (_ledgerAdded.length || _ledgerRetired.length || (_pivotResume && _reply) || "
+            "(!_pivotResume && !_unclaimedOwed && !_ledgerUnserved && !_reply?.error && !_reply?.parked "
+            "&& _validReplanHandle(_reply?.manifest_handle) && _reply.manifest_handle.sha256 !== _prevHandle?.sha256)) "
+            "{ _ledgerExec = true; await _adoptStageReply(_reply, false, { previous: _prevHandle }); } "
             "else { if (!_ledgerUnlanded.length) { _xsTail = true; } else if (_pivotResume) { _ledgerExec = true; } "
             "_stagedManifest = _gateStaged; _relayGap = _gateGap; _diskHalt = _gateDisk; "
+            "_stagePending = _gatePending; _stageRecovered = _gateRecovered; "
             f"if (_unclaimedOwed && !_ledgerUnserved) {{ _halted = {{ halted: {_lit(HALT_REFUSAL)}, "
             f"reason: {_lit(REGISTER_ROWS_UNCLAIMED_REFUSAL)} + ': register row(s) ' + JSON.stringify({_rl0}.{RESUME_LEDGER_UNCLAIMED_FIELD}) "
             f"+ ' still unclaimed: the re-plan leg added no row; held until the plan names them (resume after editing the plan)', sizing: _sizingRel, run_id: _runId }}; }} "
@@ -11325,7 +11354,7 @@ def compose_ask_script(
         "  function _groupPrompt(g) {\n"
         "    const ms = _manifest.rows.filter((x) => x.group === g && !x.kept_from);\n"
         "    return 'You own ' + ms.length + ' assignments, in this order: ' + ms.map((m) => m.id).join(', ') "
-        f"+ {_js_string_literal(GROUP_HEADER_TAIL)} + ms.map("
+        f"+ {_js_string_literal(GROUP_HEADER_TAIL + GROUP_CHECKPOINT_CLAUSE)} + ms.map("
         "(m) => '=== Assignment ' + m.id + ' ===\\n' + _rowPrompt(m) + '\\n\\n').join('');\n"
         "  }"
     )
@@ -11369,8 +11398,8 @@ def compose_ask_script(
     # row a revise or re-plan added meets the same reviewer, kept, route, family and group arms as an original row.
     b.append("  const _launchRow = (r) => {")
     b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from{' && false' if review_only else ''}) _execLaunched++;")
-    # A row with an agent of its own is continuable; a group's reply is shared and a routed or family row re-runs its attempts.
-    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.group && !r.kept_from && !r.route && !r.family) _contOf[r.id] = null;")
+    # Routed and family rows re-run their own attempts. A group member is continued by an executor of its own.
+    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from && !r.route && !r.family) _contOf[r.id] = null;")
     b.append(_placed_leg_js(run_id, repo_root_abs, run_abs))
     if xs_min:
         b.append("    if (false) {}")
@@ -11379,7 +11408,7 @@ def compose_ask_script(
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
     kept_cond = "true" if review_only else "r.kept_from"
     b.append(
-        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
+        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group && !_contOf[r.id] ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id + (_contOf[r.id] ? {_lit(_emit.CONTINUATION_SEP)} + _contOf[r.id].n : ''), phase: {exec_phase}, "
         + (_xs_executor_opts_js(repo_root, sizing_rel, writes, xs_default)
            if xs_min else f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}")
@@ -12069,6 +12098,18 @@ def compose_ask_script(
         )
     b.append(_unauthored_test_halt_js(sizing_rel))
     b.extend(verify_lines)
+    # Invariant: a same-fire recheck may name a new owner, but omission cannot discharge an old one.
+    b.append(
+        "  function _carryOwed(previous, fresh) {\n"
+        f"    const given = i => i && {_HAS_OWED_BY_JS};\n"
+        "    const owed = new Map((previous ?? []).filter(given).map(i => [i.id, i.owed_by]));\n"
+        "    return fresh.map(i => {\n"
+        "      if (!i || (!given(i) && !owed.has(i.id))) return i;\n"
+        "      return { ...i, owed_by: given(i) ? i.owed_by : owed.get(i.id), "
+        "status: ['met', 'post_commit'].includes(i.status) ? 'not_met' : i.status };\n"
+        "    });\n"
+        "  }"
+    )
     b.append(fh_settle_js)
     b.append("  if (!_reverifyJoined) { _reviewReverify = await _joinReverify(); _reverifyJoined = true; }")
     b.append("  _reviewInfraHalts();")
@@ -12091,6 +12132,7 @@ def compose_ask_script(
             else ""
         )
         + "    for (const i of (_ledger?.items ?? [])) {\n"
+        f"      if (i && ['met', 'post_commit'].includes(i.status) && {_HAS_OWED_BY_JS}) i.status = 'not_met';\n"
         "      if (!i || i.status !== 'met' || !String(i.anchor ?? '').startsWith(_designPrefix)) continue;\n"
         "      const _mb = (Array.isArray(i.met_by) ? i.met_by : [i.met_by]).some((m) => typeof m === 'string' && m.trim() && m.trim().toLowerCase() !== 'none');\n"
         "      if (!_mb) { i.status = 'not_met'; i.essential = true; "
@@ -12133,7 +12175,7 @@ def compose_ask_script(
         "&& (_docs?.doc_paths ?? []).includes(a)));\n"
         "      if (rest.length === i.remaining.length) continue;\n"
         "      if (rest.length) i.remaining = rest; else if (_pmVerbatimIds.includes(i.id)) continue; "
-        "else { _reconciled.push(i.id); i.status = 'met'; delete i.remaining; }\n"
+        f"else {{ if (!{_HAS_OWED_BY_JS}) {{ _reconciled.push(i.id); i.status = 'met'; }} delete i.remaining; }}\n"
         "    }\n"
         f"    {OWED_BY_DERIVE_JS}\n"
         "    };\n"
@@ -12175,6 +12217,7 @@ def compose_ask_script(
         "      if (i.status === 'not_met' && Array.isArray(i.owed_by) && i.owed_by.length "
         "&& i.owed_by.every((id) => [...(_manifest?.owed ?? []), ...(_manifest?.gated ?? []), ...(_manifest?.slot_withheld ?? [])]"
         ".some((o) => o.id === id))) return false;\n"
+        f"      if (i.status === 'not_met' && {_HAS_OWED_BY_JS}) return true;\n"
         "      const rem = Array.isArray(i.remaining) ? i.remaining : [];\n"
         "      const status = i.status === 'not_met' && rem.length && rem.every((a) => _postCommitActs.includes(a)) "
         "? 'post_commit' : i.status;\n"
@@ -12571,12 +12614,9 @@ def compose_ask_script(
         "  if (_nextAction.params && _ledger) { _nextAction.params.ledger_verdict = { "
         "conflicts: Array.isArray(_ledger.conflicts) ? _ledger.conflicts : [], em_followups: _emFollowups, items: (_ledger.items ?? [])"
         ".map((i) => ({ id: i.id, status: i.status, essential: i.essential !== false, wired: i.wired === true, "
-        "...(i.superseded_by ? { superseded_by: i.superseded_by } : {}), "
-        "...(i.withheld_by ? { withheld_by: i.withheld_by } : {}), "
-        "...(i.post_commit_acts ? { post_commit_acts: i.post_commit_acts } : {}), "
-        "...(i.met_by ? { met_by: i.met_by } : {}), "
-        f"...(i.{EVIDENCE_KEY} ? {{ {EVIDENCE_KEY}: i.{EVIDENCE_KEY} }} : {{}}), "
-        f"...(i.{DEPARTURE_REASON_KEY} ? {{ {DEPARTURE_REASON_KEY}: i.{DEPARTURE_REASON_KEY} }} : {{}}), "
+        f'...Object.fromEntries(["superseded_by","withheld_by","post_commit_acts","met_by","{EVIDENCE_KEY}","{DEPARTURE_REASON_KEY}"]'
+        ".filter((k) => i[k]).map((k) => [k, i[k]])), "
+        f"...({_HAS_OWED_BY_JS} && {{ owed_by: i.owed_by }}), "
         f"{_tests_ran_at_relay_js()}, "
         "...(i.root_read != null ? { root_read: i.root_read } : {}), "
         "...(i.originals_read != null ? { originals_read: i.originals_read } : {}), "

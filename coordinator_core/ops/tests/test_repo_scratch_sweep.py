@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.codex_runner import roster
+from coordinator_core.ops import deletion_log
 from coordinator_core.ops import repo_scratch_sweep as rss
 
 DAY = 86400.0
@@ -246,3 +248,69 @@ def test_five_thousand_entries_under_500ms_process_time(tmp_path):
     assert r["deleted"] == rss.DEFAULT_BATCH and r["batch_exhausted"] is True
     assert r["remaining"] == 5000 - rss.DEFAULT_BATCH
     assert cost < 0.5
+
+
+def _rows(repo_root: Path) -> list:
+    path = deletion_log.log_path(repo_root)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_bytes().splitlines() if line]
+
+
+@pytest.fixture
+def _no_codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(roster, "live_records", lambda: [])
+
+
+def test_row_is_on_disk_before_the_first_removal(tmp_path, monkeypatch, _no_codex):
+    _tree(tmp_path / "scratch" / "old", 10)
+    seen = []
+    real = rss._remove
+    monkeypatch.setattr(rss, "_remove", lambda p, is_dir: (seen.append(_rows(tmp_path)), real(p, is_dir)))
+    rss.sweep_repo_scratch(tmp_path)
+    (row,) = seen[0]
+    assert (row["path"], row["deleter"], row["bytes"]) == ("scratch/old", "repo_scratch_sweep", 2)
+
+
+def test_row_is_on_disk_before_a_link_is_unlinked(tmp_path, monkeypatch, _no_codex):
+    target = _tree(tmp_path / "outside", 10)
+    (tmp_path / "scratch").mkdir()
+    link = tmp_path / "scratch" / "lnk"
+    if not _make_dir_link(link, target):
+        pytest.skip("directory links unavailable")
+    seen = []
+    real = rss._unlink_link
+    monkeypatch.setattr(rss, "_unlink_link", lambda p: (seen.append(_rows(tmp_path)), real(p)))
+    later = time.time() + 30 * DAY
+    monkeypatch.setattr(rss.time, "time", lambda: later)
+    rss.sweep_repo_scratch(tmp_path)
+    (row,) = seen[0]
+    assert row["path"] == "scratch/lnk"
+    assert (target / "a.txt").exists()
+
+
+def test_dry_run_writes_no_row(tmp_path, _no_codex):
+    _tree(tmp_path / "scratch" / "old", 10)
+    rss.sweep_repo_scratch(tmp_path, dry_run=True)
+    assert not deletion_log.log_path(tmp_path).exists()
+
+
+def test_unwritable_log_does_not_stop_the_removal(tmp_path, _no_codex):
+    old = _tree(tmp_path / "scratch" / "old", 10)
+    (tmp_path / ".coordinator-local").write_text("")
+    r = rss.sweep_repo_scratch(tmp_path)
+    assert not old.exists()
+    assert r["log_unwritable"] == ["scratch/old"]
+
+
+@pytest.mark.parametrize("name", ["codex-home", "codex-tmp"])
+def test_codex_folder_stays_while_a_worker_is_live(tmp_path, monkeypatch, _no_codex, name):
+    folder = _tree(tmp_path / "scratch" / name, 10)
+    live = [{"cwd": str(tmp_path), "pid": os.getpid(), "start_epoch": time.time()}]
+    monkeypatch.setattr(roster, "live_records", lambda: live)
+    assert rss.sweep_repo_scratch(tmp_path)["skipped"]["held"] == 1
+    assert (folder / "a.txt").exists()
+    monkeypatch.setattr(roster, "live_records", lambda: [])
+    rss.sweep_repo_scratch(tmp_path)
+    assert not folder.exists()

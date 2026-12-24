@@ -6,7 +6,6 @@ run's write set; the caller evicts what this reports (`halt_tree_evict`).
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 from typing import Optional, Sequence
@@ -89,14 +88,12 @@ def broken_paths(
             text = landed(rel)
             if text is None:
                 continue
-            try:
-                ast.parse(text)
-            except (SyntaxError, ValueError) as exc:
-                broken[rel] = f"{getattr(exc, 'lineno', 0) or 0}: syntax error: {exc}"
+            error = import_closure.parse_result(text)[1]
+            if error is not None:
+                broken[rel] = error
                 evicted.add(rel)
-            else:
-                if reuse:
-                    parsed.add(rel)
+            elif reuse:
+                parsed.add(rel)
         live = [p for p in gate if p not in evicted]
         try:
             found = import_closure.detect(root, live, view, landed_text=landed, cache=cache)

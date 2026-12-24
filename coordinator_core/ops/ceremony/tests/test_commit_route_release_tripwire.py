@@ -683,7 +683,7 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "release",
         "confirmed": False,
     },
-    "ops/distill_apply_disposal.py::_delete_tracked_and_append_log": {
+    "ops/distill_apply_disposal.py::_land_disposal_commit": {
         "reason": "release",
         "confirmed": False,
     },

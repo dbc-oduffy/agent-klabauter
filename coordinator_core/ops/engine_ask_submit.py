@@ -633,11 +633,12 @@ def _fire_state(reply: dict) -> str:
 START_ROUTE_MARKER = "start the run with "
 
 
-def _start_call(run_id: str) -> str:
+def _start_call(run_id: str, *, recovery: bool = False) -> str:
     """The `dispatch.minted_run` start call for a minted run: the route a reply's `next_action` names once."""
     from coordinator_core.ops.dispatch_emit import minted_run
 
-    return f'{minted_run.OP_NAME} {{"run_id":"{run_id}","action":"{minted_run.ACTION_START}"}}'
+    initial = '' if recovery else ',"initial_only":true'
+    return f'{minted_run.OP_NAME} {{"run_id":"{run_id}","action":"{minted_run.ACTION_START}"{initial}}}'
 
 
 def _guidance(reply: dict) -> None:
@@ -680,7 +681,7 @@ def _guidance(reply: dict) -> None:
     elif state == "refused":
         cause = reply.get("reason") or fired.get("reason") or reply.get("refused") or fired.get("refused")
         if fired.get("refused") and "refused" not in reply and reply.get("run_id"):
-            action = f"Start the run with {_start_call(reply['run_id'])} once the refusal is resolved: {cause}."
+            action = f"Start the run with {_start_call(reply['run_id'], recovery=True)} once the refusal is resolved: {cause}."
         else:
             action = f"Resolve the refusal: {cause}."
         advice = "This request was refused. A PM ask that refers to earlier turns is resubmitted unchanged with `em_context` naming the referent."

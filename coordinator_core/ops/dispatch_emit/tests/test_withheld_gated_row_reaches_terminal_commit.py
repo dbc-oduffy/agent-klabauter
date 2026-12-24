@@ -8,6 +8,8 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler as stage
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
@@ -75,6 +77,7 @@ def test_gated_em_row_is_withheld_and_listed_incomplete(tmp_path: Path) -> None:
 
     (root / "pkg").mkdir()
     (root / "pkg" / "a.py").write_text("a\n", encoding="utf-8")
+    own_edit_journal.append(record_dir(root, "r1"), "pkg/a.py", "write", "", "a\n")
     (root / "run.mjs").write_text(
         f"// emitted\n{ASK_MANIFEST_MARKER}{RECORD_DIR_ROOT}/r1/manifest.json\n", encoding="utf-8"
     )

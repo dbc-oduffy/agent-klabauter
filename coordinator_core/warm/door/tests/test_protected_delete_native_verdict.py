@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -127,11 +128,44 @@ _REFUSE += [(B, c) for c in (
     "find $HOME -delete", 'find "$HOME" -name x -delete', "find ${{HOME}}/ -delete", "find build / -delete", "find / -maxdepth 1 -delete",
     "sudo -n find / -delete", "timeout 5 find / -delete", "(find / -delete)", "( find / -delete )", "sudo bash -c 'find / -delete'", "{{ find / -delete; }}")]
 _ALLOW += [(B, c) for c in (
-    "find build -name '*.pyc' -delete", "find . -delete", "find /tmp/x -delete", "find ~/some-folder -delete", "find ./build -name '*.pyc' -delete",
+    "find build -name '*.pyc' -delete", "find /tmp/x -delete", "find ~/some-folder -delete", "find ./build -name '*.pyc' -delete",
     "find . -name x -print", "find -name x -print",
     "echo 'find / -delete'", "git commit -m 'find / -delete'", "echo hi # find / -delete", "cat <<EOF\nfind / -delete\nEOF")]
+#: A deleting `find` empties its start folders, so each is judged as `rm -rf` of what is in it; `{repo}` is the session's folder.
+_FIND_REFUSE = [
+    "find {home} -delete", "find {home}/ -type f -delete", "find {home} -name '*' -exec rm -rf {{}} +", "find '{home}' -mindepth 1 -delete",
+    "find ~ -print0 | xargs -0 rm -rf", "find {home} -type f | sudo xargs -n 5 rm -f", "(find ~ -print0) | xargs -0 rm", "find -O3 / -delete", "find /mnt/c -delete",
+    "find / \\( -name x -o -name y \\) -delete", "find ~ -name '*.log' -delete", "find {settings} -name '*.log' -delete", "find {settings}/state -delete",
+    "find {repo} -delete", "find {repo}/ -type f -delete", "find . -delete", "find -delete", "find .. -delete", "find ./* -delete", "find build . -delete",
+    "find .git -delete", "find {repo}/.git -type f -delete", "find . -exec rm -rf {{}} +", "find . -print0 | xargs -0 rm -rf",
+    "cd some-folder && find .. -delete", "bash -c 'find . -delete'", "find . -name '*' -delete", "find . -name '.*' -delete",
+    "find . ! -name keep -delete", "find . \\! -name keep -delete", "find . -name x -o -delete", "find . -delete -name x",
+    "find . -path ./x -prune -o -delete", "find . \\( -name x -o -size 1 \\) -delete",
+    "find . -empty -delete", "find . -type f -empty -delete", "find . -type d -delete", "find . -type d ! -empty -delete",
+    "find . ! -type d -empty -delete", "find . -type d -o -empty -delete", "find {home} -type d -empty -delete", "find / -type d -empty -delete",
+    "find / -exec sh -c 'rm x' +", "find ~ -exec sh -c 'rm -rf \"$1\"' _ {{}} \\;", "find {home} -type d -exec bash -lc 'cd \"$0\" && rm -rf ./*' {{}} \\;",
+    "find . -exec sudo sh -c 'ls; for f; do rm -f \"$f\"; done' _ {{}} +", "find ~ -print0 | xargs -0 sh -c 'rm -rf \"$@\"' _",
+    "find ~ -execdir /bin/sh -c \"bash -c 'rm -rf {{}}'\" \\;",
+]
+_FIND_ALLOW = [
+    "find build -delete", "find .  -name '*.pyc' -delete", "find {repo} -name '*.pyc' -delete", "find -name '*.pyc' -delete",
+    "find . -type d -name __pycache__ -exec rm -rf {{}} +", "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete",
+    "find . -name node_modules -prune -exec rm -rf {{}} +", "find . -path './build/*' -delete", "find . -regex '.*\\.pyc$' -delete",
+    "find . -iname '*.TMP' -print0 | xargs -0 rm -f", "find . ! -path './.git/*' -name '*.bak' -delete", "find {settings}/state/old -delete",
+    "find {settings}/state -name '*.log' -delete", "cd build && find . -delete", "find ~/some-folder -delete", "find /tmp/some-folder -delete",
+    "find . -type d -empty -delete", "find {repo} -empty -type d -delete", "find . -mindepth 1 -type d -empty -exec rmdir {{}} +",
+    "find . \\( -type d -empty -o -name '*.pyc' \\) -delete", "find . -type d -empty -print0 | xargs -0 rmdir",
+    "find . -name '*.pyc' -exec sh -c 'rm \"$1\"' _ {{}} \\;", "find . -exec sh -c 'echo rm' \\;", "find ~ -exec sh -c 'grep rm \"$1\"; ls' _ {{}} \\;",
+    "find . -exec sh rm {{}} \\;", "find ~ -print0 | xargs -0 sh -c 'echo rm \"$@\"' _",
+    "find . -type f | xargs grep x", "find . -name '*.py'", "find ~ -name x -print", "find $DIR -delete", "echo 'find . -delete'",
+    "git commit -m 'find {repo} -delete'", "find . -exec grep rm {{}} +", "find . -type f -exec grep -l rm {{}} \\;", "find . -exec sudo ls rm {{}} +", "find . -type f; ls",
+]
+if os.name == "nt":
+    _FIND_REFUSE += ["find {msys_home} -delete", "find /d -delete", "find D:/ -exec rm {{}} +"]
+_REFUSE += [(B, c) for c in _FIND_REFUSE]
+_ALLOW += [(B, c) for c in _FIND_ALLOW]
 #: Refused by the engine's guards, allowed with the not-checked note when no engine answers.
-_KNOWN_GAPS = [(B, "find / -name x"), (B, "find / -exec sh -c 'rm x' +"), (B, "find /mnt/c -delete"), (B, "find -O3 / -delete"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
+_KNOWN_GAPS = [(B, "find / -name x"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo}/.git")]
 
 
 @pytest.fixture
@@ -140,12 +174,15 @@ def places(tmp_path, monkeypatch) -> dict[str, str]:
         pytest.skip("no repository outside a scratch folder")
     home, settings = tmp_path / "home", tmp_path / "home" / "settings-home"
     settings.mkdir(parents=True)
+    # trap: the guard's touch record goes to the session hub of the process directory, here a real repository.
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
     monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
     named = {"repo": _REPO, "parent": _REPO.parent, "home": home, "settings": settings}
-    return {k: str(v).replace("\\", "/") for k, v in named.items()}
+    named = {k: str(v).replace("\\", "/") for k, v in named.items()}
+    return {**named, "msys_home": "/" + named["home"][0].lower() + named["home"][2:]}
 
 
 def _payload(tool: str, command: str, places: dict[str, str]) -> dict:
@@ -426,7 +463,7 @@ def test_a_deleting_find_has_its_own_override_and_is_refused_with_a_hung_cold_gu
     harness = _Harness(door, tmp_path, _HANG, monkeypatch)
     try:
         payload = _payload(B, "find / -delete", places)
-        assert "a whole drive or the home directory" in _reason(_run_door(harness._exe, harness.root, payload))
+        assert "is a whole drive or the home directory" in _reason(_run_door(harness._exe, harness.root, payload))
         for name, refused in (("COORDINATOR_ALLOW_RM", True), ("COORDINATOR_ALLOW_FIND_ROOT", False)):
             payload["env"] = {name: "1"}
             assert bool(protected_rm_target.native_refusal(payload)) is refused, name
@@ -584,6 +621,44 @@ def test_no_usable_engine_answer_ever_lets_a_protected_delete_through(door, tmp_
         harness.close()
 
 
+_OVER_BUDGET = ("warm dispatch indeterminate: this MUTATING op was dispatched inside the warm engine and exceeded its own "
+                "budget before returning. (op 'invoke.from_argv' ran warm, timed out after 4.0s and is hung)")
+_ROOT_DELETES = ["rm -rf /*", "sudo rm -rf /"]
+
+
+@pytest.mark.parametrize("op", [_OP, "hooks.dispatch_event"])
+@pytest.mark.parametrize("command", _ROOT_DELETES)
+def test_an_engine_over_its_budget_lets_no_root_delete_through(door, tmp_path, monkeypatch, command, op):
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(harness.root), COORDINATOR_DOOR_STDIN_MODE="hook")
+    payload = {"hook_event_name": "PreToolUse", "session_id": "over-budget", "tool_name": B, "cwd": str(tmp_path),
+               "tool_input": {"command": command}}
+    stub = _EngineStub(harness.root, harness._runtime, _error(-32004, _OVER_BUDGET))
+    try:
+        proc = subprocess.run([str(harness._exe), op], input=json.dumps(payload).encode(), capture_output=True,
+                              env=env, cwd=str(harness.root), timeout=60, **no_console_creationflags())
+    finally:
+        stub.close()
+        harness.close()
+    assert "BLOCKED: recursive delete of" in (_reason(proc.stdout.decode("utf-8", "replace")) or ""), proc
+
+
+@pytest.mark.parametrize("command", _ROOT_DELETES)
+@pytest.mark.parametrize("op", [_OP, "hooks.dispatch_event"])
+def test_a_reply_that_every_worker_is_held_refuses_a_root_delete(places, command, op):
+    from coordinator_core.warm import server
+
+    holders = [("hooks.submit_engine_ask", 4.0), ("hooks.dispatch_event", 4.0), ("hooks.dispatch_event", 1.0)]
+    payload = _payload(B, command, places)
+    for msg in (
+        {"id": 1, "method": "invoke.from_argv", "params": {"entrypoint": "hook-run", "argv": [op], "stdin": json.dumps(payload)}},
+        {"id": 1, "method": op, "params": {"payload": payload}},
+    ):
+        out = json.dumps(server._guard_held_verdict(msg, holders, over_cap=False, waited_secs=0.193))
+        assert "BLOCKED: recursive delete of" in out and "allowed, not evaluated" not in out
+
+
 def _serve_once(root: Path, wait: float, reply: bytes | None) -> None:
     """One pipe connection: read the request, wait, then write `reply` or hang up without one."""
     import _winapi
@@ -631,9 +706,18 @@ def test_an_irreversible_command_does_not_hide_the_delete_beside_it(places, tmp_
 
 @pytest.fixture(scope="module")
 def override_door(tmp_path_factory) -> Path:
-    from coordinator_core.warm.tests.test_door_call_watchdog_windows import _compile
+    out = tmp_path_factory.mktemp("door-wd")
+    if os.name == "nt":
+        from coordinator_core.warm.tests.test_door_call_watchdog_windows import _compile
 
-    return _compile(tmp_path_factory.mktemp("door-wd"), test_build=True)
+        return _compile(out, test_build=True)
+    compiler = next((shutil.which(c) for c in ("cc", "clang", "gcc") if shutil.which(c)), None)
+    if compiler is None:
+        pytest.skip("no C compiler")
+    built, folder = out / "coordinator-invoke", Path(__file__).resolve().parents[1]
+    subprocess.run([compiler, "-O2", "-std=c11", "-DDOOR_TEST_BUILD", '-DPYTHON_BIN="python3"', "-o", str(built),
+                    str(folder / "door_posix.c"), str(folder / "door_core.c")], check=True, capture_output=True)
+    return built
 
 
 @WINDOWS_ONLY

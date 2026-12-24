@@ -20,13 +20,18 @@ class LegEntry:
     `native_op` names the op(s) that replace the script: a `hooks.*` door op, or a
     `bash_guards.<module>` / `write_guards.<module>` guard module under `coordinator_core`;
     several are joined by `+`. `platform` scopes the leg ("win32") or is None for every OS.
+    `hosted_op`, set only beside `reason`, names the `hooks.*` op that runs the script itself in a
+    plugin hook host; the script stays the leg's implementation.
     """
 
     native_op: Optional[str] = None
     reason: Optional[str] = None
     platform: Optional[str] = None
+    hosted_op: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.hosted_op is not None and (self.reason is None or not self.hosted_op.strip()):
+            raise ValueError("LegEntry hosted_op is a non-blank op name set only beside reason")
         if (self.native_op is None) == (self.reason is None):
             raise ValueError("LegEntry sets exactly one of native_op / reason")
         if self.native_op is not None and not self.native_op.strip():
@@ -52,6 +57,14 @@ def _op(native_op: str, platform: Optional[str] = None) -> LegEntry:
 
 def _why(reason: str) -> LegEntry:
     return LegEntry(reason=reason)
+
+
+def _hosted(leg: str, why: str) -> LegEntry:
+    """A script the engine runs in a plugin hook host while the plugin row still starts it."""
+    return LegEntry(
+        reason=f"The engine hosts the script and the plugin row still starts it. {why}",
+        hosted_op="hooks.plugin_leg_" + leg.replace("-", "_"),
+    )
 
 
 @dataclass(frozen=True)
@@ -100,21 +113,6 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
             "deny_registry ADVISORY_BY_RULING lists block-home-root-write as recoverable clutter at "
             "the home root, so the engine answers its own advisory where production denies."
         ),
-    ),
-    *(
-        RecordedDivergence(
-            leg="guard-runaway-spawn",
-            event="PreToolUse",
-            tool_regex=tool,
-            marker="box-degrading runaway spawn:",
-            native_marker=lowered,
-            reason=(
-                "The launch guard stays registered beside the door as its own script, so its deny still "
-                "reaches the session; the door answers only its own priority rewrite of the same command."
-            ),
-            rewrite_needs=needs,
-        )
-        for tool, lowered, needs in (("Bash", "nice -n 10", "nice"), ("PowerShell", "BelowNormal", None))
     ),
     RecordedDivergence(
         leg="guard-loop-arming-cadence",
@@ -182,23 +180,6 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
             "CLAUDE_PROJECT_DIR it inherited from whichever session started it, which is not copied."
         ),
     ),
-    *(
-        RecordedDivergence(
-            leg="guard-runaway-spawn",
-            event="PreToolUse",
-            tool_regex=tool_regex,
-            marker="box-degrading runaway spawn",
-            native_marker=native_marker,
-            reason=(
-                "The script still answers these through --when-applies and its denial wins at the "
-                "harness, so the engine's cap rewrite or silence beside it changes no verdict."
-            ),
-        )
-        for tool_regex, native_marker in (
-            ("Bash|PowerShell", "OPENBLAS_NUM_THREADS"),
-            ("Bash|PowerShell", None),
-        )
-    ),
     RecordedDivergence(
         leg="postuse-subagent-compaction-warning",
         event="PostToolUse",
@@ -228,19 +209,20 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "guard-codex-exec-windows-sandbox": _op(
         "bash_guards.guard_codex_exec_windows_sandbox", platform="win32"
     ),
-    "guard-family-stage-prompt-preamble": _why(
-        "The script denies, and the deny registry admits only irreversible-class entries, so the "
-        "script answers and starts only for a command naming a vendor."
+    "guard-family-stage-prompt-preamble": _hosted(
+        "guard-family-stage-prompt-preamble",
+        "Its deny is the script's own: the deny registry admits only irreversible-class engine "
+        "entries, so no engine guard carries it.",
     ),
     "guard-home-root-write": _op(
         "bash_guards.block_home_root_bash_write+write_guards.block_home_root_write"
     ),
-    "guard-runaway-spawn": _why(
-        "Gates launches of the engine's own processes (coordinator-invoke, coordinator_core -m) and "
-        "resolves the engine root itself; hosting it in the warm engine would make the engine gate "
-        "its own spawns. Among the python calls the door starts it only for text naming both python "
+    "guard-runaway-spawn": _hosted(
+        "guard-runaway-spawn",
+        "It gates launches of the engine's own processes, so it is judged in a host process, not in "
+        "the engine. Among the python calls the door starts it only for text naming both python "
         "and .py where a python launch could head a piece of the command, so one denial is lost: "
-        "shells nested more than three deep with no .py in the text."
+        "shells nested more than three deep with no .py in the text.",
     ),
     "guard-git-merge-dirty-tree": _op("hooks.guard_git_merge_dirty_tree"),
     "em-presubmit-advisory": _op("hooks.em_presubmit_advisory"),
@@ -256,9 +238,10 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "preuse-sendmessage-dispatch": _op("hooks.preuse_sendmessage_dispatch"),
     "preuse-skill-dispatch": _op("hooks.preuse_skill_dispatch"),
     "preuse-workflow-dispatch": _op("hooks.preuse_workflow_dispatch"),
-    "preuse-write-dispatch": _why(
-        "hooks.preuse_write_dispatch answers the engine's own write guards; the script runs the "
-        "plugin's own guard registry, so the door starts it only for a path some guard there covers."
+    "preuse-write-dispatch": _hosted(
+        "preuse-write-dispatch",
+        "hooks.preuse_write_dispatch answers only the engine's own write guards; the script runs the "
+        "plugin's own guard registry, and only for a path some guard there covers.",
     ),
     "block-unharvested-canvas-dispatch": _why(
         "Judged by the plugin-resident _canvas_harvest_gate against the session's harvest records "
@@ -273,20 +256,23 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "A Perforce submit fence read from the box's machine-local registry in the hook's own "
         "process; it must still deny when no engine process is up."
     ),
-    "pretooluse-config-abs-path-guard": _why(
-        "Judges added lines against the box's machine-local registry `repos.*` roots and settings "
-        "home, resolved in the hook's own process; it must refuse a registry edit with no engine up."
+    "pretooluse-config-abs-path-guard": _hosted(
+        "pretooluse-config-abs-path-guard",
+        "It judges added lines against the box's machine-local registry `repos.*` roots and settings "
+        "home, and the plugin row must refuse a registry edit with no engine up.",
     ),
     "block-worktree-tool": _op("hooks.block_worktree_tool"),
     # --- PostToolUse ---
     "postuse-subagent-compaction-warning": _op("hooks.postuse_subagent_compaction_warning"),
-    "postuse-sendmessage-unimatrix-route": _why(
-        "Forwards a no-local-leg SendMessage over Unimatrix and waits on the 35 s relay settle; "
-        "holding a warm-door slot for that wait would stall every other hook on the door."
+    "postuse-sendmessage-unimatrix-route": _hosted(
+        "postuse-sendmessage-unimatrix-route",
+        "It waits on a 35 s relay settle in a host process, so an engine call holds its slot no "
+        "longer than the hook deadline.",
     ),
-    "postuse-split-readme-autosync": _why(
-        "Re-renders a split directory's README through the plugin doctrine tree's "
-        "regenerate_split_dir generator, which the engine does not carry."
+    "postuse-split-readme-autosync": _hosted(
+        "postuse-split-readme-autosync",
+        "It re-renders a split directory's README through the plugin's own regenerate_split_dir "
+        "generator, which the engine does not carry.",
     ),
     "postuse-declaration-gate": _op("hooks.postuse_declaration_gate"),
     "example_retrieval_repo_abort_banner": _op("hooks.example_retrieval_repo_abort_banner"),
@@ -313,7 +299,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     ),
     # --- Stop, subagent, prompt, compaction, cwd and config events ---
     "stop-dispatch": _op("hooks.stop_dispatch"),
-    "track-dispatched-agents": _op("hooks.track_dispatched_agents"),
+    "track-dispatched-agents": _op("hooks.track_dispatched_agents+hooks.cater_subagent_start"),
     "subagent-start-unreal-training-notice": _op("hooks.subagent_start_unreal_training_notice"),
     "subagent-zero-tool-use-detect": _op("hooks.subagent_zero_tool_use_detect"),
     "userpromptexpansion-dispatch": _op("hooks.userpromptexpansion_dispatch"),

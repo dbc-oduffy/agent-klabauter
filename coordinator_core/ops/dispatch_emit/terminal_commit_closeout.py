@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.plan_row_coding import (
     source_rows_by_plan as _source_rows_by_plan,
 )
 from coordinator_core.ops.dispatch_emit.register_gate import sizing_file_rel as _sizing_file_rel
+from coordinator_core.ops.dispatch_emit.run_artifacts import rewrite_closure as _land_closure  # noqa: F401 -- re-exported
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import Snapshot as _Snapshot, read_rel as _read_rel
 
 
@@ -384,32 +385,6 @@ def _reconcile_sizing_rows(worktree_root: Path, plan_path: Optional[str], inline
         return {"register_unreconciled": owed} if owed else {}
     except Exception as exc:  # noqa: BLE001 -- the product commit stands
         return {"register_writeback_error": f"register reconcile refused: {exc!r}"}
-
-
-def _land_closure(
-    worktree_root: Path, run_id: str, sizing_rel: Optional[str], ledger_verdict: object,
-) -> tuple:
-    """``(closure, changed_rel)`` after the commit's register write-backs and ship leg: rewrite the run's
-    tracked ``outcome.json`` with the closure read off the register as it now stands, so a landing
-    that left a row open or an item ``not_met`` records ``partial`` where the pre-commit write could
-    only see the register before its write-backs. ``changed_rel`` is the outcome path when its bytes
-    changed (it rides the follow-up commit), else None; ``(None, None)`` when no outcome is written.
-    Never raises: the product commit stands."""
-    from coordinator_core.ops.dispatch_emit import run_artifacts
-
-    try:
-        target = worktree_root / run_artifacts.outcome_locate(worktree_root, run_id)
-        before = target.read_bytes() if target.is_file() else None
-        rel = run_artifacts.write_tracked_outcome(
-            worktree_root, run_id, "landed", ledger_verdict=ledger_verdict, cited_sizing=sizing_rel,
-        )
-        if rel is None:
-            return None, None
-        closure = run_artifacts.read_tracked_outcome(worktree_root, run_id).get("closure")
-        after = target.read_bytes() if target.is_file() else None
-        return (closure if isinstance(closure, dict) else None), (rel if after != before else None)
-    except Exception:  # noqa: BLE001 -- the closure is a record; the product commit stands
-        return None, None
 
 
 def _dropped_part_rows(worktree_root: Path, sizing_rel: str, note_text: str) -> dict:

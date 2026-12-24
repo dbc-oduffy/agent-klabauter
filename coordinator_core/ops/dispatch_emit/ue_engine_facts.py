@@ -78,7 +78,7 @@ def _engine_clause(repo_root: str) -> str:
             return ""
         if importlib.util.find_spec(_ADDON_MODULE) is None:
             return ""
-        from example_retrieval_repo_ue_addon.tooling_opt_in import ue_tooling_enabled
+        from project_rag_ue_addon.tooling_opt_in import ue_tooling_enabled
 
         return CLAUSE if ue_tooling_enabled(Path(repo_root)) else ""
     except Exception:

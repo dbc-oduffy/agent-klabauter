@@ -221,6 +221,33 @@ def test_run_in_background_marks_the_whole_command_detached():
     assert ledger.detach_shape("python a.py", run_in_background=False) == "none"
 
 
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("if($x){& $py s}", "none"),
+        ("if($x){RETURN & $py s}", "none"),
+        ("if($x){& python s.py &}", "recordable"),
+        ("if($x){& $py s &}", "opaque"),
+        ("if($x){& Start-Process python}", "recordable"),
+        ("Start-Process $exe -Wait {& python s.py}", "opaque"),
+        ("if($x){a} & $py s", "none"),
+        ("if($x){a}else{b} & $py s", "none"),
+        ("$sb={param($a) & $py $a}", "none"),
+        ("$tool {a} & $py s", "opaque"),
+        ("if($x){a} &", "opaque"),
+        ('& $tool {& python x} -a "{" &', "opaque"),
+        ("& $py s return & echo done", "opaque"),
+        ("& $py s '{' & echo done", "opaque"),
+    ],
+)
+def test_powershell_call_operator_after_a_brace_is_not_a_background_start(command, expected):
+    assert ledger.detach_shape(command, powershell=True) == expected
+
+
+def test_caller_naming_no_tool_keeps_bash_grammar():
+    assert ledger.detach_shape("if($x){& $py s}") == "opaque"
+
+
 def test_powershell_here_string_body_is_data_not_a_detached_stage():
     from coordinator_core.ops._spawn_ledger import detach_shape
 

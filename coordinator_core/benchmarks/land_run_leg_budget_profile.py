@@ -57,6 +57,10 @@ warmed once first. `run_script_read_bar(workdir, cold=...)` is the same call for
 `build_halted_shape_fixture(tmp_path, stack)` builds the d26504 landing shape (7 product `.py` under
 `coordinator_core/ops/dispatch_emit` plus a `docs/research` `.md`, peer-dirty paths alongside).
 
+`--halt-landing-files N` lands a halt over N changed Python and test files through the commit, once per
+`HALT_CASES` kind, each cold in a fresh interpreter, over `--source-repo`'s `state/warp` peer records. It
+exits 0 only when both cases commit with the whole op under `BAR_MS`.
+
 `--real-record` replays a recorded run's land_run params (rebuilt from `run-outcome.json`, the
 manifest and `run-base` when `terminal-commit-params.json` is absent) in a throwaway fixture repo
 (the run's `doc_paths`, its `state/warp` and `scratch/warp` record, its measured-rev blobs and its bound
@@ -121,6 +125,7 @@ from coordinator_core.benchmarks.land_run_slow_disk_profile import (  # noqa: E4
     _site_of,
     _write,
     build_land_fixture,
+    journal_edit,
 )
 
 BAR_MS = 500.0
@@ -164,7 +169,20 @@ LEG_FOREIGN_SCAN = "land_run.foreign_withheld_scan"  # a `land_deadline.mark`
 PER_LEG_BAR_MS = BAR_MS  # the per-leg process-time bar every `leg:<name>` row is gated on (`over_bar`), the bulk retest included
 CENSUS_FILES = ("land_run.py", "peer_hunk_gate.py", "co_declared_settle.py", "hunk_provenance.py", "landing_integrity.py", "land_run_halt.py")
 CENSUS_CORE_FILES = ("authoring_leaks/import_closure.py",)  # census files outside dispatch_emit, relative to coordinator_core
-MARK_LEGS = (LEG_SCRIPT_LOCATE, LEG_FOREIGN_SCAN)  # `land_deadline.mark` legs the census (checks only) cannot see, always listed
+HALT_STEP_LEGS = tuple(
+    f"land_run_halt._land.{step}"
+    for step in ("own_set", "close_landing", "rows", "whole_rows", "run_written", "own_delta", "eviction", "pathspec")
+) + tuple(f"halted_record_eviction.{step}" for step in ("recorded_blobs", "close_over", "withhold_tests")) + tuple(
+    f"commit_gates.{gate}_gate"
+    for gate in ("declared_deletion", "carry", "residue", "op_scope_coverage", "leak", "registration_quad",
+                 "claude_md_budget", "machine_path_leak", "abs_path_citation", "state_blob", "reparse_advisory",
+                 "scratch_citation", "import_closure", "landed_names", "attribution")
+) + ("commit_v2.after_gates",)
+MARK_LEGS = (LEG_SCRIPT_LOCATE, LEG_FOREIGN_SCAN) + HALT_STEP_LEGS  # `land_deadline.mark` legs the census (checks only) cannot see, always listed
+HALT_CASES = ("dependents_unstarted", "review_blocked")
+HALT_SESSION = "5e1f0000-0000-4000-8000-0000000000c1"
+HALT_PEER_RECORDS = ("halted.json", "run.json", "manifest.json", "kept.json", "evicted.json", "run-outcome.json", "withheld-prints.json")
+HALT_MODULE_FUNCTIONS = 60
 EXCEPTED_LEGS = frozenset({"land_run._integrity.landing_test_gate"})  # the bulk retest: outside the 200ms `LEG_BAR_MS` exit gate, inside the 500ms `PER_LEG_BAR_MS` one
 _CHECK_RE = re.compile(r"(?:land_deadline\.check|_check_pass)\(\s*[\"']([a-z_.]+)[\"']\s*\)")
 
@@ -373,11 +391,11 @@ class Profiler:
             if self.stop_before_commit:
                 raise StopBeforeCommit(leg)
 
-    def legs(self) -> list:
+    def legs(self, end_ms: float, end_spawns: int, end_reads: int = 0) -> list:
         """Process ms and spawns between consecutive marks, each labelled by the mark that opens it
-        (`start` covers the op start to the first mark; `<leg>` runs to the next mark)."""
+        (`start` covers the op start to the first mark; `<leg>` runs to the next mark, the last to `end_*`)."""
         out, prev = [], (None, self.start_ms, 0, 0)
-        for leg, ms, spawns, reads in self.marks:
+        for leg, ms, spawns, reads in self.marks + [("end", end_ms, end_spawns, end_reads)]:
             out.append({"leg": prev[0] or "start", "to": leg, "process_time_ms": round(ms - prev[1], 3),
                         "spawns": spawns - prev[2], "reads": reads - prev[3]})
             prev = (leg, ms, spawns, reads)
@@ -649,7 +667,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
          "sizing_parses": prof.parses.sizing, "plan_parses": prof.parses.plan,
          "commit_leg_reached": prof.commit_leg_reached,
          "land_deadline_halt": isinstance(result, dict) and result.get("refused") == "land-deadline",
-         "legs": prof.legs(), "spawn_sites": dict(prof.spawn_sites), "git_cmds": [" ".join(c[:3]) for c in prof.git_cmds], "error": (result or {}).get("error", "") if isinstance(result, dict) else raised_detail},
+         "legs": prof.legs(*end),"spawn_sites": dict(prof.spawn_sites), "git_cmds": [" ".join(c[:3]) for c in prof.git_cmds], "error": (result or {}).get("error", "") if isinstance(result, dict) else raised_detail},
         end[2],
     )]
     span = prof.span(LEG_SCRIPT_READ, LEG_INTEGRITY)
@@ -1517,6 +1535,7 @@ def install_ask_run(root: Path, base: str, run_id: str, script_text: Callable) -
     )
     rl.start(root, run_id, all_of_pm_ask=False)
     rl.bind(root, run_id, BAR_SIZING)
+    journal_edit(root, run_id)
     text = script_text(manifest_rel)
     _write(root, SCRIPT, text)
     review = {**reviewed(), "prep": {"run_base_sha": base}}
@@ -1736,6 +1755,223 @@ def render(rows: list) -> str:
     return "\n".join(out)
 
 
+def _halt_module(i: int, edited: bool) -> str:
+    """Product module `i`: imports module `i - 1`, so the fixture's modules form one import chain."""
+    head = [f'"""Halt-landing module {i}."""', ""]
+    if i:
+        head += [f"from pkg import m{i - 1:03d}", ""]
+    body = [f"VALUE_{i} = {i}", ""]
+    for j in range(HALT_MODULE_FUNCTIONS):
+        prior = f"m{i - 1:03d}.fn_{j}(x)" if i else "x"
+        body += ["", f"def fn_{j}(x):", f'    """Step {j}."""', f"    return {prior} + {j}", ""]
+    if edited:
+        body += ["", f"EDITED_{i} = True", ""]
+    return "\n".join(head + body)
+
+
+def _halt_test(i: int, edited: bool) -> str:
+    want = f"    assert m{i:03d}.EDITED_{i}\n" if edited else "    pass\n"
+    return f'"""Test of module {i}."""\n\nfrom pkg import m{i:03d}\n\n\ndef test_m{i:03d}():\n{want}'
+
+
+def halt_landing_paths(files: int) -> tuple:
+    """`(products, tests)`: the `files` changed paths of the fixture, each test importing one product."""
+    if files < 2:
+        raise ValueError(f"--halt-landing-files must be >= 2, got {files}")
+    tests = files // 2
+    return (tuple(f"pkg/m{i:03d}.py" for i in range(files - tests)),
+            tuple(f"pkg/tests/test_m{i:03d}.py" for i in range(tests)))
+
+
+def seed_peer_records(source_root: Path, root: Path) -> int:
+    """Copy the source repo's `state/warp` peer records (`HALT_PEER_RECORDS`, mtimes kept) and its
+    halt-withheld index into `root`; the parse caches are not copied. Returns the files copied."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import INDEX_DIR
+
+    copied = 0
+    base = source_root / RECORD_DIR_ROOT
+    for entry in (os.scandir(base) if base.is_dir() else ()):
+        if not entry.is_dir():
+            continue
+        target = root / RECORD_DIR_ROOT / entry.name
+        for name in HALT_PEER_RECORDS:
+            src = os.path.join(entry.path, name)
+            if os.path.isfile(src):
+                target.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target / name)
+                copied += 1
+    if (source_root / INDEX_DIR).is_dir():
+        shutil.copytree(source_root / INDEX_DIR, root / INDEX_DIR, dirs_exist_ok=True)
+    return copied
+
+
+def build_halt_landing_fixture(source_root: Path, files: int, case: str, stack: ExitStack) -> tuple:
+    """A throwaway repo on `stack` holding `source_root`'s peer records and `files` changed Python and
+    test paths named by the run's measured-rev.json, touch journal and manifest write baseline, under a
+    `case` halt (`HALT_CASES`). For `dependents_unstarted` every other path has a recorded blob, so
+    eviction splits them into landable and parked. Returns `(root, run_id, params)`."""
+    from coordinator_core.benchmarks.isolated_clone import record_fixture_repo
+    from coordinator_core.git import commit as git_commit
+    from coordinator_core.git import git_objects
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        HALTED_RECORD_PARAM, RECORD_DIR_ROOT, RUN_DIR_ROOT, measured_rev_record_path,
+    )
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.session import core as session_core
+    from coordinator_core.session import scope as session_scope
+    from coordinator_core.session import touch_record
+
+    if case not in HALT_CASES:
+        raise ValueError(f"unknown halt case {case!r}")
+    products, tests = halt_landing_paths(files)
+    changed = (*products, *tests)
+    root = stack.enter_context(record_fixture_repo(source_root, (), prefix="lrhl", label="land_run halt-landing"))
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        _git(["config", key, value], root)
+    seed_peer_records(source_root, root)
+    seeds = ["docs/plans/seed.md", "archive/.keep", "pkg/__init__.py", "pkg/tests/__init__.py"]
+    _write(root, seeds[0], "seed\n")
+    _write(root, seeds[1], "onboarded\n")  # `repo_standing.is_onboarded`: an unonboarded repo withholds every run artifact
+    _write(root, seeds[2], "")
+    _write(root, seeds[3], "")
+    for i, rel in enumerate(products):
+        _write(root, rel, _halt_module(i, edited=False))
+    for i, rel in enumerate(tests):
+        _write(root, rel, _halt_test(i, edited=False))
+    _git(["add", "--", *seeds, *changed], root)
+    _git(["commit", "-q", "-m", "halt-landing base"], root)
+    head = run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
+    common = resolve_git_common_dir(root)
+    baseline = {rel: git_objects.write_object(common, b"blob", (root / rel).read_bytes()) for rel in changed}
+
+    for i, rel in enumerate(products):
+        _write(root, rel, _halt_module(i, edited=True))
+    for i, rel in enumerate(tests):
+        _write(root, rel, _halt_test(i, edited=True))
+    blobs = {rel: git_commit.checkin_blob_sha(root, rel) for rel in changed}
+
+    run_id = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-aaaaaa"
+    record = f"{RECORD_DIR_ROOT}/{run_id}"
+    _write(root, f"{record}/ask.md", "ask\n")
+    _write(root, f"{record}/run.json", "{}\n")
+    _write(root, f"{record}/manifest.json",
+           json.dumps({"rows": [], "doc_writes": [], "head_sha": head, "write_baseline": baseline}))
+    measured = measured_rev_record_path(root, run_id)
+    measured.parent.mkdir(parents=True, exist_ok=True)
+    measured.write_text(json.dumps({"base_sha": head, "paths": list(changed), "removed": [], "blobs": blobs}), encoding="utf-8")
+    if case == "dependents_unstarted":
+        # evicted.json outranks withheld-own-delta.json, which the landing rewrites before eviction reads it.
+        _write(root, f"{record}/{halt_tree_evict.EVICTED_FILE}",
+               json.dumps({rel: {"blob": blobs[rel], "head": None} for rel in changed[::2]}))
+    _write(root, f"{RUN_DIR_ROOT}/{run_id}/submission.json", json.dumps({"submitted_at": time.time() - 60.0}))
+    _write(root, "reports/C1.md", "DONE: C1\n")
+    marker = render_marker(CommitRequest(
+        chunks=(ChunkCommit(id="C1", title="C1", paths=changed, report="reports/C1.md"),),
+        session_id=None, repo_root=None, plan_path=None,
+    ))
+    _write(root, "run.mjs", f"{marker}\n")
+
+    session_core.init(HALT_SESSION, cwd=str(root))
+    sink = touch_record.sink_path(session_dir_for(root / ".git", HALT_SESSION))
+    for rel in changed:
+        session_scope.touch(HALT_SESSION, rel, cwd=str(root), kind="w")
+        touch_record.append_event(
+            sink, session_id=HALT_SESSION, agent_id=None, verb="T", path=rel,
+            content_hash=touch_record.compute_content_hash(root / rel), kind="w",
+        )
+    halted = {"halted": case}
+    if case == "review_blocked":
+        halted.update(blocker="failing_test", failing=[f"{tests[0]}::test_m000"])
+    params = {"script_path": "run.mjs", "run_id": run_id, "run_base_sha": head, "session_id": HALT_SESSION,
+              HALTED_RECORD_PARAM: halted}
+    return root, run_id, params
+
+
+def _halt_worker(root: Path, params_file: Path, attribute: bool) -> int:
+    """One cold halt landing in a fresh interpreter that has imported `land_run` only."""
+    declare_benchmark_origin()
+    from coordinator_core.ops.dispatch_emit import land_run  # noqa: F401
+
+    params = json.loads(params_file.read_text(encoding="utf-8"))
+
+    def call(land_root: Path, _base: str) -> dict:
+        return _call_land_params(params, land_root)
+
+    rows = profile_land(root, "", attribute=attribute, call=call, legs=True)
+    print(RESULT_MARK + json.dumps([asdict(r) for r in rows]))
+    return 0
+
+
+def run_halt_landing(source_root: Path, files: int, attribute: bool, cases: tuple = HALT_CASES) -> list:
+    """Each halt case landed through the commit in its own fixture repo and fresh interpreter. Rows
+    carry `halt_case`; the whole-op row also carries `committed`, `landed_files` (changed fixture paths the
+    halt commit holds), `refused`, `sha` and `overrun`."""
+    rows: list = []
+    saved = dict(os.environ)
+    try:
+        declare_benchmark_origin()
+        os.environ["COORDINATOR_SESSION_ID"] = HALT_SESSION
+        os.environ.pop("CLAUDE_SESSION_ID", None)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        for case in cases:
+            from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+            from coordinator_core.temp_layout import make_managed_temp_dir
+
+            workdir = make_managed_temp_dir(prefix="lrhl-")
+            try:
+                with fixture_settings_home(workdir), ExitStack() as stack:
+                    root, run_id, params = build_halt_landing_fixture(source_root, files, case, stack)
+                    params_file = workdir / "halt-params.json"
+                    params_file.write_text(json.dumps(params), encoding="utf-8")
+                    before = run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
+                    proc = subprocess.run(
+                        [sys.executable, str(Path(__file__).resolve()), "--halt-worker", "--worker-root", str(root),
+                         "--worker-params", str(params_file)] + (["--attribute"] if attribute else []),
+                        capture_output=True, text=True, timeout=WORKER_WAIT_SECS,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    after = run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
+                    landed = run_git(["diff", "--name-only", before, after], cwd=str(root)).stdout.splitlines()
+                    changed = {rel for group in halt_landing_paths(files) for rel in group}
+            finally:
+                rmtree_or_raise(workdir, label="land-run-halt-landing")
+            for line in reversed(proc.stdout.splitlines()):
+                if line.startswith(RESULT_MARK):
+                    case_rows = [AxisRow(**r) for r in json.loads(line[len(RESULT_MARK):])]
+                    break
+            else:
+                raise RuntimeError(f"halt worker {case} rc={proc.returncode} printed no result: {proc.stderr.strip()[-600:]}")
+            for row in case_rows:
+                row.attribution.update(halt_case=case, halt_files=files, run_id=run_id)
+            case_rows[0].attribution.update(committed=after != before, landed_files=len(changed & set(landed)))
+            rows.extend(case_rows)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    return rows
+
+
+def halt_landing_breaches(rows: list, cases: tuple = HALT_CASES) -> list:
+    """Why the halt-landing rows fail: a case that did not commit, or whose whole-op process time plus
+    child CPU is not under `BAR_MS`. The per-leg 200ms default is not applied. Empty when both pass."""
+    whole = {r.attribution.get("halt_case"): r for r in rows if r.axis == WHOLE_OP}
+    out = []
+    for case in cases:
+        row = whole.get(case)
+        if row is None:
+            out.append(f"{case}: no {WHOLE_OP} row")
+            continue
+        if row.attribution.get("committed") is not True:
+            out.append(f"{case}: no halt commit ({row.attribution.get('outcome')}: {row.attribution.get('error')})")
+        total = row.process_time_ms + row.child_cpu_ms
+        if total >= BAR_MS:
+            out.append(f"{case}: {total:.1f}ms process time plus child CPU, bar {BAR_MS:.0f}ms")
+    return out
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--siblings", type=int, default=None, help=f"unlanded sibling runs with a spine and no manifest (default {DEFAULT_SIBLINGS}, 0 with --live-siblings)")
@@ -1758,7 +1994,18 @@ def main(argv: list) -> int:
     ap.add_argument("--cold-engine", action="store_true", help="with --script-read-bar: measure in a fresh interpreter child (every function-local import paid)")
     ap.add_argument("--bar-worker", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--worker-params", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--halt-landing-files", type=int, default=None, metavar="N", help="halt landings of N changed files through the commit, cold, one per halt kind")
+    ap.add_argument("--halt-worker", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.halt_worker:
+        return _halt_worker(Path(args.worker_root), Path(args.worker_params), args.attribute)
+    if args.halt_landing_files is not None:
+        rows = run_halt_landing(Path(args.source_repo), args.halt_landing_files, args.attribute)
+        print(json.dumps([asdict(r) for r in rows], indent=1) if args.json else render(rows))
+        breaches = halt_landing_breaches(rows)
+        for line in breaches:
+            print(f"OVER-BAR: {line}", file=sys.stderr)
+        return 1 if breaches else 0
     if args.bar_worker:
         return _bar_worker(Path(args.worker_root), Path(args.worker_params))
     if args.script_read_bar:

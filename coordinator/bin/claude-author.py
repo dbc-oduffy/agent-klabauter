@@ -117,6 +117,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import ntpath
 import os
 import shutil
@@ -923,6 +925,139 @@ def _hooks_module_flags(plugin_dir: str) -> list[str]:
     return [part for d in dirs for part in ("--plugin-dir", d)]
 
 
+_NO_STATUS_COMMAND = '{"statusLine":{"type":"command","command":""}}\n'
+
+#: Caller flags that change which settings apply, or bring their own: the launcher then adds nothing.
+_SETTINGS_CHANGING_FLAGS = ("--settings", "--setting-sources", "--worktree", "-w", "--bare", "--safe-mode")
+
+
+def _is_our_status_command(command: object, home: Path) -> bool:
+    """True only for a bare call of `<settings home>/bin/statusline[.exe]`, with no argument but `claude`."""
+    if not isinstance(command, str) or not command.strip() or any(c in command for c in "|&;<>`\n"):
+        return False
+    text = command.strip()
+    if text[0] in "\"'":
+        exe, _, rest = text[1:].partition(text[0])
+    else:
+        exe, _, rest = text.partition(" ")
+    if rest.strip() not in ("", "claude"):
+        return False
+    path = Path(os.path.expandvars(os.path.expanduser(exe)).replace("\\", "/"))
+    if path.name.lower() not in ("statusline", "statusline.exe"):
+        return False
+    return os.path.normcase(os.path.normpath(path.parent)) == os.path.normcase(os.path.normpath(home / "bin"))
+
+
+def _settings_files() -> tuple[Path, ...]:
+    """The settings files a session here reads, highest precedence first."""
+    user = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return (Path.cwd() / ".claude" / "settings.local.json", Path.cwd() / ".claude" / "settings.json",
+            user / "settings.json")
+
+
+def _module_switched_off(folder: str) -> bool:
+    """Whether a settings file switches off the plugin loaded from `folder` (`<name>@inline` in
+    `enabledPlugins`), or all hooks. Any such entry counts, whichever file wins; a file that cannot be
+    read counts too."""
+    try:
+        name = json.loads((Path(folder) / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8-sig"))["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        name = Path(folder).name
+    for path in _settings_files():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            if doc.get("disableAllHooks") is True or doc.get("enabledPlugins", {}).get(f"{name}@inline") is False:
+                return True
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError):
+            return True
+    return False
+
+
+def _holds_status_record(off: Path, engine: str) -> bool:
+    """Make `off` hold `_NO_STATUS_COMMAND`, replaced atomically by the engine's own helper and only
+    when its content differs. False when it does not hold it afterwards."""
+    record = json.loads(_NO_STATUS_COMMAND)
+
+    def holds() -> bool:
+        try:
+            return json.loads(off.read_text(encoding="utf-8")) == record
+        except (OSError, ValueError):
+            return False
+
+    if holds():
+        return True
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_claude_author_atomic_record", Path(engine) / "coordinator" / "bin" / "lib" / "atomic_record.py")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        off.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_json_atomic(off, record)
+    except Exception:  # noqa: BLE001 -- a launch never fails on the status line
+        return False
+    return holds()
+
+
+def _applying_status_line_is_ours(home: Path) -> bool:
+    """Whether the `statusLine` that would apply here is our own: the project's local file, then the
+    project's, then the user's; the first that names one decides. A file that cannot be read or parsed,
+    or none naming one, is False."""
+    for path in _settings_files():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            if "statusLine" not in doc:
+                continue
+            command = doc["statusLine"]["command"]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        return _is_our_status_command(command, home)
+    return False
+
+
+def _status_line_flags(plugin_dir: str, claude_args: list[str], write: bool = True) -> list[str]:
+    """`--settings <file>` emptying the `statusLine` command for a session whose hooks module draws the
+    line. A file, not inline JSON: a path survives cmd and PowerShell quoting.
+
+    [] unless all hold: the `statusLine` that would apply is our own (`--settings` outranks project and
+    user files, so any other is left alone); a loaded module asks `hooks.status_line`; the engine the
+    launcher dials answers it (read as text, no process); no flag of the caller's changes which settings
+    apply; no `statusline-inner.json`."""
+    if any(a.partition("=")[0] in _SETTINGS_CHANGING_FLAGS for a in claude_args):
+        return []
+    home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".agent-coordinator-settings")
+    if (home / "statusline-inner.json").exists() or not _applying_status_line_is_ours(home):
+        return []
+    dirs = _hooks_module_flags(plugin_dir)[1::2]
+    dirs += [a.partition("=")[2] for a in claude_args if a.startswith("--plugin-dir=")]
+    dirs += [value for flag, value in zip(claude_args, claude_args[1:]) if flag == "--plugin-dir"]
+
+    def names_the_op(path: Path) -> bool:
+        try:
+            return "hooks.status_line" in path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+
+    if not any(names_the_op(Path(d) / "hooks" / "register.ts") and not _module_switched_off(d) for d in dirs):
+        return []
+    root = os.environ.get("COORDINATOR_DOOR_ENGINE_ROOT")
+    if not root:
+        try:
+            root = (home / "bin" / "door.engine-root.txt").read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            return []
+    if not root or not names_the_op(Path(root) / "coordinator" / "bin" / "hook-run.py"):
+        return []
+    off = home / "state" / "status-line-off.json"
+    if write:
+        if not _holds_status_record(off, root):
+            return []
+    return ["--settings", str(off)]
+
+
 def main(argv: list[str]) -> int:
     # -------------------------------------------------------------------
     # --help/-h answered here, first, before ANY clone/registry resolution
@@ -1036,7 +1171,7 @@ def main(argv: list[str]) -> int:
         # Security: single %s so passthrough args containing % are never treated as format specifiers.
         suffix = f" {' '.join(passthrough_args)}" if passthrough_args else ""
         verb = "supervise" if control_socket else "exec"
-        print(" ".join([verb, "claude", *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator]) + suffix)
+        print(" ".join([verb, "claude", *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator, *_status_line_flags(doe_coordinator, passthrough_args, write=False)]) + suffix)
         if control_socket:
             print(f"control-socket: {control_base}")
         print(f"forwarded-flags: {' '.join(a for a in passthrough_args if a.startswith('--'))}")
@@ -1050,6 +1185,17 @@ def main(argv: list[str]) -> int:
         # control keys such as Enter (Ctrl+M) and Ctrl+C arrive stripped to
         # plain letters). Single value, single line, no "exec claude" prefix.
         print(doe_coordinator)
+        # A Windows launcher that asks gets a second line: the settings file it passes as `--settings`.
+        # It checks its own claude arguments for `_SETTINGS_CHANGING_FLAGS`, which are not forwarded here.
+        if os.environ.get("CLAUDE_AUTHOR_STATUS_LINE") == "1":
+            try:
+                for off in _status_line_flags(doe_coordinator, [])[1:]:
+                    # cmd and PowerShell decode this line in the console code page; a path they would
+                    # garble, or that this stdout cannot encode, is not offered.
+                    if off.isascii():
+                        print(off)
+            except Exception:  # noqa: BLE001 -- the launch goes on with the status command as it is
+                pass
         return 0
 
     if os.environ.get("CLAUDE_AUTHOR_NO_EXEC", os.environ.get(_LEGACY_ENV_PREFIX + "NO_EXEC", "0")) == "1":
@@ -1061,7 +1207,8 @@ def main(argv: list[str]) -> int:
         return 127
 
     exec_prefix = _claude_exec_argv(claude_bin)
-    full_argv = [*exec_prefix, *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator, *passthrough_args]
+    full_argv = [*exec_prefix, *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator,
+                 *_status_line_flags(doe_coordinator, passthrough_args), *passthrough_args]
 
     # Cross-session peer messaging is gated behind the harness's `ig()` predicate,
     # whose FIRST branch is this env var — it short-circuits ahead of both the

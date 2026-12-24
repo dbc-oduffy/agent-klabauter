@@ -38,6 +38,7 @@ def test_probe_reports_tool_presence(no_spawn, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(box_probe.shutil, "which", lambda name: None)
     monkeypatch.delenv("UE_ROOT", raising=False)
     monkeypatch.delenv("UNREAL_ENGINE_ROOT", raising=False)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "empty-registry"))
     absent = box_probe.probe()
     assert absent["has_p4"] is False and absent["has_ue"] is False
     assert placement.satisfies(absent, {"has_ue": True}) is False
@@ -54,6 +55,65 @@ def test_probe_reports_tool_presence(no_spawn, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.delenv("UE_ROOT")
     monkeypatch.setattr(box_probe.shutil, "which", lambda name: "/x" if name == "UnrealEditor-Cmd" else None)
     assert box_probe.probe()["has_ue"] is True
+
+
+@pytest.fixture
+def ue_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty registry dir as the only UE source: env vars and PATH are cleared."""
+    reg = tmp_path / "registry"
+    reg.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+    monkeypatch.delenv("UE_ROOT", raising=False)
+    monkeypatch.delenv("UNREAL_ENGINE_ROOT", raising=False)
+    monkeypatch.setattr(box_probe.shutil, "which", lambda name: None)
+    return reg
+
+
+@pytest.mark.parametrize("filename", ["unreal.toml", "unreal.local.toml"])
+@pytest.mark.parametrize("table", ["unreal.engines", "engines"])
+@pytest.mark.parametrize("field", ["root", "editor_exe"])
+def test_registry_engine_path_counts(
+    ue_registry: Path, tmp_path: Path, no_spawn: None, filename: str, table: str, field: str
+) -> None:
+    target = tmp_path / "ue"
+    if field == "root":
+        target.mkdir()
+    else:
+        target.write_text("", encoding="utf-8")
+    (ue_registry / filename).write_text(f"[{table}.5_8]\n{field} = '{target}'\n", encoding="utf-8")
+    assert box_probe._has_ue() is True
+
+
+def test_registry_engine_id_with_dot(ue_registry: Path, tmp_path: Path) -> None:
+    (ue_registry / "unreal.toml").write_text(f"[unreal.engines.\"5.8\"]\nroot = '{tmp_path}'\n", encoding="utf-8")
+    assert box_probe._has_ue() is True
+
+
+def test_registry_any_engine_and_any_file_counts(ue_registry: Path, tmp_path: Path) -> None:
+    (ue_registry / "unreal.local.toml").write_text("not = [toml", encoding="utf-8")
+    (ue_registry / "unreal.toml").write_text(
+        f"[engines.5_6]\nroot = '{tmp_path / 'gone'}'\n[engines.5_8]\nroot = '{tmp_path}'\n", encoding="utf-8"
+    )
+    assert box_probe._has_ue() is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[unreal.engines.5_8]\nroot = '{missing}'\neditor_exe = '{missing}'\n",
+        "[unreal.engines.5_8]\nroot = '{file}'\neditor_exe = '{dir}'\n",
+        "[unreal.engines.5_8]\nroot = ''\neditor_exe = 0\n",
+        "[unreal.engines.5_8]\nsource_root = '{dir}'\n",
+        "[unreal]\ninstall_root = '{dir}'\nengine_root = '{dir}'\n",
+        "[unreal.engines.5_8]\nroot = '{dir}'\nbroken = [",
+    ],
+)
+def test_registry_without_an_engine_is_false(ue_registry: Path, tmp_path: Path, body: str) -> None:
+    file = tmp_path / "file"
+    file.write_text("", encoding="utf-8")
+    text = body.format(missing=tmp_path / "gone", file=file, dir=tmp_path)
+    (ue_registry / "unreal.local.toml").write_text(text, encoding="utf-8")
+    assert box_probe._has_ue() is False
 
 
 def test_ram_unknown_is_none(monkeypatch: pytest.MonkeyPatch) -> None:

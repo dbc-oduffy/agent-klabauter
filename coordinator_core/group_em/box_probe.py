@@ -10,14 +10,18 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core import machine_resolver
 from coordinator_core._settings_home import settings_home
 from coordinator_core.group_em import box_registry, gpu_sample
 from coordinator_core.telemetry import host_sampler
+
+_UE_ENGINE_KEY = re.compile(r"^(?:unreal\.)?engines\..+\.(root|editor_exe)$")
 
 
 def _ram_mb() -> Optional[int]:
@@ -25,13 +29,29 @@ def _ram_mb() -> Optional[int]:
     return host_sampler.avail_mb()[1]
 
 
+def _registry_has_ue() -> bool:
+    for reg_dir in machine_resolver.registry_dirs_checked():
+        for name in ("unreal.local.toml", "unreal.toml"):
+            for key, value in machine_resolver.load_flat_registry_file(reg_dir / name).items():
+                match = _UE_ENGINE_KEY.match(key)
+                if not match or not isinstance(value, str) or not value:
+                    continue
+                exists = os.path.isdir if match.group(1) == "root" else os.path.isfile
+                if exists(value):
+                    return True
+    return False
+
+
 def _has_ue() -> bool:
-    """True when an Unreal root env var names an existing dir, or an editor binary is on PATH."""
+    """True when an Unreal root env var names an existing dir, an editor binary is on PATH, or the
+    machine-local unreal registry names an engine present on disk."""
     for var in ("UE_ROOT", "UNREAL_ENGINE_ROOT"):
         root = os.environ.get(var)
         if root and os.path.isdir(root):
             return True
-    return any(shutil.which(name) is not None for name in ("UnrealEditor", "UnrealEditor-Cmd"))
+    if any(shutil.which(name) is not None for name in ("UnrealEditor", "UnrealEditor-Cmd")):
+        return True
+    return _registry_has_ue()
 
 
 def probe() -> dict:

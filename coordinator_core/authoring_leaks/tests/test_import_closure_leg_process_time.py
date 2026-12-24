@@ -65,7 +65,7 @@ def test_only_closure_paths_are_read_once_each(tmp_path: Path, landing: list, mo
     allowed = set(landing)
     for rel in landing:
         text = (tmp_path / rel).read_text(encoding="utf-8")
-        tree = import_closure._parse(text)
+        tree = import_closure.parse_shared(text)
         allowed |= import_closure._needed_paths((rel, rec) for rec in import_closure.collect_imports(tree)[0])
     assert handed
     assert set(handed) <= allowed

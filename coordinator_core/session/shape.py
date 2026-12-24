@@ -68,6 +68,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -588,12 +589,12 @@ def session_shape_magnitude(sid: str, cwd: Optional[str] = None) -> str:
 
     commits_since_start:
       Read ``head_at_start`` from the session dir; count commits reachable
-      from HEAD but not from ``head_at_start`` via
-      ``git rev-list --count <head_at_start>..HEAD``. Guard: absent/empty/
-      ``"unknown"``/non-commit ``head_at_start`` -> 0. The sha is validated
-      with ``git cat-file -e <sha>^{commit}`` before it is handed to
-      rev-list; ``\\r`` / ``\\n`` / space chars are trimmed from the stored
-      value first (BSD cat trailing newline / Windows ``\\r``).
+      from HEAD but not from ``head_at_start`` via a single
+      ``git rev-list --count <head_at_start>^{commit}..HEAD --`` spawn (which
+      verifies ``<head_at_start>`` resolves to a commit object in the same
+      call). Guard: absent/empty/``"unknown"``/non-hex/non-commit
+      ``head_at_start`` -> 0; ``\\r`` / ``\\n`` / space chars are trimmed from
+      the stored value first (BSD cat trailing newline / Windows ``\\r``).
 
     files_touched:
       Count DISTINCT lines returned by ``scope._read_touch_record_as_
@@ -670,14 +671,12 @@ def session_shape_magnitude(sid: str, cwd: Optional[str] = None) -> str:
             head_sha = ""
         # Trim \r, \n, and space chars (bash: ${head_sha//[$'\r\n ']/}).
         head_sha = head_sha.replace("\r", "").replace("\n", "").replace(" ", "")
-        if head_sha and head_sha != "unknown":
-            cat = _git(["cat-file", "-e", f"{head_sha}^{{commit}}"], cwd)
-            if cat is not None and cat.returncode == 0:
-                rev = _git(["rev-list", "--count", f"{head_sha}..HEAD"], cwd)
-                if rev is not None and rev.returncode == 0:
-                    n = rev.stdout.strip()
-                    if n.isdigit():
-                        commits = int(n)
+        if head_sha and head_sha != "unknown" and re.fullmatch(r"[0-9a-fA-F]{4,64}", head_sha):
+            rev = _git(["rev-list", "--count", f"{head_sha}^{{commit}}..HEAD", "--"], cwd)
+            if rev is not None and rev.returncode == 0:
+                n = rev.stdout.strip()
+                if n.isdigit():
+                    commits = int(n)
 
     # ---- files_touched ----
     # DR-258 coverage limit (see docstring's "COVERAGE LIMIT ON THIS COUNT"):

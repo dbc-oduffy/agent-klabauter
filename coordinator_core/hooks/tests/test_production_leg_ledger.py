@@ -169,6 +169,8 @@ def test_non_tool_event_leg_disposition(leg):
     entry = PRODUCTION_LEG_LEDGER[leg]
     if leg in _UNRULED_SCRIPT_LEGS:
         assert entry.native_op is None and entry.reason
+    elif leg == "track-dispatched-agents":
+        assert entry.native_ops == ("hooks.track_dispatched_agents", "hooks.cater_subagent_start")
     else:
         assert entry.native_op == "hooks." + leg.replace("-", "_")
 
@@ -181,7 +183,7 @@ def test_grep_scope_and_bulk_priority_dispositions():
 def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     legs = {row.leg: row for row in RECORDED_DIVERGENCES}
     assert set(legs) == {
-        "guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn",
+        "guard-home-root-write", "guard-loop-arming-cadence",
         "preuse-monitor-dispatch", "preuse-agent-dispatch", "preuse-workflow-dispatch",
         "preuse-bash-dispatch", "postuse-subagent-compaction-warning", "em-presubmit-advisory"}
     for row in RECORDED_DIVERGENCES:
@@ -195,9 +197,35 @@ def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     assert legs["guard-loop-arming-cadence"].native_marker is None
 
 
-def test_only_the_bash_launch_guard_row_names_a_rewrite_dependency():
-    needs = {(row.leg, row.tool_regex): row.rewrite_needs for row in RECORDED_DIVERGENCES if row.rewrite_needs}
-    assert needs == {("guard-runaway-spawn", "Bash"): "nice"}
+_HOSTED_LEGS = frozenset(
+    {
+        "guard-runaway-spawn",
+        "guard-family-stage-prompt-preamble",
+        "preuse-write-dispatch",
+        "pretooluse-config-abs-path-guard",
+        "postuse-sendmessage-unimatrix-route",
+        "postuse-split-readme-autosync",
+    }
+)
+
+
+def test_the_hosted_legs_name_the_op_that_runs_their_script():
+    from coordinator_core.hooks.plugin_script_legs import SCRIPT_LEGS
+
+    hosted = {leg: entry.hosted_op for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.hosted_op}
+    assert set(hosted) == _HOSTED_LEGS
+    assert {op: leg for leg, op in hosted.items()} == {op: row[0] for op, row in SCRIPT_LEGS.items()}
+    for leg, op in hosted.items():
+        assert PRODUCTION_LEG_LEDGER[leg].native_op is None
+        assert _resolves(op), f"{leg}: hosted op {op} does not resolve"
+
+
+def test_hosted_op_is_refused_without_a_reason():
+    with pytest.raises(ValueError):
+        LegEntry(native_op="hooks.x", hosted_op="hooks.y")
+    with pytest.raises(ValueError):
+        LegEntry(reason="because", hosted_op=" ")
+    assert LegEntry(reason="because", hosted_op="hooks.y").native_ops == ()
 
 
 def test_recorded_divergence_refuses_a_placeholder_reason():

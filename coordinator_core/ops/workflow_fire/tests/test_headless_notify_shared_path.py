@@ -251,3 +251,17 @@ def test_unaddressed_headless_history_avoids_legacy_fastpath_classification(tmp_
     value = record(notify_to=None)
     headless._save(path, value)
     assert notify.refresh_record(path, value) == value
+
+
+def test_oversized_landing_dict_projects_to_bounded_summary() -> None:
+    import json
+
+    bloated = {
+        "committed": True,
+        "sha": "0123456789abcdef0123456789abcdef01234567",
+        "run_id": "ask-1",
+        "close": {"files": [f"pkg/file_{i}.py" for i in range(100)], "notes": "x" * 2000},
+    }
+    view = notify._landing_view(record(landing=bloated))
+    assert view == {"committed": True, "sha": bloated["sha"], "run_id": "ask-1"}
+    assert len(json.dumps(view)) <= notify._LANDING_BRIEF_CAP_BYTES

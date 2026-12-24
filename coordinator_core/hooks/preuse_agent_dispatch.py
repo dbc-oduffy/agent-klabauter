@@ -82,7 +82,7 @@ from typing import List
 from coordinator_core.bash_guards._advisory_dedupe import gate_once_per_session
 from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks._envelope import no_advisory, payload_of
-from coordinator_core.hooks._preuse_phases import check_deadline, run_phased
+from coordinator_core.hooks._preuse_phases import check_deadline, run_phased, told_unjudged
 from coordinator_core.ipc import register_op
 
 
@@ -117,7 +117,7 @@ def _call_enforce_dispatch_mode_leg(params: dict) -> dict:
 @register_op("hooks.preuse_agent_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
-    return run_phased("hooks.preuse_agent_dispatch", params, _chain)
+    return run_phased("hooks.preuse_agent_dispatch", params, _chain, told_unjudged)
 
 
 def _chain(params: dict) -> dict:

@@ -1,6 +1,6 @@
 """Prime-tenant background priority: lower batch legs on a box that serves example-retrieval-repo first.
 
-Prime tenancy is the machine-local key `example_retrieval_repo_prime_tenant` (truthy string); absent or
+Prime tenancy is the machine-local key `project_rag_prime_tenant` (truthy string); absent or
 unreadable means not prime. Off-prime boxes, win32 and serve-lineage argv are never touched; the engine itself is never lowered.
 Module-top imports stay stdlib-only; cold CLI callers import this.
 """
@@ -11,7 +11,7 @@ import ctypes
 import os
 import sys
 
-PRIME_TENANT_KEY = "example_retrieval_repo_prime_tenant"
+PRIME_TENANT_KEY = "project_rag_prime_tenant"
 PRIME_TENANT_NICE = 15
 SERVE_LINEAGE_MARKERS = ("run_daemon_supervisor.py", "project_rag_server.py")
 

@@ -282,6 +282,111 @@ def test_the_command_line_of_a_default_composed_worker_brief_never_returns_a_usa
     assert [kind for kind, _ in written] == ["receipt", "emit"] and written[1][1]["leg"] == "executor"
 
 
+@pytest.mark.parametrize("run_abs", ["run//nested", r"run\nested"])
+@pytest.mark.parametrize("placed", [True, False])
+def test_composed_placement_result_has_command_identity(leg, tmp_path, monkeypatch, capsys, run_abs, placed):
+    import re
+    import shlex
+    import textwrap
+
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_placed_leg_argv_parses as composed
+
+    # Keep a normalization-sensitive path spelling even when running on POSIX.
+    run_abs = tmp_path.as_posix() + "/" + run_abs
+    script = textwrap.dedent(ask_compose._placed_leg_js("probe", str(leg.repo), run_abs)) + "\n"
+    row = {"id": "C1", "brief_path": str(leg.prompt), "model": "sonnet", "writes": ["a.py"]}
+    prefix = composed._prefix(script, "executor", [], row)
+    command = composed._command(prefix)
+    assert command is not None
+    tokens = shlex.split(command, posix=True)
+    argv = tokens[tokens.index(composed._MODULE) + 1:]
+    assert len(argv) == 2 and argv[0] == "--argv"
+    args = alr._parser().parse_args(alr._decode_argv_token(argv[1]))
+    condition = re.search(r"`leg` equal to `([^`]+)`, `out` equal to `([^`]+)` and a non-null `reply`", prefix)
+    assert condition is not None
+    assert (args.leg, args.out) == condition.groups()
+    assert args.out == run_abs + "/executor-C1.result.json"
+
+    reply = "DONE: C1"
+    calls = []
+    steps = []
+    if placed:
+        steps = [_ok({"ok": True, "job": "j"}), _done(reply, _diff_of(leg.repo, a="two\n"))]
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    monkeypatch.chdir(foreign)
+    assert _run(argv, CHOSEN if placed else LOCAL, _remote(steps, calls)) == 0
+    printed = json.loads(capsys.readouterr().out)
+    disk = json.loads(Path(args.out).read_text(encoding="utf-8"))
+    assert printed == disk
+    assert (printed["leg"], printed["out"]) == (args.leg, args.out)
+    assert printed["placed"] is placed
+    assert (printed["reply"], printed["fallback"]) == ((reply, None) if placed else (None, "local"))
+    assert (leg.repo / "a.py").read_text(encoding="utf-8") == ("two\n" if placed else "one\n")
+    assert [call[0] for call in calls] == ([alr.CALL_RUN, alr.CALL_POLL] if placed else [])
+
+
+@pytest.mark.parametrize("kind", ["executor", "review"])
+@pytest.mark.parametrize("location", ["root", "nested", "both", "decoy-only", "absolute", "neither"])
+def test_placement_takes_the_composed_brief_only_from_the_named_repo(leg, tmp_path, monkeypatch, capsys, kind, location):
+    import shlex
+    import textwrap
+
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_placed_leg_argv_parses as composed
+
+    nested = leg.repo / "nested"
+    relative = Path("work") / "brief.md"
+    prompt, decoy = leg.repo / relative, nested / relative
+    for path in (prompt, decoy):
+        path.parent.mkdir(parents=True)
+    present = location not in ("decoy-only", "neither")
+    if present:
+        prompt.write_bytes(b"root brief\r\n")
+    if location in ("both", "decoy-only", "absolute"):
+        decoy.write_text("unrelated brief", encoding="utf-8")
+    script = textwrap.dedent(ask_compose._placed_leg_js("probe", str(leg.repo), str(tmp_path / "run"))) + "\n"
+    row = {"id": "C1", "brief_path": (prompt if location == "absolute" else relative).as_posix(),
+           "model": "sonnet", "writes": ["a.py"]}
+    extra = ["--schema-name", "falsifier_integrity_result"] if kind == "review" else []
+    tokens = shlex.split(composed._command(composed._prefix(script, kind, extra, row)), posix=True)
+    argv = tokens[tokens.index(composed._MODULE) + 1:]
+    monkeypatch.chdir(leg.repo if location == "root" else nested)
+    calls = []
+    reply = {"findings": []} if kind == "review" else "DONE: C1"
+    transport = _remote([_ok({"ok": True, "job": "j"}), _done(reply)], calls)
+    assert _run(argv, CHOSEN, transport) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer == json.loads(Path(answer["out"]).read_text(encoding="utf-8"))
+    assert answer["placed"] is present and answer["leg"] == kind
+    if present:
+        assert [op for op, _ in calls] == [alr.CALL_RUN, alr.CALL_POLL]
+        assert calls[0][1]["prompt"] == "root brief\n"
+        assert answer["reply"] == reply
+    else:
+        assert not calls and answer["box_id"] is None and answer["reply"] is None
+        assert answer["reason"].startswith("inputs_unreadable:")
+
+
+@pytest.mark.parametrize("mode", ["missing-root", "outside-root"])
+def test_relative_brief_cannot_fall_back_to_cwd(leg, monkeypatch, capsys, mode):
+    monkeypatch.chdir(leg.prompt.parent)
+    relative = leg.prompt.name
+    args = list(leg.argv)
+    if mode == "missing-root":
+        index = args.index("--repo-root")
+        del args[index:index + 2]
+    else:
+        relative = "../" + relative
+    args[args.index("--prompt-file") + 1] = relative
+    calls = []
+    assert _run(args, CHOSEN, _remote([], calls)) == 0
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["placed"] is False and reply["reason"].startswith("inputs_unreadable:")
+    assert not calls
+
+
 def test_apply_diff_keeps_only_declared_paths(repo):
     diff = _diff_of(repo, a="two\n", b="changed\n")
     applied, dropped, error = alr.apply_diff(repo, diff, ["a.py"])

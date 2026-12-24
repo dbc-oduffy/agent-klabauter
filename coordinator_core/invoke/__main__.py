@@ -706,6 +706,16 @@ def _dump_op_timeouts() -> dict:
 # Repo-root resolution
 # ---------------------------------------------------------------------------
 
+def _join_repo_path(cwd: str, raw: str) -> Path:
+    """`raw` against the caller's cwd; another platform's absolute path is fatal, since the join would hide it."""
+    from coordinator_core.ipc import foreign_platform_path_refusal, native_repo_path
+
+    refusal = foreign_platform_path_refusal(raw)
+    if refusal:
+        _fatal_stderr(refusal)
+    return Path(cwd, native_repo_path(raw)).resolve()
+
+
 def _resolve_repo_root(repo_arg: Optional[str], cwd: str, params: Optional[dict] = None) -> Path:
     """Resolve repo_root from --repo arg or git rev-parse --show-toplevel.
 
@@ -727,7 +737,7 @@ def _resolve_repo_root(repo_arg: Optional[str], cwd: str, params: Optional[dict]
         Path — canonical, resolved repo root.
     """
     if repo_arg is not None:
-        return Path(cwd, repo_arg).resolve()
+        return _join_repo_path(cwd, repo_arg)
 
     # Explicit find_repo_root(cwd) — NOT a raw os.getcwd() use.
     from coordinator_core.lifecycle import find_repo_root  # deferred: no side effects at import time
@@ -737,7 +747,7 @@ def _resolve_repo_root(repo_arg: Optional[str], cwd: str, params: Optional[dict]
         for field in ("repo", "cwd"):
             value = (params or {}).get(field)
             if isinstance(value, str) and value:
-                return Path(cwd, value).resolve()
+                return _join_repo_path(cwd, value)
         _fatal_stderr(
             f"repo_root unresolvable: not inside a git working tree and --repo was not "
             f"provided. Run from a git repo or pass --repo <path>. Detail: {exc}"
@@ -1183,7 +1193,7 @@ def _wait_for_fire(
                 if not seen_first or view != last_view:
                     seen_first, last_view = True, view
                     on_transition(event)
-            if result.get("found") is False:
+            if result.get("found") is False or result.get("state") == "never_started":
                 return response, 1
             if result.get("state") == "exited":
                 # The wait handler supplies a failure reason even when the driver left no exit code.
@@ -1578,7 +1588,7 @@ def _dispatch_argv_body(
         if args.op == "dispatch.emit" and isinstance(params, dict):
             # Trap: dispatch.emit is none-scoped, so a warm engine resolves a relative sizing_path/plan_path
             # against its own cwd; the op anchors them on this stamp, which `--repo` (else the caller's cwd) names.
-            params.setdefault("_caller_cwd", str(Path(cwd, args.repo).resolve()) if args.repo else cwd)
+            params.setdefault("_caller_cwd", str(_join_repo_path(cwd, args.repo)) if args.repo else cwd)
 
     if args.params_file == "-" and args.op == "dispatch.land_run" and repo_root is not None:
         from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as _tcpc

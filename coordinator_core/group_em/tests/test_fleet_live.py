@@ -515,6 +515,36 @@ def test_a_record_with_an_invoke_path_still_runs_the_capacity_op(tmp_path):
     assert seen == ["groupem.capacity_local"] and rows["Mac-mini"]["state"] == "ok"
 
 
+@pytest.mark.parametrize("sent,carried", [
+    ("NameError: x\n  is\tnot defined", "NameError: x is not defined"),
+    ("y" * 500, "y" * 200),
+])
+def test_a_relay_engine_sample_error_reaches_the_row_and_one_table_line(tmp_path, monkeypatch, sent, carried) -> None:
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs({**MAC_SPECS, "engine_sample_error": sent}))["Mac-mini"]
+    assert row["state"] == "ok" and row["engine_sample_error"] == carried
+    lines = fl.render([row], now=MAC_EPOCH + 5).splitlines()
+    assert len(lines) == 2 and lines[1].endswith(f"ago | engine sample: {carried}")
+
+
+@pytest.mark.parametrize("extra", [{}, {"engine_sample_error": None}, {"engine_sample_error": "  \n"},
+                                   {"engine_sample_error": {"a": 1}}])
+def test_a_relay_reply_without_usable_error_text_gives_a_row_without_the_key(tmp_path, monkeypatch, extra) -> None:
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs({**MAC_SPECS, **extra}))["Mac-mini"]
+    assert row["state"] == "ok" and "engine_sample_error" not in row
+    assert "engine sample" not in fl.render([row], now=MAC_EPOCH + 5)
+
+
+def test_the_engine_sample_error_survives_the_machine_fold(tmp_path) -> None:
+    reply = {**SPECS_ENTRY, "box": "zz-one", "engine_sample_error": "engine sample lacks growth"}
+    rows = _by(fl.gather([*_recs("zz-one-lan"), {"box_id": "zz-one", "roster_only": True}], timeout=1.0,
+                         invoke=_answering(), cache_path=tmp_path / "c.json", member_specs=_member(reply, names=("zz-one",)),
+                         local_sample=lambda: _fresh("me"), local_id="me", now=1000.0))
+    kept = [r for r in rows.values() if r.get("folded")]
+    assert len(kept) == 1 and kept[0]["engine_sample_error"] == "engine sample lacks growth"
+
+
 ROSTER = {"box_id": "Machine-b", "alias": "machine-b", "roster_only": True}
 SPECS_ENTRY = {"box": "Machine-b", "ram_gb": 24.0, "ram_available_gb": 8.0, "cpu_cores": 15,
                "gpu": "Apple M5 Pro", "sampled_at": "2026-11-28T23:47:17+00:00"}
@@ -687,3 +717,106 @@ def test_a_specs_reply_brings_card_memory_growth_and_ability_and_an_older_one_on
     assert (new["gpus"], new["growth"], new["ability"]) == (gpus, {"ram_mb": 1}, {"cuda": True})
     old = fl._specs_row({"gpu": "RTX"}, "relay")
     assert old["gpus"][0]["name"] == "RTX" and old["gpus"][0]["vram_total_mib"] is None and old["growth"] is None
+
+
+def _answering(*up, at=None):
+    """An ``invoke`` stub: the boxes in ``up`` answer, every other is unreachable."""
+    def invoke(box, op, params, timeout):
+        if box["box_id"] not in up:
+            return {"ok": False, "reason": "ssh_unreachable"}
+        row = _fresh(box["box_id"])
+        row["sampled_at"] = (at or {}).get(box["box_id"], 1000.0)
+        return {"ok": True, "reply": {"row": row}}
+
+    return invoke
+
+
+def _snap(tmp_path):
+    return {r["box"] for r in fl.read_live_snapshot(10 ** 9, path=tmp_path / "fleet-live-snapshot.json")}
+
+
+def test_one_machine_under_two_names_keeps_the_ok_row(tmp_path):
+    rows = _by(_gather(_answering("zz-one"), tmp_path / "c.json", ids=("zz-one-lan", "zz-one", "zz-two")))
+    assert set(rows) == {"me", "zz-one", "zz-two"}
+    assert rows["zz-one"]["state"] == "ok" and rows["zz-one"]["folded"] == ["zz-one-lan"]
+    assert "folded" not in rows["zz-two"] and "folded" not in rows["me"]
+    assert _snap(tmp_path) == {"me", "zz-one", "zz-two"}
+
+
+def test_two_ok_rows_keep_the_newest_sample(tmp_path):
+    invoke = _answering("zz-one", "zz-one-lan", at={"zz-one": 900.0, "zz-one-lan": 950.0})
+    rows = _by(_gather(invoke, tmp_path / "c.json", ids=("zz-one", "zz-one-lan")))
+    assert set(rows) == {"me", "zz-one-lan"} and rows["zz-one-lan"]["folded"] == ["zz-one"]
+
+
+def test_both_down_keeps_the_newest_last_seen(tmp_path):
+    cache = tmp_path / "c.json"
+    fl.write_last_known({"zz-one": {"last_seen": 500.0}, "zz-one-lan": {"last_seen": 800.0}}, cache)
+    rows = _by(_gather(_answering(), cache, ids=("zz-one", "zz-one-lan")))
+    assert set(rows) == {"me", "zz-one-lan"} and rows["zz-one-lan"]["state"] == "unreachable"
+    assert set(fl.read_last_known(cache)) >= {"zz-one", "zz-one-lan"}
+
+
+def test_the_local_box_row_is_always_the_kept_one(tmp_path):
+    rows = _by(_gather(_answering("me-lan", at={"me-lan": 5000.0}), tmp_path / "c.json", ids=("me-lan",)))
+    assert set(rows) == {"me"} and rows["me"]["folded"] == ["me-lan"]
+
+
+def test_the_membership_links_two_registry_records_and_the_answering_system_wins(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    local = box_registry.local_box_id(home)
+    _reg(home, "zz-first", str(tmp_path / "a"), "u@zz-first", 1)
+    _reg(home, "zz-second", str(tmp_path / "b"), "u@zz-second", 2)
+    _roster(monkeypatch, ("zz-second", ["zz-first", "zz-second"]))
+    boxes = fl.known_boxes(home)
+    assert not [b for b in boxes if b.get("roster_only")]
+
+    def run(up, at):
+        return _by(fl.gather(boxes, timeout=1.0, invoke=_answering(up, at={up: at}), cache_path=tmp_path / "c.json",
+                             local_sample=lambda: _fresh(local), local_id=local, now=at))
+
+    first = run("zz-first", 1000.0)
+    assert set(first) == {local, "zz-first"} and _snap(tmp_path) == {local, "zz-first"}
+    second = run("zz-second", 2000.0)
+    assert set(second) == {local, "zz-second"} and second["zz-second"]["folded"] == ["zz-first"]
+    assert _snap(tmp_path) == {local, "zz-second"}
+
+
+def test_a_linked_record_accepts_a_reply_naming_the_other_system(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    _reg(home, "zz-first", str(tmp_path / "a"), "u@zz-first", 1)
+    _roster(monkeypatch, ("zz-second", ["zz-first", "zz-second"]))
+    rec = next(b for b in fl.known_boxes(home) if b["box_id"] == "zz-first")
+    row = _gather_far(rec, tmp_path, invoke=_down(REFUSED), now=MAC_EPOCH,
+                      member_specs=_member({**SPECS_ENTRY, "box": "zz-second"}, names=()))["zz-first"]
+    assert row["state"] == "ok"
+
+
+def test_a_wrong_box_reply_never_joins_two_machines(tmp_path):
+    specs = _member({**SPECS_ENTRY, "box": "zz-one"}, names=())
+    rows = _by(fl.gather([*_recs("zz-one"), {"box_id": "zz-two", "roster_only": True}], timeout=1.0,
+                         invoke=_answering("zz-one"), cache_path=tmp_path / "c.json", member_specs=specs,
+                         local_sample=lambda: _fresh("me"), local_id="me", now=1000.0))
+    assert set(rows) == {"me", "zz-one", "zz-two"} and rows["zz-two"]["reason"] == "wrong_box"
+
+
+@pytest.mark.parametrize("local_only", [False, True])
+def test_a_leftover_snapshot_entry_goes_only_when_a_current_record_names_it(tmp_path, local_only):
+    snap = tmp_path / "fleet-live-snapshot.json"
+    old = [fl.empty_row("zz-one-lan"), dict(fl.empty_row("zz-old"), alias="zz-one"), fl.empty_row("zz-gone")]
+    fl.write_live_snapshot(old, 900.0, snap)
+    fl.gather([] if local_only else _recs("zz-one"), timeout=1.0, invoke=_answering("zz-one"),
+              cache_path=tmp_path / "c.json", local_sample=lambda: _fresh("me"), local_id="me", now=1000.0)
+    expected = {"me", "zz-gone", "zz-one-lan", "zz-old"} if local_only else {"me", "zz-gone", "zz-one"}
+    assert _snap(tmp_path) == expected
+
+
+def test_refresh_writes_a_held_kept_row_that_has_no_snapshot_entry(tmp_path, monkeypatch):
+    cache, snap = tmp_path / "c.json", tmp_path / "fleet-live-snapshot.json"
+    held = {"_row": _fresh("zz-one")}
+    (tmp_path / fl.DIAL_STATE_NAME).write_text(json.dumps(
+        {"zz-one": {"at": 1000.0, "wait": 30.0, "out": held}, "zz-one-lan": {"at": 1000.0, "wait": 30.0, "out": {
+            "_fail": "unreachable", "reason": "ssh_unreachable"}}}), "utf-8")
+    fl.write_live_snapshot([fl.empty_row("zz-one-lan")], 900.0, snap)
+    rows = _by(_gather(_answering(), cache, ids=("zz-one", "zz-one-lan"), refresh=True))
+    assert set(rows) == {"me", "zz-one"} and _snap(tmp_path) == {"me", "zz-one"}

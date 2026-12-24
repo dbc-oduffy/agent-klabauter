@@ -418,7 +418,7 @@ def _age(seconds) -> str:
 
 
 _LATE_OUTCOME_PREFIX = "queued-late"  # router LATE_OUTCOME (unimatrix-peer-router.py); test_unimatrix_codex_held_steer pins the match
-_DELIVERED_OUTCOME_PREFIX = "delivered"  # router delivered-hook: the PostToolUse hook drain handed it to the model; neither waiting nor lost
+_DELIVERED_OUTCOME_PREFIX = "delivered"  # router delivered-hook: the Codex hook drain handed it to the model; neither waiting nor lost
 _WAITING_OUTCOME_PREFIXES = ("inflight-aged", "enqueued")  # router AGED_OUTCOME and the enqueued stage: pending for the peer's turn, not lost
 _WAITING_OUTCOME_EXACT = "held"  # the held stage; `held-expired-router-restart` is a lost outcome and must not match
 
@@ -457,8 +457,10 @@ def _caller_names(req) -> "set[str]":
 
 
 def held_line(to, resp, callers=None) -> str:
-    """The sender's `held for` line, with the time the hold ages out when the router stated one; the peer has not read it. `callers` (see `_outcomes_for`) narrows the earlier-id tail to the caller's own ids."""
-    by = resp.get("deliver_by")
+    """The sender's `held for` line, with the time the hold ages out when the router stated one; the peer has not read it. A reply carrying `hold_expires_at` is a dormant hold and states that expiry instead. `callers` (see `_outcomes_for`) narrows the earlier-id tail to the caller's own ids."""
+    expires = resp.get("hold_expires_at")
+    dormant = isinstance(expires, (int, float))
+    by = None if dormant else resp.get("deliver_by")
     when = (f", not yet read; hold ages out at {time.strftime('%H:%M:%S', time.localtime(by))}"
             if isinstance(by, (int, float)) else "")
     every = _outcomes_for(resp, callers)
@@ -473,11 +475,17 @@ def held_line(to, resp, callers=None) -> str:
                    for k, v in sorted(every.items()) if str(v).startswith(_LATE_OUTCOME_PREFIX))
     if when:
         when += f"; stays tracked to the {_router().INFLIGHT_AGE_BOUND_S}s inflight bound, a late echo reads delivered"
+    if dormant:
+        when = (f", not yet read; {to} is dormant, delivered at its next turn; "
+                f"hold expires {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(expires))}")
     woke = resp.get("woke") if isinstance(resp.get("woke"), dict) else {}
     waking = "waking, " if woke.get("woke") is True else ""
     mid = next((resp[k] for k in ("msg_id", "resent") if isinstance(resp.get(k), str) and resp[k]), None)
     tag = f"; msg_id {mid}" if mid else ""
-    return f"{waking}held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}{tag}"
+    # A far box's hold states no queue counts, so none are printed for it.
+    counts = (f"{resp['pending']} pending, oldest {_age(resp.get('oldest_age_s') or 0)}"
+              if "pending" in resp else "this message")
+    return f"{waking}held for {to}: {counts}{when}{failed}{late}{tag}"
 
 
 def _undelivered(pending) -> "tuple[int, float, int]":
@@ -1799,6 +1807,9 @@ def _send_one_reply_to(r, ctl, to, text, seen, sender_from="", *, engine_notice=
         elif outcome.get("side") == "mirror-out":
             print(f"{_sender_line('handed', shown, resp)}; the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")
+        elif to_mirror_name and outcome.get("held") is True:
+            hold = {"msg_id": resp.get("msg_id"), "hold_expires_at": outcome.get("hold_expires_at")}
+            print(held_line(shown, hold) + _route_note(outcome) + _advisory_note(outcome))
         elif to_mirror_name and outcome.get("queued") is True and outcome.get("injected") is not True:
             print(f"{_sender_line('queued', shown, resp)}; the live inbox took it and the recipient reads it at its next turn"
                   + _route_note(outcome) + _advisory_note(outcome))

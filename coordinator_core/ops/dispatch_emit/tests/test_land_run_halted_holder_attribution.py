@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import peer_hunk_gate
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_peer_hunk_gate import (
     PATH,
@@ -89,6 +90,7 @@ def _landing(
     prod._write(root, f"{rec}/manifest.json", json.dumps({"rows": [], "write_baseline": {PATH: b_landing}}))
     prod._write(root, f"{rec}/run-stage.json", json.dumps(
         {"stage": "staged", "started_at": START_AT, "last_activity_at": START_AT}))
+    journaled_write(root, prod.RUN, PATH, B2)
     prod._author(root, PATH, B2)
     prod._declare(root, PATH)
     prod._record_dir(root)

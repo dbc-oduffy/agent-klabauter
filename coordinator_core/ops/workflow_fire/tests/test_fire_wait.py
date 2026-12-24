@@ -515,7 +515,6 @@ def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, mo
     git("config", "user.email", "fixture@example.test")
     git("commit", "--allow-empty", "-qm", "seed")
     (repo / "state" / "workstreams").mkdir()
-    base = git("rev-parse", "HEAD")
     sid = "11111111-2222-3333-4444-555555555555"
     run_id = time.strftime("ask-%Y%m%dT%H%M%S-cccabc", time.gmtime())
     record_dir = repo / RECORD_DIR_ROOT / run_id
@@ -531,6 +530,10 @@ def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, mo
                              review_declared_paths=("a.txt",), marker_path=marker.relative_to(repo).as_posix())
     raw = json.dumps(manifest.to_json()).encode("ascii")
     manifest_path.write_bytes(raw)
+    # Tracked up front: a refused land commits the run's untracked records, which would move HEAD past `base`.
+    git("add", "-f", "--", manifest_rel)
+    git("commit", "-qm", "manifest")
+    base = git("rev-parse", "HEAD")
     (repo / "a.txt").write_text("unlanded\n", encoding="utf-8")
     handle = {"path": manifest_rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
     root_script = repo / "scratch" / "warp" / f"{run_id}.workflow.mjs"
@@ -843,3 +846,214 @@ def test_annotate_record_keeps_landed_verify_indeterminate_and_still_reclassifie
     assert fire._annotate_record(kept)["outcome"] == "landed-verify-indeterminate"
     unsettled = fire._annotate_record({**record, "outcome": "unknown", "exit_code": None})
     assert unsettled["outcome_basis"] == "the child's log could not be read"
+
+
+def test_fire_wait_resolves_unique_fire_by_run_id(registry, git_calls, tmp_path):
+    put(registry, state="exited", outcome="clean", run_id="ask-run-1", landing={"committed": True, "sha": "cafe1234"})
+    reply = wait._workflow_fire_wait({"run_id": "ask-run-1"}, repo_root=tmp_path)
+    assert (reply["found"], reply["fire_id"], reply["run_id"], reply["commit_sha"]) == (
+        True, "f1", "ask-run-1", "cafe1234"
+    )
+    assert git_calls == []
+
+
+@pytest.fixture
+def unfired_run(registry, tmp_path, monkeypatch):
+    from coordinator_core import _settings_home
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.workflow_fire import authority
+
+    common_dir = tmp_path / ".git"
+    common_dir.mkdir(parents=True)
+    (common_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    ml_dir = tmp_path / "machine-local"
+    monkeypatch.setattr(_settings_home, "machine_local_dir", lambda: ml_dir)
+    monkeypatch.setattr(authority, "caller_principal", lambda cwd=None: {"session_id": "s1"})
+    monkeypatch.setattr(authority, "fire_record_caller_session_id", lambda principal: principal.get("session_id"))
+
+    tdir = wait._tokens_dir(common_dir, tmp_path)
+    assert tdir is not None
+    tdir.mkdir(parents=True)
+    (tdir / "ask-run-2.json").write_text(json.dumps({"run_id": "ask-run-2", "session_id": "s1",
+                                                     "minted_at": time.time(), "script_path": "scratch/warp/ask-run-2.workflow.mjs"}), encoding="utf-8")
+    stage_dir = ask_contract.record_dir(tmp_path, "ask-run-2")
+    return common_dir, stage_dir
+
+
+def _write_initial_stage(stage_dir, *, stage="staged", **extra):
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    (stage_dir / "run-stage.json").write_text(json.dumps({
+        "stage": stage, "submitter_session_id": "s1", "last_activity_at": "2020-01-01T00:00:00Z", **extra,
+    }), encoding="utf-8")
+    sub = stage_dir.parents[2] / "scratch" / "warp" / stage_dir.name / "submission.json"
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"run_id": stage_dir.name, "session_id": "s1", "tool_use_id": None,
+                               "transcript_path": None, "script_path": f"scratch/warp/{stage_dir.name}.workflow.mjs"}))
+    (sub.parent.parent / f"{stage_dir.name}.workflow.mjs").write_text("// initial launcher")
+    return sub
+
+
+def test_fire_wait_reports_owned_unfired_run_under_common_dir_and_token_before_stage(unfired_run, monkeypatch):
+    from coordinator_core.ops.workflow_fire import authority
+
+    common_dir, stage_dir = unfired_run
+
+    # 1. Before detached emit creates run-stage.json, live token reports pending under common_dir (.git)
+    by_id = wait._workflow_fire_wait({"run_id": "ask-run-2"}, repo_root=common_dir)
+    assert (by_id["found"], by_id["state"], by_id["run_id"], by_id["fire_id"]) == (True, "pending", "ask-run-2", None)
+    assert by_id["run_view"]["stage"] == "minted" and by_id["run_view"]["phase"] == "emitting"
+
+    # Bare workflow.fire_wait {} also discovers the caller's sole unfired token
+    own = wait._workflow_fire_wait({}, repo_root=common_dir)
+    assert (own["found"], own["state"], own["run_id"]) == (True, "pending", "ask-run-2")
+
+    # 2. Once run-stage.json exists in the worktree, common_dir (.git) still resolves it
+    _write_initial_stage(stage_dir, stage="minted")
+    assert wait._workflow_fire_wait({}, repo_root=common_dir)["state"] == "never_started"
+    _write_initial_stage(stage_dir)
+    staged = wait._workflow_fire_wait({"run_id": "ask-run-2"}, repo_root=common_dir)
+    assert (staged["found"], staged["state"], staged["run_view"]["stage"]) == (True, "never_started", "staged")
+    assert "never started" in staged["reason"]
+    assert 'coordinator-invoke dispatch.minted_run \'{"run_id":"ask-run-2","action":"start","initial_only":true}\'' in staged["reason"]
+
+    # 3. Foreign caller session fails closed with no mutation
+    monkeypatch.setattr(authority, "caller_principal", lambda cwd=None: {"session_id": "s-other"})
+    denied = wait._workflow_fire_wait({"run_id": "ask-run-2"}, repo_root=common_dir)
+    assert denied["found"] is False and "not owned" in denied["reason"]
+
+
+def test_live_emit_beyond_mint_grace_and_reminted_initial_token(unfired_run):
+    import os
+
+    common, rd = unfired_run
+    tdir = wait._tokens_dir(common, common.parent)
+    token_file = tdir / f"{rd.name}.json"
+    token = json.loads(token_file.read_text())
+    token.update(minted_at=time.time() - 60, prior=[{"script_path": token["script_path"], "sha256": "prior"}])
+    token_file.write_text(json.dumps(token))
+    emitting = tdir / "emitting"
+    emitting.mkdir()
+    holder = emitting / token_file.name
+    holder.write_text(json.dumps({"run_id": rd.name, "kind": "first-submit", "pid": os.getpid()}))
+    for params in ({}, {"run_id": rd.name}):
+        assert wait._workflow_fire_wait(params, repo_root=common)["state"] == "pending"
+    _write_initial_stage(rd, stage="minted")
+    for params in ({}, {"run_id": rd.name}):
+        reply = wait._workflow_fire_wait(params, repo_root=common)
+        assert reply["state"] == "pending"
+        assert reply["reason"] is None and reply["run_view"]["next_action"] is None
+    holder.unlink()
+    for params in ({}, {"run_id": rd.name}):
+        assert wait._workflow_fire_wait(params, repo_root=common)["state"] == "never_started"
+
+
+@pytest.mark.parametrize("params", [{}, {"run_id": "ask-run-2"}])
+def test_raw_warm_wait_returns_ready_receipt(unfired_run, params):
+    from coordinator_core.session import core
+
+    common, rd = unfired_run
+    _write_initial_stage(rd)
+    with core.warm_served_request():
+        response = asyncio.run(ipc.dispatch_message({
+            "jsonrpc": "2.0", "id": 1, "method": "workflow.fire_wait", "params": params,
+            "_origin_worktree": str(common.parent),
+        }))
+    assert response["result"]["state"] == "never_started"
+    assert "never started" in response["result"]["reason"]
+
+
+@pytest.mark.parametrize("case", ["native", "halted", "halted_resume", "resume", "malformed_resume", "cancelled",
+                                  "terminal", "malformed_stage", "missing_submission", "empty_submission", "empty_script",
+                                  "driver", "handoff", "ambiguous", "fire_intake", "foreign", "token_only_halt",
+                                  "resume_lineage", "scratch_halt", "plan_started", "unreadable_registry",
+                                  "expired_token", "incomplete_token", "incomplete_staged_token",
+                                  "superseded", "no_script", "dead_emit", "refire_emit", "resume_token"])
+def test_unfired_wait_excludes_contrary_evidence(unfired_run, registry, monkeypatch, case):
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    common, rd = unfired_run
+    sub = _write_initial_stage(rd)
+    if case == "native":
+        sub.write_text(json.dumps({**json.loads(sub.read_text()), "tool_use_id": "toolu_1"}))
+    elif case in ("halted", "halted_resume", "cancelled", "token_only_halt", "superseded"):
+        (rd / "halted.json").write_text(json.dumps({"halted": "cancelled" if case == "cancelled" else "halted"}))
+        if case == "token_only_halt":
+            (rd / "run-stage.json").unlink()
+    if case in ("halted_resume", "resume", "malformed_resume"):
+        (rd / "refire-pending.json").write_text("bad" if case == "malformed_resume" else json.dumps({
+            "script_path": "scratch/warp/resume-ask-run-2-a.workflow.mjs", "kind": "resume", "launched_at": 1.0,
+        }))
+    elif case == "terminal":
+        _write_initial_stage(rd, stage="landed")
+    elif case == "malformed_stage":
+        (rd / "run-stage.json").write_text("{}")
+    elif case == "missing_submission":
+        sub.unlink()
+    elif case == "empty_submission":
+        sub.write_text("{}")
+    elif case == "empty_script":
+        sub.write_text(json.dumps({**json.loads(sub.read_text()), "script_path": ""}))
+    elif case == "driver":
+        _write_initial_stage(rd, driver_session_ids=["s1"])
+    elif case == "handoff":
+        monkeypatch.setattr(staged_stall, "native_handoff_attached", lambda *a: True)
+    elif case == "ambiguous":
+        for fid in ("f1", "f2"):
+            (registry / f"{fid}.json").write_text(json.dumps({"fire_id": fid, "run_id": rd.name, "state": "running"}))
+    elif case == "fire_intake":
+        (rd / "fire-intake.json").write_text("{}")
+    elif case == "foreign":
+        _write_initial_stage(rd, submitter_session_id="other")
+    elif case == "resume_lineage":
+        (rd / "run.json").write_text(json.dumps({"resumed_from": "older-run"}))
+    elif case == "scratch_halt":
+        (sub.parent / "halted.json").write_text("{}")
+    elif case == "plan_started":
+        _write_initial_stage(rd, plan_started_at="2020-01-01T00:00:00Z")
+    elif case == "unreadable_registry":
+        (registry / "unknown.json").write_text("bad JSON")
+    elif case in ("no_script", "dead_emit", "refire_emit"):
+        (sub.parent.parent / f"{rd.name}.workflow.mjs").unlink()
+        (rd / "run-stage.json").unlink()
+        sub.unlink()
+        if case != "no_script":
+            import os
+            tdir = wait._tokens_dir(common, common.parent)
+            emitting = tdir / "emitting"
+            emitting.mkdir()
+            (emitting / f"{rd.name}.json").write_text(json.dumps({
+                "run_id": rd.name, "kind": "refire" if case == "refire_emit" else "first-submit",
+                "pid": os.getpid(), "exit": {"code": 1} if case == "dead_emit" else None,
+            }))
+        else:
+            token = wait._tokens_dir(common, common.parent) / f"{rd.name}.json"
+            token.write_text(json.dumps({**json.loads(token.read_text()), "minted_at": time.time() - 60}))
+    elif case == "resume_token":
+        token = wait._tokens_dir(common, common.parent) / f"{rd.name}.json"
+        token.write_text(json.dumps({**json.loads(token.read_text()), "launcher_id": "resume-older"}))
+    elif case in ("expired_token", "incomplete_token", "incomplete_staged_token"):
+        if case != "incomplete_staged_token":
+            (rd / "run-stage.json").unlink()
+            sub.unlink()
+        token = wait._tokens_dir(common, common.parent) / f"{rd.name}.json"
+        record = json.loads(token.read_text())
+        if case == "expired_token":
+            record["minted_at"] = 1
+        else:
+            record.pop("script_path")
+        token.write_text(json.dumps(record))
+    for params in ({}, {"run_id": rd.name}):
+        reply = wait._workflow_fire_wait(params, repo_root=common)
+        assert reply["found"] is False
+        assert "dispatch.minted_run" not in reply["reason"]
+
+
+def test_verified_fire_precedes_halt_and_resume_evidence(unfired_run, registry):
+    common, rd = unfired_run
+    _write_initial_stage(rd)
+    (rd / "halted.json").write_text("{}")
+    (rd / "refire-pending.json").write_text("{}")
+    put(registry, run_id=rd.name, caller_session_id="s1")
+    for params in ({}, {"run_id": rd.name}):
+        reply = wait._workflow_fire_wait(params, repo_root=common)
+        assert (reply["found"], reply["state"], reply["fire_id"]) == (True, "running", "f1")

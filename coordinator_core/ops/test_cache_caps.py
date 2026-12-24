@@ -89,3 +89,21 @@ def test_warm_stderr_roots_are_capped(tmp_path: Path) -> None:
     cls = (CacheClass("pool-worker-stderr", "warm", "pool-worker-stderr", 50, 72),)
     apply_caps(tmp_path / "home", None, get=NO_CONFIG, warm_roots=[warm], classes=cls)
     assert not old.exists()
+
+
+def test_evicted_entry_is_in_the_settings_home_log_before_removal(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    old = _file(tmp_path / "r" / "old", 10, age_hours=900)
+    log = tmp_path / "settings" / "logs" / "deletions.jsonl"
+    real, seen = cache_caps._delete_file, []
+
+    def spy(path):
+        seen.append(log.read_text(encoding="utf-8"))
+        return real(path)
+
+    monkeypatch.setattr(cache_caps, "_delete_file", spy)
+    cache_caps.cap_root(tmp_path / "r", None, 3600, apply=False)
+    assert not log.exists()
+    cache_caps.cap_root(tmp_path / "r", None, 3600, apply=True)
+    assert not old.exists()
+    assert '"deleter":"cache_caps"' in seen[0] and str(old) in seen[0]

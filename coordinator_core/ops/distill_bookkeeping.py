@@ -102,7 +102,9 @@ def _spec_archive_step(common_dir: Path, plan_cap: int) -> dict[str, Any]:
 def _scratch_step(worktree: Path, budget_secs: Any) -> dict[str, Any]:
     from coordinator_core.ops.fleet.scratch_hygiene import run_hygiene  # noqa: PLC0415
 
-    params: dict[str, Any] = {"repo_root": str(worktree), "cadence": "distill", "apply": True}
+    params: dict[str, Any] = {
+        "repo_root": str(worktree), "cadence": "distill", "apply": True, "trigger": "distill.bookkeeping",
+    }
     if budget_secs is not None:
         params["budget_secs"] = budget_secs
     result = run_hygiene(params)

@@ -209,11 +209,29 @@ def live_snapshot_path(home: Optional[Path] = None) -> Path:
     return (Path(home) if home is not None else settings_home()) / LIVE_SNAPSHOT_RELPATH
 
 
-def write_live_snapshot(rows: list, now: float, path: Optional[Path] = None) -> None:
+def _drop_stale(boxes: dict, current_ids: set, names: set, dropped: set) -> dict:
+    from coordinator_core.group_em import box_registry
+
+    def superseded(key: str, entry: dict) -> bool:
+        if key in dropped:
+            return True
+        if key in current_ids:
+            return False
+        row = entry.get("row")
+        alias = row.get("alias") if isinstance(row, dict) else None
+        return any(isinstance(n, str) and n and box_registry.fold_box_id(n) in names for n in (key, alias))
+
+    return {k: v for k, v in boxes.items() if not superseded(k, v)}
+
+
+def write_live_snapshot(rows: list, now: float, path: Optional[Path] = None, *, current_ids: Any = (),
+                        names: Any = (), dropped: Any = (), fill: Any = ()) -> None:
     """Merge ``rows`` (one per box, keyed by ``box``) into the snapshot, each stamped ``observed_at=now``.
 
     A box this call did not sample keeps its prior entry and its older ``observed_at``, so a
-    ``local_only`` call never erases the far boxes. Atomic; raises OSError on an unwritable target.
+    ``local_only`` call never erases the far boxes. A prior entry is removed when its id is in
+    ``dropped``, or is not in ``current_ids`` while its folded id or alias is in ``names``. A ``fill``
+    row is written only when its box has no entry. Atomic; raises OSError on an unwritable target.
     """
     from coordinator_core.group_em.atomic_record import LockTimeout, holder_lock
 
@@ -227,9 +245,12 @@ def write_live_snapshot(rows: list, now: float, path: Optional[Path] = None) -> 
                 prior = {}
             boxes = {k: v for k, v in prior.items() if isinstance(k, str) and isinstance(v, dict)} \
                 if isinstance(prior, dict) else {}
+            boxes = _drop_stale(boxes, set(current_ids), set(names), set(dropped))
             for row in rows:
                 if isinstance(row, dict) and isinstance(row.get("box"), str):
                     boxes[row["box"]] = {"observed_at": now, "row": row}
+            for row in fill:
+                boxes.setdefault(row["box"], {"observed_at": now, "row": row})
             atomic_write_bytes(target, (json.dumps({"boxes": boxes}, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except LockTimeout as exc:
         raise OSError(str(exc)) from exc
@@ -350,14 +371,30 @@ def _box_specs_members(home: Optional[Path] = None) -> list:
     return [{"box_id": n.strip(), "names": [n.strip()]} for n in names if isinstance(n, str) and n.strip()]
 
 
+def _link_member(records: list, member_names: list, local: str, host: Optional[str]) -> None:
+    from coordinator_core.group_em import box_registry
+
+    fold = box_registry.fold_box_id
+    folded = {fold(n) for n in member_names}
+    for rec in records:
+        mine = _names_of(rec)
+        shared = mine | {fold(host)} if host and rec.get("box_id") == local else mine
+        if shared & folded:
+            extra = {n for n in member_names if fold(n) not in mine}
+            if extra:
+                rec["aliases"] = sorted({*(rec.get("aliases") or []), *extra})
+
+
 def known_boxes(home: Optional[Path] = None) -> list:
     """``registered_boxes`` plus a ``roster_only`` record (no transport, ``alias`` = the member's folded id,
     ``aliases`` = its other names) for every ``member_box.member_roster`` peer no registry record or this host
-    names; ``gather`` asks those live over the Unimatrix route. Trap: an unverifiable membership reads as an empty
+    names; ``gather`` asks those live over the Unimatrix route. A record that shares a name with a member
+    gains that member's other names in ``aliases``. Trap: an unverifiable membership reads as an empty
     roster, so its peers come from the BOX SPECS roster instead and stay listed with the failing route's reason."""
     from coordinator_core.group_em import box_registry, member_box
 
     out = registered_boxes(home)
+    local = box_registry.local_box_id(Path(home) if home is not None else settings_home())
     known = set().union(*(_names_of(r) for r in out))
     host = _label(socket.gethostname())
     if host:
@@ -366,9 +403,13 @@ def known_boxes(home: Optional[Path] = None) -> list:
     for member in roster or _box_specs_members(home):
         names = [n for n in member["names"] if isinstance(n, str) and n.strip()]
         folded = {box_registry.fold_box_id(n.strip()) for n in names} | {box_registry.fold_box_id(member["box_id"])}
-        if not names or folded & known:
+        if not names:
             continue
+        shared = bool(folded & known)
+        _link_member(out, [member["box_id"], *(n.strip() for n in names)], local, host)
         known |= folded
+        if shared:
+            continue
         key = box_registry.fold_box_id(member["box_id"])
         out.append({"box_id": member["box_id"], "alias": key, "roster_only": True,
                     "aliases": sorted({n for n in names if box_registry.fold_box_id(n) != key}),
@@ -578,6 +619,10 @@ def _gb_to_mib(value: Any) -> Optional[float]:
     return value * _MIB_PER_GIB if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _error_text(value: Any) -> Optional[str]:
+    return (" ".join(value.split())[:200] or None) if isinstance(value, str) else None
+
+
 def _specs_row(sample: dict, source: str) -> dict:
     """A raw capacity row from a ``probe_specs`` sample: maxima, RAM available, cpu_pct, load5, top_cpu and,
     from a relay that sends them, card memory, ``growth`` and ``ability``; no jobs."""
@@ -586,7 +631,9 @@ def _specs_row(sample: dict, source: str) -> dict:
         gpus = [{"index": 0, "name": gpu, "vram_total_mib": None, "vram_used_mib": None, "util_pct": None}] \
             if isinstance(gpu, str) and gpu else None
     top = sample.get("top_cpu")
+    error = _error_text(sample.get("engine_sample_error"))
     return {
+        **({"engine_sample_error": error} if error else {}),
         "os": sample.get("os"),
         "cpu_pct": sample.get("cpu_pct"),
         "load5": sample.get("load5"),
@@ -793,11 +840,52 @@ def _local_row(local_sample: Any) -> dict:
     return {"_row": raw}
 
 
+def _machine_groups(records: list) -> list:
+    groups: list = []
+    for rec in records:
+        names, ids = _names_of(rec), [rec["box_id"]]
+        for other in [g for g in groups if g[0] & names]:
+            names, ids = names | other[0], other[1] + ids
+            groups.remove(other)
+        groups.append((names, ids))
+    return [ids for _, ids in groups]
+
+
+def _stamp_of(value: Any) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    parsed = _iso_epoch(value)
+    return float("-inf") if parsed is None else parsed
+
+
+def _fold_machines(records: list, rows: list, local: str) -> tuple:
+    by_id = {r["box"]: r for r in rows}
+    kept_rows, dropped = [], set()
+    for ids in _machine_groups(records):
+        group = [by_id[i] for i in ids]
+        ok = [r for r in group if r["state"] == STATE_OK]
+        if local in ids:
+            kept = by_id[local]
+        elif ok:
+            kept = max(ok, key=lambda r: _stamp_of(r["sampled_at"]))
+        else:
+            kept = max(group, key=lambda r: _stamp_of(r["last_seen"]))
+        others = sorted(i for i in ids if i != kept["box"])
+        if others:
+            kept["folded"] = others
+            dropped.update(others)
+        kept_rows.append(kept)
+    return kept_rows, dropped
+
+
 def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, invoke: Any = None,
            local_sample: Any = None, cache_path: Optional[Path] = None, local_id: Optional[str] = None,
            now: Optional[float] = None, snapshot_path: Optional[Path] = None, specs: Any = None,
            member_specs: Any = None, refresh: bool = False) -> list:
-    """One live row per registered box plus this box, fetched in parallel; never drops a box, never raises.
+    """One live row per machine (registered boxes plus this box), fetched in parallel; never raises.
+
+    Records sharing a folded name are one machine and give one row (``_fold_machines``); the live snapshot
+    loses the entries that row supersedes.
 
     ``refresh=True`` (the watch's periodic call, over the real transport) starts at most two ssh per far
     box, repeats a box's last outcome while its wait has not passed (``REFRESH_REUSE_S``, or the backoff
@@ -891,6 +979,9 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
         raw = out.get("_row")
         if isinstance(raw, dict):
             row = normalize_row(box_id, {**raw, "state": STATE_OK})
+            error = _error_text(raw.get("engine_sample_error"))
+            if error:
+                row["engine_sample_error"] = error
             if row["sampled_at"] is None:
                 row["sampled_at"] = stamp
             row["last_seen"] = row["sampled_at"]
@@ -913,9 +1004,13 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
             write_last_known(fresh, cache_path)
         except OSError:
             pass  # best-effort: the rows are still returned; only last-known persistence is lost
+    rows, dropped = _fold_machines(records, rows, local)
     rows = sorted(rows, key=lambda r: (str(r["alias"]), r["box"]))
     try:
-        write_live_snapshot([r for r in rows if r["box"] not in held], stamp, snapshot_target)
+        write_live_snapshot(
+            [r for r in rows if r["box"] not in held], stamp, snapshot_target,
+            current_ids={r["box_id"] for r in records}, names=set().union(*(_names_of(r) for r in records)),
+            dropped=dropped, fill=[r for r in rows if r["box"] in held])
         if refresh:
             atomic_write_bytes(dial_path, (json.dumps(dial_state, sort_keys=True) + "\n").encode("utf-8"))
     except OSError:
@@ -979,6 +1074,9 @@ def render(snapshot: list, now: Optional[float] = None) -> str:
         head = f"{row.get('alias') or row.get('box')} {row.get('os') or '?'}"
         if row.get("state") == STATE_OK:
             tail = f"NOW {_now_text(row)} | {_age(row.get('sampled_at'), stamp)} ago"
+            error = _error_text(row.get("engine_sample_error"))
+            if error:
+                tail += f" | engine sample: {error}"
         else:
             label = _LABEL.get(row.get("state"), str(row.get("state")).upper())
             tail = (f"{label} NOW unknown ({row.get('reason') or row.get('state')}) | "

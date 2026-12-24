@@ -363,3 +363,24 @@ def test_dry_run_with_a_conflict_exits_one(mig, repo, capsys):
 def test_a_header_in_other_letter_case_is_no_row(mig):
     text = mig._index_text("docs/plans", b"# t\n\n| Old path | New path |\n| --- | --- |\n| `a` | `b` |\n", [("c", "d")])
     assert text.decode() == "# t\n\n| old path | new path |\n| --- | --- |\n| `a` | `b` |\n| `c` | `d` |\n"
+
+
+SIDECAR_A = "docs/plans/2026-11-01-alpha.evidence.yaml"
+
+
+@pytest.mark.parametrize("held, other", [(PLAN_A, SIDECAR_A), (SIDECAR_A, PLAN_A)])
+@pytest.mark.parametrize("why", ["live run", "uncommitted", "conflict"])
+def test_a_plan_and_its_sidecar_stay_together_when_one_is_held(mig, repo, capsys, held, other, why):
+    _write(repo, SIDECAR_A)
+    if why == "conflict":
+        _write(repo, held.replace("plans/", "plans/2026-11/"), "other\n")
+    _commit(repo)
+    if why == "live run":
+        _write(repo, "state/warp/live-run/briefs/c.md", f"see `{held}`.\n")
+    elif why == "uncommitted":
+        _write(repo, held, "edited\n")
+    rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
+    assert rc == (1 if why == "conflict" else 0)
+    assert f"skipped: {other} -- kept with {held}" in out.out
+    assert (repo / PLAN_A).is_file() and (repo / SIDECAR_A).is_file()
+    assert (repo / "docs/plans/2026-10/2026-10-05-beta.md").is_file()

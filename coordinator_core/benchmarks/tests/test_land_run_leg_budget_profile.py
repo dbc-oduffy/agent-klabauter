@@ -101,7 +101,7 @@ def test_live_siblings_json_covers_every_census_leg(tmp_path: Path, monkeypatch:
     assert rows[0]["axis"] == lb.WHOLE_OP and whole["live_siblings"] == 2
     assert set(whole["live_sibling_outcomes"]) == {"s0", "s1"}
     reached = {leg for leg, row in legs.items() if row["attribution"]["measured"]}
-    assert reached == ({s["leg"] for s in whole["legs"]} | {s["to"] for s in whole["legs"]}) - {"start"}
+    assert reached == ({s["leg"] for s in whole["legs"]} | {s["to"] for s in whole["legs"]}) - {"start", "end"}
 
 
 def test_live_siblings_arm_reads_the_unlanded_siblings_spines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -222,12 +222,12 @@ def test_a_filled_findings_section_still_owes(tmp_path):
 
 
 def test_a_later_halt_reason_replaces_a_stale_one_and_keeps_the_earlier_in_history(tmp_path):
-    from coordinator_core.ops.dispatch_emit import halted_record_commit, halted_run
+    from coordinator_core.ops.dispatch_emit import halted_run
 
     rd = tmp_path / RECORD_DIR_ROOT / RUN
     rd.mkdir(parents=True)
     halted_run.write_halt_marker(rd, halted="review_blocked", sizing_rel="state/sizings/x.yaml", reason="first")
-    halted_record_commit._ensure_halt_marker(tmp_path, RUN, f"{RECORD_DIR_ROOT}/{RUN}", {"halted": "commit", "reason": "later"})
+    halted_run.write_halt_marker(rd, halted="commit", sizing_rel="state/sizings/x.yaml", reason="later")
     marker = json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
     assert "later" in marker["reason"] and "first" not in marker["reason"]
     assert marker["history"]
@@ -325,6 +325,8 @@ def test_a_path_inside_one_runs_own_record_dir_is_never_ambiguous(tmp_path, monk
     records = [{"run_id": r, "session_id": "S1"} for r in (A_RUN, B_RUN)]
     monkeypatch.setattr(run_token, "live_records", lambda root: iter(records))
     rel = f"{RECORD_DIR_ROOT}/{A_RUN}/pre-planning/game-dev/corpus-basis.md"
+    for run in (A_RUN, B_RUN):
+        run_write_prints.bind_leg(tmp_path, run, "agentX")
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentX", rel) == A_RUN
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentY", "free.txt") is None
 

@@ -3,10 +3,10 @@
 
 Codex runs a `command` hook through the session's PowerShell (`pwsh -NoProfile -Command`, ~0.5s CPU)
 plus a python and a conhost on every firing. An `mcp_tool` hook is a call on this already-running
-stdio server instead: PreToolUse calls unimatrix-host-guard in process, PostToolUse drains held
-messages, and lifecycle consumers use coordinator-external-session's warm round trip. Each body loads
-once, and again when its file changes; the engine modules they import are dropped and imported again
-after an install changes any of them.
+stdio server instead: PreToolUse calls unimatrix-host-guard in process, PostToolUse and
+UserPromptSubmit drain held messages, and lifecycle consumers use coordinator-external-session's
+warm round trip. Each body loads once, and again when its file changes; the engine modules they
+import are dropped and imported again after an install changes any of them.
 
 An mcp_tool input template cannot carry an optional field, so the subagent marker `agent_id` is
 restored here from the call's `_meta.threadId` (else the transcript file's thread id): Codex gives a
@@ -39,6 +39,7 @@ CAUSE_LOG_NAME = "codex-hook-mcp-degrades.jsonl"
 CAUSE_LOG_MAX_BYTES = 256_000
 _UNREACHABLE_TYPES = frozenset({"FileNotFoundError", "ConnectionError", "ConnectionRefusedError",
                                 "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError"})
+_DRAIN_EVENTS = ("PostToolUse", "UserPromptSubmit")
 _STUCK: list = []  # the one worker that outlived its deadline; serve() stays sequential while it runs
 _UNSETTLED: list = []  # held-message claims whose answer serve() has yet to write; serve() settles or releases them
 
@@ -311,8 +312,11 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
         return out
     bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
     held = ""
-    if name == "PostToolUse":
+    if name in _DRAIN_EVENTS and not payload.get("agent_id"):
         held = bridge.held_drain(payload, claims)
+    # trap: a half-installed older bridge takes no event argument, so one is passed only with held text to place.
+    event_args = (name,) if name == "UserPromptSubmit" and held else ()
+    if name == "PostToolUse":
 
         def refresh_missed(exc: BaseException, elapsed: float) -> None:
             record_cause(classify_exception(exc), f"title refresh: {bridge._degrade_text(exc)}", "PostToolUse", elapsed)
@@ -326,12 +330,35 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
     try:
         root = bridge._engine_root(["--engine-root", engine_root] if engine_root else [])
         output, _notices = bridge.handle(root, name, payload, dict(os.environ))
-        return bridge.with_held(output, held)
+        return bridge.with_held(output, held, *event_args)
     except Exception as exc:  # noqa: BLE001 -- a hook must never break the session
         cause, text = classify_exception(exc), bridge._degrade_text(exc)
         if notes is not None:
             notes.append((cause, text))
-        return bridge.with_held(advisory(cause, text), held)
+        return bridge.with_held(advisory(cause, text), held, *event_args)
+
+
+def _fallback(cause: str, detail: str, event: dict, meta: dict | None) -> dict:
+    """The advisory for a hook body that gave no answer; on UserPromptSubmit it also claims and carries the held text."""
+    out = advisory(cause, detail)
+    if event.get("hook_event_name") != "UserPromptSubmit":
+        return out
+    claims: list = []
+    try:
+        payload, thread = thread_payload(event, meta)
+        if thread:
+            os.environ["CODEX_THREAD_ID"] = thread
+        else:
+            os.environ.pop("CODEX_THREAD_ID", None)
+        bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
+        out = bridge.with_held(out, bridge.held_drain(payload, claims), "UserPromptSubmit")
+    except Exception as exc:  # noqa: BLE001 -- the advisory still answers; an unclaimed row stays pending
+        for claim in claims:
+            _call_claim(claim, "release")
+        record_cause("exception", f"fallback drain: {type(exc).__name__}: {exc}", "UserPromptSubmit", 0.0)
+        return out
+    _UNSETTLED.extend(claims)
+    return out
 
 
 def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> dict:
@@ -352,7 +379,7 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
     if _STUCK and _STUCK[0].is_alive():
         detail = "a previous hook body is still running past its deadline"
         record_cause("timeout", detail, name if isinstance(name, str) else None, 0.0)
-        return advisory("timeout", detail)
+        return _fallback("timeout", detail, event, meta)
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
     worker.join(deadline)
@@ -363,7 +390,7 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
         detail = f"no answer within {deadline}s"
         _STUCK[:] = [worker]
         record_cause("timeout", detail, event_name, elapsed)
-        return advisory("timeout", detail)
+        return _fallback("timeout", detail, event, meta)
     exc = box.get("exc")
     if exc is None and notes:
         record_cause(notes[-1][0], notes[-1][1], event_name, elapsed)
@@ -371,12 +398,12 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
         claims.close()
         cause, detail = classify_exception(exc), f"{type(exc).__name__}: {exc}"
         record_cause(cause, detail, event_name, elapsed)
-        return advisory(cause, detail)
+        return _fallback(cause, detail, event, meta)
     out = box.get("out")
     if not isinstance(out, dict):
         claims.close()
         record_cause("exception", f"body returned {type(out).__name__}", event_name, elapsed)
-        return advisory("exception", "body returned no object")
+        return _fallback("exception", "body returned no object", event, meta)
     _UNSETTLED.extend(claims)
     return out
 

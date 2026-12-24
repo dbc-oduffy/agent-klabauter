@@ -75,15 +75,16 @@ does NOT call `coordinator_core.ops.fleet._common.rm_and_commit` directly,
 because that helper's own commit only ever covers the paths it `git rm`s — it
 has no parameter for folding an ADDED/MODIFIED (not deleted) path (the
 canonical log) into the SAME commit. `_delete_tracked_and_append_log` below
-is a bespoke sibling that mirrors rm_and_commit's mechanics EXACTLY (private
-`GIT_INDEX_FILE` isolated from the main index via `git read-tree HEAD`, plain
-`git rm` — NEVER `git rm -f` — per tracked survivor, one `git commit`
-over the exact pathspec, `git checkout HEAD -- <paths>` reversal on commit
-failure, non-fatal-but-logged main-index resync) but additionally
-`git add`s every log file the append wrote (`log_append.append_batch`:
-the old file or monthly shards) into the
-SAME private index and the SAME commit pathspec; a failed stage or commit
-restores those files with `undo_append`, never `git checkout`. Tracked/untracked
+is a bespoke sibling. It runs plain `git rm` (NEVER `git rm -f`) and `git add`
+against a private `GIT_INDEX_FILE` seeded by `git read-tree HEAD`, which refuses
+a locally changed or ignored path, then lands the exact paths (deletes, parents,
+and every log file `log_append.append_batch` wrote) as one commit through
+`git.commit.commit_paths`, in process: the shared index is published under
+`index.lock` as the branch moves, and no git hooks run (as for
+`fleet._common.rm_and_commit`). A commit that does not land restores the files
+with `git checkout HEAD -- <paths>` on the private index, and the log files with
+`undo_append`, never `git checkout`. A cancelled call ends either uncommitted
+with the files restored or committed. Tracked/untracked
 classification reuses `coordinator_core.ops.fleet._findings_reap._is_tracked`
 (the same `git ls-files --error-unmatch` tri-state helper DR-218's reap ops
 already use) rather than re-deriving it.
@@ -113,8 +114,8 @@ Negative-spec:
     (F2; C13's `note` param is the sole authoring surface).
   - Does NOT use `git rm -f`, `git add -A`, `git add .`, or a directory-
     prefix pathspec — exact-pathspec-only (D3).
-  - Does NOT use blocking `subprocess.run` for any git call — every git
-    subprocess is `asyncio.create_subprocess_exec` + await (D4).
+  - Does NOT block the event loop on git (D4): its own git subprocesses are
+    `asyncio.create_subprocess_exec` + await, and the landing runs in a thread.
   - Does NOT judge ripeness, reality-check verdicts, or write prose — this
     op's only judgment is mechanical (guard re-verify, drain-ordering,
     throttle-ack), per the plan's negative spec (AC12).
@@ -126,13 +127,16 @@ Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.m
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import tempfile
+from collections.abc import Callable, Sequence
 from coordinator_core.temp_layout import managed_tempdir
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -174,11 +178,11 @@ from coordinator_core.ops.distill_stamp_disposal import (
     load_disposal_manifest,
     manifest_path_for_run,
 )
-from coordinator_core.ops.fleet._common import (
-    _make_git_env,
-    _update_index_with_retry,
-    main_worktree_root,
-)
+from coordinator_core.git import index_write
+from coordinator_core.git.commit import CommitRefused, commit_paths, hash_worktree_blobs_via_spawn
+from coordinator_core.git.git_state import head_blobs
+from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+from coordinator_core.ops.fleet._common import _make_git_env, main_worktree_root
 from coordinator_core.ops.fleet._findings_reap import _is_tracked, _is_tracked_batch
 from coordinator_core.ops.fleet.migrate_handoff_vocabulary import (
     _HEIR_EDGE_KINDS,
@@ -188,6 +192,7 @@ from coordinator_core.ops.fleet.migrate_handoff_vocabulary import (
 from coordinator_core.ipc import register_op
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
+from coordinator_core.session.record_homes import home_rel
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.wire_paths import rel_id
 
@@ -298,17 +303,34 @@ async def _run_git(
     *args: str, cwd: Path, env: dict[str, str]
 ) -> tuple[int, bytes, bytes]:
     """Awaited git subprocess call (D4 — never blocking subprocess.run).
-    Returns (returncode, stdout, stderr) as raw bytes."""
-    proc = await asyncio.create_subprocess_exec(
+    Returns (returncode, stdout, stderr) as raw bytes. A cancelled call re-raises once its git
+    child has exited; the child is stopped after `_CHILD_GRACE_S`."""
+    spawn = asyncio.ensure_future(asyncio.create_subprocess_exec(
         "git", *args,
         cwd=str(cwd),
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         **no_console_creationflags(),
-    )
-    out, err = await proc.communicate()
-    return proc.returncode, out, err
+    ))
+
+    async def finish() -> tuple[int, bytes, bytes]:
+        proc = await spawn
+        out, err = await proc.communicate()
+        return proc.returncode, out, err
+
+    def signal_child(name: str) -> None:
+        if spawn.done() and not spawn.cancelled() and spawn.exception() is None:
+            with contextlib.suppress(ProcessLookupError):
+                getattr(spawn.result(), name)()
+
+    child = asyncio.ensure_future(finish())
+    if await _outlast_cancellation(child, (
+        (_CHILD_GRACE_S, partial(signal_child, "terminate")),
+        (_CHILD_KILL_S, partial(signal_child, "kill")),
+    )):
+        raise asyncio.CancelledError
+    return child.result()
 
 
 # ---------------------------------------------------------------------------
@@ -893,6 +915,146 @@ def _revert_also_failed(undo_failure: str) -> str:
     return f" (revert-also-failed: working tree left inconsistent{detail})"
 
 
+async def _restore_from_head(
+    worktree_root: Path, paths: list[str], env: dict[str, str]
+) -> dict[str, str]:
+    """`git checkout HEAD --` over `paths`; {path: git's error} for those it could not restore.
+
+    `env` names the private index: a checkout on the shared one would need `index.lock`.
+    One batched call; per path only when it fails, since one unmatched path aborts the batch.
+    """
+    failures: dict[str, str] = {}
+    if not paths:
+        return failures
+    rc, _out, err = await _run_git("checkout", "HEAD", "--", *paths, cwd=worktree_root, env=env)
+    if rc != 0:
+        for path in paths:
+            rc, _out, err = await _run_git(
+                "checkout", "HEAD", "--", path, cwd=worktree_root, env=env
+            )
+            if rc != 0:
+                failures[path] = err.decode(errors="replace").strip() or "git-checkout-revert-failed"
+    return failures
+
+
+#: A cancelled call lets its git child finish for this long, then terminates it, then kills it.
+_CHILD_GRACE_S: float = 5.0
+_CHILD_KILL_S: float = 2.0
+#: The restore of removed files after a failed or cancelled landing is cut off after this long.
+_RESTORE_LIMIT_S: float = 30.0
+#: How long to wait on after the last stop before leaving the future behind.
+_LEAVE_S: float = 10.0
+
+
+async def _outlast_cancellation(
+    future: asyncio.Future,
+    stops: Sequence[tuple[float, Callable[[], object]]] = (),
+    *,
+    armed: bool = False,
+) -> bool:
+    """Wait until `future` is done however often the caller is cancelled; True if it was.
+    The caller owes the `CancelledError`.
+
+    `stops` are `(seconds, stop)`: each `stop` runs that long after the one before it, the first
+    counted from the first cancellation, or from this call when `armed`. `_LEAVE_S` after the
+    last one this returns with `future` still pending. With no `stops` the wait has no limit."""
+    loop = asyncio.get_running_loop()
+    left = list(stops)
+    deadline = loop.time() + left[0][0] if armed and left else None
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.wait(
+                {future}, timeout=None if deadline is None else max(0.0, deadline - loop.time())
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            if deadline is None and left:
+                deadline = loop.time() + left[0][0]
+            continue
+        if future.done() or deadline is None or loop.time() < deadline:
+            continue
+        if not left:
+            break
+        left.pop(0)[1]()
+        deadline = loop.time() + (left[0][0] if left else _LEAVE_S)
+    return cancelled
+
+
+def _stale_base_message(base_head: str | None, current_head: str | None) -> str:
+    return (
+        f"stale-index-base: HEAD moved from {base_head} to {current_head} "
+        "since the private index was built; commit refused, no peer commit reverted"
+    )
+
+
+def _land_disposal_commit(
+    worktree_root: Path, added: list[str], subject: str, removed: list[str], base_head: str | None
+) -> None:
+    """Commit exactly `added` and `removed` in process and publish the shared index under
+    `index.lock`. Raises `CommitRefused`, nothing committed, when HEAD is no longer `base_head`.
+    No git hooks run and the commit is never signed: a signer may wait on an approval prompt.
+    Blocking: call it off the event loop."""
+
+    def pin_base(_tree: str) -> None:
+        head = _read_head_sha(worktree_root, fresh=True)
+        if head != base_head:
+            raise CommitRefused(_stale_base_message(base_head, head))
+
+    commit_paths(
+        worktree_root,
+        added,
+        subject,
+        deleted_paths=removed,
+        blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=worktree_root),
+        validate_tree=pin_base,
+        sign=False,
+    )
+
+
+def _head_carries(
+    worktree_root: Path, base_head: str | None, added: list[str], removed: list[str]
+) -> bool:
+    """True when HEAD has moved off `base_head` to a tree holding the `added` bytes (as on disk
+    or CRLF-folded) and none of the `removed` paths."""
+    if _read_head_sha(worktree_root, fresh=True) == base_head:
+        return False
+    head = head_blobs(worktree_root, [*added, *removed])
+    if any(p in head for p in removed):
+        return False
+
+    def carried(p: str) -> bool:
+        if p not in head:
+            return False
+        data = (worktree_root / p).read_bytes()
+        # Under core.autocrlf the committed blob holds LF where the checkout holds CRLF.
+        return head[p][1] in (blob_sha(data), blob_sha(data.replace(b"\r\n", b"\n")))
+
+    return all(carried(p) for p in added)
+
+
+def _landing_failure(
+    landing: asyncio.Future,
+    worktree_root: Path,
+    base_head: str | None,
+    added: list[str],
+    removed: list[str],
+) -> str | None:
+    """None when the finished `landing` committed, else why it did not."""
+    exc = landing.exception()
+    if exc is None:
+        return None
+    if isinstance(exc, CommitRefused):
+        return str(exc)
+    # Past the ref move an error does not say whether the commit landed, so HEAD is read.
+    if isinstance(exc, index_write.IndexStaleAfterCommit) or _head_carries(
+        worktree_root, base_head, added, removed
+    ):
+        _LOG.error("distill.apply_disposal: commit landed, then: %s", exc)
+        return None
+    return f"{type(exc).__name__}: {exc}"
+
+
 async def _delete_tracked_and_append_log(
     worktree_root: Path,
     tracked_paths: list[Path],
@@ -902,9 +1064,15 @@ async def _delete_tracked_and_append_log(
     denorm_writes: list[dict[str, str]] | None = None,
     confirmed_untracked_child_paths: set[str] | None = None,
     watermark: tuple[Path, bytes | None] | None = None,
+    extra_writes: dict[Path, bytes | None] | None = None,
 ) -> tuple[list[str], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
     """``watermark`` is (promoted file, its prior bytes): it joins the commit pathspec and is
     restored to the prior bytes on every path that does not commit.
+
+    ``extra_writes`` maps already-written files to their prior bytes (None when new). They join
+    the same commit, or all of the call is abandoned and each returns to its prior state. A call
+    holding only these still commits. A committed one is listed in committed_child_ids, one that
+    did not land in failed.
 
     git-rm every tracked_paths entry FIRST, THEN gate `denorm_writes` on
     the ACTUAL per-child outcome of that rm loop (plus the caller-confirmed
@@ -943,8 +1111,20 @@ async def _delete_tracked_and_append_log(
     """
     denorm_writes = denorm_writes or []
     confirmed_untracked_child_paths = confirmed_untracked_child_paths or set()
-    if not tracked_paths and not log_rows and not denorm_writes and watermark is None:
+    extra_writes = extra_writes or {}
+    if (not tracked_paths and not log_rows and not denorm_writes and watermark is None
+            and not extra_writes):
         return [], [], [], []
+
+    def extras_failed(reason: str) -> list[dict[str, str]]:
+        return [{"path": rel_id(p, worktree_root), "reason": reason} for p in extra_writes]
+
+    def restore_extras() -> None:
+        for path, prior in extra_writes.items():
+            if prior is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(prior)
 
     def restore_watermark() -> None:
         if watermark is None:
@@ -959,6 +1139,10 @@ async def _delete_tracked_and_append_log(
     os.close(idx_fd)
 
     committed = False
+    # What an uncommitted exit must restore from HEAD: removed files and rewritten tracked parents.
+    present: list[Path] = []
+    dirty_parents: list[Path] = []
+    base_env: dict[str, str] = {}
     # Set while the log holds rows no commit covers; the `finally` undoes them.
     append_plan: _log_append.AppendPlan | None = None
     try:
@@ -979,7 +1163,21 @@ async def _delete_tracked_and_append_log(
             return [], [], [], [
                 {"path": rel_id(p, worktree_root), "reason": f"index-init-failed: {err_msg}"}
                 for p in tracked_paths
-            ]
+            ] + extras_failed(f"index-init-failed: {err_msg}")
+
+        # Staged before any rm, so a refused path abandons the call with nothing deleted.
+        if extra_writes:
+            rc, _out, err = await _run_git(
+                "add", "--", *[str(p) for p in extra_writes], cwd=worktree_root, env=base_env
+            )
+            if rc != 0:
+                err_msg = err.decode(errors="replace").strip() or "git-add-failed"
+                _LOG.error("distill.apply_disposal: git add extra_writes failed: %s", err_msg)
+                restore_watermark()
+                return [], [], [], [
+                    {"path": rel_id(p, worktree_root), "reason": f"record-stage-failed: {err_msg}"}
+                    for p in tracked_paths
+                ] + extras_failed(f"record-stage-failed: {err_msg}")
 
         reaped: list[Path] = []
         failed: list[dict[str, str]] = []
@@ -1009,6 +1207,7 @@ async def _delete_tracked_and_append_log(
 
         # Nothing may be awaited between a path's check and the `git rm` naming it.
         removable = [p for p in tracked_paths if still_contained(p)]
+        present = [p for p in removable if p.exists()]
         if removable:
             rc, _out, err = await _run_git(
                 "rm", "--", *[str(p) for p in removable], cwd=worktree_root, env=base_env
@@ -1045,6 +1244,7 @@ async def _delete_tracked_and_append_log(
         denorm_tracked_paths, denorm_untracked_paths, denorm_applied, denorm_write_failed = (
             await _write_denormalizations(worktree_root, gated_writes)
         )
+        dirty_parents = list(denorm_tracked_paths)
         denorm_applied_by_parent: dict[str, list[dict[str, str]]] = {}
         for e in denorm_applied:
             denorm_applied_by_parent.setdefault(e["parent"], []).append(e)
@@ -1081,8 +1281,9 @@ async def _delete_tracked_and_append_log(
                 err_msg = err.decode(errors="replace").strip() or "git-add-denorm-failed"
                 # Not yet committed — HEAD's version IS the pre-write content.
                 revert_rc, _revert_out, revert_err = await _run_git(
-                    "checkout", "HEAD", "--", str(path), cwd=worktree_root, env=_make_git_env()
+                    "checkout", "HEAD", "--", str(path), cwd=worktree_root, env=base_env
                 )
+                dirty_parents.remove(path)
                 reason = err_msg
                 if revert_rc != 0:
                     # The revert itself failed — the ORIGINAL git-add failure
@@ -1128,34 +1329,17 @@ async def _delete_tracked_and_append_log(
                     _LOG.error("distill.apply_disposal: git add of the log failed: %s", err_msg)
             if err_msg:
                 # Reverse everything reaped/staged so far (nothing committed yet).
-                revert_failed_ids: set[str] = set()
-                revert_targets = reaped + staged_denorm
-                revert_results: list[tuple[Path, int, bytes]] = []
-                if revert_targets:
-                    batch_rc, _bo, batch_err = await _run_git(
-                        "checkout", "HEAD", "--", *[str(p) for p in revert_targets],
-                        cwd=worktree_root, env=_make_git_env(),
+                unreverted = await _restore_from_head(
+                    worktree_root, [str(p) for p in reaped + staged_denorm], base_env
+                )
+                revert_failed_ids = {rel_id(Path(p), worktree_root) for p in unreverted}
+                for p_str, reason in unreverted.items():
+                    _LOG.error(
+                        "distill.apply_disposal: revert checkout failed for %s after "
+                        "log-stage failure: %s",
+                        p_str, reason,
                     )
-                    if batch_rc == 0:
-                        revert_results = [(p, 0, b"") for p in revert_targets]
-                    else:
-                        # Atomic failure: re-run per path to learn which ones
-                        # genuinely could not be restored.
-                        for p in revert_targets:
-                            r_rc, _ro, r_err = await _run_git(
-                                "checkout", "HEAD", "--", str(p),
-                                cwd=worktree_root, env=_make_git_env(),
-                            )
-                            revert_results.append((p, r_rc, r_err))
-                for p, revert_rc, revert_err in revert_results:
-                    if revert_rc != 0:
-                        p_id = rel_id(p, worktree_root)
-                        revert_failed_ids.add(p_id)
-                        _LOG.error(
-                            "distill.apply_disposal: revert checkout failed for %s after "
-                            "log-stage failure: %s",
-                            p, revert_err.decode(errors="replace").strip(),
-                        )
+                dirty_parents = []
                 # The log was written to the working tree, not the private index:
                 # undo restores it, tracked or not.
                 restore_watermark()
@@ -1179,10 +1363,9 @@ async def _delete_tracked_and_append_log(
                     }
                     # With no tracked path to blame, the log itself carries the failure.
                     for p in (reaped + staged_denorm or [log_path])
-                ] + failed
+                ] + failed + extras_failed(f"log-stage-failed: {err_msg}")
 
         checkout_paths = [str(p) for p in reaped] + [str(p) for p in staged_denorm]
-        commit_paths = checkout_paths + [str(p) for p in log_written]
 
         wm_staged: list[Path] = []
         if watermark is not None:
@@ -1198,55 +1381,42 @@ async def _delete_tracked_and_append_log(
                 )
                 restore_watermark()
 
-        if not commit_paths and not wm_staged:
+        if not reaped and not staged_denorm and not log_written and not wm_staged and not extra_writes:
             return [], denorm_written, denorm_write_failed, failed
-        commit_pathspec = commit_paths + [str(p) for p in wm_staged]
+        removed = [rel_id(p, worktree_root) for p in reaped]
+        added = [
+            rel_id(p, worktree_root)
+            for p in [*staged_denorm, *log_written, *wm_staged, *extra_writes]
+        ]
 
+        err_msg: str | None
         current_head = _read_head_sha(worktree_root, fresh=True)
         if base_head is not None and current_head != base_head:
-            rc, err = 1, (
-                f"stale-index-base: HEAD moved from {base_head} to {current_head} "
-                "since the private index was built; commit refused, no peer "
-                "commit reverted"
-            ).encode()
+            err_msg = _stale_base_message(base_head, current_head)
         else:
-            rc, _out, err = await _run_git(
-                "-c", "commit.gpgsign=false", "commit", "-m", subject, "--", *commit_pathspec,
-                cwd=worktree_root, env=base_env,
-            )
-        if rc != 0:
-            err_msg = err.decode(errors="replace").strip()
-            _LOG.error("distill.apply_disposal: git commit failed: %s", err_msg)
-            main_env_restore = _make_git_env()
-            revert_failed_paths: set[str] = set()
+            landing = asyncio.ensure_future(asyncio.to_thread(
+                _land_disposal_commit, worktree_root, added, subject, removed, base_head
+            ))
+            cancelled = await _outlast_cancellation(landing)
+            err_msg = _landing_failure(landing, worktree_root, base_head, added, removed)
+            committed = err_msg is None
+            if cancelled:
+                raise asyncio.CancelledError
+        if err_msg is not None:
+            _LOG.error("distill.apply_disposal: commit failed: %s", err_msg)
             restore_watermark()
             # Log files are undone from their prior bytes, never checked out: a new shard is
             # absent from HEAD, and checkout would drop rows an earlier append left uncommitted.
             undo_failure = _undo_log_append(append_plan)
             append_plan = None
-            # One batched checkout; per-path only when the batch fails (git aborts the whole
-            # checkout on one unmatched pathspec), so a healthy revert costs one spawn for
-            # any N. Amplification gate shape 3d.
-            batch_rc, _batch_out, _batch_err = (
-                await _run_git(
-                    "checkout", "HEAD", "--", *checkout_paths,
-                    cwd=worktree_root, env=main_env_restore,
+            revert_failed_paths = await _restore_from_head(worktree_root, checkout_paths, base_env)
+            for p_str, reason in revert_failed_paths.items():
+                _LOG.error(
+                    "distill.apply_disposal: revert checkout failed for %s after "
+                    "commit failure: %s",
+                    p_str, reason,
                 )
-                if checkout_paths
-                else (0, b"", b"")
-            )
-            if batch_rc != 0:
-                for p_str in checkout_paths:
-                    revert_rc, _revert_out, revert_err = await _run_git(
-                        "checkout", "HEAD", "--", p_str, cwd=worktree_root, env=main_env_restore
-                    )
-                    if revert_rc != 0:
-                        revert_failed_paths.add(p_str)
-                        _LOG.error(
-                            "distill.apply_disposal: revert checkout failed for %s after "
-                            "commit failure: %s",
-                            p_str, revert_err.decode(errors="replace").strip(),
-                        )
+            dirty_parents = []
             commit_failed = [
                 {
                     "path": rel_id(p, worktree_root),
@@ -1266,140 +1436,60 @@ async def _delete_tracked_and_append_log(
             # docstring) is correctly absent. denorm_written here is still
             # untracked-parent-only and unaffected by this commit failure —
             # no git operation backs those writes, so they remain landed.
-            return [], denorm_written, denorm_write_failed, failed + commit_failed
-
-        committed = True
-
-        # Non-fatal index resync (mirrors rm_and_commit's own posture).
-        # MUST run before the claim-release call below: the commit just
-        # above landed via the isolated private index (idx_path), so the
-        # MAIN .git/index is still stale relative to HEAD until this call
-        # brings it in line — `release_committed_claims` reads `git status
-        # --porcelain` against the main index, and a stale main index
-        # reports every reaped path as dirty (`AD <path>`, added-in-index/
-        # deleted-in-worktree), tripping the function's fail-safe RETAIN
-        # and silently no-op'ing the release (latent-bug fix, C3c: caught
-        # by this route's own claim-release test — see
-        # test_distill_apply_disposal_claim_release.py).
-        #
-        # CORRECTED BURST-SOURCE ACCOUNTING (docs/plans/2026-08-13-commit-
-        # seams-inherit-lock-reap-and-retry.md C6): the plan's table listed
-        # this module as "two `add`s + one `commit`" (3 acquisitions/call).
-        # That is not what this function does. Every `read-tree`/`rm`/`add`
-        # (denorm+log)/`commit` call above runs with `base_env` --
-        # `_make_git_env(idx_path=idx_path)`, i.e. `GIT_INDEX_FILE`
-        # redirected to a private temp index -- so NONE of them ever takes
-        # the shared `.git/index.lock`, the same private-index escape hatch
-        # `scoped_git_commit`'s agree branch already gets credit for in the
-        # plan's Problem section. This resync block, which runs WITHOUT
-        # `idx_path` (against the REAL `.git/index`), is the ONLY step in
-        # this whole function that ever touches the shared lock -- and it
-        # was previously one `git update-index` subprocess PER reaped /
-        # staged_denorm / log path (an O(N) burst the table never counted).
-        #
-        # COUNT (AC-7): collapsed to ONE `update-index` invocation covering
-        # the whole batch -- `git update-index` applies whichever of
-        # `--remove`/`--add` most recently preceded a filename to each
-        # subsequent filename argument, so a single process call can stage
-        # both halves. `--` is deliberately NOT used here (unlike the
-        # single-path calls it replaces): a trailing `--` ends option
-        # parsing outright, which would make a second `--add`/`--remove`
-        # flag impossible to express in the same invocation; every path
-        # here is a worktree-relative repo path, never a caller-controlled
-        # arbitrary string, so the usual "a dash-prefixed path could be
-        # misread as a flag" hazard does not apply.
-        #
-        # RETRY (AC-8): composed locally via
-        # `coordinator_core.ops.fleet._common._update_index_with_retry` --
-        # the SAME exponential-backoff helper `archive_and_commit`/
-        # `rm_and_commit` already use for their own main-index resync
-        # (imported here, not reimplemented; already in this module's
-        # neighbourhood via the existing `_make_git_env`/`main_worktree_root`
-        # import from the same `_common` module). `git_native` (C1's retry
-        # layer) was rejected as the route: it is a SYNCHRONOUS
-        # `subprocess.run` wrapper, and this whole module is async-only by
-        # its own module-docstring negative-spec ("does NOT use blocking
-        # `subprocess.run` for any git call — every git subprocess is
-        # `asyncio.create_subprocess_exec` + await, D4") -- repointing at it
-        # would mean either blocking this coroutine's event-loop turn or
-        # wrapping it in its own `asyncio.to_thread` shim, whereas
-        # `_update_index_with_retry` is already async and already retried on
-        # the fleet-derived schedule `git_lock_retry.DEFAULT_BACKOFF_
-        # SCHEDULE_S` itself cites as precedent.
-        main_env = _make_git_env()
-        resync_argv: list[str] = ["git", "update-index"]
-        if reaped:
-            resync_argv += ["--remove"] + [str(p) for p in reaped]
-        resync_add_paths: list[Path] = list(staged_denorm) + wm_staged
-        resync_add_paths.extend(log_written)
-        if resync_add_paths:
-            resync_argv += ["--add"] + [str(p) for p in resync_add_paths]
-
-        if len(resync_argv) > 2:
-            resync_err = await _update_index_with_retry(
-                resync_argv, cwd=worktree_root, env=main_env
+            return [], denorm_written, denorm_write_failed, (
+                failed + commit_failed + extras_failed(f"commit-failed: {err_msg}")
             )
-            if resync_err is not None:
-                # `git update-index`
-                # applies its argv positionally and can partially succeed
-                # before failing on a later path, so the batch below is NOT
-                # a confirmed-affected list — it is everything that WAS IN
-                # the failing call, some of which may already be correctly
-                # staged. Naming a single culprit would require re-running
-                # per-path (which would undo the acquisition win this batch
-                # collapse exists for — see the COUNT/RETRY comment above),
-                # so this message says exactly what it knows: the batch that
-                # was in flight, and git's own stderr (resync_err, which
-                # names the offending path when git supplies one) — never
-                # "these paths are dirty."
-                _LOG.error(
-                    "distill.apply_disposal: main-index resync FAILED after "
-                    "retry — batch attempted (not all necessarily affected; "
-                    "git update-index applies positionally and may have "
-                    "partially succeeded before failing) was %s. git's own "
-                    "error (may name the specific offending path): %s",
-                    [rel_id(p, worktree_root) for p in reaped + resync_add_paths],
-                    resync_err,
-                )
 
         # Commit succeeded — tracked-parent denorm entries finally land too.
         for p in staged_denorm:
             denorm_written.extend(denorm_applied_by_parent.get(rel_id(p, worktree_root), []))
 
-        # Post-commit claim release (C3, AC1): same worktree, this
-        # session's own sid, explicit pathspec (commit_paths, the exact
-        # scope of the commit above) — run only now, after the main-index
-        # resync loop above, so `git status --porcelain` reads a clean
-        # main index (see that loop's comment for why ordering matters
-        # here). Never fails an already-landed commit. Offloaded via
-        # `asyncio.to_thread` — this module's own D4 mandate (module
-        # docstring, DR-228) is "never blocking subprocess.run";
-        # `release_committed_claims` issues a synchronous `git status
-        # --porcelain` subprocess, so it must not be called in place on
-        # this coroutine's event-loop turn.
+        # Post-commit claim release over the commit's own pathspec; it reads `git status`
+        # in a subprocess, hence off the event loop. Never fails a landed commit.
         await asyncio.to_thread(
             session_scope.release_committed_claims_or_retain,
             worktree_root,
-            (rel_id(Path(p), worktree_root) for p in commit_pathspec),
+            [*removed, *added],
             session_core.resolve_session_id(str(worktree_root)),
             "distill.apply_disposal",
         )
 
         return (
-            [rel_id(p, worktree_root) for p in reaped],
+            [rel_id(p, worktree_root) for p in [*reaped, *extra_writes]],
             denorm_written,
             denorm_write_failed,
             failed,
         )
     finally:
-        if not committed:
-            _undo_log_append(append_plan)
-            restore_watermark()
+        cancelled_again = False
         try:
-            os.unlink(idx_path)
-        except OSError:
-            # index temp file already gone; nothing left to clean up
-            pass
+            if not committed:
+                _undo_log_append(append_plan)
+                restore_watermark()
+                restore_extras()
+                # Removed paths are read off disk: a cut-off inside `git rm` leaves `reaped` empty.
+                unrestored = [p for p in present if not p.exists()] + dirty_parents
+                if unrestored:
+                    restore = asyncio.ensure_future(_restore_from_head(
+                        worktree_root, [str(p) for p in unrestored], base_env
+                    ))
+                    cancelled_again = await _outlast_cancellation(
+                        restore, ((_RESTORE_LIMIT_S, restore.cancel),), armed=True
+                    )
+                    if not restore.done() or restore.cancelled():
+                        unfinished = {str(p): "restore timed out" for p in unrestored if not p.exists()}
+                    else:
+                        unfinished = restore.result()
+                    for path, reason in unfinished.items():
+                        _LOG.error("distill.apply_disposal: restore of %s failed: %s", path, reason)
+        finally:
+            try:
+                os.unlink(idx_path)
+            except OSError:
+                # index temp file already gone; nothing left to clean up
+                pass
+        if cancelled_again:
+            raise asyncio.CancelledError
 
 
 # ---------------------------------------------------------------------------
@@ -1587,7 +1677,7 @@ async def apply_disposal_manifest(
     tracked_paths = [worktree_root / row["path"] for row in tracked_rows]
     subject = (
         f"distill: apply disposal for run {manifest['run_id']} "
-        f"({len(tracked_paths)} tracked file(s))"
+        f"({len(tracked_paths)} tracked file(s) removed)"
     )
     wm_target = _run_watermark.watermark_path(worktree_root, WATERMARK_KIND)
     wm_prior = wm_target.read_bytes() if wm_target.exists() else None
@@ -1714,14 +1804,17 @@ async def _p5_inputs(worktree_root: Path, run_dir: Path, own_paths: set[str]) ->
 async def _cleanup_consumed_warp_runs(worktree_root: Path, harvest_committed_sha: str) -> dict:
     """Run warp.consumed_cleanup in process after the disposal landed. A failure is reported under
     `error`, never raised: the disposal has already committed."""
+    from coordinator_core.ops.deletion_journal import trigger_scope  # noqa: PLC0415
     from coordinator_core.ops.warp_consumed_cleanup import cleanup_consumed_runs  # noqa: PLC0415
 
     try:
-        return await cleanup_consumed_runs(
-            worktree_root, dry_run=False, harvest_committed_sha=harvest_committed_sha
-        )
+        with trigger_scope("distill.apply_disposal"):
+            return await cleanup_consumed_runs(
+                worktree_root, dry_run=False, harvest_committed_sha=harvest_committed_sha
+            )
     except Exception as exc:  # noqa: BLE001 - the disposal already committed; never raise
-        return {"error": str(exc), "removed_paths": [], "removed_tracked": [], "removed_untracked": []}
+        return {"error": str(exc), "removed_paths": [], "removed_tracked": [], "removed_untracked": [],
+                "shelled": [], "index_paths": []}
 
 
 @register_op("distill.apply_disposal")
@@ -1746,7 +1839,8 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     already_deleted, newly_blocked, failed, receipt_path, post_run, warp_cleanup.
 
     `warp_cleanup` is the `warp.consumed_cleanup` result for the terminal state/warp runs this
-    distillation consumed; its removed tracked paths join the `touched` set of the tail.
+    distillation consumed; its removed tracked paths, requirements shells and ask-index files
+    join the `touched` set of the tail.
 
     `post_run` is `post_run.finish(pipeline="distill")` run in process after the receipt lands:
     its own scoped commit over the harvest commit's paths plus the receipt and manifest as
@@ -1801,7 +1895,12 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     finish_params: dict = {
         "pipeline": "distill",
         "run_id": result.run_id,
-        "touched": sorted({*result.harvest_paths, *warp_cleanup.get("removed_paths", [])}),
+        "touched": sorted({
+            *result.harvest_paths,
+            *warp_cleanup.get("removed_paths", []),
+            *warp_cleanup.get("index_paths", []),
+            *(f"{home_rel('warp')}/{run}/requirements.md" for run in warp_cleanup.get("shelled", [])),
+        }),
         "evidence": evidence,
     }
     try:

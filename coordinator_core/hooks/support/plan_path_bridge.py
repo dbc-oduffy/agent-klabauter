@@ -9,9 +9,9 @@ no cross-repo/cross-plane reference), so no adaptation was needed.
 
 Purpose: `provision_report._provision`'s plan-derivable leg fires for the G2
 lens emitters ONLY when the spawn payload carries a non-empty `plan_path`;
-absent it, those dispatches fall through to the session-keyed
-`state/subagent-share/` home and their `state/plan-sidecars/<plan-stem>.<lens>.md`
-sidecar never exists. `plan_path` is extracted from the child's prompt, and a
+absent it, those dispatches fall through to the session-keyed share home and
+their plan sidecar (`.coordinator-local/plan-sidecars/<plan-stem>.<lens>.md`)
+never exists. `plan_path` is extracted from the child's prompt, and a
 `SubagentStart` payload carries no prompt at all (`agent_id`, `agent_type`,
 `cwd`, `session_id`, `transcript_path`, `prompt_id` -- nothing else). The two
 events share `session_id`, so the extraction happens on the PreToolUse side and
@@ -42,7 +42,7 @@ from typing import Iterator, Optional
 from coordinator_core.session.claimed_write import replace_text
 from coordinator_core import request_cwd
 
-#: Queue leaf under `state/subagent-share/<session_id>/`, sibling of the
+#: Queue leaf under `.coordinator-local/subagent-share/<session_id>/`, sibling of the
 #: telemetry `*.jsonl` rows already written there.
 QUEUE_LEAF = "plan-path-queue.jsonl"
 
@@ -173,7 +173,7 @@ def _queue_path(session_id: str, cwd: Optional[str]) -> Optional[Path]:
     # rather than letting a crafted value escape subagent-share/.
     if not re.fullmatch(r"[A-Za-z0-9._-]+", session_id) or session_id in {".", ".."}:
         return None
-    return root / "state" / "subagent-share" / session_id / QUEUE_LEAF
+    return root / ".coordinator-local" / "subagent-share" / session_id / QUEUE_LEAF
 
 
 def record_plan_path(

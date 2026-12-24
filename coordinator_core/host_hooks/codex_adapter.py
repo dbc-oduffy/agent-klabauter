@@ -11,9 +11,10 @@ bare commands only.
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from coordinator_core.host_hooks.contract import HOST_CODEX, HostEvent, Verdict, neutral_fallback
+from coordinator_core.host_hooks.contract import HOST_CODEX, HostEvent, Verdict, neutral_fallback, worker_env_agent_id
 
 #: Pinned equal to `warm.hook_http.SERVED_EVENTS` by test; not imported (hook_http is not cold-start cheap).
 SERVED_EVENTS = frozenset({"PreToolUse"})
@@ -66,15 +67,21 @@ class CodexAdapter:
         if isinstance(tool_input, Mapping) and not tool_input.get("command") and isinstance(tool_input.get("cmd"), str):
             # Trap: Codex's exec_command schema names its argument `cmd`; every shared guard reads `command`.
             tool_input = {**tool_input, "command": tool_input["cmd"]}
+        session_id = str(payload.get("session_id") or "")
+        metadata = {key: payload[key] for key in ("agent_id", "transcript_path", "agent_type")
+                    if isinstance(payload.get(key), str) and payload[key]}
+        if "agent_id" not in metadata:
+            env_agent = worker_env_agent_id(session_id, os.environ)
+            if env_agent:
+                metadata["agent_id"] = env_agent
         return HostEvent(
             host=HOST_CODEX,
             event=str(event or payload.get("hook_event_name") or ""),
-            session_id=str(payload.get("session_id") or ""),
+            session_id=session_id,
             tool_name=_TOOL_ALIASES.get(tool_name, tool_name),
             tool_input=dict(tool_input) if isinstance(tool_input, Mapping) else {},
             cwd=str(payload.get("cwd") or ""),
-            metadata={key: payload[key] for key in ("agent_id", "transcript_path", "agent_type")
-                      if isinstance(payload.get(key), str) and payload[key]},
+            metadata=metadata,
         )
 
     def engine_event(self, host_event: HostEvent) -> Optional[Dict[str, Any]]:

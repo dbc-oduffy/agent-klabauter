@@ -84,6 +84,18 @@ def test_a_land_only_ask_on_the_halted_run_commits_the_withheld_paths(root) -> N
     assert DECLARED_NOT_WITHHELD not in landed
 
 
+def test_a_land_only_ask_leaves_the_work_in_the_tree_and_names_the_op_that_lands_it(root) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    out = land_run._handler({"run_id": HALTED}, repo_root=root / ".git")
+
+    assert out["committed"] is False and out["landed"] is False, out
+    assert set(WITHHELD) <= set(out["withheld"]), out
+    assert all((root / p).read_text(encoding="utf-8") == f"# finished work in {p}\n" for p in WITHHELD)
+    assert "dispatch.land_halted_run" in out["next_action"] and HALTED in out["next_action"], out["next_action"]
+    assert "dispatch.land_run" not in out["next_action"] + out["error"], out
+
+
 def test_a_land_only_ask_on_a_halted_run_withholding_nothing_is_still_refused(root) -> None:
     from coordinator_core.ops.dispatch_emit import land_run
 

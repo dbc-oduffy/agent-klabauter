@@ -118,12 +118,90 @@ def test_paths_and_names_of_live_runs_are_skipped(mig, repo, capsys):
     assert (repo / PLAN_A).is_file() and (repo / B_MOVED).is_file()
 
 
-@pytest.mark.parametrize("state", ["landed", "closed", "abandoned"])
+@pytest.mark.parametrize("state", ["landed", "shipped", "closed", "abandoned"])
 def test_tracked_outcome_ends_a_run(mig, repo, capsys, state):
     _write(repo, "state/warp/r1/ask.md", PLAN_A)
     _write(repo, "state/run-evidence/r1/outcome.json", json.dumps({"state": state}))
     rc, _ = _run(mig, repo, "docs/plans", capsys=capsys)
     assert rc == 0 and not (repo / PLAN_A).exists()
+
+
+@pytest.mark.parametrize("marker", ["kept.json", "withheld-own-delta.json", "withheld-prints.json"])
+@pytest.mark.parametrize("state, held", [("abandoned", {PLAN_B}), ("landed", {PLAN_B}), ("halted", {PLAN_A, PLAN_B})])
+def test_an_ended_run_holds_only_the_paths_of_its_kept_work(mig, repo, capsys, marker, state, held):
+    _write(repo, "docs/plans/r1.md")
+    _commit(repo)
+    _write(repo, "state/warp/r1/ask.md", PLAN_A)
+    _write(repo, "state/warp/r1/halted.json", "{}")
+    _write(repo, f"state/warp/r1/{marker}", json.dumps({"paths": {PLAN_B: {"blob": "0" * 40}}}))
+    _write(repo, "state/run-evidence/r1/outcome.json", json.dumps({"state": state}))
+    rc, _ = _run(mig, repo, "docs/plans", capsys=capsys)
+    assert rc == 0 and {p for p in (PLAN_A, PLAN_B) if (repo / p).exists()} == held
+    assert (repo / "docs/plans/r1.md").exists() is (state == "halted")
+
+
+def test_kept_work_without_a_tracked_outcome_leaves_the_run_live(mig, repo, capsys):
+    _write(repo, "state/warp/r1/ask.md", PLAN_A)
+    _write(repo, "state/warp/r1/kept.json", "{}")
+    _run(mig, repo, "docs/plans", capsys=capsys)
+    assert (repo / PLAN_A).is_file()
+
+
+OLD, NEW = "ask-20260105T133231-649643", "ask-20990105T133231-649643"
+
+
+@pytest.mark.parametrize("run, files, held", [
+    (OLD, {}, False),
+    (NEW, {}, True),
+    ("no-date-in-the-id", {}, True),
+    (OLD, {"run-stage.json": {"stage": "executing", "session_id": "s1"}}, True),
+    (OLD, {"halted.json": {"status": "halted", "halted": "usage_limit"}}, True),
+    (OLD, {"halted.json": {"status": "resumed"}}, True),
+    (OLD, {"halted.json": {"status": "closed"}}, False),
+    (OLD, {"halted.json": "not json"}, True),
+    (OLD, {"run-stage.json": "not json"}, True),
+    (OLD, {"run-stage.json": "[]"}, True),
+])
+def test_an_old_run_nobody_owns_releases_its_paths(mig, repo, capsys, run, files, held):
+    _write(repo, f"state/warp/{run}/run.json", json.dumps({"all_of_pm_ask": True, "sizing_rel": PLAN_A}))
+    for name, data in files.items():
+        _write(repo, f"state/warp/{run}/{name}", data if isinstance(data, str) else json.dumps(data))
+    rc, out = _run(mig, repo, "docs/plans", capsys=capsys)
+    assert rc == 0 and (repo / PLAN_A).is_file() is held
+    assert (f"named by live run {run}" in out.out) is held
+
+
+@pytest.mark.parametrize("outcome", ["not json", "{}", json.dumps({"state": "halted"})])
+def test_an_old_run_whose_recorded_outcome_is_no_end_stays_live(mig, repo, capsys, outcome):
+    _write(repo, f"state/warp/{OLD}/run.json", json.dumps({"sizing_rel": PLAN_A}))
+    _write(repo, f"state/run-evidence/{OLD}/outcome.json", outcome)
+    _run(mig, repo, "docs/plans", capsys=capsys)
+    assert (repo / PLAN_A).is_file()
+
+
+def test_an_old_run_with_an_unreadable_submission_stays_live(mig, repo, capsys):
+    from coordinator_core import warp_live
+    _write(repo, f"state/warp/{OLD}/run.json", json.dumps({"sizing_rel": PLAN_A}))
+    submission = warp_live._submission_path(repo, OLD).relative_to(repo).as_posix()
+    _write(repo, submission, "not json")
+    _run(mig, repo, "docs/plans", capsys=capsys)
+    assert (repo / PLAN_A).is_file()
+
+
+def test_an_old_run_nobody_owns_still_holds_its_kept_work(mig, repo, capsys):
+    _write(repo, f"state/warp/{OLD}/run.json", json.dumps({"sizing_rel": PLAN_B}))
+    _write(repo, f"state/warp/{OLD}/kept.json", json.dumps({"files": [PLAN_A]}))
+    _run(mig, repo, "docs/plans", capsys=capsys)
+    assert (repo / PLAN_A).is_file() and (repo / B_MOVED).is_file()
+
+
+def test_an_unreadable_live_run_index_keeps_an_old_run_live(mig, repo, capsys, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import live_run_index
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
+    monkeypatch.setattr(live_run_index, "_bounded_read_with_fallback", lambda *a, **k: STALLED)
+    _write(repo, f"state/warp/{OLD}/run.json", json.dumps({"sizing_rel": PLAN_A}))
+    _run(mig, repo, "docs/plans", capsys=capsys)
+    assert (repo / PLAN_A).is_file()
 
 
 def test_run_token_holder_is_live(mig, repo, capsys, monkeypatch):

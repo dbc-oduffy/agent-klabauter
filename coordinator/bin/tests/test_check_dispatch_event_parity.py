@@ -414,7 +414,7 @@ def test_saved_corpus_covers_every_registered_event_with_placeholders_and_no_use
     from coordinator_core.hooks.event_dispatch import EVENT_TABLE
 
     files = sorted((_FIXTURES / "saved_corpus").glob("*.json"))
-    assert len(files) == 67
+    assert len(files) == 73
     assert not [f for f in files if f.name == "hooks.json"]
     assert {json.loads(f.read_text(encoding="utf-8"))["hook_event_name"] for f in files} == {row.event for row in EVENT_TABLE}
     for path in files:
@@ -469,6 +469,7 @@ _NO_FOREIGN_CWD_DENY = {
     "Agent|Workflow": "guard_brief_prescribed_method judges a brief against the repo's .claude/route-table.json; a non-git cwd has none",
     "Agent": "at the default guard level an unenumerated agent type answers an advisory, never a deny, and a suite-command brief answers nothing",
     "SendMessage": "preuse_sendmessage_dispatch is advisory only and never denies",
+    "Write|Edit|MultiEdit": "the hosted config-path guard judges against the box's machine-local registry, so no checked-in payload denies on every box",
     "EnterWorktree|ExitWorktree": "the plugin script prints nothing from a non-git cwd while block_worktree_tool denies, so no payload both sides deny exists",
 }
 
@@ -613,9 +614,20 @@ def test_a_ledger_key_renamed_by_the_mirror_still_gives_the_leg_its_reason(mod):
     assert mod.leg_descriptions(["unknown-leg.py"], ledger) == ([], ["unknown-leg.py"])
 
 
+def _launch_guard_rows(mod):
+    """Rows in the launch-guard shape, built here so `rewrite_needs` stays covered."""
+    row = mod._ledger_module().RecordedDivergence
+    shapes = (("Bash", "nice -n 10", "nice"), ("PowerShell", "BelowNormal", None), ("Bash|PowerShell", None, None))
+    return tuple(
+        row(leg=_SPAWN, event="PreToolUse", tool_regex=tool, marker="box-degrading runaway spawn",
+            native_marker=lowered, reason="The launch guard answers as its own registration.", rewrite_needs=needs)
+        for tool, lowered, needs in shapes
+    )
+
+
 @pytest.mark.parametrize("tool, lowered", [("Bash", "nice -n 10 python3 a.py"), ("PowerShell", "PriorityClass='BelowNormal'; python a.py")])
-def test_the_separately_registered_launch_guard_deny_is_recorded_against_the_priority_rewrite(mod, tool, lowered):
-    rows = mod.load_recorded_divergences()
+def test_a_launch_guard_row_is_recorded_against_the_priority_rewrite(mod, tool, lowered):
+    rows = _launch_guard_rows(mod)
     deny = {"permissionDecisionReason": "[guard] box-degrading runaway spawn: current-launch thread caps missing"}
     row = mod.recorded_divergence(rows, "PreToolUse", tool, deny, {"updatedInput": {"command": lowered}})
     assert row is not None and row.leg == _SPAWN
@@ -634,7 +646,7 @@ _WIN_NATIVE = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additional
 
 
 def test_a_windows_bash_py_diff_with_no_nice_on_path_is_recorded_against_the_launch_guard(mod):
-    rows = mod.load_recorded_divergences()
+    rows = _launch_guard_rows(mod)
     no_nice, has_nice = (lambda name: None), (lambda name: "/usr/bin/" + name)
     row = mod.recorded_divergence(rows, "PreToolUse", "Bash", _WIN_DENY, _WIN_NATIVE, which=no_nice)
     assert row is not None and row.leg == _SPAWN
@@ -780,6 +792,86 @@ def test_a_saved_payload_is_compared_only_on_events_the_manifest_registers(
     assert f"wrong: {_SPAWN}: saved.json: filter skipped but the script printed" in capsys.readouterr().out
 
 
+def _parity_corpus(monkeypatch, mod, plugin, tmp_path, payloads, native_writes=None):
+    """A temp corpus whose two sides are faked; returns the (argv, payload, env, cwd facts) each side saw."""
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    corpus = tmp_path / "parity-corpus"
+    corpus.mkdir()
+    for name, payload in payloads.items():
+        (corpus / name).write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(mod, "CORPUS_DIR", corpus)
+    real_run = subprocess.run
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        cwd = Path(kwargs["cwd"])
+        hub = cwd / ".coordinator-local" / "coordinator-sessions"
+        seen.append({
+            "payload": json.loads(kwargs["input"]), "env": kwargs["env"], "git": (cwd / ".git").is_dir(),
+            "rows": [p.read_text(encoding="utf-8") for p in hub.glob("*/dispatched-agents.txt")],
+        })
+        if native_writes and "--stdin-hook" in argv:
+            (cwd / native_writes).write_text("x", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    return seen
+
+
+_AGENT_START = {"hook_event_name": "SubagentStart", "session_id": "s", "agent_id": "a1", "agent_type": "name"}
+
+
+def test_corpus_event_filter_runs_only_that_event(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    _parity_corpus(monkeypatch, mod, plugin, tmp_path,
+                   {"a.json": _AGENT_START, "b.json": {"hook_event_name": "PreCompact"}})
+    assert mod.main(["--corpus", "--event", "PreCompact"]) == 0
+    out = capsys.readouterr().out
+    assert "b.json: equal" in out and "a.json" not in out
+    assert out.strip().splitlines()[-1] == "corpus: 1 payloads, 0 unexplained"
+    assert mod.main(["--corpus", "--event", "Nothing"]) == 2
+    assert "for event Nothing" in capsys.readouterr().out
+
+
+def test_parity_keys_shape_each_side_and_are_never_sent(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    parity = {"git": True, "omit_session": True, "dispatched_type": "coordinator:code-reviewer"}
+    seen = _parity_corpus(monkeypatch, mod, plugin, tmp_path, {"a.json": {**_AGENT_START, "_parity": parity}})
+    assert mod.main(["--corpus"]) == 0, capsys.readouterr().out
+    assert len(seen) == 2
+    for side in seen:
+        assert "_parity" not in side["payload"] and "session_id" not in side["payload"]
+        assert side["git"]
+        assert side["rows"] == ["a1\tunknown\tcoordinator:code-reviewer\t1\n"]
+        assert side["env"]["CLAUDE_PLUGIN_ROOT"] == str(plugin)
+
+
+def test_a_dispatched_agent_id_that_is_a_path_is_refused(mod):
+    payload = {**_AGENT_START, "agent_id": "../x", "_parity": {"dispatched_type": "coordinator:code-reviewer"}}
+    with pytest.raises(mod.Refusal):
+        mod.split_parity(payload)
+
+
+def test_a_file_only_one_side_wrote_is_an_unexplained_diff(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    _parity_corpus(monkeypatch, mod, plugin, tmp_path, {"a.json": {**_AGENT_START, "_parity": {"git": True}}},
+                   native_writes="extra.txt")
+    assert mod.main(["--corpus"]) == 1
+    out = capsys.readouterr().out
+    assert "a.json: files differ: ./extra.txt" in out
+    assert "+./extra.txt" in out
+
+
+def test_generated_hex_names_are_masked_in_paths_and_not_in_message_text(mod, tmp_path):
+    masked = mod._mask("sidecar: share/x/exec.a86b695a148c58b78.md sha deadbeef1", tmp_path, "parity-prod-1")
+    assert masked == "sidecar: share/x/exec.<HEX>.md sha deadbeef1"
+
+
+def test_the_stamp_gate_is_opened_only_inside_the_tree_child(mod):
+    call = "allow_unstamped_dispatch()"
+    assert call in mod._TREE_CHILD
+    assert Path(mod.__file__).read_text(encoding="utf-8").count(call) == 1
+
+
 _IDENTITY_CHECKER = (
     Path(__file__).resolve().parents[3]
     / "dist" / "mirror-native" / "agent-klabauter" / ".github" / "scripts" / "check-persona-names.py"
@@ -795,3 +887,169 @@ def test_no_fixture_file_name_carries_a_private_name():
     names = [p.relative_to(_FIXTURES).as_posix() for p in _FIXTURES.rglob("*") if p.is_file()]
     assert len(names) > 48
     assert not {n: hits for n in names if (hits := checker.findings_in(n, n))}
+
+
+_RUNAWAY = "guard-runaway-spawn"
+_LEG_FIELD = "script_leg_guard_runaway_spawn"
+
+
+def _envelope(reason):
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+
+
+def _script_legs_run(mod, monkeypatch, plugin, settings, tmp_path, capsys, *, script_out, engine_out, row,
+                     expect="deny"):
+    """`--script-legs` over one runaway-spawn case; git runs for real, both sides are stubbed."""
+    (plugin / "hooks" / "scripts").mkdir(parents=True, exist_ok=True)
+    (plugin / "hooks" / "scripts" / f"{_RUNAWAY}.py").write_text("", encoding="utf-8")
+    cases = tmp_path / "cases.json"
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "nohup x &"}}
+    cases.write_text(json.dumps([{"leg": _RUNAWAY, "why": "case", "expect": expect, "payload": payload}]),
+                     encoding="utf-8")
+    corpus = tmp_path / "empty-corpus"
+    corpus.mkdir()
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    monkeypatch.setattr(mod, "SCRIPT_CASES_PATH", cases)
+    monkeypatch.setattr(mod, "CORPUS_DIR", corpus)
+    monkeypatch.setattr(mod, "_leg_names", lambda: (_RUNAWAY,))
+    monkeypatch.setattr(mod, "_ROW_WAIT_S", 0)
+    real_run = subprocess.run
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        if "--stdin-hook" not in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=script_out, stderr="")
+        if row is not None:
+            log = Path(kwargs["cwd"]).joinpath(*mod._ROW_LOG_REL)
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps({
+                "kind": "process_time", "op": "hooks.dispatch_event", "measurement_scope": "per_op_handler",
+                "sid": kwargs["env"]["COORDINATOR_SESSION_ID"], **row}) + "\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout=engine_out, stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    rc = mod.main(["--script-legs"])
+    return rc, capsys.readouterr().out
+
+
+def test_script_legs_pass_when_the_engine_carries_the_scripts_deny(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _script_legs_run(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                               script_out=_envelope("no detached spawns"),
+                               engine_out=_envelope("no detached spawns"), row={_LEG_FIELD: "done"})
+    assert rc == 0, out
+    assert "script-legs: 2 cases, 0 unexplained, 0 starts" in out
+
+
+@pytest.mark.parametrize("engine, row, said", [
+    ("no detached spawn", {_LEG_FIELD: "done"}, "deny reason differs"),
+    ("no detached spawns", {_LEG_FIELD: "done", "started_host": True}, "0 unexplained, 2 starts"),
+    ("no detached spawns", None, "no request row"),
+    ("no detached spawns", {_LEG_FIELD: "done", "script_leg_miss": "x:lost"}, "script_leg_miss=x:lost"),
+])
+def test_script_legs_exit_one_on_a_planted_fault(mod, monkeypatch, plugin, settings, tmp_path, capsys, engine, row, said):
+    rc, out = _script_legs_run(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                               script_out=_envelope("no detached spawns"), engine_out=_envelope(engine), row=row)
+    assert rc == 1, out
+    assert said in out
+
+
+def test_a_silent_script_case_needs_the_row_to_say_the_leg_ran(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _script_legs_run(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                               script_out="", engine_out="", row={}, expect="silent")
+    assert rc == 1, out
+    assert f"request row lacks {_LEG_FIELD}=done" in out
+
+
+def test_another_legs_deny_passes_but_leaves_the_leg_without_an_answer(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _script_legs_run(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                               script_out=_envelope("mine"), engine_out=_envelope("[other] no"), row={})
+    assert rc == 1
+    assert "[1]: denied first by [other] no" in out
+    assert "no deny, context, rewrite or README case its own script answered" in out
+
+
+def test_the_split_readme_is_compared_without_its_temp_directory(mod, tmp_path):
+    texts = []
+    for name in ("a", "b"):
+        docs = tmp_path / name / "docs"
+        docs.mkdir(parents=True)
+        (docs / "README.md").write_text(f"Re-run `x {docs}`", encoding="utf-8")
+        texts.append(mod._readme(tmp_path / name))
+    assert texts[0] == texts[1]
+
+
+def test_a_script_leg_call_carries_a_uuid_session(mod, monkeypatch):
+    import uuid
+
+    seen = []
+    monkeypatch.setattr(mod, "_run", lambda argv, body, cwd, env: (seen.append((body, env)), ("", ""))[1])
+    mod._run_side(["x"], {"hook_event_name": "PreToolUse"}, "nati", {}, {}, session_env=mod._SESSION_VAR)
+    body, env = seen[0]
+    assert str(uuid.UUID(env[mod._SESSION_VAR])) == json.loads(body)["session_id"]
+
+
+def test_a_leg_started_directly_counts_as_a_start_and_is_not_a_hosted_answer(mod):
+    row = {_LEG_FIELD: "direct:not_started"}
+    assert mod._not_started(_RUNAWAY, row) and mod._ran_direct(_RUNAWAY, row)
+    deny = _envelope("no")
+    deny = json.loads(deny) if isinstance(deny, str) else deny
+    why, _ = mod.judge_script_leg(_RUNAWAY, {"payload": {"tool_input": {"command": "x"}}}, deny, deny, row)
+    assert "direct:not_started" in why
+
+
+def test_a_dropped_rewrite_is_explained_and_doubled_caps_are_not(mod):
+    case = {"payload": {"tool_input": {"command": "python x.py"}}}
+
+    def rewrite(command):
+        return {"hookSpecificOutput": {"updatedInput": {"command": command}}}
+
+    row, script = {_LEG_FIELD: "done"}, rewrite("OMP_NUM_THREADS=8 python x.py")
+    assert mod.judge_script_leg(_RUNAWAY, case, script, rewrite("nice OMP_NUM_THREADS=8 python x.py"), row) == (None, "rewrite")
+    assert mod.judge_script_leg(_RUNAWAY, case, script, {}, row) == (None, "rewrite")
+    doubled = rewrite("OMP_NUM_THREADS=8 OMP_NUM_THREADS=8 python x.py")
+    assert "thread caps doubled" in mod.judge_script_leg(_RUNAWAY, case, script, doubled, row)[0]
+
+
+def test_script_leg_cases_give_every_leg_an_answering_and_a_silent_case(mod):
+    text = (_FIXTURES / "script_leg_cases.json").read_text(encoding="utf-8")
+    rows = json.loads(text)
+    mute = {r["leg"] for r in rows if r.get("never_answers")}
+    assert mute == {"pretooluse-config-abs-path-guard"}
+    cases = [r for r in rows if "never_answers" not in r]
+    legs = mod._leg_names()
+    assert {c["leg"] for c in cases} == set(legs)
+    for leg in legs:
+        mine = [c for c in cases if c["leg"] == leg]
+        answers = any(c.get("mode") or c.get("expect") in ("deny", "context", "rewrite") for c in mine)
+        assert answers is (leg not in mute), leg
+        silent = [c for c in mine if c.get("expect") == "silent"]
+        assert silent, leg
+    assert "Users" not in text
+
+
+def test_hosted_legs_are_listed_only_under_tree(mod, plugin):
+    ledger = mod.load_ledger()
+    hosted = "pretooluse-config-abs-path-guard.py"
+    manifest = json.loads((plugin / "hooks" / "dispatch-manifest.json").read_text(encoding="utf-8"))
+    manifest["PreToolUse"].append({"matcher": "Write", "script": hosted})
+    (plugin / "hooks" / "dispatch-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert hosted not in mod.production_only_legs(plugin, "PreToolUse", "Write", ledger)
+    assert hosted in mod.production_only_legs(plugin, "PreToolUse", "Write", ledger, tree=True)
+
+
+def test_tree_records_a_diff_a_hosted_leg_could_cause(mod, monkeypatch, plugin, tmp_path, capsys):
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "w.json").write_text(json.dumps({
+        "hook_event_name": "PreToolUse", "tool_name": "Write",
+        "tool_input": {"file_path": "docs/decisions/x.md", "content": "a"}}), encoding="utf-8")
+    monkeypatch.setattr(mod, "CORPUS_DIR", corpus)
+    monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(
+        argv, 0, stdout="" if "-c" in argv else _envelope("from the script"), stderr=""))
+    rc = mod.main(["--corpus", "--tree"])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "recorded: preuse-write-dispatch: no host under --tree" in out

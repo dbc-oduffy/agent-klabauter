@@ -1,5 +1,6 @@
 """The far relay hosts mirror names on named pipes when the endpoint family is a pipe, and on sockets otherwise."""
 import asyncio
+import base64
 import importlib.util
 import json
 import sys
@@ -140,6 +141,82 @@ def test_pipe_mux_loop_reports_a_name_that_cannot_bind_and_keeps_serving(pipe_ho
     out = Out()
     asyncio.run(relay.serve_mux_pipe(0, out, read=lambda fd, n: frames.pop(0) if frames else b""))
     assert out.frames()[0]["name"] == "coordinator-content-repo-da" and "access denied" in out.frames()[0]["error"]
+
+
+class Due:
+    def due(self):
+        return True
+
+
+ADD = json.dumps({"op": "add", "name": "coordinator-content-repo-da", "entry": RAW, "key": "KEY"}).encode() + b"\n"
+PING = b'{"op":"ping"}\n'
+
+
+def scripted(chunks, sess, asked):
+    """A stdin `read` that yields `chunks`, waiting for the first add to be applied before the second."""
+    def read(fd, n):
+        asked.append(len(chunks))
+        if len(asked) > 1:
+            for _ in range(200):
+                if entry_files(sess):
+                    break
+                time.sleep(0.01)
+        return chunks.pop(0) if chunks else b""
+    return read
+
+
+def test_pipe_mux_handover_retires_the_names_and_returns_their_add_frames(pipe_host):
+    asked, partial = [], b'{"op":"dr'
+    handover = types.SimpleNamespace(due=lambda: len(asked) > 1)
+    read = scripted([ADD + partial, PING], pipe_host, asked)
+    state = asyncio.run(relay.serve_mux_pipe(0, Out(), read=read, handover=handover))
+    assert base64.b64decode(state["pending"]) == partial + PING and state["armed"] is False
+    assert state["mirrors"] == [{"name": "coordinator-content-repo-da", "entry": RAW, "key": "KEY"}]
+    assert entry_files(pipe_host) == [] and FakePipeServer.instances[0].closed is True
+    time.sleep(0.05)
+    assert len(asked) == 2
+
+    seen = {}
+
+    def eof(fd, n):
+        seen["files"] = entry_files(pipe_host)
+        return b""
+
+    assert asyncio.run(relay.serve_mux_pipe(0, Out(), read=eof, state=json.loads(json.dumps(state)))) is None
+    assert len(seen["files"]) == 2 and entry_files(pipe_host) == []
+
+
+def test_pipe_inbox_handover_registers_again_from_the_saved_frame(pipe_host):
+    name = "coordinator-content-repo-da"
+    state = asyncio.run(relay.serve_inbox_pipe(name, dict(RAW), "KEY", 0, Out(), read=lambda fd, n: PING,
+                                               handover=Due()))
+    assert entry_files(pipe_host) == [] and state["mirrors"][0]["key"] == "KEY"
+    seen = {}
+
+    def eof(fd, n):
+        seen["files"] = entry_files(pipe_host)
+        return b""
+
+    assert asyncio.run(relay.serve_inbox_pipe(name, None, None, 0, Out(), read=eof, state=state)) is None
+    assert len(seen["files"]) == 2 and entry_files(pipe_host) == []
+
+
+def test_retiring_for_handover_lets_an_accepted_delivery_finish(pipe_host):
+    got = []
+
+    async def run():
+        m = relay.register_name("coordinator-content-repo-da", dict(RAW), "KEY", mux=True, emit=got.append)
+
+        async def slow():
+            await asyncio.sleep(0.2)
+            got.append("delivered")
+
+        task = asyncio.ensure_future(slow())
+        await relay._retire_for_handover([m])
+        assert task.done()
+
+    asyncio.run(run())
+    assert got == ["delivered"] and entry_files(pipe_host) == []
 
 
 def test_a_pipe_endpoint_without_pywin32_still_refuses_with_the_unsupported_rc(monkeypatch, capsys):

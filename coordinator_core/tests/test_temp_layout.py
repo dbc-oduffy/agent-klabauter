@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import temp_layout
+from coordinator_core import run_scratch, temp_layout
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_root_pins(monkeypatch: pytest.MonkeyPatch) -> None:
+    # trap: an engine run's test leg pins both roots, and a pin outranks the keys these tests set.
+    for var in (run_scratch.SCRATCH_PIN_ENV, run_scratch.BUILD_PIN_ENV):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture

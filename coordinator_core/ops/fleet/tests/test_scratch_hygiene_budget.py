@@ -474,7 +474,8 @@ def _deleted(out):
 
 
 def test_one_time_setup_cost_does_not_spend_the_budget_of_a_large_backlog(tmp_path, monkeypatch):
-    _aged_files(tmp_path, 1500)
+    backlog = 8000
+    _aged_files(tmp_path, backlog)
     real = plan_module._plan_scratch_citations
 
     def costly(repo_root):
@@ -492,7 +493,7 @@ def test_one_time_setup_cost_does_not_spend_the_budget_of_a_large_backlog(tmp_pa
     second = _default_call(tmp_path, True)
     assert _deleted(second)
     assert {r["path"] for r in _deleted(second)}.isdisjoint(r["path"] for r in gone_first)
-    assert len(list((tmp_path / "scratch").glob("e*.txt"))) < 1500 - len(gone_first)
+    assert len(list((tmp_path / "scratch").glob("e*.txt"))) < backlog - len(gone_first)
 
 
 def test_a_top_level_file_entry_is_deleted(tmp_path: Path) -> None:

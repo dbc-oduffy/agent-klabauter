@@ -18,6 +18,48 @@ def _no_spawn(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", boom)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://GitHub.com/me/notes.git",
+        "https://github.com/me/notes/",
+        "git@github.com:me/notes.git",
+        "ssh://git@github.com/me/notes",
+        "me/notes",
+    ],
+)
+def test_normalize_remote_spellings_agree(url):
+    assert rd.normalize_remote(url) == "github.com/me/notes"
+
+
+def test_normalize_remote_keeps_different_repos_apart():
+    assert rd.normalize_remote("git@example.com:me/notes") != rd.normalize_remote("me/notes")
+    assert rd.normalize_remote("me/other") != rd.normalize_remote("me/notes")
+
+
+def test_general_work_search_skips_worktrees_mid_clones_and_foreign_names(tmp_path):
+    good = _clone(tmp_path, "_general-work", None)
+    _clone(tmp_path, "plain-folder", None)
+    _clone(tmp_path, "unrelated", "https://github.com/me/unrelated.git")
+    mid = _clone(tmp_path, "mid", "https://github.com/me/general-work.git")
+    (mid / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: x\n", encoding="utf-8")
+    assert rd.find_general_work_checkouts("", [tmp_path, tmp_path]) == [good]
+
+
+def test_a_failed_registry_write_is_not_reported_as_adopted(tmp_path, monkeypatch):
+    found = tmp_path / "_general-work"
+    monkeypatch.setattr(rd, "find_general_work_checkouts", lambda remote, roots: [found])
+
+    def refuse(key, value):
+        raise OSError("read-only registry")
+
+    state = rd.resolve_general_work(lambda key: None, refuse, {})
+    assert state.root == found and state.adopted is None
+
+
 def _clone(root: Path, dirname: str, url: str | None) -> Path:
     d = root / dirname
     (d / ".git").mkdir(parents=True)

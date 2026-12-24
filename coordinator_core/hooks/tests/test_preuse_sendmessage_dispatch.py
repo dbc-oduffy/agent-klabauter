@@ -110,7 +110,9 @@ def test_hook_deadline_stops_before_the_first_leg(tmp_path: Path, monkeypatch: p
     run = _run(tmp_path)
     monkeypatch.setattr(_preuse_phases, "_door_deadline_s", lambda: 0.5)
     token = op_row_fields.begin()
-    assert m._handler(_p(run, "a1")) == {}
+    out = m._handler(_p(run, "a1"))
+    assert "guards did not finish; allowed, not evaluated." in out["systemMessage"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
     fields = op_row_fields.drain(token)
     assert fields["deadline_stop"] == "transcript_glob"
     assert not (run / "advised").is_dir()

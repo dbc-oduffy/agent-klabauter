@@ -77,7 +77,8 @@ class _Engine:
 
     def _next(self, request: bytes) -> bytes:
         self.requests.append(json.loads(request))
-        return self._replies[min(len(self.requests), len(self._replies)) - 1]
+        reply = self._replies[min(len(self.requests), len(self._replies)) - 1]
+        return reply() if callable(reply) else reply
 
     def _start_windows(self, root: Path) -> None:
         import _winapi
@@ -122,15 +123,19 @@ class _Engine:
 
     def _start_posix(self, root: Path) -> None:
         import socket
+        import tempfile
 
         from coordinator_core.warm.tests.test_door_read_deadline_posix import (
             _make_socket_dir,
             _socket_path_for,
         )
 
-        self.socket_dir = _make_socket_dir()
+        # external-constraint: a unix socket path holds about 100 bytes, fewer than tmp_path can take.
+        self.socket_dir = Path(tempfile.mkdtemp(prefix="fh-", dir="/tmp"))
+        address = _socket_path_for(self.socket_dir, root)
+        _make_socket_dir(address)
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.bind(str(_socket_path_for(self.socket_dir, root)))
+        server.bind(str(address))
         server.listen(32)
 
         def serve() -> None:
@@ -156,6 +161,7 @@ class _Engine:
         self._done = True
         if os.name != "nt":
             self._server.close()
+            shutil.rmtree(self.socket_dir, ignore_errors=True)
 
 
 @pytest.fixture
@@ -357,11 +363,141 @@ def test_a_missing_script_ends_as_the_interpreter_ends_it(box):
     assert done.returncode == 2 and b"gone.py" in done.stderr
 
 
-def test_a_hook_not_declared_advisory_never_reaches_a_host(box):
+def _guard_run(box, *scripts, **kwargs):
+    words = [str(s) for s in scripts or (box.script,)] + ["--repeatable"]
+    return box.run(words=words, advisory=False, **kwargs)
+
+
+def _named(box, name: str, body: str) -> Path:
+    script = box.tmp / name
+    script.write_text(body, encoding="utf-8")
+    return script
+
+
+def _asked(engine) -> list:
+    return [request["params"]["words"] for request in engine.requests]
+
+
+def test_a_line_with_neither_word_never_reaches_a_host(box):
     plain = box.plain()
     engine = box.serve(_result("lost"))
     _same(box.run(advisory=False), plain)
     assert engine.requests == [] and box.ran() == 1
+
+
+def test_a_guard_line_takes_the_hosted_answer_and_says_it_is_a_guard(box):
+    engine = box.serve(_result("done", 2, "out", "why"))
+    done = _guard_run(box)
+    assert (done.returncode, done.stdout, done.stderr) == (2, b"out", b"why")
+    assert box.ran() == 0
+    assert _asked(engine) == [[str(box.script)]]
+    assert engine.requests[0]["params"]["guard"] is True
+
+
+def test_the_advisory_word_is_unchanged_by_repeatable(box):
+    engine = box.serve(_result("done"))
+    box.run(words=[str(box.script), "--repeatable"])
+    assert _asked(engine) == [[str(box.script), "--repeatable"]]
+    assert "guard" not in engine.requests[0]["params"]
+
+
+def test_several_words_that_are_not_all_scripts_are_as_without_the_word(box):
+    other = _named(box, "other.txt", "")
+    plain = box.plain()
+    engine = box.serve(_result("lost"))
+    _same(_guard_run(box, box.script, other), plain)
+    assert engine.requests == [] and box.ran() == 1
+
+
+@pytest.mark.parametrize("case", ["engine-down", "not-started", "no-such-op", "token-skew", "held", "lost", "cut",
+                                  "garbage"])
+def test_a_guard_no_host_answered_is_a_plain_start(box, case):
+    plain = box.plain()
+    replies = {**_NOT_STARTED, "held": [_result("held")], "lost": [_result("lost")], "cut": [b""],
+               "garbage": [b"nonsense\n"]}[case]
+    engine = box.serve(*replies) if replies is not None else None
+    _same(_guard_run(box), plain)
+    assert box.ran() == 1 and (engine is None or len(engine.requests) == 1)
+
+
+def test_a_guard_whose_host_is_silent_is_a_plain_start(box):
+    plain = box.plain()
+
+    def late() -> bytes:
+        time.sleep(1.5)
+        return _result("done")
+
+    box.serve(late)
+    _same(_guard_run(box), plain)
+    assert box.ran() == 1
+
+
+def test_a_running_guard_is_polled_with_its_ticket_until_it_answers(box):
+    engine = box.serve(_result("running"), _result("running"), _result("done", 2, "", "why"))
+    done = _guard_run(box)
+    assert (done.returncode, done.stderr) == (2, b"why")
+    assert len({r["params"]["ticket"] for r in engine.requests}) == 1
+    assert len(engine.requests) == 3 and box.ran() == 0
+
+
+@pytest.mark.parametrize("then", [_result("lost"), _result("held"), b""])
+def test_a_guard_lost_while_running_is_a_plain_start(box, then):
+    plain = box.plain()
+    box.serve(_result("running"), then)
+    _same(_guard_run(box), plain)
+    assert box.ran() == 1
+
+
+def test_an_overdue_guard_ends_with_1_and_is_not_started_again(box):
+    box.serve(_result("overdue"))
+    done = _guard_run(box)
+    assert done.returncode == 1 and done.stdout == b"" and box.ran() == 0
+    assert done.stderr.count(b"\n") == 1 and b"ran past its time limit" in done.stderr
+    assert b"guard.py" in done.stderr
+
+
+def test_several_guards_are_asked_one_at_a_time_and_a_refusal_wins(box):
+    advice = _named(box, "advice.py", "")
+    engine = box.serve(_result("done", 0), _result("done", 2, "", "no"))
+    done = _guard_run(box, advice, box.script)
+    assert done.returncode == 2 and b"no" in done.stderr
+    assert _asked(engine) == [[str(advice)], [str(box.script)]] and box.ran() == 0
+
+
+@pytest.mark.parametrize("first", [_result("lost"), _result("not_started")])
+def test_a_guard_the_host_gave_up_on_does_not_stop_the_next_ask(box, first):
+    second = _named(box, "second.py", "")
+    engine = box.serve(first, _result("done", 0))
+    done = _guard_run(box, box.script, second)
+    assert done.returncode == 2 and b"refused" in done.stderr
+    assert len(engine.requests) == 2 and box.ran() == 1
+
+
+def test_after_a_held_answer_the_rest_start_directly_without_asking(box):
+    second = _named(box, "second.py", box.script.read_text(encoding="utf-8"))
+    engine = box.serve(_result("held"))
+    done = _guard_run(box, box.script, second)
+    assert done.returncode == 2 and b"refused" in done.stderr
+    assert len(engine.requests) == 1 and box.ran() == 2
+
+
+def test_a_refusal_ends_a_slow_direct_guard_and_names_it(box):
+    slow = _named(box, "slow.py", "import time\ntime.sleep(30)\n")
+    started = time.monotonic()
+    done = _guard_run(box, slow, box.script)
+    assert time.monotonic() - started < 15
+    assert done.returncode == 2 and b"refused" in done.stderr
+    assert b"slow.py was cut short after a refusal" in done.stderr
+
+
+def test_stdin_over_the_bound_reaches_every_guard_whole(box):
+    counting = "import sys\nsys.stderr.write('got %d' % len(sys.stdin.buffer.read()))\nsys.exit(2)\n"
+    first, second = _named(box, "first.py", counting), _named(box, "second.py", counting)
+    engine = box.serve(_result("done"))
+    payload = _EVENT + b" " * (1024 * 1024 + 4096)
+    done = _guard_run(box, first, second, payload=payload)
+    assert done.returncode == 2 and b"got %d" % len(payload) in done.stderr
+    assert engine.requests == []
 
 
 def test_a_dying_hook_ends_non_blocking_on_both_routes(box):
@@ -386,9 +522,10 @@ def test_interpreter_options_run_the_hook_and_are_never_hosted(box, options):
 
 
 def test_a_bare_python_is_never_taken_from_the_working_directory(box):
-    name = "python.exe" if os.name == "nt" else "python"
+    word = "python" if os.name == "nt" else "python3"
+    name = "python.exe" if os.name == "nt" else word
     (box.tmp / "work" / name).write_bytes(b"not an interpreter")
-    done = box.run(words=["--", "python", str(box.script)], advisory=False)
+    done = box.run(words=["--", word, str(box.script)], advisory=False)
     assert done.returncode == 2 and box.ran() == 1
 
 

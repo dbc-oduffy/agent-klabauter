@@ -9,6 +9,7 @@ import pytest
 from coordinator_core.ops import test_leg_run
 from coordinator_core.ops.dispatch_emit import ledger_stale_rerun, landing_integrity
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_RERUN_RECORD_NAME
 
 RUN = "run-pester01"
 PESTER = "coordinator_core/ops/tests/pester/PesterLeg.Tests.ps1"
@@ -46,7 +47,9 @@ def test_a_written_pester_file_runs_through_the_leg_and_is_green(tmp_path, monke
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, [PESTER])
     assert out["green"] is True and out["tests_run"] == 2
     assert calls[0][0] == [PESTER] and calls[0][1]["touched"] == []
-    assert landing_integrity.test_leg_record(tmp_path, RUN)["tests_ran_at"]
+    narrow = measured_rev_record_path(tmp_path, RUN).parent / STALE_RERUN_RECORD_NAME
+    assert json.loads(narrow.read_text(encoding="utf-8"))["tests_ran_at"]
+    assert landing_integrity.test_leg_record(tmp_path, RUN) in (None, {})
 
 
 def test_a_declared_test_target_runs_a_row_that_writes_no_test(tmp_path, monkeypatch):
@@ -76,6 +79,7 @@ def test_a_zero_run_on_a_written_pester_file_is_not_green_and_stamps_nothing(tmp
     assert out["green"] is False
     assert "tests_ran_at" not in _persisted(tmp_path)
     assert landing_integrity.test_leg_record(tmp_path, RUN) in (None, {})
+    assert not (measured_rev_record_path(tmp_path, RUN).parent / STALE_RERUN_RECORD_NAME).exists()
 
 
 def test_the_child_stamps_tests_ran_at_for_a_pester_only_row(tmp_path, monkeypatch):

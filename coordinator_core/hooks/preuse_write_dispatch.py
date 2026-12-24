@@ -71,7 +71,7 @@ from coordinator_core._hook_envelope import payload_of
 from coordinator_core.bash_guards._advisory_dedupe import gate_once_per_session
 from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks._envelope import no_advisory
-from coordinator_core.hooks._preuse_phases import DeadlineStop, hold_verdict, run_phased
+from coordinator_core.hooks._preuse_phases import DeadlineStop, hold_verdict, run_phased, told_unjudged
 from coordinator_core.ipc import register_op
 from coordinator_core.write_guards.engine import evaluate
 
@@ -86,9 +86,9 @@ def _compose_skipped_guard_breadcrumb(skipped: "list[str]") -> str:
 @register_op("hooks.preuse_write_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     """Run `_run_chain` under `run_phased`: phases and guards are named on the request row and
-    a dispatch past the hook deadline answers the held `evaluate` verdict, else `no_advisory()`."""
+    a dispatch past the hook deadline answers the held `evaluate` verdict, else `told_unjudged`'s."""
     params = payload_of(params)
-    return run_phased("hooks.preuse_write_dispatch", params, _run_chain)
+    return run_phased("hooks.preuse_write_dispatch", params, _run_chain, told_unjudged)
 
 
 def _run_chain(params: dict) -> dict:
@@ -108,7 +108,7 @@ def _run_chain(params: dict) -> dict:
     except DeadlineStop:
         raise
     except Exception:
-        return no_advisory()
+        return told_unjudged(params, "crashed")
 
     try:
         if skipped:

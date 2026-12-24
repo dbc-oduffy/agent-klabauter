@@ -2404,7 +2404,7 @@ def test_physical_and_named_transport_returns_survive_restart_at_capacity(box, m
             assert first["ok"], first
             face = first["sender"]
             endpoint = r.endpoint_of(face)
-            assert face not in r.transport_servers and face in r.transport_origins
+            assert face in r.transport_servers and face in r.transport_origins
             before = await send("beta", face, "first return")
             assert before["ok"] and before["sender"] == face
             await until(lambda: len(a.frames) == 1)
@@ -2437,7 +2437,7 @@ def test_physical_and_named_transport_returns_survive_restart_at_capacity(box, m
             assert not (await send("alpha", face, "wrong receiver"))["ok"]
             await r.handle_transport_inbound(face, frame)
             assert len(a.frames) == len(b.frames) == 2
-            assert not r.transport_servers and face in r.transport_released and face in r.transport_origins
+            assert face not in r.transport_released and face in r.transport_origins
         finally:
             await r.stop()
             a.close()
@@ -2586,38 +2586,141 @@ def test_transport_tick_reaps_dead_origin_listeners_but_spares_live_and_busy_one
 
 
 @portable
-def test_transport_tick_releases_ttl_idle_listeners_keeps_their_return_and_drops_expired_returns(dirs, monkeypatch):
+def test_transport_tick_keeps_idle_listeners_below_the_keep_limit_and_expires_returns_bound_or_not(dirs, monkeypatch):
     r, _, _ = _transport_router(dirs, monkeypatch)
     del r.transport_sources["t"], r.transport_targets["t"]
     local = pr._contract().local_box()
-    bindings = {s: _local_binding(local, s) for s in ("idle", "fresh", "old", "busy")}
+    bindings = {s: _local_binding(local, s) for s in ("idle", "old-bound", "old", "busy")}
     names = {s: r._transport_name(b) for s, b in bindings.items()}
+    receipts = dirs / "state" / "transport-origins"
+    receipts.mkdir(parents=True)
     for s, b in bindings.items():
         r.transport_origins[names[s]] = b
         r._transport_touch(names[s])
-    for s in ("idle", "fresh", "busy"):
+        (receipts / (names[s] + ".json")).write_text(json.dumps(b))
+    for s in ("idle", "old-bound", "busy"):
         r.transport_sources[names[s]], r.transport_targets[names[s]] = "em", "other"
     r.transport_sending[names["busy"]] = 1
     now = time.monotonic()
-    r.transport_used_at[names["idle"]] = now - pr.TRANSPORT_IDLE_TTL_SECONDS - 1
-    r.transport_used_at[names["busy"]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS - 1
-    r.transport_used_at[names["old"]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS - 1
+    r.transport_used_at[names["idle"]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS + 60
+    for s in ("old-bound", "old", "busy"):
+        r.transport_used_at[names[s]] = now - pr.TRANSPORT_RETURN_WINDOW_SECONDS - 1
     monkeypatch.setattr(r, "_live_transport_identities",
                         lambda wanted: {tuple(i) for b in bindings.values() for i in (b["source_id"], b["destination_id"])})
     run(r._reconcile_transports())
-    assert names["idle"] not in r.transport_sources and names["idle"] in r.transport_origins
-    assert names["idle"] in r.transport_released
-    assert names["fresh"] in r.transport_sources and names["busy"] in r.transport_sources
-    assert names["old"] not in r.transport_origins
+    assert names["idle"] in r.transport_sources and names["idle"] not in r.transport_released
+    assert names["busy"] in r.transport_sources and names["busy"] in r.transport_origins
+    for s in ("old-bound", "old"):
+        assert names[s] not in r.transport_sources and names[s] not in r.transport_origins
+        assert not (receipts / (names[s] + ".json")).exists()
 
-    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0))
-    idle = bindings["idle"]
-    monkeypatch.setattr(r, "_transport_binding", lambda source, destination, rows: {
-        "source": idle["destination"], "destination": idle["source"],
-        "source_id": idle["destination_id"], "destination_id": idle["source_id"]})
-    assert run(r._transport_face("other", "em")) == names["idle"]
+
+def _bound_sessions(r, sessions):
+    """Saved, bound, idle conversations in least-recently-used order, all with live endpoints."""
+    local = pr._contract().local_box()
+    bindings = {s: _local_binding(local, s) for s in sessions}
+    names = {s: r._transport_name(b) for s, b in bindings.items()}
+    for s, b in bindings.items():
+        r.transport_origins[names[s]] = b
+        r.transport_sources[names[s]], r.transport_targets[names[s]] = b["source"], b["destination"]
+        r._transport_touch(names[s])
+    return names, {tuple(i) for b in bindings.values() for i in (b["source_id"], b["destination_id"])}
+
+
+@portable
+def test_transport_tick_releases_the_oldest_idle_listeners_down_to_the_keep_limit_and_never_rebinds_them(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 4)
+    names, live = _bound_sessions(r, ["s0", "s1", "s2", "s3"])
+    monkeypatch.setattr(r, "_live_transport_identities", lambda wanted: live)
+    bound = []
+    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0, bound.append(name)))
+    r._transport_touch(names["s0"])
     run(r._reconcile_transports())
-    assert names["idle"] in r.transport_sources
+    assert set(r.transport_sources) == {names["s0"], names["s2"], names["s3"]}
+    assert names["s1"] in r.transport_released and names["s1"] in r.transport_origins
+    r._release_transport(names["s2"], forget=True)
+    run(r._reconcile_transports())
+    assert names["s1"] not in r.transport_sources and bound == []
+
+
+@portable
+def test_transport_tick_stops_releasing_when_the_rest_have_a_send_in_flight(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 2)
+    names, live = _bound_sessions(r, ["s0", "s1", "s2"])
+    monkeypatch.setattr(r, "_live_transport_identities", lambda wanted: live)
+    r.transport_sending.update({names["s0"]: 1, names["s1"]: 1})
+    run(r._reconcile_transports())
+    assert set(r.transport_sources) == {names["s0"], names["s1"]}
+
+
+@portable
+def test_transport_tick_restores_saved_listeners_only_up_to_the_keep_limit(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 4)
+    _, live = _bound_sessions(r, ["s0", "s1", "s2", "s3"])
+    r.transport_sources.clear()
+    r.transport_targets.clear()
+    monkeypatch.setattr(r, "_live_transport_identities", lambda wanted: live)
+    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0))
+    run(r._reconcile_transports())
+    assert len(r.transport_sources) == 3
+
+
+@portable
+@pytest.mark.parametrize("path", ["capacity", "fd-budget"])
+def test_a_listener_released_for_room_keeps_its_return_and_is_not_rebound_by_the_tick(dirs, monkeypatch, path):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    names, live = _bound_sessions(r, ["s0"])
+    monkeypatch.setattr(r, "_live_transport_identities", lambda wanted: live)
+    bound = []
+    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0, bound.append(name)))
+    if path == "capacity":
+        r._reclaim_transport_listener()
+    else:
+        r.fd_budget.admit("transport", names["s0"])
+        run(r._fd_evict(names["s0"]))
+    assert names["s0"] in r.transport_released and names["s0"] in r.transport_origins
+    run(r._reconcile_transports())
+    assert not r.transport_sources and bound == []
+
+
+@portable
+def test_rebinding_a_released_reverse_face_at_the_cap_takes_a_slot_first(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 1)
+    monkeypatch.setattr(r, "_bind_transport_face", lambda name: asyncio.sleep(0))
+    names, _ = _bound_sessions(r, ["s0", "s1"])
+    r._release_listener_for_room(names["s0"])
+    b = r.transport_origins[names["s0"]]
+    monkeypatch.setattr(r, "_transport_binding", lambda source, destination, rows: {
+        "source": b["destination"], "destination": b["source"],
+        "source_id": b["destination_id"], "destination_id": b["source_id"]})
+    assert run(r._transport_face("other", "em")) == names["s0"]
+    assert set(r.transport_sources) == {names["s0"]} and names["s1"] in r.transport_released
+
+    r._release_listener_for_room(names["s0"])
+    r.transport_sources[names["s1"]] = "s1"
+    r.transport_sending[names["s1"]] = 1
+    with pytest.raises(RuntimeError, match="capacity"):
+        run(r._transport_face("other", "em"))
+    assert set(r.transport_sources) == {names["s1"]} and names["s0"] in r.transport_released
+
+
+@portable
+def test_a_used_transport_listener_is_not_the_first_the_fd_budget_evicts(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    monkeypatch.setattr(r.fd_budget, "_clock", iter(range(10)).__next__)
+    r.fd_budget.admit("transport", "first-bound")
+    r.fd_budget.admit("transport", "second-bound")
+    r._transport_touch("first-bound")
+    assert r.fd_budget.lru_idle(("transport",)) == "second-bound"
 
 
 @portable
@@ -5233,7 +5336,7 @@ def test_pruned_peer_is_adopted_again_once_discovery_drops_and_relists_it(box, h
     run(go())
 
 
-def test_transport_face_is_released_after_delivery_and_rebinds_on_the_reply(box):
+def test_a_reply_written_to_the_relay_address_after_thirty_idle_minutes_reaches_the_sender(box):
     async def go():
         a, b = FakeSender(str(box / "a.sock")), FakeSender(str(box / "b.sock"))
         register_session(box, "alpha", a.path)
@@ -5250,14 +5353,16 @@ def test_transport_face_is_released_after_delivery_and_rebinds_on_the_reply(box)
             face = first["sender"]
             await until(lambda: len(b.frames) == 1)
             assert not r.transport_sending
-            assert face not in r.transport_servers and face not in r.transport_sources
-            assert face in r.transport_origins and face in r.transport_released
-            assert not [p for p in (box / "sessions").glob("*.json") if json.loads(p.read_text()).get("unimatrixTransport")]
+            assert face in r.transport_servers and face not in r.transport_released
+            r.transport_used_at[face] -= 31 * 60
             await r._reconcile_transports()
-            assert face not in r.transport_servers
+            assert face in r.transport_servers
+            post_frame(r.endpoint_of(face), frame_to(box, b.path, "beta", "late answer"))
+            await until(lambda: len(a.frames) == 1)
+            assert "late answer" in a.contents()[-1]
             reply = await send("beta", "alpha", "answer")
             assert reply["ok"] and reply["sender"] == face
-            assert face not in r.transport_servers and face in r.transport_released
+            assert face in r.transport_servers
         finally:
             a.close()
             b.close()
@@ -5265,13 +5370,14 @@ def test_transport_face_is_released_after_delivery_and_rebinds_on_the_reply(box)
     run(go())
 
 
-def test_transport_face_with_an_unfinished_send_is_not_released(box):
+@pytest.mark.parametrize("source", [None, "alpha"])
+def test_a_finished_send_unbinds_only_a_listener_with_no_registered_caller(box, source):
     async def go():
         r = make_router(box, {}, peers=[])
         await r.start()
         try:
             name = "unimatrix-transport-held-on-box"
-            r.transport_sources[name] = "alpha"
+            r.transport_sources[name] = source
             r.transport_targets[name] = "beta"
             await r._bind_transport_face(name)
             r._transport_started(name)
@@ -5279,7 +5385,8 @@ def test_transport_face_with_an_unfinished_send_is_not_released(box):
             r._transport_done(name)
             assert name in r.transport_servers
             r._transport_done(name)
-            assert name not in r.transport_servers and name in r.transport_released
+            assert (name in r.transport_servers) is (source is not None)
+            assert (name in r.transport_released) is (source is None)
         finally:
             await r.stop()
     run(go())
@@ -5296,8 +5403,6 @@ def test_transport_face_of_a_gone_peer_is_released_and_its_origin_forgotten(box)
             first = await asyncio.to_thread(pr.request_line, r.ctl,
                                             {"op": "send", "as": "alpha", "to": "beta", "text": "question"})
             face = first["sender"]
-            await r._bind_transport_face(face)
-            r.transport_sources[face], r.transport_targets[face] = "alpha", "beta"
             await r._prune_gone_peers()
             assert face in r.transport_servers
             (box / "sessions" / "beta.json").write_text(json.dumps(

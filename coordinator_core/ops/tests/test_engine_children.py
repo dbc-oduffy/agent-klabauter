@@ -216,3 +216,55 @@ def test_record_child_records_a_running_popen(home, cleanup):
     result = ec.reap_owner("own-f")
     assert [r["pid"] for r in result["reaped"]] == [proc.pid]
     assert _wait_gone(proc.pid)
+
+
+_LEAVES_GRANDCHILD = textwrap.dedent(
+    """
+    import subprocess, sys
+    g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    open(sys.argv[1], "w").write(str(g.pid))
+    """
+)
+
+
+def test_end_tree_kills_what_an_exited_child_left_running(home, tmp_path, cleanup):
+    pid_file = tmp_path / "gc.pid"
+    proc = ec.spawn_recorded([sys.executable, "-c", _LEAVES_GRANDCHILD, str(pid_file)], "own-t", keep_tree=True, **_kw())
+    cleanup.append(proc)
+    assert proc.wait(timeout=30) == 0
+    grandchild = int(pid_file.read_text())
+    assert _alive(grandchild)
+    assert ec.end_tree(proc) is True
+    assert _wait_gone(grandchild)
+    assert ec.end_tree(proc) is False
+
+
+def test_end_tree_does_not_reach_a_child_spawned_without_keep_tree(home, cleanup):
+    proc = ec.spawn_recorded([sys.executable, "-c", _SLEEP], "own-u", **_kw())
+    cleanup.append(proc)
+    assert ec.end_tree(proc) is False
+    assert _alive(proc.pid)
+
+
+@pytest.mark.parametrize("keep_tree, assigned", [(True, True), (True, False), (False, True)])
+def test_the_windows_job_handle_is_held_only_for_a_kept_tree(home, tmp_path, monkeypatch, keep_tree, assigned):
+    calls = []
+
+    class Proc:
+        pid = 4242
+
+    class Info:
+        lpAttributeList = None
+
+    api = (lambda name: 77, None, lambda job, proc: assigned, lambda job: calls.append(("terminate", job)) or True,
+           lambda proc: None, lambda job: calls.append(("close", job)))
+    monkeypatch.setattr(ec, "_win_api", lambda: api)
+    monkeypatch.setattr(ec, "_entry", lambda *a, **k: {})
+    monkeypatch.setattr(ec.subprocess, "STARTUPINFO", Info, raising=False)
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: Proc())
+    proc = ec._spawn_windows(["x"], "own-w", tmp_path / "ledger", {}, keep_tree)
+    held = keep_tree and assigned
+    assert calls == ([] if held else [("close", 77)])
+    monkeypatch.setattr(ec.sys, "platform", "win32")
+    assert ec.end_tree(proc) is held
+    assert calls == ([("terminate", 77), ("close", 77)] if held else [("close", 77)])

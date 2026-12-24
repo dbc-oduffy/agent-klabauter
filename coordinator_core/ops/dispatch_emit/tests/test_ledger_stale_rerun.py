@@ -1,4 +1,5 @@
-"""Tests for ledger_stale_rerun: a green rerun leaves a leg record the freshness check accepts; a red one leaves none."""
+"""Tests for ledger_stale_rerun: a green rerun leaves its own record the freshness check accepts, a red one leaves
+none, and the wider `test-leg.json` is never written."""
 
 from __future__ import annotations
 
@@ -11,7 +12,12 @@ import pytest
 from coordinator_core.ops import test_leg_run
 from coordinator_core.ops.dispatch_emit import ledger_stale_rerun, landing_integrity
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
-from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON, stale_tests_refusal
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import (
+    STALE_RERUN_RECORD_NAME,
+    STALE_TESTS_REASON,
+    credited_leg_records,
+    stale_tests_refusal,
+)
 
 RUN = "run-abc123"
 OLD = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -41,8 +47,18 @@ def _fake_run(result, calls=None):
 GREEN = {"status_after": "pass", "status": "pass", "tests_run": 4, "failing": [], "over_budget": False}
 
 
+def _narrow_path(tmp_path, run=RUN):
+    return measured_rev_record_path(tmp_path, run).parent / STALE_RERUN_RECORD_NAME
+
+
+def _narrow(tmp_path, run=RUN):
+    path = _narrow_path(tmp_path, run)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def test_green_rerun_makes_the_stale_row_fresh(tmp_path, monkeypatch):
-    _stale_row(tmp_path)
+    _, leg = _stale_row(tmp_path)
+    wider = leg.read_bytes()
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
     calls = []
     monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN, calls))
@@ -50,9 +66,10 @@ def test_green_rerun_makes_the_stale_row_fresh(tmp_path, monkeypatch):
     assert out["green"] is True and out["failing"] == []
     assert calls[0][1]["touched"] == ["pkg/mod.py"] and calls[0][1]["run_id"] == RUN
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
-    record = landing_integrity.test_leg_record(tmp_path, RUN)
+    record = _narrow(tmp_path)
     assert record["measured_at"] != OLD.isoformat() and record["tests_run"] == 4 and record["tests_ran_at"]
-    assert landing_integrity._test_leg_green(tmp_path, RUN)
+    assert leg.read_bytes() == wider
+    assert list(credited_leg_records(tmp_path, RUN)) == [json.loads(wider)]
 
 
 @pytest.mark.parametrize("result", [
@@ -71,6 +88,7 @@ def test_unmeasured_or_red_rerun_writes_no_green_record(tmp_path, monkeypatch, r
     assert out["failing"] == list(result.get("failing") or ["pytest"])
     assert "exit_code" in out and out["stderr_tail"]
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+    assert _narrow(tmp_path) is None
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
 
 
@@ -112,6 +130,7 @@ def test_named_fallback_cannot_stamp_a_green_leg_when_the_mirror_is_skipped(tmp_
     assert out["green"] is False and "run-owned mirror" in out["detail"]
     assert len(calls) == 2
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+    assert _narrow(tmp_path) is None
 
 
 def test_zero_tests_with_no_test_file_among_the_writes_stays_refused(tmp_path, monkeypatch):
@@ -134,6 +153,7 @@ def test_named_fallback_does_not_start_after_the_rerun_budget_expires(tmp_path, 
 
     assert out["green"] is False and len(calls) == 1
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+    assert _narrow(tmp_path) is None
 
 
 def test_non_python_writes_run_nothing(tmp_path, monkeypatch):
@@ -385,7 +405,7 @@ def test_foreign_dependency_zero_run_is_green_and_keeps_its_cause(tmp_path, monk
     monkeypatch.setattr(test_leg_run, "run", _fake_run(FOREIGN))
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is True and out["foreign_dependency"] == {"peer_path": "pkg/peer.py"}
-    record = landing_integrity.test_leg_record(tmp_path, RUN)
+    record = _narrow(tmp_path)
     assert record["zero_run_cause"] == "uncommitted-foreign-dependency" and record["tests_run"] == 0
 
 
@@ -402,6 +422,7 @@ def test_other_zero_runs_still_refuse(tmp_path, monkeypatch, result):
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is False and "foreign_dependency" not in out
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+    assert _narrow(tmp_path) is None
 
 
 PROCESS_ERROR = {"status_after": "indeterminate", "status": "error", "tests_run": 0, "failing": [],
@@ -429,6 +450,7 @@ def test_process_error_twice_is_marked_process_error_within_one_budget(tmp_path,
     assert calls[0]["budget_s"] == ledger_stale_rerun.RERUN_BUDGET_S
     assert calls[1]["budget_s"] <= ledger_stale_rerun.RERUN_BUDGET_S
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+    assert _narrow(tmp_path) is None
 
 
 def test_process_error_then_green_writes_the_leg_record(tmp_path, monkeypatch):
@@ -653,7 +675,7 @@ def test_a_rerun_red_only_at_base_is_green_and_names_the_excused_nodes(tmp_path,
     monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is True and out["failing"] == []
-    assert landing_integrity.test_leg_record(tmp_path, RUN)["excused_red_at_base"] == [RED_AT_BASE]
+    assert _narrow(tmp_path)["excused_red_at_base"] == [RED_AT_BASE]
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
 
 
@@ -671,3 +693,97 @@ def test_a_red_the_run_may_have_caused_is_not_excused(tmp_path, monkeypatch, ext
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is False
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
+
+
+WIDE = "pkg/test_other.py::test_wide"
+WIDER_RED = {"status_after": "fail", "status": "fail", "tests_run": 9, "tests_failed": 1, "failing": [WIDE]}
+LEAK = {**WIDER_RED, "tests_failed": 0, "failing_detail": [{"node_id": WIDE, "message": "managed-temp leak: d/x"}]}
+
+
+def _green_rerun(tmp_path, monkeypatch, run=RUN):
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, run, ["pkg/mod.py"])
+    assert out["green"] is True
+    return out
+
+
+def test_a_green_rerun_creates_no_wider_record_when_the_run_had_none(tmp_path, monkeypatch):
+    _, leg = _stale_row(tmp_path)
+    leg.unlink()
+    _green_rerun(tmp_path, monkeypatch)
+    assert not leg.exists() and _narrow(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
+
+
+@pytest.mark.parametrize("wider", [
+    WIDER_RED,
+    {"status_after": "fail", "status": "error", "tests_run": 0},
+    {**WIDER_RED, "pre_existing": ["pkg/test_other.py::test_else"]},
+    {**WIDER_RED, "pre_existing": [WIDE], "unverified_at_base": [WIDE]},
+])
+def test_a_green_rerun_does_not_override_a_red_wider_record(tmp_path, monkeypatch, wider):
+    _, leg = _stale_row(tmp_path)
+    leg.write_text(json.dumps({**wider, "measured_at": OLD.isoformat()}), encoding="utf-8")
+    before = leg.read_bytes()
+    _green_rerun(tmp_path, monkeypatch)
+    assert leg.read_bytes() == before and _narrow(tmp_path)
+    reason = stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN)
+    assert reason.startswith(STALE_TESTS_REASON)
+    assert "wider test record is red" in reason and "measure the wider test leg again" in reason
+    assert not wider.get("failing") or WIDE in reason
+
+
+@pytest.mark.parametrize("wider", [{**WIDER_RED, "pre_existing": [WIDE]}, LEAK])
+def test_a_non_gating_wider_red_still_lets_the_narrow_green_stand(tmp_path, monkeypatch, wider):
+    _, leg = _stale_row(tmp_path)
+    leg.write_text(json.dumps({**wider, "measured_at": OLD.isoformat()}), encoding="utf-8")
+    _green_rerun(tmp_path, monkeypatch)
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
+
+
+@pytest.mark.parametrize("fault, fresh", [
+    ({}, True),
+    ({"over_budget": True}, False),
+    ({"incomplete_evidence": True}, False),
+    ({"status_after": "error"}, False),
+    ({"tests_run": 0}, False),
+])
+def test_a_wider_red_of_only_designed_red_nodes_does_not_block(tmp_path, monkeypatch, fault, fresh):
+    _, leg = _stale_row(tmp_path)
+    (tmp_path / "pkg" / "test_other.py").write_text(
+        "import pytest\n\n\n@pytest.mark.designed_red\ndef test_wide():\n    assert False\n", encoding="utf-8")
+    leg.write_text(json.dumps({**WIDER_RED, **fault, "measured_at": OLD.isoformat()}), encoding="utf-8")
+    _green_rerun(tmp_path, monkeypatch)
+    assert (stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None) is fresh
+
+
+@pytest.mark.parametrize("wider, fresh", [({**GREEN, "measured_at": OLD.isoformat()}, True), (WIDER_RED, False)])
+def test_a_resumed_run_is_judged_by_the_ancestor_wider_record(tmp_path, monkeypatch, wider, fresh):
+    _, leg = _stale_row(tmp_path)
+    leg.write_text(json.dumps(wider), encoding="utf-8")
+    child = "run-child1"
+    child_dir = measured_rev_record_path(tmp_path, child).parent
+    child_dir.mkdir(parents=True)
+    (child_dir / "run.json").write_text(json.dumps({"resumed_from": RUN}), encoding="utf-8")
+    _green_rerun(tmp_path, monkeypatch, child)
+    assert _narrow(tmp_path, child) and not (child_dir / "test-leg.json").exists()
+    assert (stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, child) is None) is fresh
+
+
+def test_an_older_narrow_record_does_not_vouch_for_a_later_edit(tmp_path, monkeypatch):
+    src, _ = _stale_row(tmp_path)
+    _green_rerun(tmp_path, monkeypatch)
+    src.write_text("x = 2\n", encoding="utf-8")
+    later = (datetime.now(timezone.utc) + timedelta(minutes=1)).timestamp()
+    os.utime(src, (later, later))
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
+
+
+def test_a_green_rerun_that_ran_no_test_for_a_peers_file_makes_the_row_fresh(tmp_path, monkeypatch):
+    _, leg = _stale_row(tmp_path)
+    wider = leg.read_bytes()
+    monkeypatch.setattr(ledger_stale_rerun, "_foreign_dependency", lambda result: {"peer_path": "peer.py"})
+    monkeypatch.setattr(test_leg_run, "run", _fake_run({**GREEN, "tests_run": 0}))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is True and leg.read_bytes() == wider
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None

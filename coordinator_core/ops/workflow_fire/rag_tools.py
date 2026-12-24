@@ -22,17 +22,17 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
     )
 )
 
-_SETTING = "workflow_example_retrieval_repo"
+_SETTING = "workflow_project_rag"
 _LOCAL_MD = "coordinator.local.md"
 # invariant: fails closed. The key counts wherever it opens a line, however spaced or quoted; only a comment is skipped.
 _SETTING_LINE = re.compile(r"^[\s>*`-]*[\"']?" + _SETTING + r"\b[\"'`]?[\s:=]*(.*)$", re.IGNORECASE)
 
 #: Deny rules for a repo that opts out. A permissive permission mode lets an ungranted tool through, so each
 #: server spelling is denied whole. A shell rule matches the start of a command only.
-RAG_DENY_RULES: tuple[str, ...] = ("mcp__example_retrieval_repo", "mcp__example_retrieval_repo") + tuple(
+RAG_DENY_RULES: tuple[str, ...] = ("mcp__project-rag", "mcp__project_rag") + tuple(
     f"{tool}({command})"
     for tool in ("Bash", "PowerShell")
-    for command in ("example-retrieval-repo:*", "project-rag-cli:*", "python -m example_retrieval_repo*", "python3 -m example_retrieval_repo*")
+    for command in ("project-rag:*", "project-rag-cli:*", "python -m project_rag*", "python3 -m project_rag*")
 )
 
 
@@ -77,7 +77,7 @@ def _setting_roots(repo_root: Path) -> list[Path]:
 
 
 def repo_opts_out(repo_root: Path | str | None) -> bool:
-    """True when the repo's `coordinator.local.md` frontmatter sets `workflow_example_retrieval_repo` to anything but on.
+    """True when the repo's `coordinator.local.md` frontmatter sets `workflow_project_rag` to anything but on.
     A line outside the frontmatter counts too, so a slip in the file never restores the grant. A settings file
     that cannot be read, or an unknown value, counts as opted out and warns in one line."""
     if repo_root is None:

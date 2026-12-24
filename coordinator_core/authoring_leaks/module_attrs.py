@@ -1,6 +1,6 @@
 """Alias-binding and attribute-read scan: which `alias.name` reads in a .py file go through a first-party module import.
 
-Pure: both functions take text or a parsed tree; no git, no file reads, no spawn.
+Pure: every function takes text or a parsed tree; no git, no file reads, no spawn.
 `module_aliases` is a regex prefilter and never calls `ast.parse`, so a commit that reads no alias
 pays no parse. `attribute_refs` is the AST confirmation.
 
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from coordinator_core.pyimports import (
     import_test_is_type_checking,
@@ -42,6 +42,59 @@ _IMPORT_STMT = re.compile(r"^(\s*)import\s+(.+)$")
 _FROM_STMT = re.compile(r"^(\s*)from\s+(\.*)([\w.]*)\s+import\s*(.*)$")
 _TC_IF = re.compile(r"^(\s*)if\s+(?:[\w.]*\.)?TYPE_CHECKING\s*:")
 _AS_ITEM = re.compile(r"^([\w.]+)(?:\s+as\s+(\w+))?$")
+
+_STMT_LISTS = frozenset(("body", "orelse", "finalbody", "handlers", "cases"))
+
+
+def walk_nodes(tree: ast.AST) -> "list[ast.AST]":
+    """`list(ast.walk(tree))` (same order), without its per-node generators."""
+    nodes: "list[ast.AST]" = [tree]
+    for node in nodes:  # grows while iterated: breadth first
+        for field in node._fields:
+            value = getattr(node, field, None)
+            if value.__class__ is list:
+                nodes.extend([v for v in value if isinstance(v, ast.AST)])
+            elif isinstance(value, ast.AST):
+                nodes.append(value)
+    return nodes
+
+
+def _preorder(tree: ast.AST) -> "list[ast.AST]":
+    """Every node of `tree` in source pre-order (`ast.NodeVisitor` visit order)."""
+    out: "list[ast.AST]" = []
+    stack: "list[ast.AST]" = [tree]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        kids: "list[ast.AST]" = []
+        for field in node._fields:
+            value = getattr(node, field, None)
+            if value.__class__ is list:
+                kids.extend([v for v in value if isinstance(v, ast.AST)])
+            elif isinstance(value, ast.AST):
+                kids.append(value)
+        kids.reverse()
+        stack.extend(kids)
+    return out
+
+
+def statements(tree: ast.AST, skip_type_checking: bool = False) -> "Iterator[ast.AST]":
+    """Every statement-level node of `tree` (handlers and match cases included), never entering an expression.
+    `skip_type_checking` leaves out the true branch of an `if TYPE_CHECKING:`."""
+    stack: "list[ast.AST]" = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        if skip_type_checking and isinstance(node, ast.If) and import_test_is_type_checking(node.test):
+            stack.extend(reversed(node.orelse))
+            continue
+        kids: "list[ast.AST]" = []
+        for field in node._fields:
+            if field in _STMT_LISTS:
+                value = getattr(node, field, None)
+                if value.__class__ is list:
+                    kids.extend(value)
+        stack.extend(reversed(kids))
 
 
 def _strip_comment(line: str) -> str:
@@ -121,90 +174,48 @@ def module_aliases(text: str, rel: str) -> "dict[str, frozenset[str]]":
     return {alias: frozenset(mods) for alias, mods in found.items()}
 
 
-class _Bindings(ast.NodeVisitor):
-    """Import bindings (TYPE_CHECKING true branch skipped) and every non-import binding name."""
+def _import_bindings(tree: ast.AST, rel: str) -> "tuple[dict[str, set[str]], dict[str, set[str]]]":
+    """`(direct, plain)`: alias -> candidate modules, over the imports outside a TYPE_CHECKING true branch."""
+    direct: "dict[str, set[str]]" = {}
+    plain: "dict[str, set[str]]" = {}
+    for node in statements(tree, skip_type_checking=True):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname:
+                    direct.setdefault(a.asname, set()).add(a.name)
+                else:
+                    root = a.name.split(".", 1)[0]
+                    plain.setdefault(root, {root}).add(a.name)
+        elif isinstance(node, ast.ImportFrom):
+            base = _from_target(rel, node.level or 0, node.module or "")
+            for a in node.names:
+                if a.name == "*" or base is None:
+                    continue
+                direct.setdefault(a.asname or a.name, set()).add(f"{base}.{a.name}")
+    return direct, plain
 
-    def __init__(self, rel: str) -> None:
-        self.rel = rel
-        self.direct: "dict[str, set[str]]" = {}
-        self.plain: "dict[str, set[str]]" = {}
-        self.other: "set[str]" = set()
-        self._tc = 0
 
-    def visit_If(self, node: ast.If) -> None:
-        self.visit(node.test)
-        if import_test_is_type_checking(node.test):
-            self._tc += 1
-            for stmt in node.body:
-                self.visit(stmt)
-            self._tc -= 1
-        else:
-            for stmt in node.body:
-                self.visit(stmt)
-        for stmt in node.orelse:
-            self.visit(stmt)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        if self._tc:
-            return
-        for a in node.names:
-            if a.asname:
-                self.direct.setdefault(a.asname, set()).add(a.name)
-            else:
-                root = a.name.split(".", 1)[0]
-                bucket = self.plain.setdefault(root, {root})
-                bucket.add(a.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if self._tc:
-            return
-        base = _from_target(self.rel, node.level or 0, node.module or "")
-        for a in node.names:
-            local = a.asname or a.name
-            if a.name == "*" or base is None:
-                continue
-            self.direct.setdefault(local, set()).add(f"{base}.{a.name}")
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if not isinstance(node.ctx, ast.Load):
-            self.other.add(node.id)
-
-    def visit_arg(self, node: ast.arg) -> None:
-        self.other.add(node.arg)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.other.add(node.name)
-        self.generic_visit(node)
-
-    visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.other.add(node.name)
-        self.generic_visit(node)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self.other.add(node.name)
-        self.generic_visit(node)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self.other.update(node.names)
-
-    visit_Nonlocal = visit_Global  # type: ignore[assignment]
-
-    def visit_MatchAs(self, node: "ast.MatchAs") -> None:
-        if node.name:
-            self.other.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node: "ast.MatchStar") -> None:
-        if node.name:
-            self.other.add(node.name)
-
-    def visit_MatchMapping(self, node: "ast.MatchMapping") -> None:
-        if node.rest:
-            self.other.add(node.rest)
-        self.generic_visit(node)
+def _other_bindings(nodes: "list[ast.AST]") -> "set[str]":
+    """Every name bound by anything other than an import."""
+    other: "set[str]" = set()
+    for node in nodes:
+        kind = node.__class__
+        if kind is ast.Name:
+            if node.ctx.__class__ is not ast.Load:
+                other.add(node.id)
+        elif kind is ast.arg:
+            other.add(node.arg)
+        elif kind in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
+            other.add(node.name)
+        elif kind in (ast.ExceptHandler, ast.MatchAs, ast.MatchStar):
+            if node.name:
+                other.add(node.name)
+        elif kind in (ast.Global, ast.Nonlocal):
+            other.update(node.names)
+        elif kind is ast.MatchMapping:
+            if node.rest:
+                other.add(node.rest)
+    return other
 
 
 def _chain(node: ast.expr) -> "list[str] | None":
@@ -219,41 +230,37 @@ def _chain(node: ast.expr) -> "list[str] | None":
     return parts
 
 
-class _Reads(ast.NodeVisitor):
-    def __init__(self, bindings: _Bindings) -> None:
-        self.b = bindings
-        self.refs: "dict[tuple[str, str, str], int]" = {}
-
-    def _add(self, alias: str, module: str, name: str, lineno: int) -> None:
-        self.refs.setdefault((alias, module, name), lineno)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        parts = _chain(node) if isinstance(node.ctx, ast.Load) else None
-        if parts is None or len(parts) < 2:
-            self.generic_visit(node)
-            return
+def attribute_refs(tree: ast.AST, rel: str) -> "list[AttrRef]":
+    """Load-context `alias.name` reads whose alias an import in `tree` binds to a dotted module."""
+    direct, plain = _import_bindings(tree, rel)
+    if not (direct or plain):
+        return []
+    nodes = _preorder(tree)
+    other = _other_bindings(nodes)
+    refs: "dict[tuple[str, str, str], int]" = {}
+    inner: "set[int]" = set()  # attributes below a chain already read as a whole
+    for node in nodes:
+        if node.__class__ is not ast.Attribute or node.ctx.__class__ is not ast.Load or id(node) in inner:
+            continue
+        parts = _chain(node)
+        if parts is None:
+            continue
+        below = node.value
+        while isinstance(below, ast.Attribute):
+            inner.add(id(below))
+            below = below.value
         root = parts[0]
-        if root in self.b.other:
-            return
-        for module in self.b.direct.get(root, ()):
-            self._add(root, module, parts[1], node.lineno)
-        imported = self.b.plain.get(root)
+        if root in other:
+            continue
+        for module in direct.get(root, ()):
+            refs.setdefault((root, module, parts[1]), node.lineno)
+        imported = plain.get(root)
         if imported:
             k = 0
             for j in range(len(parts) - 1):
                 if ".".join(parts[: j + 1]) in imported:
                     k = j
-            self._add(root, ".".join(parts[: k + 1]), parts[k + 1], node.lineno)
-
-
-def attribute_refs(tree: ast.AST, rel: str) -> "list[AttrRef]":
-    """Load-context `alias.name` reads whose alias an import in `tree` binds to a dotted module."""
-    bindings = _Bindings(rel)
-    bindings.visit(tree)
-    if not (bindings.direct or bindings.plain):
-        return []
-    reads = _Reads(bindings)
-    reads.visit(tree)
-    out = [AttrRef(a, m, n, ln) for (a, m, n), ln in reads.refs.items()]
+            refs.setdefault((root, ".".join(parts[: k + 1]), parts[k + 1]), node.lineno)
+    out = [AttrRef(a, m, n, ln) for (a, m, n), ln in refs.items()]
     out.sort(key=lambda r: r.lineno)
     return out

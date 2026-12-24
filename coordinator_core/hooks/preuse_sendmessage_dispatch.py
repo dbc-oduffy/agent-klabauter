@@ -31,7 +31,7 @@ import re
 
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.bash_guards.leg_attribution import leg
-from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, run_phased
+from coordinator_core.hooks._preuse_phases import DeadlineStop, check_deadline, run_phased, told_unjudged
 from coordinator_core.ipc import register_op
 
 _KILL_SWITCH = "COORDINATOR_HOOK_PREUSE_SENDMESSAGE_DISPATCH_DISABLED"
@@ -71,7 +71,7 @@ def _claim_once(run_dir: str, agent_id: str) -> bool:
 @register_op("hooks.preuse_sendmessage_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
-    return run_phased("hooks.preuse_sendmessage_dispatch", params, _chain)
+    return run_phased("hooks.preuse_sendmessage_dispatch", params, _chain, told_unjudged)
 
 
 def _chain(params: dict) -> dict:

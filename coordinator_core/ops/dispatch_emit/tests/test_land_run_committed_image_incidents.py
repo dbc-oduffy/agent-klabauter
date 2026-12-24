@@ -168,13 +168,11 @@ def _staged(root) -> list:
     return _git(root, "diff", "--cached", "--name-only").split()
 
 
-def _assert_refused_clean(root, head: str, out: dict, path: str) -> None:
-    """Refused with the named remedy, HEAD unmoved, nothing staged, the peer's dirt still in the worktree."""
-    assert out.get("committed") is False, out
-    assert out.get("refused") == land_run.COMMIT_SET_NOT_RECORDED_HUNKS, out
-    assert path in out["paths"] and "carries unrecorded hunk" in out["error"], out
-    assert "Remedy:" in out["error"] and "peer's hunk never rides this commit" in out["error"], out
-    assert _git(root, "rev-parse", "HEAD").strip() == head
+def _assert_own_image_landed(root, out: dict, own: dict) -> None:
+    """The commit holds exactly the run's recorded image of each path and nothing stays staged."""
+    assert out.get("committed") is True and not out.get("refused"), out
+    for rel, text in own.items():
+        assert _git(root, "show", f"{out['sha']}:{rel}") == text, rel
     assert _staged(root) == [], _staged(root)
 
 
@@ -207,15 +205,14 @@ def test_instance_1_peer_stat_cache_hunks_beside_the_run_never_reach_head_and_th
 
 
 @pytest.mark.parametrize("with_row", [False, True])
-def test_instance_1_a_peer_stat_cache_hunk_added_after_the_measure_refuses_the_land(repo, with_row) -> None:  # noqa: F811
+def test_instance_1_a_peer_stat_cache_hunk_added_after_the_measure_stays_out_and_the_own_hunks_land(repo, with_row) -> None:  # noqa: F811
     token, landing = _stage_kept(repo, peer_before_baseline=False)
     if with_row:
         _row(repo, KEPT)
-    head = _git(repo, "rev-parse", "HEAD").strip()
 
     out = _land(repo, token, landing)
 
-    _assert_refused_clean(repo, head, out, KEPT)
+    _assert_own_image_landed(repo, out, {KEPT: KEPT_OWN, EMIT: EMIT_OWN, STAT: STAT_HEAD})
     _assert_no_foreign_hunk_at_head(repo)
     assert (repo / KEPT).read_text(encoding="utf-8") == KEPT_BOTH
     assert (repo / EMIT).read_text(encoding="utf-8") == EMIT_OWN
@@ -237,15 +234,14 @@ def test_instance_2_a_peers_handler_finished_caller_beside_the_run_never_reaches
 
 
 @pytest.mark.parametrize("with_row", [False, True])
-def test_instance_2_a_peers_handler_finished_hunks_overlaid_after_the_measure_refuse_the_land(repo, with_row) -> None:  # noqa: F811
+def test_instance_2_a_peers_handler_finished_hunks_overlaid_after_the_measure_stay_out_and_the_own_hunk_lands(repo, with_row) -> None:  # noqa: F811
     token, landing = _stage_ipc(repo, peer_before_baseline=False)
     if with_row:
         _row(repo, IPC)
-    head = _git(repo, "rev-parse", "HEAD").strip()
 
     out = _land(repo, token, landing)
 
-    _assert_refused_clean(repo, head, out, IPC)
+    _assert_own_image_landed(repo, out, {IPC: IPC_OWN, ABANDON: ABANDON_HEAD})
     _assert_no_foreign_hunk_at_head(repo)
     assert (repo / IPC).read_text(encoding="utf-8") == IPC_BOTH
     assert (repo / ABANDON).read_text(encoding="utf-8") == ABANDON_PEER

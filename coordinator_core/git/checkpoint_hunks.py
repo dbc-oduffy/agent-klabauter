@@ -222,11 +222,12 @@ def _names_withheld(source: str, held_modules: dict[str, str], held_paths: set[s
     absolute only) or names as a string literal (the path, or a dotted `module[.attr]`), else None."""
     import ast
 
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+
+    nodes = import_closure.shared_nodes(source)
+    if nodes is None:
         return None
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             for mod in (node.module, *(f"{node.module}.{a.name}" for a in node.names)):
                 if mod in held_modules:
@@ -260,27 +261,23 @@ def _module_candidates(path: str) -> list[str]:
 
 def _unparsed(source: Optional[str]) -> bool:
     """True when `source` is present but is not valid Python."""
-    import ast
+    from coordinator_core.authoring_leaks import import_closure
 
-    if source is None:
-        return False
-    try:
-        ast.parse(source)
-    except (SyntaxError, ValueError):
-        return True
-    return False
+    return source is not None and import_closure.parse_shared(source) is None
 
 
 def _imports_module(source: str, module: str) -> bool:
     """True when `source` imports dotted `module` by `import m`, `from m import x` or `from parent import leaf`."""
     import ast
 
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+    from coordinator_core.authoring_leaks.module_attrs import statements
+
+    tree = import_closure.parse_shared(source)
+    if tree is None:
         return False
     parent, _, leaf = module.rpartition(".")
-    for node in ast.walk(tree):
+    for node in statements(tree):
         if isinstance(node, ast.ImportFrom) and not node.level:
             if node.module == module or (node.module == parent and any(a.name == leaf for a in node.names)):
                 return True
@@ -363,15 +360,15 @@ def _definitions(source: Optional[str]) -> tuple[set[str], dict[str, set[str]]]:
     is absent or does not parse. Memoised on the text: the result is shared, never mutate it."""
     import ast
 
-    if not source:
-        return set(), {}
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+    from coordinator_core.authoring_leaks.module_attrs import statements
+
+    tree = import_closure.parse_shared(source) if source else None
+    if tree is None:
         return set(), {}
     names: set[str] = set()
     params: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
+    for node in statements(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             params.setdefault(node.name, set()).update(
@@ -407,19 +404,21 @@ def _new_definitions(live: Optional[str], head: Optional[str]) -> tuple[set[str]
 
 @functools.lru_cache(maxsize=32)
 def _scan_source(source: str) -> Optional[tuple]:
-    """`(tree, import nodes in walk order, attribute names, bare names, {(callee, keyword)})` of `source`, or None when it
-    does not parse. Memoised on the text: one consumer is judged against many producers. Read-only; never mutate."""
+    """`(nodes in walk order, import nodes in walk order, attribute names, bare names, {(callee, keyword)})` of
+    `source`, or None when it does not parse. Memoised on the text: one consumer is judged against many producers.
+    Read-only; never mutate."""
     import ast
 
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    from coordinator_core.authoring_leaks import import_closure
+
+    nodes = import_closure.shared_nodes(source)
+    if nodes is None:
         return None
     imports: list = []
     attrs: set = set()
     names: set = set()
     call_kws: set = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, (ast.ImportFrom, ast.Import)):
             imports.append(node)
         elif isinstance(node, ast.Attribute):
@@ -430,7 +429,7 @@ def _scan_source(source: str) -> Optional[tuple]:
             fn = node.func
             callee = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else None
             call_kws.update((callee or "", kw.arg) for kw in node.keywords if kw.arg)
-    return tree, imports, attrs, names, call_kws
+    return nodes, imports, attrs, names, call_kws
 
 
 def uses_new_definition(
@@ -445,10 +444,14 @@ def uses_new_definition(
     (the safe side). `star=True` also judges a bare name use in a `from module import *` consumer."""
     import ast
 
+    # An absolute import of `module` spells its leaf, a relative one (`package` given) need not; non-ASCII text is
+    # parsed, identifiers are NFKC-folded.
+    if package is None and source.isascii() and module.rpartition(".")[2] not in source:
+        return None
     scan = _scan_source(source)
     if scan is None:
         return None
-    tree, import_nodes, attrs, names, call_kws = scan
+    nodes, import_nodes, attrs, names, call_kws = scan
     parent, _, leaf = module.rpartition(".")
     pkg_parts = package.split(".") if package else []
     imported = False
@@ -479,7 +482,7 @@ def uses_new_definition(
         or any(kw in new_params.get(callee, ()) for callee, kw in call_kws)
     ):
         return None
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Attribute) and node.attr in new_names:
             return f"uses {module}.{node.attr}"
         if star and starred and isinstance(node, ast.Name) and node.id in new_names:
@@ -502,9 +505,10 @@ def consumers_of_withheld_definitions(
     A withheld consumer is itself a producer for the next pass, so the result is a fixpoint. Reads
     objects in-process, zero git spawns; never raises, and an unreadable path judges nothing."""
     try:
+        from coordinator_core.git import call_io_scope
         from coordinator_core.git.git_objects import read_object
         from coordinator_core.git.git_dir import resolve_git_common_dir
-        from coordinator_core.git.git_state import head_blobs
+        from coordinator_core.git.git_state import head_blobs, head_sha
 
         root = Path(root)
         common = resolve_git_common_dir(root)
@@ -514,11 +518,24 @@ def consumers_of_withheld_definitions(
         if not held or not staged:
             return {}
 
+        # A blob id names its content, so its text and HEAD entry hold for the scope; worktree files are re-read.
         def text(blob: Optional[str]) -> Optional[str]:
-            got = read_object(common, blob) if blob else None
-            return got[1].decode("utf-8", "replace") if got else None
+            def read() -> Optional[str]:
+                got = read_object(common, blob) if blob else None
+                return got[1].decode("utf-8", "replace") if got else None
 
-        heads = head_blobs(root, sorted(held | set(staged)))
+            return call_io_scope.memo("withheld-consumer-blob", f"{common}\0{blob}", read)
+
+        wanted = sorted(held | set(staged))
+        if call_io_scope.scope_open():
+            entries: dict = call_io_scope.memo("withheld-consumer-heads", f"{root}\0{head_sha(root)}", dict)
+            unread = [p for p in wanted if p not in entries]
+            if unread:
+                got = head_blobs(root, unread)
+                entries.update({p: got.get(p) for p in unread})
+            heads = {p: entries[p] for p in wanted if entries[p] is not None}
+        else:
+            heads = head_blobs(root, wanted)
 
         def live(path: str) -> Optional[str]:
             try:

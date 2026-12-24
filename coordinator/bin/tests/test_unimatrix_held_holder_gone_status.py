@@ -137,6 +137,18 @@ def test_return_journals_a_plain_held_row_so_status_stops_reading_gone(tmp_path,
     assert "held at the router" in text
 
 
+@pytest.mark.parametrize("held_outcome", [{}, {"outcome": "holder-gone", "since": 1000.0}])
+def test_status_reads_a_dormant_expiry_as_expired_over_the_earlier_held_row(home, held_outcome) -> None:
+    rows = [{"at": 1, "peer": "p", "msg_id": "bb22", "event": "held", **held_outcome},
+            {"at": 2, "peer": "p", "msg_id": "bb22", "event": "failed", "outcome": ms.HELD_EXPIRED_DORMANT}]
+    path = ms.codex_outcomes_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    text = _cli_status(home, "bb22")
+    assert "expired: p took no turn within the hold" in text and "--resend" in text
+    assert "lost" not in text
+
+
 def test_describe_renders_gone_stage_and_a_live_held_row_is_unchanged(home):
     rows = [{"at": 1, "peer": "p", "msg_id": "aa11", "event": "held"}]
     path = ms.codex_outcomes_path(home)

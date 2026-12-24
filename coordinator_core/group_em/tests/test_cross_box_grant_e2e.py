@@ -11,7 +11,9 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -122,6 +124,8 @@ def world(tmp_path, monkeypatch, signed_membership):
     )
     monkeypatch.setattr(member_box, "_autolink", lambda: _Autolink())
     monkeypatch.setattr(member_box, "_roster", lambda: object())
+    # trap: a member named like the machine running the tests would be taken for this box and granted locally.
+    monkeypatch.setattr(socket, "gethostname", lambda: "e2e-issuer-host")
     for var in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.chdir(repo)
@@ -141,12 +145,12 @@ def world(tmp_path, monkeypatch, signed_membership):
         if mode == "grant":
             reply = relay.grant(
                 arg, stdin_text, peer=ids["a"],
-                receive=lambda env: suite_grant.receive_relayed_grant(env, home=home_b),
+                receive=lambda env, member: suite_grant.receive_relayed_grant(env, peer=member, home=home_b),
             )
         elif mode == "revoke":
             reply = relay.revoke(
                 arg, stdin_text, peer=ids["a"],
-                receive=lambda env: relayed_grant_peer.receive_relayed_revoke(env, home_b),
+                receive=lambda env, member: relayed_grant_peer.receive_relayed_revoke(env, home_b, member),
             )
         else:
             reply = relay.keypin(
@@ -332,12 +336,12 @@ def _pinned_world(w, peer, pin_key_of):
             if mode == "grant":
                 reply = relay.grant(
                     arg, stdin_text, peer=peer,
-                    receive=lambda env: suite_grant.receive_relayed_grant(env, home=home_b),
+                    receive=lambda env, member: suite_grant.receive_relayed_grant(env, peer=member, home=home_b),
                 )
             elif mode == "revoke":
                 reply = relay.revoke(
                     arg, stdin_text, peer=peer,
-                    receive=lambda env: relayed_grant_peer.receive_relayed_revoke(env, home_b),
+                    receive=lambda env, member: relayed_grant_peer.receive_relayed_revoke(env, home_b, member),
                 )
             else:
                 reply = relay.keypin(
@@ -400,15 +404,20 @@ def signing_keys(tmp_path_factory):
     return {name: _keygen(root / name) for name in ("signer", "machine-a", "gipsy")}
 
 
-def _install_membership(w, machine_a_box_id, gipsy_box_id):
-    """Replace both homes' verified membership with name-keyed rows `machine-a`/`gipsy` carrying the given signed `box_id`s."""
+def _install_membership(w, machine_a_box_id, gipsy_box_id, only=("machine-a", "gipsy")):
+    """Replace both homes' verified membership with name-keyed rows `machine-a`/`gipsy` carrying the given signed `box_id`s
+    (None: a row without one); `only` names the rows kept."""
     keys, mem = w["keys"], member_box._membership()
     snap = None
     for name, box_id in (("machine-a", machine_a_box_id), ("gipsy", gipsy_box_id)):
+        if name not in only:
+            continue
         member = {
             "box": name, "host": f"{name}.local", "user": "tester", "relay_pub": keys[name][1],
-            "from_cidrs": ["10.0.0.0/24"], "box_id": box_id,
+            "from_cidrs": ["10.0.0.0/24"],
         }
+        if box_id is not None:
+            member["box_id"] = box_id
         snap = mem.next_snapshot(snap, {"op": "join", "member": member})
     parent = w["home_a"].parent
     scratch = parent / f"membership-scratch-{len(list(parent.glob('membership-scratch-*')))}"
@@ -489,3 +498,137 @@ def test_neither_resolver_takes_the_engine_identity_alias():
     mini = [{"box": "mac-mini"}]
     assert member_box.member_name_for_issuer(mini, "box-65fdb5b0") is None
     assert member_box._membership().member_for_box_id(mini, "box-65fdb5b0") is None
+
+
+@pytest.fixture
+def unsigned_world(opaque_world):
+    """Both boxes have an opaque id that no signed row carries; each holds its own member's relay key."""
+    w = opaque_world
+    box_registry._identity_path(w["home_b"]).unlink()
+    b_id = box_registry.ensure_identity(w["home_b"])
+    assert b_id.startswith("box-") and b_id != w["ids"]["a"]
+    _install_membership(w, None, None)
+    bodies = {str(w["home_a"]): w["keys"]["machine-a"][1].split()[1], str(w["home_b"]): w["keys"]["gipsy"][1].split()[1]}
+    w["mp"].setattr(member_box, "_own_relay_bodies", lambda: {bodies[os.environ["COORDINATOR_SETTINGS_HOME"]]})
+    return w
+
+
+def _stored(w):
+    return json.loads(_relayed_file(w).read_text(encoding="utf-8"))
+
+
+def test_unsigned_ids_on_both_boxes_need_no_signature_to_grant_check_and_revoke(unsigned_world, capsys):
+    w = unsigned_world
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    code, out = _grant(w, capsys)
+    assert code == 0, out
+    assert [(m, r.get("ok")) for m, r in replies] == [("grant", False), ("keypin", True), ("grant", True)]
+    body = _stored(w)
+    assert (body["issuer_member"], body["envelope"]["issuer_box_id"]) == ("machine-a", "machine-a")
+    code, out = _check(w, capsys)
+    assert code == 0 and "basis: group-em-grant" in out
+    _as(w, "a", HOLDER)
+    assert w["cli"].main(["group-em-revoke", w["target"]]) == 0
+    capsys.readouterr()
+    code, out = _check(w, capsys)
+    assert code != 0 and "revoked" in out
+
+
+def test_a_grant_stamped_with_another_members_name_is_wrong_grantee_box(unsigned_world, capsys):
+    w = unsigned_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    env = {k: v for k, v in _stored(w)["envelope"].items() if k != "sig"}
+    resigned = box_key.sign({**env, "grantee_box_id": "machine-a"}, w["home_a"])
+    _as(w, "b", PEER)
+    reply = suite_grant.receive_relayed_grant(resigned, peer="machine-a", home=w["home_b"])
+    assert reply == {"ok": False, "reason": "wrong_grantee_box"}
+
+
+def test_a_member_cannot_use_a_key_pinned_for_another_member(unsigned_world, capsys):
+    """The tag is symmetric: gipsy holds machine-a's key, so only the proven member name tells them apart."""
+    w = unsigned_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    good, a_id = _stored(w)["envelope"], w["ids"]["a"]
+    box_key.pin_peer_key(a_id, base64.b64encode(box_key.ensure_key(w["home_a"])).decode(), w["home_b"])
+    _relayed_file(w).unlink()
+    _as(w, "b", PEER)
+    for claimed in ("machine-a", a_id):
+        env = box_key.sign({**{k: v for k, v in good.items() if k != "sig"}, "issuer_box_id": claimed}, w["home_a"])
+        reply = suite_grant.receive_relayed_grant(env, peer="gipsy", home=w["home_b"])
+        assert reply["ok"] is False and reply["reason"].startswith("bad_signature:no_pin")
+        assert not _relayed_file(w).exists()
+
+
+def test_a_member_cannot_revoke_another_members_grant(unsigned_world, capsys):
+    w = unsigned_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    box_key.pin_peer_key("gipsy", base64.b64encode(b"g" * 32).decode(), w["home_b"])
+    key = box_key._key_path(w["home_a"])
+    key.write_bytes(base64.b64encode(b"g" * 32))
+    env = box_key.sign(
+        {
+            "kind": suite_grant.REVOKE_KIND, "issuer_box_id": "machine-a", "issuer_session_id": HOLDER,
+            "grantee_session_id": PEER, "grantee_box_id": "gipsy", "revoked_at": suite_grant._iso(suite_grant.time.time()),
+        },
+        w["home_a"],
+    )
+    _as(w, "b", PEER)
+    out = relayed_grant_peer.receive_relayed_revoke(env, w["home_b"], "gipsy")
+    assert out == {"ok": False, "reason": "issuer_mismatch"} and _relayed_file(w).is_file()
+
+
+def test_a_stored_grant_stops_counting_when_its_issuer_leaves_the_membership(unsigned_world, capsys):
+    w = unsigned_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    assert _check(w, capsys)[0] == 0
+    _install_membership(w, None, None, only=("gipsy",))
+    code, out = _check(w, capsys)
+    assert code != 0 and "not_member" in out and "basis:" not in out
+
+
+def test_a_grant_stored_before_the_member_was_recorded_still_checks_and_can_be_revoked(opaque_world, capsys):
+    """Stored by the earlier engine: the signed opaque id on the envelope and no `issuer_member`."""
+    w = opaque_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    body = _stored(w)
+    assert body.pop("issuer_member") == "machine-a" and body["envelope"]["issuer_box_id"] == w["ids"]["a"]
+    _relayed_file(w).write_text(json.dumps(body), encoding="utf-8")
+    assert _check(w, capsys)[0] == 0
+    w["mp"].setattr(member_box, "_own_relay_bodies", lambda: {w["keys"]["machine-a"][1].split()[1]})
+    _as(w, "a", HOLDER)
+    assert w["cli"].main(["group-em-revoke", w["target"]]) == 0
+    capsys.readouterr()
+    code, out = _check(w, capsys)
+    assert code != 0 and "revoked" in out
+
+
+@pytest.mark.parametrize("why", ["not_member", "membership_unverified"])
+def test_an_unproven_peer_is_refused_even_when_the_payload_names_a_pinned_member(unsigned_world, capsys, why):
+    """Nothing falls back to the payload's issuer id once a peer was given."""
+    w = unsigned_world
+    _pinned_world(w, "machine-a", "machine-a")
+    assert _grant(w, capsys)[0] == 0
+    grant = _stored(w)["envelope"]
+    revoke = box_key.sign(
+        {
+            "kind": suite_grant.REVOKE_KIND, "issuer_box_id": "machine-a", "issuer_session_id": HOLDER,
+            "grantee_session_id": PEER, "grantee_box_id": "gipsy", "revoked_at": suite_grant._iso(suite_grant.time.time()),
+        },
+        w["home_a"],
+    )
+    _as(w, "b", PEER)
+    peer = "ghost"
+    if why == "membership_unverified":
+        peer = "machine-a"
+        shutil.rmtree(member_box._membership().membership_dir(w["home_b"]))
+    out = relayed_grant_peer.receive_relayed_revoke(revoke, w["home_b"], peer)
+    assert out["ok"] is False and out["reason"].startswith(why) and _relayed_file(w).is_file()
+    _relayed_file(w).unlink()
+    out = suite_grant.receive_relayed_grant(grant, peer=peer, home=w["home_b"])
+    assert out["ok"] is False and out["reason"].startswith(why) and not _relayed_file(w).exists()

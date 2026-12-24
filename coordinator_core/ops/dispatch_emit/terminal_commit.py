@@ -83,8 +83,8 @@ Negative-spec:
     ``Grind-Row:`` trailer per landed row; it drops ledger-root paths and deletions git cannot
     see, reports them, and carries no ``stranded``/``undeclared_dirty``. Carrying ``halted_by`` too is refused.
   - Lands a file the run's review stage wrote outside the declared writes as review residue (named
-    files only, admitted by a review-stage touch record; ``Review-Residue:`` trailers), or refuses
-    ``review-edit-unlanded`` naming the files; never leaves it silently dirty.
+    files only, admitted by a review-stage touch record; ``Review-Residue:`` trailers), or records a
+    ``review-edit-unlanded`` provenance row per file; never leaves it silently dirty.
   - Names dirty engine-owned paths outside the landing under ``engine_residue`` (``residue_classes``;
     ``engine_residue_total`` when capped, ``None`` when unreadable): advisory, never staged.
   - Does NOT commit a dirty file no chunk declares and the run does not own: ``undeclared_dirty``
@@ -360,6 +360,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import (  # noq
     _declared_reconcile,
     _review_floor_note,
     _staged_outside_slices_provenance,
+    _provenance_entry,
     _error,
     _merge_landing_plan,
     _land_merge_artifacts,
@@ -591,6 +592,42 @@ def _kept_blob_supply(
     return {path: blobs[path] for path, _holder in holds if path in blobs}
 
 
+def _beyond_journal(worktree_root: Path, run_id: str, paths: Sequence[str], blobs: dict) -> set:
+    """The journaled or adopted ``paths`` whose measured blob is not HEAD plus the run's journaled edits (and the
+    lines its stage adopted): it holds a line no record accounts for, so it is never supplied unless the EM accepted
+    exactly those bytes (``hand_edit_record.accepted_blobs``). A path with neither record is not judged."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import hand_edit_record, own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.own_delta_live import derive_own_delta
+
+    home = record_dir(worktree_root, run_id)
+    journal = own_edit_journal.entries(home)
+    adopted = hand_edit_record.adopted_blobs(worktree_root, run_id)
+    judged = [
+        p for p in paths
+        if (p in journal or p in adopted) and blobs[p] not in hand_edit_record.accepted_blobs(home, p)
+    ]
+    if not judged:
+        return set()
+    head = HeadView(worktree_root, judged)
+    common = resolve_git_common_dir(worktree_root)
+    taken = derive_own_delta(worktree_root, run_id, [p for p in judged if p in adopted])
+    out: set = set()
+    for p in judged:
+        if p in taken:
+            image = taken[p].image
+        else:
+            head_raw = head.head_bytes(p) if head.entry(p) is not None else None
+            image = own_edit_journal.replay(head_raw, journal[p], root=worktree_root, path=p)
+        stored = read_object(common, blobs[p])
+        if image is None or stored is None or stored[1].replace(b"\r\n", b"\n") != image:
+            out.add(p)
+    return out
+
+
 def _measured_blob_supply(
     worktree_root: Path, art_run_id: object, landing: Sequence[str], expected: dict,
 ) -> dict:
@@ -625,11 +662,50 @@ def _measured_blob_supply(
     moved = set(_paths_committed_since(worktree_root, base, drifted))
     common = resolve_git_common_dir(worktree_root)
     out: dict = {}
+    withheld = moved | _beyond_journal(worktree_root, art_run_id, drifted, blobs)
     for p in drifted:
-        stored = retry_past_stall(common, lambda p=p: _read_object(common, blobs[p])) if p not in moved else None
+        stored = retry_past_stall(common, lambda p=p: _read_object(common, blobs[p])) if p not in withheld else None
         if stored is not None and stored[0] == "blob" and hashlib.sha256(stored[1]).hexdigest() == expected[p]:
             out[p] = blobs[p]
     return out
+
+
+def _unrecorded_writes(
+    worktree_root: Path, run_id: object, paths: Sequence[str], supplied: dict, *, whole: bool,
+    session_id: Optional[str], inline_review: object, by_claim: Optional[set] = None,
+) -> dict:
+    """The refusal fields when no record shows the run wrote the bytes this commit takes for one of ``paths`` (its
+    supplied blob, else the worktree file), by the proof ``dispatch.land_run`` asks (``write_proof``); {} when all are its own."""
+    if not isinstance(run_id, str) or not run_id or not paths:
+        return {}
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import hand_edit_record, land_run, write_proof
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+    from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
+        credit_review_rewords, own_delta_union, review_sidecar_paths,
+    )
+
+    common = resolve_git_common_dir(worktree_root)
+    landing = {p: found[1] for p in paths if p in supplied and (found := read_object(common, supplied[p])) is not None}
+    params = {"inline_review": inline_review, "session_id": session_id}
+    union = credit_review_rewords(
+        worktree_root, own_delta_union(worktree_root, run_id), review_sidecar_paths(worktree_root, run_id, params),
+    )
+    left = write_proof.unproven(
+        worktree_root, run_id, paths, union, whole=whole, landing=landing, session_id=session_id,
+        by_claim=by_claim, own_bytes=land_run._own_bytes_now(worktree_root, None, session_id, run_id, inline_review),
+    )
+    if not left:
+        return {}
+    text = write_proof.remedy(worktree_root, run_id, left, union, landing=landing, whole_route=whole)
+    offers = {p: blob_sha(landing[p]) for p in left if p in landing}
+    if offers:
+        hand_edit_record.offer_blobs(record_dir(worktree_root, run_id), offers)
+    return {
+        "message": f"landing refused: {text}", "refused": write_proof.NO_RECORD_OF_A_WRITE, "unlanded_paths": sorted(left),
+    }
 
 
 KEPT_BLOB_STALE = "kept-blob-stale"
@@ -1580,8 +1656,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     A file the run's review stage wrote (per-agent touch records since the run began) that is still
     dirty, uncontested and declared by no sibling run rides the one commit as ``review_residue``
     (a ``Review-Residue:`` trailer each). One that cannot land (``peer-contested``, ``deleted``,
-    ``out-of-worktree``) refuses before anything lands: ``refused: "review-edit-unlanded"`` with
-    ``review_edits_unlanded`` ({path: reason}). An unanswerable source lands the commit with
+    ``out-of-worktree``) stays in the tree and the commit lands: a ``review-edit-unlanded`` ``provenance`` row
+    names each with its reason. An unanswerable source lands the commit with
     ``ok: false`` and ``review_edits: null``; a landed residue path still dirty sets ``ok: false``
     and ``review_residue_dirty``.
 
@@ -3017,7 +3093,10 @@ def _terminal_commit_inner(
     obliged_files = [p for p in commit_obliged if p not in obliged_dirs]
 
     stage("terminal_commit.snapshot")
-    _run_touched.write_touched_json(worktree_root, review_run_id)
+    from coordinator_core.ops._path_guard import safe_id
+
+    if review_run_id and safe_id(review_run_id) and ask_record_dir(worktree_root, review_run_id).is_dir():
+        _run_touched.write_touched_json(worktree_root, review_run_id)
     _prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     _slice = _prep.get("slice_files") if isinstance(_prep, dict) else None
     if isinstance(_slice, list):
@@ -3449,6 +3528,7 @@ def _terminal_commit_inner(
     )
     if left_out_map:
         scope["peer_held_left"] = left_out_map
+    left_rows: list = []
     if snapshot is not None and session_id:
         from coordinator_core.ops.dispatch_emit.run_leftovers import run_touched_left
 
@@ -3457,12 +3537,10 @@ def _terminal_commit_inner(
             [*all_paths, *deleted_paths, *run_owned, *owned_deletions], left_out_map,
         )
         if leftovers:
-            scope.update(root=worktree_root, request=request, snapshot=snapshot, session_id=session_id)
-            if close_ctx is not None:
-                close_ctx.clear()
-            return _with_process_withheld(_with_siblings({
-                "committed": False, "refused": "run-touched-left", "run_touched_left": leftovers,
-            }))
+            left_rows += [
+                _provenance_entry("run-touched-left", "the run touched it and this commit leaves it dirty", p)
+                for p in leftovers
+            ]
     run_owned = _bar_stranded(run_owned)
     # Trap: a slice file is any file changed since the run base, a concurrent run's included; an
     # own-dir file whose blob drops lines a foreign commit added since the base is that run's dirt.
@@ -3672,14 +3750,10 @@ def _terminal_commit_inner(
                 | _sole_run_review_writes(worktree_root, read_session, read_run_id, inline_review)
             ),
         )
-        if verdict.halt:
-            return _error(
-                "review-stage edit(s) outside this run's commit cannot land: "
-                + ", ".join(f"{p} ({why})" for p, why in verdict.halt.items())
-                + ". Commit or release them, then re-fire",
-                refused="review-edit-unlanded",
-                review_edits_unlanded=dict(verdict.halt),
-            )
+        left_rows += [
+            _provenance_entry("review-edit-unlanded", f"review-stage edit left in the tree: {why}", p)
+            for p, why in verdict.halt.items()
+        ]
         review_land = tuple(_bar_stranded(list(verdict.land)))
         review_unanswerable = verdict.unanswerable
         all_paths.extend(p for p in review_land if p not in all_paths)
@@ -4157,6 +4231,8 @@ def _terminal_commit_inner(
         )
         if outcome_path and outcome_path not in all_paths:
             all_paths = [*all_paths, outcome_path]
+    # invariant: a merge's own changes are proven by its other parent, so only what the run adds is judged.
+    judged_set = {*all_paths, *deleted_paths}
     merge_plan = _merge_landing_plan(
         worktree_root, all_paths, deleted_paths,
         product={*declared_writes, *run_owned},
@@ -4517,6 +4593,36 @@ def _terminal_commit_inner(
                         if p not in closure_withheld
                     }
 
+    from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
+
+    engine_written = {
+        *receipt_paths, *companions, *seam_own,
+        *(p for p in (artifacts.paths() if artifacts is not None else ()) if artifacts.class_of(p) != "docs-stage"),
+        *(p for p in (note_rel, ask_note_rel, bookkeeping_record_path, cited_sizing, allowlist_path, request.plan_path) if p),
+    }
+
+    by_claim: set = set()
+
+    def _unrecorded_now() -> dict:
+        """The proof over the commit's final paths, whichever route added them, and the bytes it takes now."""
+        if anchor_only:
+            return {}
+        final = [
+            p for p in (*commit_params["paths"], *deleted_paths)
+            if (p in judged_set or merge_plan is None) and p not in engine_written and not is_record_path(p)
+        ]
+        return _unrecorded_writes(
+            worktree_root, art_run_id, final, commit_params.get("supplied_blobs") or {}, whole=merge_plan is None,
+            session_id=session_id, inline_review=inline_review, by_claim=by_claim,
+        )
+
+    unrecorded = _unrecorded_now()
+    judged_hashes = commit_params.get("expected_content_sha256")
+    if unrecorded:
+        _unstamp_landed()
+        _remove(worktree_root, receipt_paths)
+        return _error(**unrecorded)
+
     landed_now = set(all_paths)
     unlanded = [p for p in obliged_changed if p not in landed_now]
     if unlanded:
@@ -4680,6 +4786,10 @@ def _terminal_commit_inner(
     def _attempt():
         from coordinator_core.ops.dispatch_emit import land_intent
         from coordinator_core.ops.workflow_fire.finalizer import authorize_product
+        # invariant: a retry that takes other bytes than the ones judged asks the proof again.
+        late = _unrecorded_now() if commit_params.get("expected_content_sha256") != judged_hashes else {}
+        if late:
+            return {"committed": False, "sha": None, "error": late["message"], **{k: v for k, v in late.items() if k != "message"}}
         authorize_product(
             worktree_root, all_paths, deleted_paths, reviewed_bytes,
             host_metadata={'terminal-receipts': receipt_paths,
@@ -4788,13 +4898,22 @@ def _terminal_commit_inner(
         left_behind = _session_left_behind(
             worktree_root, session_id, [*all_paths, *deleted_paths, *untrack], claims_before, _claimed_or_held,
         )
-    held_report = _dirty_held_by_halted_run(worktree_root, halted_held)
-    if held_report:
-        reply["held_by_halted_run"] = held_report
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    hand_edit_record.add_note(
+        reply, "held_by_halted_run", lambda: _dirty_held_by_halted_run(worktree_root, halted_held),
+    )
     if sibling_withheld:
         reply["sibling_withheld"] = dict(sibling_withheld)
     if foreign_excluded:
         reply[_ls.FOREIGN_EXCLUDED_KEY] = foreign_excluded
+    if reply.get("committed") and by_claim & set(all_paths):
+        reply["landed_by_claim"] = sorted(by_claim & set(all_paths))
+    if reply.get("committed"):
+        hand_edit_record.add_note(
+            reply, "shell_overlaps",
+            lambda: hand_edit_record.overlap_notes(worktree_root, art_run_id, [*all_paths, *deleted_paths]),
+        )
     if closure_withheld:
         reply["own_hunk_closure_withheld"] = dict(sorted(closure_withheld.items()))
     if measured_supplied:
@@ -4809,14 +4928,14 @@ def _terminal_commit_inner(
         from coordinator_core.ops.dispatch_emit import land_intent
 
         land_intent.mark(land_intent.PHASE_COMMITTED, str(reply["sha"]))
-        reply["landed"] = landed_reply_line(
+        hand_edit_record.add_note(reply, "landed", lambda: landed_reply_line(
             # A source-only landing names no target as verifying it.
             str(reply["sha"]), manifest if ask_run_dir is not None and source_only is None else None,
             params.get("targeted_tests"),
             landed_deliverables(
                 worktree_root, ledger, _run_id_of(params, ask_run_dir, script_path_raw), all_paths,
             ) if ask_run_dir is not None else (),
-        )
+        ))
         token_state["landed"] = True
         # Spend at landing, before any post-commit step, so a repeat call finds the receipt.
         _settle_token(token_state, landed=True, receipt={
@@ -4855,7 +4974,7 @@ def _terminal_commit_inner(
             reply["owed_to_em"] = source_only.owed()
             reply["targeted_tests_check"] = "owed"
             reply["exact_tests"] = source_only.result["exact_tests"]
-            reply["landed"] = f"{reply['landed']}; {source_only.owed_line()}"
+            reply["landed"] = "; ".join(filter(None, (reply.get("landed"), source_only.owed_line())))
     if not reply.get("committed"):
         _remove(worktree_root, receipt_paths)
         receipt_paths = []
@@ -5415,8 +5534,8 @@ def _terminal_commit_inner(
             reply[key] = integrity_extra[key]
     if test_count_advisory:
         reply["advisory"] = [*reply.get("advisory", ()), *test_count_advisory]
-    if unreviewed_rows:
-        reply["provenance"] = [*reply.get("provenance", ()), *unreviewed_rows]
+    if unreviewed_rows or left_rows:
+        reply["provenance"] = [*reply.get("provenance", ()), *unreviewed_rows, *left_rows]
     reply["receipts"] = receipt_paths
     reply["receipt_coverage"] = "written" if receipt_paths else "unidentified"
     if (

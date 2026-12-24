@@ -135,7 +135,7 @@ def test_shim_body_missing_interpreter_and_missing_script_read_the_same_shape() 
 # rungs, and losing either must still be caught.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_BODY_SHAPE_CHECKSUM = "76d2f71c19f5b74538bc6071230264e3fd3177e1a864f6d1ee65c7ffa20ecf3a"
+_EXPECTED_BODY_SHAPE_CHECKSUM = "c1e52b32419854d7e7c4f58f21a78c3c2bf90e6d5b1f50c46c837b4a3b5aa5e3"
 
 _BAKED_PY_PLACEHOLDER = "<BAKED-INTERPRETER>"
 
@@ -1048,6 +1048,8 @@ def _run_both_emitted_hooks(tmp_path, settings_home) -> dict[str, CompletedProce
     env = dict(os.environ)
     env["COORDINATOR_SETTINGS_HOME"] = settings_home.as_posix()
     env["COORDINATOR_SESSION_ID"] = "pair-test"
+    # Trap: the fallback rungs read $HOME; the box's own installed hook there would answer for the fixture.
+    env["HOME"] = env["USERPROFILE"] = (tmp_path / "no-such-home").as_posix()
     results = {}
     for label, body in bodies.items():
         hook = tmp_path / f"hook-{label}"
@@ -1407,3 +1409,67 @@ def test_registry_repo_roots_skips_slugs_urls_and_non_strings(monkeypatch: pytes
     )
 
     assert [key for key, _ in ghi._registry_repo_roots("")] == ["repos.fifa_stats"]
+
+
+def _run_hook_with_a_failing_forwarder(tmp_path: Path, body: str) -> "CompletedProcess[str]":
+    coord_bin = tmp_path / "coord-bin"
+    coord_bin.mkdir()
+    (coord_bin / "tool").write_text(
+        "#!/usr/bin/env python3\nimport sys\nprint('ran', *sys.argv[1:])\n", encoding="utf-8"
+    )
+    forwarder = tmp_path / "settings-home" / "bin" / "tool"
+    forwarder.parent.mkdir(parents=True)
+    forwarder.write_text("exit 7\n", encoding="utf-8", newline="\n")
+    forwarder.chmod(0o755)
+    hook = tmp_path / "hook"
+    hook.write_text(body, encoding="utf-8", newline="\n")
+    env = dict(os.environ)
+    env["COORDINATOR_SETTINGS_HOME"] = (tmp_path / "settings-home").as_posix()
+    env["HOME"] = (tmp_path / "home").as_posix()
+    env["GIT_INDEX_FILE"] = "next-index-7.lock"
+    return subprocess.run(
+        [_sh(), str(hook), "MSG"], capture_output=True, text=True, env=env
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the extensionless native forwarder rung is POSIX-only")
+def test_advisory_shim_survives_a_failing_forwarder(tmp_path: Path) -> None:
+    invoke = f'"$_PY" "$SCRIPT" "$@" {ghi._INDEX_ARG_SH} || echo "tool failed" 1>&2\nexit 0'
+    body = _shim_body((tmp_path / "coord-bin").as_posix(), "tool", invoke, advisory=True)
+
+    result = _run_hook_with_a_failing_forwarder(tmp_path, body)
+
+    assert result.returncode == 0, result.stderr
+    assert "tool forwarder exited 7" in result.stderr
+    assert result.stdout.strip() == "ran MSG --git-index-file=next-index-7.lock"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the extensionless native forwarder rung is POSIX-only")
+def test_a_verdict_shim_still_ends_with_its_forwarder_status(tmp_path: Path) -> None:
+    body = _shim_body((tmp_path / "coord-bin").as_posix(), "tool", 'exec "$_PY" "$SCRIPT" "$@"')
+
+    result = _run_hook_with_a_failing_forwarder(tmp_path, body)
+
+    assert result.returncode == 7
+    assert result.stdout == ""
+
+
+def test_prepare_commit_msg_is_installed_advisory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    emitted: dict = {}
+    monkeypatch.setattr(ghi, "_ensure_hook", lambda bin_dir, **kwargs: emitted.update(kwargs) or 0)
+    monkeypatch.setattr(ghi, "_resolve_coord_bin", lambda *args, **kwargs: "/fake/coord/bin")
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda bin_dir, script_name: None)
+    monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda script_name: None)
+
+    assert ghi.ensure_prepare_commit_msg_hook("/fake/bin", root=str(tmp_path)) == 0
+
+    body = emitted["fresh_body"]
+    forwards = [line for line in body.splitlines() if '"$_fwd" "$@"' in line]
+    assert len(forwards) == 2
+    assert all("exec" not in line and "&& exit 0;" in line for line in forwards)
+    assert 'exec "$_PY"' not in body
+    assert body.rstrip().endswith("\nexit 0")
+    assert body.count(ghi._INDEX_ARG_SH) == 3
+    block = emitted["append_block"]
+    assert block.count(ghi._INDEX_ARG_SH) == 2
+    assert " || true\n" in block

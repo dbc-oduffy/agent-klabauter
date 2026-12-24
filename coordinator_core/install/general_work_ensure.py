@@ -16,15 +16,29 @@ from pathlib import Path
 
 _SCRIPT_REL = ("coordinator", "bin", "general-work-root.py")
 _EXIT_REFUSED = 3
+_EXIT_AMBIGUOUS = 4
 
 
 @dataclass(frozen=True)
 class GeneralWorkEnsureOutcome:
-    """status: ensured | refused | script_missing | failed. Never raised; install continues."""
+    """status: ensured | refused | ambiguous | script_missing | failed. Never raised; install continues.
+
+    `detail` is the script's stderr line (on `ensured`, set only when a checkout was adopted);
+    `matches` lists the unregistered checkouts of an `ambiguous` outcome.
+    """
 
     status: str
     root: str | None = None
     detail: str = ""
+    matches: tuple[str, ...] = ()
+
+
+def _last_json(text: str) -> dict:
+    try:
+        data = json.loads(text.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _load_script(script: Path):
@@ -56,10 +70,11 @@ def ensure_general_work_root(coordinator_root: Path | str | None) -> GeneralWork
         return GeneralWorkEnsureOutcome("failed", detail=f"{type(exc).__name__}: {exc}")
     if code == _EXIT_REFUSED:
         return GeneralWorkEnsureOutcome("refused", detail=(err.getvalue() or out.getvalue()).strip())
+    if code == _EXIT_AMBIGUOUS:
+        matches = tuple(str(m) for m in _last_json(out.getvalue()).get("matches", ()))
+        return GeneralWorkEnsureOutcome("ambiguous", detail=err.getvalue().strip(), matches=matches)
     if code != 0:
         return GeneralWorkEnsureOutcome("failed", detail=f"exit {code}: {err.getvalue().strip()}")
-    try:
-        root = json.loads(out.getvalue().strip().splitlines()[-1]).get("root")
-    except (ValueError, IndexError, AttributeError):
-        root = None
-    return GeneralWorkEnsureOutcome("ensured", root=root)
+    return GeneralWorkEnsureOutcome(
+        "ensured", root=_last_json(out.getvalue()).get("root"), detail=err.getvalue().strip()
+    )

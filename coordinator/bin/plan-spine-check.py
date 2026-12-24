@@ -1316,6 +1316,44 @@ def _render(report: dict) -> str:
     return "\n".join(lines)
 
 
+JSON_STDOUT_CAP_BYTES = 32_768
+
+
+def _emit_bounded_json(payload: dict, anchor_path: Path | None) -> None:
+    rendered = json.dumps(payload, indent=2)
+    if len(rendered.encode("utf-8")) <= JSON_STDOUT_CAP_BYTES:
+        print(rendered)
+        return
+    import tempfile
+
+    root = _repo_root_of(anchor_path) if anchor_path is not None else None
+    spill_dir: "Path | None" = None
+    if root is not None:
+        spill_dir = root / ".coordinator-local" / "ceremony-output"
+        spill_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(spill_dir) if spill_dir is not None else None,
+        prefix="plan-spine-check-",
+        suffix=".json",
+        delete=False,
+    ) as fh:
+        fh.write(rendered + "\n")
+        spill = Path(fh.name)
+    reports = payload.get("reports") or []
+    summary = {
+        "truncated": True,
+        "full_output_path": str(spill),
+        "plan_count": len(reports),
+        "verdicts": [
+            {"path": r.get("path"), "verdict": r.get("verdict"), "row_count": len(r.get("rows") or [])}
+            for r in reports[:32]
+        ],
+    }
+    print(json.dumps(summary, indent=2))
+
+
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(
         prog="plan-spine-check",
@@ -1337,7 +1375,7 @@ def main(argv: "list[str] | None" = None) -> int:
         return EXIT_UNREADABLE
 
     if args.json:
-        print(json.dumps({"reports": reports}, indent=2))
+        _emit_bounded_json({"reports": reports}, Path(args.plans[0]) if args.plans else None)
     else:
         for report in reports:
             print(_render(report))

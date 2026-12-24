@@ -431,8 +431,8 @@ def _engine(source_root: Path, stamps: Path, *, wait_prewarm: bool) -> Iterator[
 def _client_request(env: dict, root: Path, repo: Path) -> bool:
     """One hook request for `repo` through the warm client, from a fresh process rooted at the clone."""
     msg = {"jsonrpc": "2.0", "id": 1, "method": "hooks.preuse_bash_dispatch", "_origin_worktree": str(repo),
-           "params": {"hook_event_name": "PreToolUse", "session_id": _SESSION, "cwd": str(repo), "tool_name": "Bash",
-                      "tool_input": {"command": "git status"}}}
+           "params": {"payload": {"hook_event_name": "PreToolUse", "session_id": _SESSION, "cwd": str(repo),
+                                  "tool_name": "Bash", "tool_input": {"command": "git status"}}}}
     from coordinator_core.warm.client import CONFIGURED_ROOT_ENV
 
     done = subprocess.run([sys.executable, "-c", _ONESHOT, json.dumps(msg)], cwd=str(root),

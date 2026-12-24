@@ -1951,6 +1951,9 @@ def _recorded_xs_writes(root: Path, record: Path, prior: str) -> list[str]:
 
 MERGE_WRITES_UNRESOLVED = "MERGE-WRITES-UNRESOLVED"
 MERGE_WRITES_EMPTY = "MERGE-WRITES-EMPTY"
+MERGE_WRITES_HELD = "MERGE-WRITES-HELD"
+MERGE_HELD_REASON = "holds an uncommitted edit this session did not make"
+MERGE_HELD_KEY = "merge_held_writes"
 _MERGE_SENTENCE = re.compile(r"\bmerg(?:e|es|ed|ing)\b", re.IGNORECASE)
 _MERGE_NEGATED = re.compile(
     r"\b(?:do not|don't|dont|never|must not)\s+(?:[\w\-]+\s+){0,2}?merg(?:e|es|ed|ing)\b|\bwithout\s+merging\b",
@@ -2005,8 +2008,35 @@ def _merged_paths(root: Path, refs: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(p for p in names if p))
 
 
-def _merge_ask_writes(root: Path, sizing: Mapping, sizing_rel: str) -> Optional[list[str]]:
-    """invariant: None means no merge ask; a merge ask returns paths or raises, never []."""
+def _held_in(manifest: Optional[Mapping]) -> list[str]:
+    """The merged paths a staged manifest dict records as held."""
+    return [
+        d["path"] for d in (manifest or {}).get("dropped_writes") or ()
+        if isinstance(d, Mapping) and d.get("sentence") == MERGE_HELD_REASON
+    ]
+
+
+def _foreign_uncommitted(root: Path, paths: Sequence[str], session_id: Optional[str]) -> list[str]:
+    """invariant: fails closed -- no session id owns nothing, and an unreadable status raises."""
+    from coordinator_core.git.run import run_git
+    from coordinator_core.ops.dispatch_emit import session_adopt
+
+    status = run_git(
+        ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], cwd=str(root), binary=True,
+    )
+    if not status.ok:
+        raise AskStageError(f"{MERGE_WRITES_HELD}: git status failed, so uncommitted edits cannot be ruled out")
+    entries = status.stdout_bytes.decode("utf-8", "replace").split("\0")
+    dirty = {e[3:] for e in entries if len(e) > 3}
+    touched = [p for p in paths if p in dirty]
+    own = set(session_adopt.session_owned(root, session_id, touched))
+    return [p for p in touched if p not in own]
+
+
+def _merge_ask_writes(
+    root: Path, sizing: Mapping, sizing_rel: str, session_id: Optional[str],
+) -> Optional[tuple[list[str], list[str]]]:
+    """invariant: None means no merge ask; a merge ask returns `(non-empty writes, held)` or raises."""
     refs = _local_merge_refs(sizing)
     if refs is None:
         return None
@@ -2017,7 +2047,14 @@ def _merge_ask_writes(root: Path, sizing: Mapping, sizing_rel: str) -> Optional[
             f"{MERGE_WRITES_UNRESOLVED}: {sizing_rel} asks for a local branch merge ({named}) "
             "but no merged path resolves against HEAD; name an existing local branch or declare writes"
         )
-    return paths
+    held = _foreign_uncommitted(root, paths, session_id)
+    writes = [p for p in paths if p not in held]
+    if not writes:
+        raise AskStageError(
+            f"{MERGE_WRITES_HELD}: every merged path holds an uncommitted edit this session did not make "
+            f"({', '.join(held)}); land or wait out those edits, then re-fire"
+        )
+    return writes, held
 
 
 def _refuse_empty_merge_rows(
@@ -2174,7 +2211,13 @@ def _co_tenant_cycle_landing(root: Path, run_id: str, prior: str) -> Optional[di
     )
     if cycle is None:
         return None
-    receipt = joint_land_receipt.start(root, cycle)
+    leg_key = None
+    stored = joint_land_receipt.read(root, cycle)
+    if stored is not None and stored.get("status") == joint_land_receipt.REFUSED:
+        from coordinator_core.ops.dispatch_emit import land_run_joint
+
+        leg_key, _refusal = land_run_joint.current_leg_key(root, cycle)
+    receipt = joint_land_receipt.start(root, cycle, leg_key=leg_key)
     return {"receipt": receipt, "applied": refire_applied(prior, co_tenant_cycle.CAUSE_CYCLE, None)}
 
 
@@ -2302,6 +2345,7 @@ def _renew_park(
         sizing_rel=prior.get("sizing_rel") or "",
         resume_action=prior.get("resume_action"),
         on_blocker_dead=prior.get("on_blocker_dead"),
+        overlaps=overlaps,
     )
 
 
@@ -3029,14 +3073,21 @@ def stage(
 
     excluded: dict[str, str] = {}
     write_conflicts: list[dict[str, str]] = []
+    merge_held: list[str] = []
     if sizing_rel:
         sizing = load_sizing(root, sizing_rel)
         run_sizing_rel, run_sizing = sizing_rel, sizing
         _refuse_unapproved_design(sizing, sizing_rel)
         if not any(str(w).strip() for w in writes) and (prior or (record / "manifest.json").is_file()):
             writes = _recorded_xs_writes(root, record, prior)
+            records = ([record_dir(root, prior)] if prior else []) + [record]
+            merge_held = list(dict.fromkeys(
+                p for rec in records for p in _held_in(_recorded_manifest(rec)) if p not in writes
+            ))
         if not any(str(w).strip() for w in writes):
-            writes = _merge_ask_writes(root, sizing, sizing_rel) or writes
+            merged = _merge_ask_writes(root, sizing, sizing_rel, session_id)
+            if merged is not None:
+                writes, merge_held = merged
         excluded = _excluded_by_ask(sizing, writes)
         if excluded and all(w in excluded for w in writes if str(w).strip()):
             write_conflicts = [{"path": p, "sentence": s, "status": "conflict"} for p, s in excluded.items()]
@@ -3295,6 +3346,9 @@ def stage(
         revisions = revisions_block(root, run_id, bound_ledger)
         if revisions:
             intent = intent + ("\n" if intent else "") + revisions
+    elif (record / requirements_ledger.LEDGER_VIEW_FILE).is_file():
+        # No bind re-renders it, so an existing view would stay sized without pm-intent.md.
+        requirements_ledger._write_view(root, record, run_id)
     stage_claimed: list[str] = []
     if plan_rel and not ledger_resume and _split is not None:
         owned_elsewhere = frozenset(
@@ -3892,6 +3946,9 @@ def stage(
         )
         if baseline_notes and family_report is not None:
             family_report["warnings"] = [*family_report.get("warnings", ()), *dict.fromkeys(baseline_notes)]
+        overrun = requirements_ledger.ask_load_overrun(root, run_id) if family_report is not None else None
+        if overrun:
+            family_report["warnings"] = [*family_report.get("warnings", ()), overrun]
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
         session_adopted: list[str] = []
         if session_id and foreign_at_baseline and not _stage_inherits_baseline(root, record):
@@ -3901,6 +3958,16 @@ def stage(
             if session_adopted:
                 write_baseline = {p: v for p, v in write_baseline.items() if p not in session_adopted}
                 foreign_at_baseline = {p: v for p, v in foreign_at_baseline.items() if p not in session_adopted}
+        adopted = [*_file_writes(root, [r for r in manifest_rows if r.adopts_stranded]), *session_adopted]
+        if adopted or _stage_inherits_baseline(root, record):
+            from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+            hand_edit_record.record_adopted(root, run_id, adopted, run_sizing_rel)
+        folders = [f for r in manifest_rows for f in r.writes_under]
+        if folders:
+            from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+            hand_edit_record.record_folders(root, run_id, folders)
     manifest = StageManifest(
         run_dir=_rel(root, run_dir),
         rows=tuple(manifest_rows),
@@ -3922,7 +3989,11 @@ def stage(
         ledger_item_ids=ledger_item_ids,
         withheld_ids=withheld_ids,
         retired_resume_rows=retired_resume,
-        dropped_writes=(*({"path": p, "sentence": s} for p, s in excluded.items()), *write_conflicts),
+        dropped_writes=(
+            *({"path": p, "sentence": s} for p, s in excluded.items()),
+            *write_conflicts,
+            *({"path": p, "sentence": MERGE_HELD_REASON} for p in merge_held),
+        ),
         write_baseline=write_baseline,
         foreign_at_baseline=foreign_at_baseline,
         session_adopted=tuple(session_adopted),
@@ -4624,11 +4695,14 @@ def _recorded_misses_resume_rows(record: Path, only_rows) -> bool:
 def _baselined_write_paths(root: Path, rows: Sequence[ManifestRow]) -> list[str]:
     """Every non-adopting row's declared file write (directories and globs are skipped), deduped in
     declared order: the path set `_stage_write_baseline` answers for and the preimage freeze covers."""
+    return _file_writes(root, [r for r in rows if not r.adopts_stranded])
+
+
+def _file_writes(root: Path, rows: Sequence[ManifestRow]) -> list[str]:
+    """Every declared file write of `rows` (directories and globs are skipped), deduped in declared order."""
     paths: list[str] = []
     root_s = str(root)
     for r in rows:
-        if r.adopts_stranded:
-            continue
         for w in _declared_writes(r):
             if any(ch in w for ch in "*?[") or w.endswith("/") or os.path.isdir(os.path.join(root_s, w)):
                 continue
@@ -4988,6 +5062,10 @@ def manifest_payload(
     if run_id:
         from coordinator_core.ops.dispatch_emit import ask_fanout_contract
 
+        overrun = requirements_ledger.ask_load_overrun(root, run_id)
+        if overrun:
+            payload["ask_load_overrun"] = overrun
+            logging.getLogger(__name__).warning("%s: %s", run_id, overrun)
         pinned = ask_fanout_contract.pinned_run_base(root, run_id, payload)
         if pinned and pinned != payload["head_sha"]:
             payload["run_base_sha"] = pinned
@@ -5539,6 +5617,9 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             ):
                 _publish_run_basis(prior_dir, root, run_id)
                 again = {"manifest_handle": recorded, ask_stage_receipt.ALREADY_STAGED_KEY: True}
+                held_again = _held_in(_recorded_manifest(prior_dir))
+                if held_again:
+                    again[MERGE_HELD_KEY] = held_again
                 refused = _restore_staged_set_asides(root, run_id, prior_dir, params)
                 if refused:
                     again[SET_ASIDE_REPORTS_KEY] = refused
@@ -5599,7 +5680,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             if belt.get("verdict") != "research_leg":
                 _end_refused_run(root, run_id)
             return _belt_refusal(root, run_id, params, belt)
-        stage(
+        staged_manifest = stage(
             root,
             family_report=family_report,
             target_reasons=target_reasons,
@@ -5686,6 +5767,9 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             with leg("release"):
                 ask_stage_receipt.release(prior_dir)
     reply = {"manifest_handle": handle, **family_report, **source_receipt}
+    held_merge = _held_in({"dropped_writes": staged_manifest.dropped_writes})
+    if held_merge:
+        reply[MERGE_HELD_KEY] = held_merge
     if set_aside_problems:
         reply[SET_ASIDE_REPORTS_KEY] = set_aside_problems
     if twin_rel is not None:

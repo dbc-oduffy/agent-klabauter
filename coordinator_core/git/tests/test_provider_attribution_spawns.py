@@ -29,6 +29,7 @@ def test_real_git_hook_attributes_codex_preserves_human(tmp_path: Path, monkeypa
     hook = tmp_path / ".git/hooks/prepare-commit-msg"
     script = root / "coordinator/bin/coordinator-prepare-commit-msg.py"
     hook.write_text(f'#!/bin/sh\n"{Path(sys.executable).as_posix()}" "{script.as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
     (tmp_path / "owned.txt").write_text("owned", encoding="utf-8")
     git("add", "--", "owned.txt")
     git("commit", "-m", "test: native Codex attribution")

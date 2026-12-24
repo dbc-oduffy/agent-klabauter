@@ -11,8 +11,12 @@ the record's deadline or is not a valid record; with no record it is ``skipped-l
 finished, it is still ``skipped-live`` (``unlanded-run-open-plan:<run_id>``) while the run has
 not landed and the plan its sizing names is open: a refire starts from these files.
 
+``scratch/codex-home`` and ``scratch/codex-tmp`` are ``skipped-live`` (``codex-worker-running``)
+while a Codex worker runs in the repo.
+
 Negative spec: never deletes, never follows a link, never spawns a process, never walks
-scratch-hold, ``_fleet`` or system Temp.
+scratch-hold, ``_fleet`` or system Temp. The deletion record's one ``git grep`` is made on the
+apply side, not here.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Any, Mapping, Optional
 
 from coordinator_core.group_em import session_registry
 from coordinator_core.install.junction import is_junction
+from coordinator_core.ops.deletion_journal import codex_scratch_in_use
 from coordinator_core.ops.fleet.scratch_hygiene_nag import hold_pending_marker
 from coordinator_core.ops.fleet.scratch_hygiene_records import purge_record
 from coordinator_core.run_plan_state import (
@@ -48,6 +53,7 @@ OPEN_RUN_NO_RECORD_QUIESCENCE_HOURS = 168
 CURSOR_NAME = ".scratch-hygiene-cursor"
 #: ``skipped-budget`` reason for an entry cut by its own allowance; it was walked, so the cursor passes it.
 ENTRY_OVER_ALLOWANCE = "entry-over-allowance"
+_CODEX_ENTRIES = ("scratch/codex-home", "scratch/codex-tmp")
 
 
 _PLANS_RELDIR = ("docs", "plans")
@@ -156,6 +162,21 @@ def _keep_manifest(repo_root: Path) -> Optional[dict[str, tuple[date, str]]]:
         return None
 
 
+def kept_scratch_paths(repo_root: Path) -> Optional[frozenset[str]]:
+    """Repo-relative lower-case posix paths the manifest still keeps today; None means keep everything."""
+    manifest = _keep_manifest(repo_root)
+    if manifest is None:
+        return None
+    today = datetime.now(timezone.utc).date()
+    return frozenset(path for path, (until, _reason) in manifest.items() if today <= until)
+
+
+def manifest_covers(kept: str, rel: str) -> bool:
+    """True when keeping ``kept`` means the entry ``rel`` must stay: the same path, inside it, or holding it."""
+    rel = rel.lower()
+    return rel == kept or rel.startswith(kept + "/") or kept.startswith(rel + "/")
+
+
 def _norm(path: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.abspath(path))
 
@@ -174,6 +195,12 @@ class _Context:
     _plan_cites: Optional[dict[str, str]] = field(default=None, repr=False)
     _keep: Any = field(default=False, repr=False)
     _roots: Optional[dict[str, Path]] = field(default=None, repr=False)
+    _codex: Optional[bool] = field(default=None, repr=False)
+
+    def codex_in_use(self, repo_root: Path) -> bool:
+        if self._codex is None:
+            self._codex = codex_scratch_in_use(repo_root)
+        return self._codex
 
     def root_refusal(self, repo_root: Path, entry: str) -> Optional[str]:
         """The refusal reason when ``entry`` is a candidate root that must not be listed, else None."""
@@ -467,9 +494,15 @@ def classify_entry(
     manifest = ctx.keep_manifest(repo_root)
     if manifest is None:
         return rec("skipped-live", reason=f"keep-manifest-unreadable:{KEEP_MANIFEST_RELPATH}")
-    held_row = manifest.get(rel.lower()) if rel else None
-    if held_row is not None and datetime.fromtimestamp(now, timezone.utc).date() <= held_row[0]:
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    held_row = next(
+        (row for kept, row in manifest.items() if rel and today <= row[0] and manifest_covers(kept, rel)), None
+    )
+    if held_row is not None:
         return rec("skipped-live", reason=f"kept-by-manifest:{KEEP_MANIFEST_RELPATH}:until-{held_row[0].isoformat()}:{held_row[1]}")
+
+    if rel.lower() in _CODEX_ENTRIES and ctx.codex_in_use(repo_root):
+        return rec("skipped-live", reason="codex-worker-running")
 
     no_record = open_run is not None and open_run[0] == "none"
     hours = max(quiescence_hours, OPEN_RUN_NO_RECORD_QUIESCENCE_HOURS) if no_record else quiescence_hours

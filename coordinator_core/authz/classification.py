@@ -217,8 +217,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # nudge_foreground_agent_dispatch and postuse_advisory_dispatch to MUTATING — adding
     # per-session suppression state here would both violate that spec and flip this class.
     "hooks.nudge_named_agent_report_delivery": OpClass.COMPUTE_ONLY,
-    # hooks.workflow_step_dispatch — COMPUTE_ONLY: no file I/O, no spawn; returns no_advisory().
-    "hooks.workflow_step_dispatch": OpClass.COMPUTE_ONLY,
+    # hooks.workflow_step_dispatch — MUTATING: a SubagentStop writes the own-edit journal and windows.
+    "hooks.workflow_step_dispatch": OpClass.MUTATING,
     # hooks.nudge_autonomous_askuserquestion — COMPUTE_ONLY on the same five-question
     # checklist. All file I/O is read-only (a sentinel existence check under
     # tempfile.gettempdir(), and two read-only posture-file reads); it holds no
@@ -470,6 +470,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Run a registered third-party script, and start the processes that run it.
     "hooks.foreign_hook": OpClass.MUTATING,
     "hooks.foreign_hook_warm": OpClass.MUTATING,
+    "hooks.plugin_leg_guard_runaway_spawn": OpClass.MUTATING,
+    "hooks.plugin_leg_guard_family_stage_prompt_preamble": OpClass.MUTATING,
+    "hooks.plugin_leg_preuse_write_dispatch": OpClass.MUTATING,
+    "hooks.plugin_leg_pretooluse_config_abs_path_guard": OpClass.MUTATING,
+    "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": OpClass.MUTATING,
+    "hooks.plugin_leg_postuse_split_readme_autosync": OpClass.MUTATING,
     "hooks.session_start_codex_windowsapps_heal": OpClass.MUTATING,
     "hooks.em_presubmit_advisory": OpClass.MUTATING,
     "hooks.guard_corpus_first": OpClass.MUTATING,

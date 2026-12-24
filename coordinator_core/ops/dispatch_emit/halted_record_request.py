@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops.dispatch_emit import run_artifacts
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -142,8 +143,19 @@ def _coded_rows(worktree_root: Path, halted: dict) -> tuple:
     plan = halted.get(HALT_PLAN_FIELD)
     if not isinstance(plan, str) or not plan:
         return set(), None
+    target = str(worktree_root / plan)
+
+    def load() -> dict:
+        return delivery_credit.coded_row_refs(target)
+
     try:
-        by_ref = delivery_credit.coded_row_refs(str(worktree_root / plan))
+        try:
+            text = (worktree_root / plan).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            by_ref = load()
+        else:
+            # keyed by text, so a plan rewritten inside the scope loads again; a raise is never cached
+            by_ref = call_io_scope.memo(f"coded-row-refs\0{target}", text, load)
     except (OSError, ValueError) as exc:
         return set(), f"{plan}: {exc}"
     return {i for ids in by_ref.values() for i in ids}, None

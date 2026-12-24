@@ -1379,7 +1379,7 @@ def halted_run_write_claims(
     with no stamp, or an older one, costs no IO. `exclude_run` is skipped. No session filter."""
     import time
 
-    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, stopped_runs
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_holder_lookup, halted_run, stopped_runs
 
     root = Path(repo_root)
     wanted = {_norm(p) for p in paths if p}
@@ -1388,12 +1388,17 @@ def halted_run_write_claims(
     if not wanted:
         return claims
     moment = time.time() if now is None else now
-    try:
-        with os.scandir(root / RECORD_DIR_ROOT) as entries:
-            names = sorted(e.name for e in entries if e.is_dir())
-    except OSError:
-        return claims
     with halted_hold_release.blob_scope(root):
+        # The lookup judges a run's age by the wall clock, so a caller's own `now` takes the full scan.
+        named = halted_holder_lookup.candidates(root, wanted, recent=True) if now is None else None
+        if named is None:
+            try:
+                with os.scandir(root / RECORD_DIR_ROOT) as entries:
+                    names = sorted(e.name for e in entries if e.is_dir())
+            except OSError:
+                return claims
+        else:
+            names = sorted(n for n in named if os.path.isdir(root / RECORD_DIR_ROOT / n))
         return _halted_claims(
             root, wanted, names, exclude_run, moment, own_plan, dirty, attributable, halted_hold_release, stopped_runs,
         )

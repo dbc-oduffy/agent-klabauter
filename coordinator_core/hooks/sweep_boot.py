@@ -53,7 +53,8 @@ calls:
      footprint and no file in this chunk's `writes:`. Deferred to whichever
      future arrival lands that script, if any — this op never references it.
 
-Op contract: `params` is unused. Every leg is independently exception-isolated
+Op contract: only the payload's `source` is read, to name the session-start
+trigger on the reap's deletion-log rows. Every leg is independently exception-isolated
 (one leg's failure never skips a sibling leg) and this handler always returns
 `no_advisory()` — none of the legs produces context-bound output;
 mirrors the source script's own fully-async, stdout-discarded contract.
@@ -79,6 +80,7 @@ from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.git.run import run_git
 from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.deletion_journal import trigger_scope
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core import request_cwd
 
@@ -201,7 +203,7 @@ def _quiet_window_holds_reap() -> bool:
         return False
 
 
-async def _reap_sessions(repo_root: "Optional[str]") -> None:
+async def _reap_sessions(repo_root: "Optional[str]", source: object = None) -> None:
     if os.environ.get(_SESSION_REAP_OFF):
         return
     if _quiet_window_holds_reap():
@@ -216,7 +218,10 @@ async def _reap_sessions(repo_root: "Optional[str]") -> None:
             from coordinator_core.git.git_dir import resolve_git_common_dir
 
             common_dir = resolve_git_common_dir(repo_root)
-        await _reap_handler({}, repo_root=common_dir)
+        if not isinstance(source, str) or not source:
+            source = "unknown"
+        with trigger_scope(f"session-start:{source}"):
+            await _reap_handler({}, repo_root=common_dir)
     except Exception:
         pass
 
@@ -236,14 +241,13 @@ async def _drain_index_resyncs(repo_root: "Optional[str]") -> None:
 
 @register_op("hooks.sweep_boot")
 async def _handler(params: dict, repo_root=None) -> dict:
-    params = payload_of(params)
-    del params
+    source = payload_of(params).get("source")
 
     _selfheal_forwarders()
 
     this_repo_root = _resolve_this_repo_root()
     _selfheal_orientation_cache(this_repo_root)
-    await _reap_sessions(this_repo_root)
+    await _reap_sessions(this_repo_root, source)
     await _drain_index_resyncs(this_repo_root)
 
     return no_advisory()

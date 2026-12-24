@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core import engine_version
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import owed_leg_queue
 from coordinator_core.ops.dispatch_emit import post_serve_verdict as psv
@@ -37,6 +38,21 @@ def _commit(repo: Path, message: str) -> str:
 
 def _landed(repo: Path) -> str:
     return _git(repo, "rev-parse", "landed^{commit}")
+
+
+def _serve(monkeypatch, sha: str | None, basis: str = "published-source-head") -> None:
+    identity = engine_version.EngineIdentity(sha, basis, sha)
+    monkeypatch.setattr(engine_version, "engine_identity", lambda engine_dir=None: identity)
+
+
+@pytest.fixture(autouse=True)
+def _served_head(tmp_path: Path, monkeypatch) -> None:
+    """The served build is the tmp repo's HEAD at the time of the call."""
+    def identity(engine_dir: Path | None = None) -> engine_version.EngineIdentity:
+        head = _git(tmp_path, "rev-parse", "HEAD")
+        return engine_version.EngineIdentity(head, "published-source-head", head)
+
+    monkeypatch.setattr(engine_version, "engine_identity", identity)
 
 
 def _row(row_id: str, **extra) -> dict:
@@ -196,3 +212,90 @@ def test_a_reopened_row_landed_again_owes_a_new_leg(tmp_path: Path) -> None:
     assert _open_ids(repo) == []
     owed_leg_queue.write_owed_legs(repo, "run-1", "", [{**leg, "landed_sha": "b" * 40}])
     assert _open_ids(repo) == ["R1-post-land-proof"]
+
+
+def _files(repo: Path) -> dict[str, bytes]:
+    paths = [repo / REL, *sorted((repo / owed_leg_queue.OWED_LEGS_DIR).glob("*"))]
+    return {str(p): p.read_bytes() for p in paths}
+
+
+def _owed_repo(tmp_path: Path) -> Path:
+    repo = _repo(tmp_path, [_row("R1", proof_class=rr.PROOF_POST_LANDING, owed=_owed())])
+    _owed_leg(repo)
+    return repo
+
+
+def _assert_refused(repo: Path, expected: str, **over) -> None:
+    before = _files(repo)
+    out = psv._handler(_params(repo, **over), repo_root=repo)
+    assert "status" not in out and expected in out["error"], out
+    assert over.get("sha", _landed(repo)) in out["error"]
+    assert _files(repo) == before
+
+
+@pytest.mark.parametrize(
+    "basis", ["published-source-head", "published-stamp", "mirror-stamp", "merge-parent", "stamp-file"],
+)
+@pytest.mark.parametrize("ahead", [False, True])
+def test_a_served_build_at_or_past_the_named_commit_discharges(tmp_path: Path, monkeypatch, basis: str, ahead: bool) -> None:
+    repo = _owed_repo(tmp_path)
+    served = _commit(repo, "release") if ahead else _landed(repo)
+    _serve(monkeypatch, served, basis)
+    assert psv._handler(_params(repo), repo_root=repo)["status"] == "discharged"
+
+
+def test_a_served_build_without_the_named_commit_is_refused(tmp_path: Path, monkeypatch) -> None:
+    repo = _owed_repo(tmp_path)
+    later = _commit(repo, "not yet served")
+    _serve(monkeypatch, _landed(repo))
+    _assert_refused(repo, f"served build {_landed(repo)} does not contain", sha=later)
+
+
+@pytest.mark.parametrize(
+    "served,basis,expected",
+    [
+        (None, "mirror-stamp", "reports no commit"),
+        ("--all", "stamp-file", "reports no commit"),
+        ("HEAD", "source-tree", "not a published build"),
+        ("HEAD", "something-new", "not a published build"),
+        ("f" * 40, "published-source-head", "cannot be read from this repository"),
+    ],
+)
+def test_an_unknown_served_build_is_refused(tmp_path: Path, monkeypatch, served, basis: str, expected: str) -> None:
+    repo = _owed_repo(tmp_path)
+    _serve(monkeypatch, _landed(repo) if served == "HEAD" else served, basis)
+    _assert_refused(repo, expected)
+
+
+def test_a_git_error_on_the_served_comparison_is_refused(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.git import run
+
+    repo = _owed_repo(tmp_path)
+    later = _commit(repo, "release")
+    _serve(monkeypatch, later)
+    real = run.run_git
+
+    def flaky(args, **kwargs) -> "run.GitResult":
+        if args[0] == "merge-base" and args[-1] == later:
+            return run.GitResult(-1, "", "", True)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(run, "run_git", flaky)
+    _assert_refused(repo, "git failed comparing")
+
+
+@pytest.mark.parametrize("served", [None, "f" * 40])
+def test_reopened_does_not_depend_on_the_served_build(tmp_path: Path, monkeypatch, served) -> None:
+    repo = _owed_repo(tmp_path)
+    _serve(monkeypatch, served, "source-tree")
+    out = psv._handler(_params(repo, verdict="reopened", evidence="canary red"), repo_root=repo)
+    assert out == {"status": "reopened", "row_id": "R1", "sha": _landed(repo)}
+
+
+def test_an_owed_record_without_a_sha_cannot_be_discharged(tmp_path: Path) -> None:
+    repo = _owed_repo(tmp_path)
+
+    doc = yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
+    del doc["requirement_register"]["rows"][0][rr.ROW_OWED][rr.OWED_SHA]
+    (repo / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    _assert_refused(repo, "names no landed sha")

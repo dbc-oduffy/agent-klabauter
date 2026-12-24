@@ -846,10 +846,16 @@ def _level_lines(
             if producer is None or producer in schedule.skipped:
                 continue
             holder = "s" if schedule.scope.get(producer) == SCOPE_SUBJECT else "common"
+            w_cond = (
+                _when_condition(stages[stage_id], scope, stages, schedule)
+                if stages[stage_id].when is not None and stages[stage_id].when.kind != WHEN_FLAG
+                else None
+            )
             lines += _halt_lines(
                 stages[stage_id], scope, manifest.pipeline, inputs, indent, tag, segment, segment_name(manifest, inputs),
                 escalate=_escalate_options(stages[stage_id], manifest, agent_type_host),
                 prereq=(f"{holder}.outputs[{_js_string_literal(producer)}]", _prerequisite_options(agent_type_host)),
+                when_cond=w_cond,
             )
         exprs = [
             _stage_expression(
@@ -872,9 +878,15 @@ def _level_lines(
                 lines.append(f"{indent}  {target}[{_js_string_literal(stage_id)}] = level[{k}];")
             lines.append(f"{indent}}}")
         for stage_id in level:
+            w_cond = (
+                _when_condition(stages[stage_id], scope, stages, schedule)
+                if stages[stage_id].when is not None and stages[stage_id].when.kind != WHEN_FLAG
+                else None
+            )
             lines += _halt_lines(
                 stages[stage_id], scope, manifest.pipeline, inputs, indent, tag, segment, segment_name(manifest, inputs),
                 escalate=_escalate_options(stages[stage_id], manifest, agent_type_host),
+                when_cond=w_cond,
             )
             if inputs.probe_checks and _is_probe_stage(stages[stage_id]) and scope != SCOPE_SUBJECT:
                 lines += _halt_lines(
@@ -882,6 +894,7 @@ def _level_lines(
                     gate=lambda block, st=stages[stage_id]: _probe_gate_lines(
                         st, scope, manifest, inputs, stages, agent_type_host, block, indent, stage_families, rag_block, rerun_labels,
                     ),
+                    when_cond=w_cond,
                 )
         lines.append("")
     return lines
@@ -1059,6 +1072,7 @@ def _halt_lines(
     segment: tuple[str, str] | None = None, name: str | None = None, escalate: str | None = None,
     prereq: tuple[str, str] | None = None,
     gate: Callable[[Callable[[str, str], list[str]]], list[str]] | None = None,
+    when_cond: str | None = None,
 ) -> list[str]:
     """The early exits of a stage's halts, each ending the run (or, given `segment`, its leg) before the next stage.
 
@@ -1087,6 +1101,8 @@ def _halt_lines(
     halted = _js_string_literal(f"{pipeline}.{stage.id}")
 
     def block(condition: str, remedy: str) -> list[str]:
+        if when_cond:
+            condition = f"({when_cond}) && ({condition})"
         if escalate is not None:
             # The mailbox line is written by a model call (best-effort, failure swallowed): the
             # emitted script has no file primitive.

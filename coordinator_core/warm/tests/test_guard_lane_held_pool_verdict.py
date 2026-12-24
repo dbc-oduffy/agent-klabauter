@@ -425,7 +425,7 @@ def test_a_question_that_already_cost_a_worker_is_not_run_in_the_server(lane, he
     assert not here
 
 
-def test_a_withdrawn_question_keeps_its_not_dispatched_stamp_and_gets_the_real_answer(lane, here, monkeypatch) -> None:
+def test_a_withdrawn_question_gets_the_real_answer_and_its_key_tells_the_same(lane, here, monkeypatch) -> None:
     ctx, ctx._test_release, held = lane
     op = _never_picked_up(ctx, held, monkeypatch)
     store = dispatch_ack.AckStore()
@@ -434,7 +434,7 @@ def test_a_withdrawn_question_keeps_its_not_dispatched_stamp_and_gets_the_real_a
     assert store.admit(key, op)
     msg = {"jsonrpc": "2.0", "id": 1, "method": op, "params": {"payload": {"hook_event_name": "PreToolUse"}}}
     assert ctx._pool_dispatch_untimed(msg, dispatch_key=key)["result"] == {"here": True}
-    assert dispatch_ack.OUTCOME_NOT_DISPATCHED in json.dumps(store.status(key))
+    assert store.status(key)["result"] == {"here": True}
 
 
 _DANGEROUS = ("git stash", "git clean -fd", "rm -rf state", "git reset --hard")

@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     StageManifest,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -60,7 +61,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _author(root: Path, rel: str, text: str) -> None:
-    _write(root, rel, text)
+    journaled_write(root, RUN, rel, text)
     session_scope.touch(SELF, rel, cwd=str(root))
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)),
@@ -78,7 +79,7 @@ def repo(tmp_path, monkeypatch):
     _git(root, "config", "user.name", "t")
     _git(root, "config", "commit.gpgsign", "false")
     _git(root, "config", "core.autocrlf", "false")
-    _write(root, ".gitignore", "scratch/\n.coordinator-local/\n")
+    _write(root, ".gitignore", "scratch/\nstate/warp/\n.coordinator-local/\n")
     _write(root, "README.md", "seed\n")
     _write(root, CODE_ONE, "a = 0\n")
     _write(root, CODE_TWO, "b = 0\n")

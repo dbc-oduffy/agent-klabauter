@@ -534,6 +534,21 @@ def test_env_pin_beats_a_resolver_registry_value(monkeypatch: pytest.MonkeyPatch
     assert run_scratch.scratch_root() == Path("/pinned/s")
 
 
+def test_a_swept_box_is_logged_before_removal(roots, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    dead = _dead_claim(roots["scratch"] / "repo" / "k", "s", "20200101T000000Z")
+    log = tmp_path / "settings" / "logs" / "deletions.jsonl"
+    real, seen = run_scratch._remove, []
+
+    def spy(path):
+        seen.append(log.read_text(encoding="utf-8"))
+        return real(path)
+
+    monkeypatch.setattr(run_scratch, "_remove", spy)
+    assert run_scratch.sweep_boxes() == [str(dead)]
+    assert dead.name in seen[0]
+
+
 def test_a_test_resolves_machine_local_roots_despite_the_session_pin(roots) -> None:
     assert run_scratch.SCRATCH_PIN_ENV not in os.environ
     assert run_scratch.BUILD_PIN_ENV not in os.environ

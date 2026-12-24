@@ -288,8 +288,12 @@ def test_stale_rerun_of_this_cadence_test_file_runs_it_by_name(rerun_repo: Path,
     from datetime import datetime, timezone
 
     from coordinator_core.ops import test_leg_run
-    from coordinator_core.ops.dispatch_emit import landing_integrity, ledger_stale_rerun
-    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON, stale_tests_refusal
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import (
+        STALE_RERUN_RECORD_NAME,
+        STALE_TESTS_REASON,
+        stale_tests_refusal,
+    )
 
     repo = rerun_repo
     rel = "test_cadence.py"
@@ -314,17 +318,15 @@ def test_stale_rerun_of_this_cadence_test_file_runs_it_by_name(rerun_repo: Path,
     monkeypatch.setattr(test_leg_run, "_run_once", observe)
     out = ledger_stale_rerun.rerun_stale_tests(repo, run_dir, run_id, [rel])
     assert out["green"] is True and out["tests_run"] == 2, (out, calls)
-    assert len(calls) == 2 and calls[0][1]["touched"] == [rel]
-    assert calls[0][2]["tests_run"] == 0
-    assert calls[1][0] == [rel] and not calls[1][1].get("touched")
-    record = landing_integrity.test_leg_record(repo, run_id)
-    assert rel in record["own_tree"]["overlaid"]
+    assert len(calls) == 1 and calls[0][1]["touched"] == [rel] and calls[0][2]["tests_run"] == 2
+    record = json.loads((run_dir / STALE_RERUN_RECORD_NAME).read_text(encoding="utf-8"))
+    assert "peer_edits" not in record
     edited_at = datetime.fromtimestamp((repo / rel).stat().st_mtime, tz=timezone.utc)
     assert datetime.fromisoformat(record["tests_ran_at"]) > edited_at
     assert stale_tests_refusal(repo, [rel], {}, run_id) is None
 
 
-def test_named_rerun_keeps_empty_collection_in_the_mirror(rerun_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_named_rerun_does_not_count_a_green_made_by_a_peers_edit(rerun_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import test_leg_run
     from coordinator_core.ops.dispatch_emit import landing_integrity, ledger_stale_rerun
     from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stale_tests_refusal
@@ -335,7 +337,6 @@ def test_named_rerun_keeps_empty_collection_in_the_mirror(rerun_repo: Path, monk
     peer.write_text("enabled = False\n", encoding="utf-8")
     _git(repo, "add", peer.name)
     _git(repo, "commit", "-qm", "mirror dependency")
-    peer.write_text("enabled = True\n", encoding="utf-8")
     run_dir = _rundir(repo, run_id)
     (run_dir / "manifest.json").write_text(json.dumps({"review_declared_paths": [rel]}), encoding="utf-8")
     _stale_leg(repo, run_id, rel, "from peer_dependency import enabled\n\nif enabled:\n    def test_a():\n        pass\n")
@@ -356,6 +357,7 @@ def test_named_rerun_keeps_empty_collection_in_the_mirror(rerun_repo: Path, monk
     assert len(attempts) == 1 and "own_tree" in attempts[0][1], attempts
     assert out["green"] is False, (out, attempts)
     assert landing_integrity.test_leg_record(repo, run_id) == before
+    assert not (run_dir / "stale-rerun-leg.json").exists()
     assert stale_tests_refusal(repo, [rel], {}, run_id)
 
 

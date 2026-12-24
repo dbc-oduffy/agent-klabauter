@@ -289,6 +289,43 @@ def assess(goals_dir: Path, today: "datetime.date | None" = None) -> dict:
     }
 
 
+JSON_STDOUT_CAP_BYTES = 32_768
+
+
+def _emit_bounded_json(result: dict, base_dir: Path) -> None:
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    if len(rendered.encode("utf-8")) <= JSON_STDOUT_CAP_BYTES:
+        print(rendered)
+        return
+    import tempfile
+
+    spill_root = base_dir.parent.parent if base_dir.name == "goals" and base_dir.parent.name == "state" else None
+    spill_dir: "Path | None" = None
+    if spill_root is not None and spill_root.is_dir():
+        spill_dir = spill_root / ".coordinator-local" / "ceremony-output"
+        spill_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(spill_dir) if spill_dir is not None else None,
+        prefix="goal-assessment-staleness-",
+        suffix=".json",
+        delete=False,
+    ) as fh:
+        fh.write(rendered + "\n")
+        spill = Path(fh.name)
+    summary = {
+        "exit_code": result["exit_code"],
+        "truncated": True,
+        "full_output_path": str(spill),
+        "counts": {
+            k: len(result.get(k) or [])
+            for k in ("never_assessed", "terminal_unstamped", "unsupported_period", "unknown", "parse_failures")
+        },
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+
+
 def _print_bucket(label: str, rows: list, field: str = "title") -> None:
     print(f"\n{label} ({len(rows)}):")
     for row in rows:
@@ -323,7 +360,7 @@ def main(argv: "list[str] | None" = None) -> int:
     result = assess(goals_dir)
 
     if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
+        _emit_bounded_json(result, goals_dir)
         return result["exit_code"]
 
     if result["unknown"]:

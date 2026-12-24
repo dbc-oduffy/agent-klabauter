@@ -55,9 +55,9 @@ ONESHOT = (
     "print(json.dumps({'r':r,'ms':(time.monotonic()-t)*1000}))"
 )
 spawn_lock = threading.Lock(); spawn_next = [time.monotonic()]
-guard = {"jsonrpc": "2.0", "id": 1, "method": "hooks.preuse_bash_dispatch", "params": {
+guard = {"jsonrpc": "2.0", "id": 1, "method": "hooks.preuse_bash_dispatch", "params": {"payload": {
     "hook_event_name": "PreToolUse", "session_id": "canary", "cwd": dest, "tool_name": "Bash",
-    "tool_input": {"command": "git status"}}}
+    "tool_input": {"command": "git status"}}}}
 emit = {"jsonrpc": "2.0", "id": 2, "method": "dispatch.emit", "params": {
     "ask": "canary fixture ask", "target_root": dest, "session_id": "canary"}}
 

@@ -120,7 +120,7 @@ def test_write_back_records_embedded_pm_turns_in_the_standing_feed(repo: Path, m
     path.write_text(_DRAFT, encoding="utf-8")
     rel = path.relative_to(repo).as_posix()
     sa.write_back(repo, rel, sa.route(estimate={"tshirt": "M"}, intent="Ship the thing"))
-    records = [json.loads(ln) for ln in (repo / store.VERBATIM_FEED).read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(ln) for ln in (repo / store.VERBATIM_DIR / "2026-12.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(r["id"], r["text"], r["recorded"]) for r in records] == [
         (f"{Path(_NAME).stem}.T4", "Use the engine; never hand-write it.", "2026-12-05")
     ]

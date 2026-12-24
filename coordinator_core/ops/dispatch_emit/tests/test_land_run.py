@@ -346,7 +346,7 @@ def _stage_pre_existing_measured(root, rig) -> None:
     )
 
 
-def test_land_run_lands_a_verified_pre_existing_hunk(ask_run_repo) -> None:
+def test_land_run_refuses_a_measured_pre_existing_hunk_the_run_never_wrote(ask_run_repo) -> None:
     from coordinator_core.ops.dispatch_emit.tests import test_ask_run_product_commit as rig
 
     root = ask_run_repo
@@ -354,8 +354,8 @@ def test_land_run_lands_a_verified_pre_existing_hunk(ask_run_repo) -> None:
 
     landed = rig._call(root)
 
-    assert landed.get("refused") is None and landed["committed"] is True, landed
-    assert "a.py" in rig._names(root, landed["sha"])
+    assert landed.get("refused") == land_run.NO_RECORD_OF_A_WRITE and landed["committed"] is False, landed
+    assert "a.py" in landed["error"] and "accept_blobs" in landed["error"], landed
 
 
 def test_land_run_does_not_refuse_a_peer_drift_on_a_pre_existing_hunk_the_run_never_changed(ask_run_repo) -> None:
@@ -367,8 +367,8 @@ def test_land_run_does_not_refuse_a_peer_drift_on_a_pre_existing_hunk_the_run_ne
 
     out = rig._call(root)
 
-    assert out["refused"] != land_run.LANDING_TREE_DIFFERS, out
-    assert out["committed"] is True, out
+    assert out["refused"] == land_run.NO_RECORD_OF_A_WRITE, out
+    assert "late-nine" not in rig._git(root, "show", "HEAD:a.py")
 
 
 # ---- tranche chain hand-off --------------------------------------------------------------------

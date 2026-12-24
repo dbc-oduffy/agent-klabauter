@@ -605,7 +605,7 @@ def build_fire_command(
     tool refuses a script outside its readable dirs. It is a grant, not a
     working directory; ``fire_workflow`` also spawns the child with
     ``cwd`` set to that same validated root. A repo there that sets
-    ``workflow_example_retrieval_repo: off`` gets no example-retrieval-repo grant, and its
+    ``workflow_project_rag: off`` gets no example-retrieval-repo grant, and its
     server is denied outright.
 
     ``-p`` is never omitted -- pinned by test, since that flag is the
@@ -623,6 +623,7 @@ def build_fire_command(
         *(("--disallowedTools", *RAG_DENY_RULES, "--strict-mcp-config") if withheld else ()),
         "--plugin-dir",
         plugin_dir,
+        "--disable-slash-commands",
         *(["--add-dir", add_dir] if add_dir else []),
         "--model",
         model,
@@ -1918,6 +1919,32 @@ REFIRE_HINT = (
 )
 
 
+def _reservation_run_id(script: Path, root: Path, run_id: Optional[str]) -> Optional[str]:
+    """A caller-bound run or an admitted direct-start launcher. A filename grants no ownership."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    if run_id and safe_id(run_id):
+        return run_id
+    candidate = script.name.removesuffix(".workflow.mjs")
+    if candidate == script.name or not (candidate.startswith("defer-") or ".start-" in candidate):
+        return None
+    try:
+        with script.open(encoding="utf-8") as stream:
+            header = stream.read(16384)
+        if not header.startswith("export const meta = { name: 'engine-ask-direct-start',"):
+            return None
+        fields = {name: json.loads(value) for name, value in re.findall(
+            r"^const (RUN_ID|RUN_PATH|START_ARGS) = (.+);$", header, re.MULTILINE)}
+        target, args = fields["RUN_ID"], fields["START_ARGS"]
+        if isinstance(target, str) and safe_id(target) and isinstance(args, dict):
+            if run_token.admits(root, target, args.get("runToken"), fields["RUN_PATH"]):
+                return target
+    except (KeyError, OSError, ValueError):
+        pass
+    return None
+
+
 def reserve_fire(
     script: Path,
     resolved_cwd: str,
@@ -1927,6 +1954,7 @@ def reserve_fire(
     concurrency_cap: Optional[int] = DEFAULT_CONCURRENCY_CAP,
     notify_to: Optional[str] = None,
     refire: bool = False,
+    run_id: Optional[str] = None,
 ) -> tuple[Path, str, Path, dict]:
     """Arbitrate both executor kinds through one digest reservation registry.
 
@@ -1939,6 +1967,17 @@ def reserve_fire(
     pending one still does. A terminal match returned without ``refire`` carries ``refire_hint``.
     """
     registry_dir = _registry_dir(resolved_cwd)
+    root = Path(resolved_cwd)
+    run_id = _reservation_run_id(script, root, run_id)
+    lock_id = run_id
+    if not lock_id and script.name.endswith(".workflow.mjs"):
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        # A pending script basename also counts as fire evidence, even without a bound driver.
+        name = script.name.removesuffix(".workflow.mjs")
+        if safe_id(name) and record_dir(root, name).is_dir():
+            lock_id = name
     fire_id = uuid.uuid4().hex
     record_path = _record_path(registry_dir, fire_id)
     lock_path = _acquire_cap_lock(registry_dir)
@@ -1962,7 +2001,7 @@ def reserve_fire(
                 raise ConcurrencyCapExceededError(
                     f"workflow.fire: {live} fire(s) already in flight, at or above cap {concurrency_cap}"
                 )
-        saved = _write_record(record_path, {
+        reservation = {
             "fire_id": fire_id,
             "state": "pending",
             "reserved_at": time.time(),
@@ -1970,7 +2009,15 @@ def reserve_fire(
             "sha256": script_sha256,
             "repo_root": resolved_cwd,
             **({"notify_to": notify_to} if notify_to else {}),
-        })
+            **({"run_id": run_id} if run_id else {}),
+        }
+        if lock_id:
+            from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, run_stage_section
+
+            with run_stage_section(record_dir(root, lock_id)):
+                saved = _write_record(record_path, reservation)
+        else:
+            saved = _write_record(record_path, reservation)
         return registry_dir, fire_id, record_path, saved
     finally:
         _release_cap_lock(lock_path)
@@ -2202,7 +2249,7 @@ def fire_workflow(
 
     registry_dir, fire_id, record_path, reservation = reserve_fire(
         script, resolved_cwd, script_sha256, expected=expected,
-        concurrency_cap=concurrency_cap, notify_to=notify_to, refire=refire,
+        concurrency_cap=concurrency_cap, notify_to=notify_to, refire=refire, run_id=run_id,
     )
     if reservation.get("already_fired"):
         return reservation
@@ -2339,6 +2386,7 @@ def fire_workflow(
         "publish_lag_message": publish_lag_message,
         **({"notify_to": notify_to} if notify_to else {}),
         **({"intake_error": intake_error} if intake_error else {}),
+        **({"run_id": reservation["run_id"]} if reservation.get("run_id") else {}),
     }
     if run_id:
         record["run_id"] = run_id

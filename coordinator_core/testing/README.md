@@ -196,6 +196,16 @@ is unchanged, bump its mtime by +2s so `core.checkStat=minimal` cannot read the
 edit as clean. Use them for any test write that follows a commit and expects
 dirt.
 
+## `node_starts` — one node host per pytest worker
+
+An eligible `subprocess.run` of node in a test runs in the worker's `node_host` instead of its own
+process. Any other node start is native, and a test file's second one per worker fails; starts made by
+product code are counted apart and not limited. `COORDINATOR_NODE_HOST=native` turns the route off and
+keeps the limit, `count` turns both off. A start with `NODE_OPTIONS` set, in the environment or the call,
+is native, counted and never limited. The host needs node 22.15, 23.5 or newer; on an older one its scripts
+run natively and are not limited. `COORDINATOR_NODE_HOST_REPORT=<dir>` makes each worker write
+its counts there as JSON.
+
 ## Out of scope here
 
 - Actually setting `full_test_cmd:` in DoE's `coordinator.local.md` — that is

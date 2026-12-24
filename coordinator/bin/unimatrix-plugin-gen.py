@@ -104,6 +104,7 @@ class _Plan:
 
     def __init__(self, cfg, token_suffixes) -> None:
         self.cfg = cfg
+        self.host = ""
         self.files = {}
         self.unmapped = set()
         self.command_skill_outs = set()
@@ -183,16 +184,17 @@ def _map_model(value, cfg):
     return None, f"model {value!r} is not a known tier"
 
 
-def _map_agent_tools(head, src, plan) -> None:
-    """Rewrite `tools:` (inline list, comma string or block list) to agy native names; an unmapped name is dropped and reported, an emptied list drops the key."""
+def _map_agent_tools(head, src, plan) -> bool:
+    """Rewrite `tools:` (inline list, comma string or block list) to agy native names; returns True when any source tool is `mcp__*`."""
     i, _ = _field(head, "tools")
     if i is None:
-        return
+        return False
     end = i + 1
     while end < len(head) and re.match(r"\s+\S|\s*-\s", head[end]):
         end += 1
     raw = " ".join([head[i].split(":", 1)[1]] + [ln.strip().lstrip("-") for ln in head[i + 1:end]])
     names = [t.strip().strip("\"'") for t in raw.strip().strip("[]").replace(",", " ").split()]
+    has_mcp = any(t.startswith("mcp__") for t in names)
     mapped = []
     for t in names:
         native = _native_tools(plan.cfg, t)
@@ -202,6 +204,7 @@ def _map_agent_tools(head, src, plan) -> None:
     if mapped:
         mapped.extend(n for n in plan.cfg.get("always_tools", []) if n not in mapped)
     head[i:end] = [f"tools: [{', '.join(mapped)}]"] if mapped else []
+    return has_mcp
 
 
 def _native_tools(cfg, tool) -> list:
@@ -232,7 +235,8 @@ def _agents(plan, plugin_root) -> None:
                 plan.miss("agent-model", src, reason)
             else:
                 head[i] = f"model: {new}"
-        _map_agent_tools(head, src, plan)
+        has_tools = _field(head, "tools")[0] is not None
+        has_mcp = _map_agent_tools(head, src, plan)
         for key, value in plan.cfg.get("agent_frontmatter", {}).items():
             line = f"{key}: {json.dumps(value)}"
             j, _ = _field(head, key)
@@ -240,6 +244,8 @@ def _agents(plan, plugin_root) -> None:
                 head.append(line)
             else:
                 head[j] = line
+        if plan.host == "agy" and has_tools and not has_mcp and _field(head, "inheritMcp")[0] is None:
+            head.append("inheritMcp: false")
         _ensure_description(head, body, _field(head, "name")[1] or Path(rel).stem)
         text = _join_frontmatter(head, body)
         plan.put(src, text.encode("utf-8"), "agent", src)
@@ -569,17 +575,19 @@ def door_tries(rest):
 
 
 def main(argv):
-    quiet = "--quiet" in argv
+    sep = argv.index("--") if "--" in argv else len(argv)
+    own, tail = argv[:sep], argv[sep + 1:] if sep < len(argv) else []
+    quiet = "--quiet" in own
     # --pass-2 (agy parity flag) is a no-op here: exit 2 is translated to a deny verdict below.
-    guard = argv[argv.index("--host-guard") + 1] if "--host-guard" in argv[:-1] else None
-    host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else "vibe"
-    script = argv[argv.index("--script") + 1] if "--script" in argv[:-1] else None
+    guard = own[own.index("--host-guard") + 1] if "--host-guard" in own[:-1] else None
+    host = own[own.index("--host") + 1] if "--host" in own[:-1] else "vibe"
+    script = own[own.index("--script") + 1] if "--script" in own[:-1] else None
     skip = {"--quiet", "--pass-2"}
     if guard:
         skip |= {"--host-guard", guard, "--host", host}
     if script:
         skip |= {"--script", script}
-    rest = [a for a in argv if a not in skip]
+    rest = [a for a in own if a not in skip] + tail
     tries = [[sys.executable, script]] if script else door_tries(rest)
     env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
     try:
@@ -872,18 +880,20 @@ def door_tries(rest):
 
 
 def main(argv):
-    quiet = "--quiet" in argv
-    pass_2 = "--pass-2" in argv
-    guard = argv[argv.index("--host-guard") + 1] if "--host-guard" in argv[:-1] else None
-    host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else "agy"
-    event_arg = argv[argv.index("--event") + 1] if "--event" in argv[:-1] else None
-    script = argv[argv.index("--script") + 1] if "--script" in argv[:-1] else None
-    servers = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--server"]
+    sep = argv.index("--") if "--" in argv else len(argv)
+    own, tail = argv[:sep], argv[sep + 1:] if sep < len(argv) else []
+    quiet = "--quiet" in own
+    pass_2 = "--pass-2" in own
+    guard = own[own.index("--host-guard") + 1] if "--host-guard" in own[:-1] else None
+    host = own[own.index("--host") + 1] if "--host" in own[:-1] else "agy"
+    event_arg = own[own.index("--event") + 1] if "--event" in own[:-1] else None
+    script = own[own.index("--script") + 1] if "--script" in own[:-1] else None
+    servers = [own[i + 1] for i, a in enumerate(own[:-1]) if a == "--server"]
     skip = {"--quiet", "--pass-2"}
     drop = set()
     for flag in ("--host-guard", "--host", "--event", "--script", "--server"):
-        drop |= {i + k for i, a in enumerate(argv[:-1]) if a == flag for k in (0, 1)}
-    rest = [a for i, a in enumerate(argv) if a not in skip and i not in drop]
+        drop |= {i + k for i, a in enumerate(own[:-1]) if a == flag for k in (0, 1)}
+    rest = [a for i, a in enumerate(own) if a not in skip and i not in drop] + tail
     tries = [[sys.executable, script]] if script else door_tries(rest)
     env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
     try:
@@ -988,6 +998,65 @@ def _agy_hook_command(command, out_dir):
 
 def _quote_if_space(path):
     return f'"{path}"' if " " in path else path
+
+
+def _hook_run_args(handler):
+    """Normalized `hook-run` argv for a `{"command": "hook-run", "args": [...]}` handler, else None."""
+    if handler.get("command") != "hook-run":
+        return None
+    args = handler.get("args")
+    if not (isinstance(args, list) and args and all(isinstance(a, str) for a in args)):
+        return None
+    cleaned = [a for a in args if a != "--stdin-hook"]
+    if "--" in cleaned:
+        sep = cleaned.index("--")
+        if sep + 1 < len(cleaned) and cleaned[sep + 1] in ("python", "python3"):
+            cleaned = [*cleaned[:sep + 1], _agy_python(), *cleaned[sep + 2:]]
+    return cleaned
+
+
+def _agy_hook_run_command(handler, out_dir, event=None):
+    """The shim launcher for a native `hook-run` handler on Agy, else None."""
+    door_args = _hook_run_args(handler)
+    if not door_args:
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    out = f"{_agy_python()} {_quote_if_space(f'{root}/{SHIM_REL}')}"
+    if event:
+        out += f" --event {event}"
+    if any(a == "hooks.preuse_bash_dispatch" for a in door_args):
+        out += f" --host-guard {GUARD_REL} --host agy"
+    if "--" in door_args:
+        return out + " -- " + (_win_cmdline(door_args) if os.name == "nt" else shlex.join(door_args))
+    flag_set = {"--quiet", "--pass-2", "--advisory"}
+    flags = [a for a in door_args if a in flag_set]
+    rest = [a for a in door_args if a not in flag_set]
+    if not rest or not all(a.startswith("hooks.") for a in rest):
+        return None
+    for f in flags:
+        out += f" {f}"
+    return out + " " + " ".join(rest)
+
+
+def _vibe_hook_run_command(handler, out_dir):
+    """The shim launcher for a native `hook-run` handler on Vibe, else None."""
+    door_args = _hook_run_args(handler)
+    if not door_args:
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    out = f"{_agy_python()} {_quote_if_space(f'{root}/{VIBE_SHIM_REL}')}"
+    if any(a == "hooks.preuse_bash_dispatch" for a in door_args):
+        out += f" --host-guard {_quote_if_space(posixpath.dirname(root) + '/' + GUARD_REL)} --host vibe"
+    if "--" in door_args:
+        return out + " -- " + (_win_cmdline(door_args) if os.name == "nt" else shlex.join(door_args))
+    flag_set = {"--quiet", "--pass-2", "--advisory"}
+    flags = [a for a in door_args if a in flag_set]
+    rest = [a for a in door_args if a not in flag_set]
+    if not rest or not all(a.startswith("hooks.") for a in rest):
+        return None
+    for f in flags:
+        out += f" {f}"
+    return out + " " + " ".join(rest)
 
 
 def _agy_door_launch_command(handler, out_dir, event=None):
@@ -1175,6 +1244,8 @@ def _hooks_vibe(plan, plugin_root) -> None:
                 command = h["command"]
                 neutral = _vibe_hook_command(command, plan.out_dir)
                 if neutral is None and isinstance(h.get("args"), list):
+                    neutral = _vibe_hook_run_command(h, plan.out_dir)
+                if neutral is None and isinstance(h.get("args"), list):
                     neutral = _vibe_door_launch_command(h, plan.out_dir)
                 if neutral is None and isinstance(h.get("args"), list):
                     neutral = _vibe_script_command(h, plan.out_dir)
@@ -1288,7 +1359,9 @@ def _hooks(plan, plugin_root) -> None:
             command = out.get("command")
             if isinstance(command, str):
                 if isinstance(out.get("args"), list):
-                    neutral = _agy_door_launch_command(out, plan.out_dir, event)
+                    neutral = _agy_hook_run_command(out, plan.out_dir, event)
+                    if neutral is None:
+                        neutral = _agy_door_launch_command(out, plan.out_dir, event)
                     if neutral is None:
                         neutral = _agy_script_command(out, plan.out_dir, event)
                     if neutral:

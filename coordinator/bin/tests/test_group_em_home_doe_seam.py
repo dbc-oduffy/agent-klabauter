@@ -40,13 +40,13 @@ def _load(path, name) -> ModuleType:
     return mod
 
 
-def _doe_shaped_mirror(tmp_path, text):
+def _doe_shaped_mirror(tmp_path, text, seam=_SEAM_STUB):
     bin_dir = tmp_path / "coordinator" / "bin"
     (bin_dir / "lib").mkdir(parents=True)
     (bin_dir / "group-em-home.py").write_text(text, encoding="utf-8")
     seam_dir = tmp_path / "coordinator" / "hooks" / "scripts"
     seam_dir.mkdir(parents=True)
-    (seam_dir / "_engine_root.py").write_text(_SEAM_STUB, encoding="utf-8")
+    (seam_dir / "_engine_root.py").write_text(seam, encoding="utf-8")
     assert not (bin_dir / "lib" / "engine_bootstrap.py").exists()
     return bin_dir
 
@@ -60,9 +60,20 @@ def _publish_rewritten(text) -> str:
 
 def test_doe_shaped_tree_places_through_the_seam_before_and_after_the_stem_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = _SCRIPT.read_text(encoding="utf-8")
-    for label, text in (("plain", source), ("rewritten", _publish_rewritten(source))):
+    published = _publish_rewritten(source)
+    published_seam = _publish_rewritten(_SEAM_STUB)
+    assert "resolve_agent_klabauter_root" not in published_seam
+    provenance_seam = published_seam.replace("_root():", "_root_with_provenance():").replace(
+        'os.environ["GEMH_TEST_ENGINE"]', '(os.environ["GEMH_TEST_ENGINE"], "", "")'
+    ) + "\n\ndef resolve_agent_klabauter_root():\n    raise AssertionError\n"
+    for label, text, seam in (
+        ("plain", source, _SEAM_STUB),
+        ("rewritten", published, _SEAM_STUB),
+        ("both_rewritten", published, published_seam),
+        ("both_rewritten_provenance", published, provenance_seam),
+    ):
         root = tmp_path / label
-        bin_dir = _doe_shaped_mirror(root, text)
+        bin_dir = _doe_shaped_mirror(root, text, seam)
         monkeypatch.setattr(sys, "path", list(sys.path))
         monkeypatch.setenv("GEMH_TEST_ENGINE", str(_ENGINE))
         for name in ("engine_bootstrap", "cc_invoke", "lib"):

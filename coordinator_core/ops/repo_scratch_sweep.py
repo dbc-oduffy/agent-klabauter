@@ -19,7 +19,8 @@ Constants, each the answer to one question:
 Negative spec:
     - Never descend a symlink or junction; a link is unlinked as a link, only when
       its own lstat mtime is aged. A young link is counted under ``skipped.link``.
-    - Never spawn a process; one scandir walk per entry, stopping at the first
+    - The only process spawned is the deletion journal's one ``git grep``, on a run
+      that deletes something. One scandir walk per entry, stopping at the first
       mtime inside the threshold. Directory mtimes are ignored when the tree holds
       any non-directory entry: deleting children bumps the parent's mtime, which
       would make a half-swept tree look young to the next cycle.
@@ -28,6 +29,11 @@ Negative spec:
       A tombstone whose rename-back failed is left in place and reported under
       ``tombstones``.
     - Every unlink/rmdir counts against the batch; the call stops at the cap.
+    - ``scratch/codex-home`` and ``scratch/codex-tmp`` are kept (counted under
+      ``skipped.held``) while a Codex worker runs in the repo.
+
+A real run records each entry through ``DeletionJournal`` before its first removal
+and merges ``named_inputs``, ``tracked_deleted`` and ``log_unwritable`` into the result.
 """
 
 from __future__ import annotations
@@ -36,8 +42,10 @@ import json
 import os
 import stat
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch_in_use
 from coordinator_core.ops.records_off_switch import prune_held
 from coordinator_core.session import record_homes
 
@@ -47,6 +55,7 @@ DEFAULT_BATCH = 200
 _SECONDS_PER_DAY = 86400.0
 _WARP_DIRNAME = "warp"
 _TERMINAL_RUN_STAGES = frozenset({"landed"})
+_CODEX_DIRNAMES = frozenset({"codex-home", "codex-tmp"})
 _IS_WINDOWS = os.name == "nt"
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -173,6 +182,22 @@ def _list_items(scratch: str) -> List[Tuple[str, Optional[str]]]:
     return items
 
 
+def _lstat_bytes(paths: List[str]) -> int:
+    total = 0
+    for p in paths:
+        try:
+            total += os.lstat(p).st_size
+        except OSError:
+            pass
+    return total
+
+
+def _finish(result: dict, journal: Optional[DeletionJournal]) -> dict:
+    if journal is not None:
+        result.update(journal.finish())
+    return result
+
+
 def sweep_repo_scratch(
     repo_root,
     *,
@@ -209,14 +234,29 @@ def sweep_repo_scratch(
 
     cutoff = time.time() - max_age_days * _SECONDS_PER_DAY
     budget = batch
+    journal = None if dry_run else DeletionJournal(repo_root, "repo_scratch_sweep", roots=("scratch",))
+    codex_live: Optional[bool] = None
+    from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
+
+    kept = kept_scratch_paths(Path(repo_root))
     for idx, (path, run_id) in enumerate(items):
         if budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return result
+            return _finish(result, journal)
         if run_id is not None and not _run_is_terminal(repo_root, run_id):
             skipped["run_named"] += 1
             continue
+        rel = os.path.relpath(path, repo_root).replace(os.sep, "/")
+        if kept is None or any(manifest_covers(k, rel) for k in kept):
+            skipped["held"] += 1
+            continue
+        if run_id is None and os.path.basename(path) in _CODEX_DIRNAMES:
+            if codex_live is None:
+                codex_live = codex_scratch_in_use(repo_root)
+            if codex_live:
+                skipped["held"] += 1
+                continue
         try:
             st = os.lstat(path)
         except OSError:
@@ -225,12 +265,15 @@ def sweep_repo_scratch(
             if st.st_mtime > cutoff:
                 skipped["link"] += 1
                 continue
-            if not dry_run:
+            if journal is not None:
+                journal.before([(path, st.st_size)])
                 try:
                     _unlink_link(path)
                 except OSError as exc:
+                    journal.after(path, error=exc)
                     result["errors"].append(f"{path}: {exc}")
                     continue
+                journal.after(path)
             result["deleted"] += 1
             budget -= 1
             continue
@@ -251,6 +294,9 @@ def sweep_repo_scratch(
                 continue
         ops = [(p, False) for p in files] + [(p, True) for p in reversed(dirs)]
         done = 0
+        failure: Optional[OSError] = None
+        if journal is not None:
+            journal.before([(path, _lstat_bytes(files[:budget]))])
         for p, is_dir in ops:
             if budget <= 0:
                 break
@@ -259,17 +305,21 @@ def sweep_repo_scratch(
                     _remove(p, is_dir)
                 except FileNotFoundError:
                     pass
-                except PermissionError:
+                except PermissionError as exc:
+                    failure = exc
                     skipped["held"] += 1
                     break
                 except OSError as exc:
+                    failure = exc
                     result["errors"].append(f"{p}: {exc}")
                     break
             result["deleted"] += 1
             budget -= 1
             done += 1
+        if journal is not None:
+            journal.after(path, error=failure)
         if done < len(ops) and budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return result
-    return result
+            return _finish(result, journal)
+    return _finish(result, journal)

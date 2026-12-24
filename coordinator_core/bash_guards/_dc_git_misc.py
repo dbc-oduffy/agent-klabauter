@@ -1020,7 +1020,7 @@ def check_destructive_git_orphan(
     # Per-call memo, keyed on the exact (cwd, args) pair actually run --
     # see `_new_git_memo` docstring for why this is sound and why it is
     # deliberately NOT module-level.
-    _memo_run_git = _new_git_memo()
+    _memo_run_git = _dc_git_probe._noting_unanswered(_new_git_memo())
     _orphan_hint = _orphan_override_hint(payload, git_root)
 
     # C3 (pln-the-destructive-core-learns-the-she): `git`'s own argv is
@@ -1562,6 +1562,7 @@ def check_destructive_git_clean(
     _pc = (payload or {}).get("cwd") if isinstance(payload, dict) else None
     _clean_oracle_cwd = _pc if isinstance(_pc, str) and os.path.isdir(_pc) else None
 
+    @_dc_git_probe._noting_unanswered
     def _memo_run_clean_oracle(args: List[str]) -> Tuple[int, str]:
         key = tuple(args)
         cached = _clean_oracle_memo.get(key)
@@ -2037,6 +2038,7 @@ def _check_destructive_git_revert_full(
     # env pin while still collapsing the repeat.
     _status_porcelain_cache: Dict[Optional[str], Tuple[int, str]] = {}
 
+    @_dc_git_probe._noting_unanswered
     def _memo_status_porcelain(cwd: Optional[str]) -> Tuple[int, str]:
         if cwd not in _status_porcelain_cache:
             _status_porcelain_cache[cwd] = _dc_git_probe._run_git(
@@ -2056,6 +2058,7 @@ def _check_destructive_git_revert_full(
     # (cwd,)-only shape rather than needing its own env-pinned spawn.
     _toplevel_cache: Dict[Optional[str], Tuple[int, str]] = {}
 
+    @_dc_git_probe._noting_unanswered
     def _memo_show_toplevel(cwd: Optional[str]) -> Tuple[int, str]:
         if cwd not in _toplevel_cache:
             _toplevel_cache[cwd] = _dc_git_probe._run_git(["rev-parse", "--show-toplevel"], cwd=cwd)

@@ -16,9 +16,14 @@ import json
 import os
 import secrets
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
+from time import time_ns as _now_ns
+from uuid import UUID
 
 from coordinator_core._settings_home import default_settings_home
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.locked_write import LockTimeout, held_lock
 
 #: Name carries the `COORDINATOR_ALLOW_` prefix of `warm.env_forwarding.CALLER_PREFIXES`, so it
 #: reaches the guard's `params["env"]` without wiring; a name outside the prefixes is dropped.
@@ -53,13 +58,88 @@ def _settings_home() -> Path:
         ) from exc
 
 
-def grant_path(session_id: str) -> Path:
+def grant_path(session_id: str, *, env: Mapping | None = None) -> Path:
     """`<settings home>/state/headless-em-grants/<sha256(session_id)>.json`; one file per session."""
     stem = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-    return _settings_home() / "state" / "headless-em-grants" / f"{stem}.json"
+    override = env.get(SETTINGS_HOME_KEY) if env is not None else None
+    root = Path(override) if override else _settings_home()
+    return root / "state" / "headless-em-grants" / f"{stem}.json"
 
 
-def write_headless_em_grant(session_id: str, family: str) -> str:
+def muse_native_session_id(argv: list[str]) -> str | None:
+    """Resolve an unambiguous canonical native session flag in the launch argv."""
+    values = set()
+    for index, arg in enumerate(argv):
+        if arg == "--":
+            break
+        if arg == "--session-id":
+            values.add(argv[index + 1] if index + 1 < len(argv) else "")
+        elif arg.startswith("--session-id="):
+            values.add(arg.partition("=")[2])
+    if len(values) != 1:
+        return None
+    value = values.pop()
+    try:
+        return value.lower() if str(UUID(value)) == value.lower() else None
+    except ValueError:
+        return None
+
+
+def _grant_lock(path: Path):
+    return held_lock(path.resolve(), timeout=0.25, holder_label="headless-em-grant",
+                     lock_dir=path.parent.resolve() / "locks")
+
+
+def _store_grant(path: Path, record: dict) -> None:
+    atomic_write_bytes(path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+                       sweep=False)
+
+
+_MUSE_STARTUP_TTL_NS = 120 * 1_000_000_000
+
+
+def _startup_file(path: Path) -> Path:
+    return path.with_suffix(".muse-startup")
+
+
+def _retire_legacy_claims(path: Path) -> None:
+    prefix = path.stem + "."
+    try:
+        for candidate in path.parent.glob(prefix + "*.muse-startup"):
+            digest = candidate.name[len(prefix):-len(".muse-startup")]
+            if len(digest) == 64 and not set(digest).difference("0123456789abcdef"):
+                candidate.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _startup_digest(token: str, native_id: str, record: dict) -> str:
+    return _binding_digest(token, f"{native_id}:{record['muse_issued_ns']}", record["binding_sha256"])
+
+
+def _startup_state(path, sid, token, native_id=None):
+    record = json.loads(path.read_bytes())
+    if not _record_matches(record, token, sid, "muse"):
+        return None
+    issued = record.get("muse_issued_ns")
+    startup = record.get("muse_startup_sha256")
+    if type(issued) is not int or not isinstance(startup, str) or len(startup) != 64:
+        return None
+    if native_id is not None and startup != _startup_digest(token, native_id, record):
+        return None
+    marker = _startup_file(path)
+    state = json.loads(marker.read_bytes())
+    if not isinstance(state, dict) or state.get("startup") != startup:
+        return None
+    if not 0 <= _now_ns() - issued < _MUSE_STARTUP_TTL_NS:
+        # Invalidate before retirement so clock rollback cannot revive the launch.
+        _store_grant(marker, {})
+        marker.unlink(missing_ok=True)
+        return None
+    return state
+
+
+def write_headless_em_grant(session_id: str, family: str, *, muse_session_id: str | None = None) -> str:
     """Mint a token for (`session_id`, `family`), store its digest, and return the token.
 
     The returned token is the only copy: the launcher passes it to the session's env under
@@ -78,9 +158,27 @@ def write_headless_em_grant(session_id: str, family: str) -> str:
         "token_sha256": token_digest(token),
         "binding_sha256": _binding_digest(token, session_id, family),
     }
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    if family != "muse":
+        _store_grant(path, record)
+        return token
+    if muse_session_id is not None:
+        record["muse_issued_ns"] = _now_ns()
+        record["muse_startup_sha256"] = _startup_digest(token, muse_session_id, record)
+    try:
+        with _grant_lock(path):
+            replacing = path.is_file()
+            _store_grant(path, record)
+            if replacing:
+                _retire_legacy_claims(path)
+            try:
+                if muse_session_id is not None:
+                    _store_grant(_startup_file(path), {"startup": record["muse_startup_sha256"]})
+                else:
+                    _startup_file(path).unlink(missing_ok=True)
+            except OSError:
+                pass
+    except LockTimeout as exc:
+        raise HeadlessEmGrantError("grant is being replaced or claimed") from exc
     return token
 
 
@@ -99,22 +197,104 @@ def headless_em_grant_matches(env: object, session_id: str, family: str | None =
         record = json.loads(grant_path(session_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    return _record_matches(record, token, session_id, family)
+
+
+def _record_matches(record, token, session_id, family) -> bool:
     if not isinstance(record, dict):
         return False
     recorded = record.get("token_sha256")
     granted = record.get("family")
-    if not (isinstance(recorded, str) and recorded):
+    if not (isinstance(recorded, str) and recorded and recorded.isascii()):
         return False
     if record.get("session_id") != session_id or granted not in HEADLESS_EM_FAMILIES:
         return False
     if family is not None and family != granted:
         return False
     binding = record.get("binding_sha256")
-    if not (isinstance(binding, str) and binding):
+    if not (isinstance(binding, str) and binding and binding.isascii()):
         return False
-    return hmac.compare_digest(token_digest(token), recorded) and hmac.compare_digest(
-        _binding_digest(token, session_id, granted), binding
-    )
+    try:
+        return hmac.compare_digest(token_digest(token), recorded) and hmac.compare_digest(
+            _binding_digest(token, session_id, granted), binding
+        )
+    except UnicodeError:
+        return False
+
+
+def _muse_host_digest(token: str, startup: str, pid: int, start_time: float) -> str:
+    return _binding_digest(token, f"{pid}:{start_time!r}", startup)
+
+
+def start_muse_granted_child(env: Mapping, start):
+    """Start the supervised native child and pin its generation before a hook can claim."""
+    import psutil
+
+    sid = env.get("COORDINATOR_SESSION_ID")
+    token = env.get(HEADLESS_EM_TOKEN_ENV)
+    if not isinstance(sid, str) or not sid or not isinstance(token, str) or not token:
+        return start()
+    with ExitStack() as stack:
+        state = None
+        try:
+            path = grant_path(sid, env=env)
+            if path.is_file():
+                stack.enter_context(_grant_lock(path))
+                pending = _startup_state(path, sid, token)
+                if pending and set(pending) == {"startup"}:
+                    # Consume before Popen so a failed launch cannot donate its grant to another child.
+                    _startup_file(path).unlink()
+                    state = pending
+        except (LockTimeout, OSError, ValueError, TypeError):
+            pass
+        child = start()
+        if state is not None:
+            try:
+                birth = psutil.Process(child.pid).create_time()
+                state.update(pid=child.pid, birth=birth, host=_muse_host_digest(token, state["startup"], child.pid, birth))
+                _store_grant(_startup_file(path), state)
+            except (psutil.Error, OSError, ValueError, TypeError):
+                pass
+        return child
+
+
+def muse_worker_context(env: Mapping) -> bool:
+    from coordinator_core.session.agent_role import WORKER_MARKER_ENV, explicit_worker_marker
+
+    # trap: agent-worker-launch puts the agent name in the marker.
+    marker = str(env.get(WORKER_MARKER_ENV) or "").strip().lower()
+    return marker not in ("", "0", "false", "no") or explicit_worker_marker(env)
+
+
+def claim_muse_startup_card(env: Mapping, native_session_id: str, *, host_pid: int, host_start_time: float,
+                            on_pid_mismatch=None) -> bool:
+    """Consume the live launch marker once. The ordinary EM grant is independent."""
+    sid = env.get("COORDINATOR_SESSION_ID")
+    token = env.get(HEADLESS_EM_TOKEN_ENV)
+    if (muse_worker_context(env) or not isinstance(sid, str) or not sid or not isinstance(token, str) or not token
+            or not isinstance(native_session_id, str) or not native_session_id):
+        return False
+    try:
+        path = grant_path(sid, env=env)
+        if not path.is_file():
+            return False
+        with _grant_lock(path):
+            state = _startup_state(path, sid, token, native_session_id)
+            if not state or not {"pid", "birth", "host"} <= state.keys():
+                return False
+            expected = _muse_host_digest(token, state["startup"], state["pid"], state["birth"])
+            if state["host"] != expected:
+                return False
+            if state["pid"] == host_pid:
+                if state["birth"] != host_start_time:
+                    return False
+                _startup_file(path).unlink()
+                return True
+    except (LockTimeout, OSError, ValueError, TypeError):
+        return False
+    if on_pid_mismatch is not None:
+        on_pid_mismatch()
+    return False
 
 
 def _native_observation_path(env, sid):

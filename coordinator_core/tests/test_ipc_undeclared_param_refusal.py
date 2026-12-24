@@ -54,6 +54,7 @@ def test_undeclared_key_refused_before_handler_runs():
     assert resp["error"]["code"] == ipc.INVALID_PARAMS
     msg = resp["error"]["message"]
     assert "dry_run" in msg and _STRICT in msg and "['apply', 'root']" in msg
+    assert msg.endswith("Nothing ran; resend with accepted keys only")
     assert _calls == []
 
 
@@ -66,6 +67,22 @@ def test_declared_keys_and_underscore_envelope_keys_accepted():
 def test_non_strict_schema_accepts_extra_keys():
     resp = _dispatch(_LOOSE, {"root": "x", "extra": 1})
     assert "error" not in resp, resp
+
+
+def test_the_schema_hint_is_appended_to_the_refusal():
+    ipc._PARAMS_SCHEMA[_STRICT]["x-unknown-param-hint"] = "Preview: some-cli --dry-run"
+
+    message = _dispatch(_STRICT, {"dry_run": True})["error"]["message"]
+
+    assert message.endswith("Preview: some-cli --dry-run")
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"file_path": "/r/f"}, {"payload": {"tool_input": {"file_path": "/r/f"}}}],
+)
+def test_the_file_path_fallback_reads_a_flat_or_wrapped_event(params):
+    assert ipc._file_path_param(params) == "/r/f"
 
 
 def test_undeclared_param_keys_unit():

@@ -226,7 +226,7 @@ def _sizing(root, name, rows):
 def test_upsert_verbatim_is_idempotent_replaces_by_id_and_loads(tmp_path):
     kw = dict(pm_turn="state/sizings/s.yaml R1", recorded="2026-11-25", scope=["clean-room"])
     store.upsert_verbatim(tmp_path, verbatim_id="v1", text=_VERBATIM, **kw)
-    feed = tmp_path / store.VERBATIM_FEED
+    feed = tmp_path / store.VERBATIM_DIR / "2026-11.jsonl"
     first = feed.read_bytes()
     store.upsert_verbatim(tmp_path, verbatim_id="v1", text=_VERBATIM, **kw)
     assert feed.read_bytes() == first
@@ -242,12 +242,12 @@ def test_upsert_verbatim_refuses_a_bad_record(tmp_path, kw):
     args.update(kw)
     with pytest.raises(ValueError):
         store.upsert_verbatim(tmp_path, **args)
-    assert not (tmp_path / store.VERBATIM_FEED).exists()
+    assert not (tmp_path / store.VERBATIM_DIR).exists()
 
 
 def test_a_malformed_feed_line_is_reported_and_never_hides_the_rest(tmp_path):
     store.upsert_verbatim(tmp_path, verbatim_id="v1", pm_turn="t", text="x", recorded="2026-11-25")
-    feed = tmp_path / store.VERBATIM_FEED
+    feed = tmp_path / store.VERBATIM_DIR / "2026-11.jsonl"
     feed.write_text(feed.read_text(encoding="utf-8") + "not json\n", encoding="utf-8")
     rulings, problems = store.scan(tmp_path)
     assert [r.id for r in rulings] == ["v1"]

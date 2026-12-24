@@ -12,6 +12,8 @@ import pytest
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, OwedRow, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
@@ -94,6 +96,7 @@ def repo(tmp_path, monkeypatch):
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     _write(root, "a.py", "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
+    own_edit_journal.append(record_dir(root, RUN), "a.py", "write", "", "a\n")
     rl.bind(root, RUN, SIZING)
     rl.revise(root, RUN, verbatim="and the box-slot measurement")
     monkeypatch.setattr(cr, "_actual_loe", lambda r, s: "S")

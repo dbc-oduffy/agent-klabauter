@@ -311,6 +311,10 @@ def test_scratch_apply_needs_the_hold_pending_marker_capability():
     assert apply_ids(json.dumps({"summary": True, "capabilities": []})) == []
     assert apply_ids("not json") == []
 
+    rows = [_row("fleet_scratch_hygiene", stdout=json.dumps(summary))]
+    (step,) = run_spec.finish_steps([], rows, run={"repo_root": "r"})
+    assert json.loads(step.args[0])["trigger"] == "workday-complete"
+
 
 def test_not_composed_entries_carry_their_fixed_reasons():
     gaps = [s for s in run_spec.residue({}) if s.target == run_spec.NOT_COMPOSED_TARGET]

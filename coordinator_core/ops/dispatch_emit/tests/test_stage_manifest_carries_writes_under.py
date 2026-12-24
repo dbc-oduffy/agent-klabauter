@@ -95,3 +95,12 @@ def test_a_path_outside_the_staged_prefix_is_still_refused(staged):
     _put(staged, "data/other.json.pending")
     assert _claim(staged, "C1", "state/attempts/attempt-05/x.json")["ok"] is False
     assert _claim(staged, "C2", "data/other.json.pending")["ok"] is False
+
+
+def test_the_stage_records_which_files_a_declared_folder_held(staged):
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    doc = json.loads((record_dir(staged, RUN) / hand_edit_record.FOLDERS_FILE).read_text(encoding="utf-8"))
+    assert doc == {"folders": {PREFIX: []}}
+    _put(staged, UNDER_FILE)
+    assert hand_edit_record.new_in_folders(staged, RUN) == [UNDER_FILE]
