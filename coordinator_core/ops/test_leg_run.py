@@ -209,13 +209,23 @@ def _bounded_stage(phase: str, fn: Callable, *args, **kwargs):
     return box["value"]
 
 
-def _gate_env(env: dict, fallback_root: Optional[Path] = None) -> dict:
+def _gate_env(env: dict, fallback_root: Optional[Path] = None, *, cwd=None) -> dict:
     """`env` with the leg repo's declared gate env applied. Call it as the last env step, after any step that sets
     PYTHONPATH. The script runs once per leg from the live leg root; RepoGateEnvRefused propagates to `run`."""
     root = _LEG_ROOT[0] if _LEG_ROOT else fallback_root
     if root is None:
         return env
-    return repo_gate_env.gate_env_for(env, root, _python(root), deadline=_LEG_DEADLINE[0] if _LEG_DEADLINE else None)
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import pytest_probe_environment
+
+    def prepared(command):
+        return repo_gate_env.gate_env_for(env, root, command, deadline=_LEG_DEADLINE[0] if _LEG_DEADLINE else None)
+
+    with pytest_probe_environment(cwd or root, prepared, repo_root=root) as env_for:
+        py = _RAN_PY[0] if cwd is not None and _RAN_PY else _python(root)
+        effective = env_for(py)
+    if cwd is not None:
+        _RAN_PY[:] = [py]
+    return effective
 
 
 def _python(root: Path) -> str:
@@ -231,7 +241,7 @@ def _stamp_unpinned(result: dict) -> None:
 
     if not _LEG_ROOT or not pin_mod.is_foreign(_LEG_ROOT[0]):
         return
-    if pin_mod.resolve_test_runner_python(_LEG_ROOT[0]).source == pin_mod.SOURCE_PATH:
+    if pin_mod.resolve_targeted_test_python(_LEG_ROOT[0]).source == pin_mod.SOURCE_NONE:
         result["interpreter_note"] = f"no `{pin_mod.SOURCE_KEY}` pin is declared; {pin_mod.remedy_for(_LEG_ROOT[0])}"
 
 
@@ -696,11 +706,10 @@ def _pytest(targets: list[str], cwd: str, remaining: float,
     if remaining <= 0:
         raise subprocess.TimeoutExpired("pytest", 0)
     env = pyresolve.with_engine_root({**os.environ, "PYTHONIOENCODING": _PYTEST_ENCODING, **dict(env or {})})
-    py = _RAN_PY[0] if _RAN_PY else _python(_LEG_ROOT[0] if _LEG_ROOT else Path(cwd))
-    _RAN_PY[:] = [py]
     session, basetemp, tmp = scoped_pytest.per_run_dirs(Path(cwd), f"test-leg-{scoped_pytest.new_run_slug()}")
-    env = _gate_env(scoped_pytest.tmp_env(env, tmp), Path(cwd))
     try:
+        env = _gate_env(scoped_pytest.tmp_env(env, tmp), Path(cwd), cwd=cwd)
+        py = _RAN_PY[0]
         with tempfile.TemporaryDirectory(prefix="test-leg-ids-") as holder:
             id_file = _write_ids(Path(holder), targets)
             proc = subprocess.run([py, "-c", _IDS_RUNNER, str(id_file), *_PYTEST, *_ALL_MARKERS, *_timeout_flags(py),
@@ -1277,7 +1286,8 @@ def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str], named:
     with the run): `_IDS_RUNNER` takes the flags `cov._pytest_argv` built and reads the ids from that file.
     `named`: the targets are ones the run handed to the leg, so an empty `-m` overrides the tier and the repo's
     own marker expression; the importer tripwires the leg adds itself keep both."""
-    argv = cov._pytest_argv(root, dest, basetemp, targets, "" if named else None)
+    argv = cov._pytest_argv(root, dest, basetemp, targets, "" if named else None,
+                            python=_RAN_PY[0] if _RAN_PY else None)
     _RAN_PY[:] = [argv[0]]
     argv.insert(argv.index("--rootdir"), "--continue-on-collection-errors")
     argv.insert(argv.index("--rootdir"), "-rap")
@@ -1427,7 +1437,8 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
         left = _pytest_clock(left)
         try:
             run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{os.getpid()}")
-            env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest), root)
+            env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest),
+                            root, cwd=dest)
             if left() <= 0:
                 raise subprocess.TimeoutExpired("pytest", 0)
             ran, overrun = _run_phased(root, dest, basetemp, picked, importers, env, left)

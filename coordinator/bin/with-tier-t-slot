@@ -24,9 +24,9 @@ Every flag MUST appear before the -- separator; after it only leading NAME=value
 words are read, and become the child's environment as in a shell.
 
 Negative spec:
-  - Does NOT parse, validate, or rewrite the wrapped command. It is not
-    runner-aware and must not become so; whether the command deserves a slot is
-    the guard's question, not this wrapper's.
+  - Does NOT validate or rewrite the wrapped command: it splits off leading
+    NAME=value words and recognizes pytest, for the capped job. Whether the
+    command deserves a slot is the guard's question, not this wrapper's.
   - Does NOT impose a wall-clock ceiling on the child. with-suite-mutex needs
     one because a wedged suite holds a fleet-wide mutex that nothing else can
     break; here a wedged run's SLOT is reclaimed by SLOT_STALE_TTL_SECS
@@ -42,11 +42,10 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 
 def _wants_help(argv: List[str]) -> bool:
@@ -93,7 +92,7 @@ from cc_invoke import require_colocated_engine_on_path  # noqa: E402
 # published copy still resolves to the mirror, which is what it should do there.
 require_colocated_engine_on_path(__file__)
 
-from coordinator_core.testing import tier_t_slots  # noqa: E402
+from coordinator_core.testing import spawn_depth, tier_t_slots  # noqa: E402
 from coordinator_core.win_portability import (  # noqa: E402
     is_executable,
     no_console_passthrough_kwargs,
@@ -124,27 +123,27 @@ _WIN32_SHIM_EXTS = (".cmd", ".exe", ".bat")
 _NPM_SHIM_TARGET_RE = re.compile(r'"%~?dp0%?\\?(?P<rel>[^"]+)"\s+%\*')
 
 
-def _win32_resolve_argv0(argv0: str) -> Optional[str]:
+def _win32_resolve_argv0(argv0: str, assigned: Mapping[str, str]) -> Optional[str]:
     """Resolve `argv0` to an actual `CreateProcess`-launchable file on win32,
     the way a shell's own PATHEXT resolution would -- reusing
     `win_portability.is_executable` (already-correct PATHEXT logic) to judge
     whether a candidate is directly launchable, rather than re-deriving that
     check here. Returns None when nothing launchable is found.
     """
-    if os.path.splitext(argv0)[1]:
-        # Already carries an extension: launchable iff is_executable() says
-        # so (a recognized PATHEXT suffix on an existing file) -- there is
-        # no PATHEXT sibling to fall back to for a name that already has its
-        # own, different extension.
+    bare = not os.path.dirname(argv0)
+    if bare and "PATH" in assigned:
+        return spawn_depth.which(argv0, assigned)
+    if os.path.splitext(argv0)[1] and (not bare or is_executable(argv0)):
+        # A path with an extension has no PATHEXT sibling to fall back to; a bare `python3.13` does.
         return argv0 if is_executable(argv0) else None
     for ext in _WIN32_SHIM_EXTS:
         candidate = argv0 + ext
         if is_executable(candidate):
             return candidate
-    if not os.path.dirname(argv0):
+    if bare:
         # Bare command name -- fall back to a full PATH search, same as a
         # shell would for an unqualified word.
-        found = shutil.which(argv0)
+        found = spawn_depth.which(argv0, assigned)
         if found:
             return found
     return None
@@ -169,17 +168,17 @@ def _parse_npm_cmd_shim(shim_path: str) -> Optional[str]:
     return target if os.path.isfile(target) else None
 
 
-def _resolve_node_exe(shim_dir: str) -> str:
+def _resolve_node_exe(shim_dir: str, assigned: Mapping[str, str]) -> Optional[str]:
     """The node binary an npm cmd-shim would itself prefer: a `node.exe`
     sibling in the shim's own directory (cmd-shim's own `%dp0%\\node.exe`
     check) if present, else whatever `node` resolves to on PATH."""
     sibling = os.path.join(shim_dir, "node.exe")
     if os.path.isfile(sibling):
         return sibling
-    return shutil.which("node") or "node"
+    return spawn_depth.which("node", assigned)
 
 
-def _win32_resolve_command(command: List[str]) -> Optional[List[str]]:
+def _win32_resolve_command(command: List[str], assigned: Mapping[str, str]) -> Optional[List[str]]:
     """Return `command` with argv[0] resolved for win32 launch, or None with
     a one-line diagnostic already printed on stderr when nothing launchable
     was found. No-op (returns `command` unchanged) on POSIX, where the OS
@@ -188,7 +187,7 @@ def _win32_resolve_command(command: List[str]) -> Optional[List[str]]:
     if sys.platform != "win32":
         return command
 
-    resolved = _win32_resolve_argv0(command[0])
+    resolved = _win32_resolve_argv0(command[0], assigned)
     if resolved is None:
         print(
             f"with-tier-t-slot: cannot resolve {command[0]!r} to a launchable "
@@ -210,7 +209,11 @@ def _win32_resolve_command(command: List[str]) -> Optional[List[str]]:
                 file=sys.stderr,
             )
             return None
-        return [_resolve_node_exe(os.path.dirname(resolved)), target, *command[1:]]
+        node = _resolve_node_exe(os.path.dirname(resolved), assigned)
+        if node is None:
+            print(f"with-tier-t-slot: {resolved!r} needs node, which is not on PATH.", file=sys.stderr)
+            return None
+        return [node, target, *command[1:]]
 
     # Anything else _win32_resolve_argv0 handed back (e.g. an
     # extensionless shebang shim with no .cmd/.exe/.bat sibling) is not
@@ -327,28 +330,9 @@ def _parse_args(argv: List[str]) -> Tuple[Optional[str], float, List[str]]:
     return owner_label, wait, command
 
 
-_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _split_env(command: List[str]) -> Tuple[Dict[str, str], List[str]]:
-    """Leading ``NAME=value`` words and the command after them. Trap: the suite guard puts this wrapper in front of the
-    whole command text, so a shell assignment prefix arrives here as argv[0]."""
-    assigned: Dict[str, str] = {}
-    rest = list(command)
-    while rest and _ENV_ASSIGN_RE.match(rest[0]):
-        name, value = rest.pop(0).split("=", 1)
-        assigned[name.upper() if sys.platform == "win32" else name] = value
-    return assigned, rest
-
-
 def _is_pytest_command(command: List[str]) -> bool:
-    """True for `pytest ...`, `py.test ...` or `<python> -m pytest ...`; only those get the capped Job Object and depth sentinel."""
-    if not command:
-        return False
-    head = os.path.splitext(os.path.basename(command[0]))[0].lower()
-    if head in ("pytest", "py.test"):
-        return True
-    return command[1:3] == ["-m", "pytest"]
+    """Only a pytest command gets the capped Job Object and depth sentinel."""
+    return spawn_depth.pytest_args(command) is not None
 
 
 def _stop_child(proc: subprocess.Popen) -> None:
@@ -368,12 +352,12 @@ def main(argv: List[str]) -> int:
     if not command:
         return 2
     cmd_text = " ".join(command)
-    assigned, command = _split_env(command)
+    _words, assigned, command = spawn_depth.split_env(command)
     if not command:
         print("with-tier-t-slot: no command after the NAME=value words.\n" + _USAGE, file=sys.stderr)
         return 2
 
-    launch_command = _win32_resolve_command(command)
+    launch_command = _win32_resolve_command(command, assigned)
     if launch_command is None:
         return 1
 
@@ -417,7 +401,6 @@ def main(argv: List[str]) -> int:
             popen_kwargs["env"] = child_environ
         if _is_pytest_command(command):
             from coordinator_core.diagnostics import contained_run
-            from coordinator_core.testing import spawn_depth
 
             popen_kwargs["env"] = spawn_depth.child_env(child_environ)
             proc, close_job = contained_run.spawn_in_capped_job(

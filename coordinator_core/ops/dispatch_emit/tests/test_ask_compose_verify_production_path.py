@@ -47,8 +47,13 @@ def test_shared_clause_names_every_requirement() -> None:
     _assert_clauses(ask_compose._PRODUCTION_PATH_CLAUSE)
 
 
-def test_judge_brief_holds_the_clause() -> None:
-    _assert_clauses(ask_compose._JUDGE_PATH_CLAUSE)
+def test_judge_brief_leaves_the_clause_to_the_intro_of_the_same_prompt() -> None:
+    assert ask_compose._PRODUCTION_PATH_CLAUSE not in ask_compose._JUDGE_PATH_CLAUSE
+    call = ask_compose._verify_call(
+        head="h", anchor="a", test_js=ask_compose._test_instruction_js("HEAD", "REPO"), docs_parts=(),
+        verdict_parts=(ask_compose._JUDGE_PATH_CLAUSE,), judged=True, schema={}, run_id="run-1",
+    )
+    assert call.count(_ENTRY_POINT) == 1
 
 
 def test_falsifier_brief_holds_the_clause() -> None:

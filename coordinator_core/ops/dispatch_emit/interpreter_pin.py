@@ -15,6 +15,8 @@ resolution is in-process: shutil.which and os.access.
 from __future__ import annotations
 
 import functools
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import re
 import shlex
@@ -254,8 +256,8 @@ def interpreter_clause(repo_root: Union[str, Path, None]) -> str:
 
 # --- pytest capability of the chosen runner -------------------------------------------------------------
 # A resolved pin proves the file exists, not that it can run the suite: a pin (or `sys.executable`) that
-# lacks pytest ends a leg as "ran zero tests". Probe only the candidate actually chosen, cache the answer per
-# box keyed by (realpath, mtime, size), so a steady state costs no spawn. A classifier is never a pin.
+# lacks pytest ends a leg as "ran zero tests". Only confirmed imports are reused, by interpreter
+# and import environment. A classifier is never a pin.
 _PROBE_TIMEOUT_S = 5
 _CAPABILITY_FILE = "pytest-capable-interpreters.json"
 NO_PYTEST_REMEDY = "install pytest there (`<python> -m pip install pytest`) or point `targeted_test_python` at an interpreter that has it"
@@ -459,8 +461,25 @@ def _in_process_distributions_ok(payload: str) -> bool:
         return False
 
 
+_LAUNCH = ContextVar("pytest_launch", default=None)
+_PROBLEM = ContextVar("pytest_problem", default=None)
+
+
+@contextmanager
+def pytest_probe_environment(cwd, env_for, *, repo_root):
+    """Use the test leg's working directory and apply the repo's gate env for each candidate."""
+    prepared = functools.cache(env_for)
+    persistent = Path(cwd).absolute() == Path(repo_root).absolute()
+    token = _LAUNCH.set((str(cwd), prepared, persistent))
+    try:
+        yield prepared
+    finally:
+        _LAUNCH.reset(token)
+
+
 def _probe_pytest(command: str, extra_args: tuple[str, ...] = ()) -> bool:
-    if os.path.realpath(command) == os.path.realpath(sys.executable):
+    launch = _LAUNCH.get()
+    if launch is None and os.path.normcase(os.path.abspath(command)) == os.path.normcase(sys.executable):
         if not extra_args:
             import importlib.util
 
@@ -471,12 +490,25 @@ def _probe_pytest(command: str, extra_args: tuple[str, ...] = ()) -> bool:
     from coordinator_core.win_portability import no_console_creationflags
 
     argv = [command, "-c", *extra_args] if extra_args else [command, "-c", "import pytest"]
+    options = {"cwd": launch[0], "env": launch[1](command)} if launch else {}
     try:
         done = subprocess.run(argv, capture_output=True, timeout=_PROBE_TIMEOUT_S,
-                              **no_console_creationflags())
-    except (OSError, subprocess.SubprocessError):
+                              **options, **no_console_creationflags())
+    except subprocess.TimeoutExpired:
+        _PROBLEM.set(f"pytest capability unknown (probe timed out after {_PROBE_TIMEOUT_S}s)")
         return False
-    return done.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        _PROBLEM.set(f"pytest capability unknown (probe failed to start: {exc})")
+        return False
+    if done.returncode == 0:
+        return True
+    if not extra_args:
+        stderr = (done.stderr or b"").decode("utf-8", errors="replace").strip()
+        if stderr and done.returncode == 1:
+            _PROBLEM.set(f"it cannot import pytest: {stderr.splitlines()[-1]}")
+        else:
+            _PROBLEM.set(f"pytest capability unknown (probe exited {done.returncode})")
+    return False
 
 
 def _probe_distributions(command: str, deps: tuple[tuple[str, str], ...]) -> bool:
@@ -498,11 +530,14 @@ def _cache_bool(key: str, compute) -> bool:
             table = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             table = {}
-    if isinstance(table, dict) and key in table:
-        return bool(table[key])
+    if isinstance(table, dict) and table.get(key) is True:
+        return True
     ok = bool(compute())
-    if path is not None and isinstance(table, dict):
-        table[key] = ok
+    if ok and path is not None and isinstance(table, dict):
+        table = {k: True for k, value in table.items() if value is True}
+        table[key] = True
+        if len(table) > 256:
+            table = dict(list(table.items())[-256:])
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(table), encoding="utf-8")
@@ -511,25 +546,54 @@ def _cache_bool(key: str, compute) -> bool:
     return ok
 
 
-@functools.lru_cache(maxsize=64)
-def _imports_pytest(command: str) -> bool:
-    """True when `command` imports pytest: in-process memo, then the per-box file cache, then one probe."""
-    ident = _identity(command)
-    if ident is None:
-        return False
-    return _cache_bool(ident, lambda: _probe_pytest(command))
+class _ProbeMiss(Exception):
+    """An lru_cache stores return values, never exceptions."""
 
 
 @functools.lru_cache(maxsize=64)
-def _has_declared_deps(command: str, pyproject_ident: str, deps: tuple[tuple[str, str], ...]) -> bool:
-    """True when `command` has all declared distributions in `deps`, cached per interpreter + pyproject.toml stat."""
+def _confirmed(key, command, deps, persistent):
+    def probe():
+        return _probe_pytest(command) if deps is None else _probe_distributions(command, deps)
+
+    ok = _cache_bool(key, probe) if persistent else probe()
+    if not ok:
+        raise _ProbeMiss
+    return True
+
+
+def _capable(command, project="", deps=None):
+    import hashlib
     import json
 
-    ident = _identity(command)
+    launch = _LAUNCH.get()
+    cwd, env = (launch[0], launch[1](command)) if launch else (os.getcwd(), os.environ)
+    path = command if os.path.isabs(command) else shutil.which(command, path=env.get("PATH")) or command
+    ident = _identity(path)
     if ident is None:
+        _PROBLEM.set("pytest capability unknown (cannot stat interpreter)")
         return False
-    key = f"deps|{ident}|{pyproject_ident}|{json.dumps(deps)}"
-    return _cache_bool(key, lambda: _probe_distributions(command, deps))
+    # Include the invocation path for venv links. Never write environment values to disk.
+    imports = {k: v for k, v in env.items() if k.startswith("PYTHON") or k in (
+        "PATH", "HOME", "USERPROFILE", "APPDATA", "VIRTUAL_ENV", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+    )}
+    scope = json.dumps([bool(launch), cwd, imports, project, deps], sort_keys=True).encode()
+    key = f"{os.path.abspath(path)}|{ident}|{hashlib.sha256(scope).hexdigest()}"
+    try:
+        return _confirmed(key, command, deps, launch is None or launch[2])
+    except _ProbeMiss:
+        return False
+
+
+def _imports_pytest(command: str) -> bool:
+    _PROBLEM.set(None)
+    return _capable(command)
+
+
+def _has_declared_deps(command: str, pyproject_ident: str, deps: tuple[tuple[str, str], ...]) -> bool:
+    return _capable(command, pyproject_ident, deps)
+
+
+_imports_pytest.cache_clear = _has_declared_deps.cache_clear = _confirmed.cache_clear
 
 
 def _fallback_candidates() -> list:
@@ -633,14 +697,24 @@ def _unpinned_foreign(repo_root: Union[str, Path]) -> Optional[TargetedPython]:
     pyproject = Path(repo_root) / "pyproject.toml"
     deps = _declared_pyproject_deps(pyproject) if pyproject.is_file() else ()
     pyproj_ident = (_identity(str(pyproject)) or str(pyproject)) if deps else ""
+    from coordinator_core.ops.dispatch_emit.repo_gate_env import RepoGateEnvRefused
+
     first_pytest: Optional[str] = None
+    first_refusal = None
     for cand in _unpinned_candidates(repo_root):
-        if not _imports_pytest(cand):
+        try:
+            if not _imports_pytest(cand):
+                continue
+        except RepoGateEnvRefused as exc:
+            if first_refusal is None:
+                first_refusal = exc
             continue
         if first_pytest is None:
             first_pytest = cand
         if not deps or _has_declared_deps(cand, pyproj_ident, deps):
             return TargetedPython(cand, SOURCE_PATH, None)
+    if first_pytest is None and first_refusal is not None:
+        raise first_refusal
     return TargetedPython(first_pytest, SOURCE_PATH, None) if first_pytest else None
 
 
@@ -655,11 +729,15 @@ def resolve_test_runner_python(repo_root: Union[str, Path]) -> TargetedPython:
     and defect path apply)."""
     pin = resolve_targeted_test_python(repo_root)
     if pin.source == SOURCE_NONE and is_foreign(repo_root):
-        return _unpinned_foreign(repo_root) or pin
+        _PROBLEM.set(None)
+        candidate = _unpinned_foreign(repo_root)
+        return candidate or pin._replace(defect=_PROBLEM.get())
     if not pin.command or pin.defect is not None or pin.source == SOURCE_NONE or _imports_pytest(pin.command):
         return pin
+    problem = _PROBLEM.get() or "it cannot import pytest"
+    remedy = "retry the probe" if problem.startswith("pytest capability unknown") else NO_PYTEST_REMEDY
     if is_foreign(repo_root):
-        return TargetedPython(pin.command, pin.source, f"it cannot import pytest (tried {pin.command}); {NO_PYTEST_REMEDY}")
+        return TargetedPython(pin.command, pin.source, f"{problem} (tried {pin.command}); {remedy}")
     tried = [pin.command]
     seen = {os.path.normcase(os.path.realpath(pin.command))}
     for cand in [sys.executable, *_fallback_candidates()]:
@@ -670,4 +748,4 @@ def resolve_test_runner_python(repo_root: Union[str, Path]) -> TargetedPython:
         tried.append(cand)
         if _imports_pytest(cand):
             return TargetedPython(cand, "pytest-fallback", None)
-    return TargetedPython(pin.command, pin.source, f"it cannot import pytest and no other interpreter on this host can (tried {', '.join(tried)}); {NO_PYTEST_REMEDY}")
+    return TargetedPython(pin.command, pin.source, f"{problem} (tried {', '.join(tried)}); {remedy}")

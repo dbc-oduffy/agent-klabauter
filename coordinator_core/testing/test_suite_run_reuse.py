@@ -4,6 +4,7 @@ import pytest
 
 from coordinator_core.testing import suite_run_record as srr
 from coordinator_core.testing import suite_run_reuse as reuse
+import shutil
 from pathlib import Path
 
 CMD = ["pytest", "-q"]
@@ -57,10 +58,23 @@ def test_no_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_command_key_resolves_like_which(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reuse.shutil, "which", lambda n: "/x/" + n)
+    monkeypatch.setattr(shutil, "which", lambda n: "/x/" + n)
     assert reuse.command_key(["a", "b"]) == ["/x/a", "b"]
-    monkeypatch.setattr(reuse.shutil, "which", lambda n: None)
+    monkeypatch.setattr(shutil, "which", lambda n: None)
     assert reuse.command_key(["a", "b"]) == ["a", "b"]
+
+
+def test_command_key_looks_the_program_up_on_the_assigned_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for folder in ("parent", "venv", "cwd"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "tool.exe").write_bytes(b"")
+        (tmp_path / folder / "tool.exe").chmod(0o755)
+    monkeypatch.chdir(tmp_path / "cwd")
+    monkeypatch.setenv("PATH", str(tmp_path / "parent"))
+    word = f"PATH={tmp_path / 'venv'}"
+    assert reuse.command_key([word, "tool.exe", "b"]) == [word, str(tmp_path / "venv" / "tool.exe"), "b"]
+    missing = f"PATH={tmp_path}"
+    assert reuse.command_key([missing, "tool.exe"]) == [missing, "tool.exe"]
 
 
 def test_line_formats() -> None:

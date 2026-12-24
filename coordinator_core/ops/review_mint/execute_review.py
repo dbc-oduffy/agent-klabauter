@@ -3481,6 +3481,7 @@ class OperativeCriterion:
 
     statement: str
     superseded: Optional[str] = None
+    inherited: Optional[str] = None
 
 
 def _one_line(value: object) -> Optional[str]:
@@ -3526,6 +3527,12 @@ def resolve_operative_criterion(
             latest = _one_line(last.get("statement")) if isinstance(last, dict) else None
             if latest:
                 return OperativeCriterion(latest, original if original != latest else None)
+        if original and isinstance(crit, dict) and isinstance(crit.get("accepted"), dict):
+            from coordinator_core.roadmap.prep_gate import _inherited_exit_parts
+
+            parts = _inherited_exit_parts(original, crit)
+            if parts and parts[1]:
+                return OperativeCriterion(original, inherited=parts[0])
     return OperativeCriterion(original) if original else None
 
 
@@ -3545,6 +3552,11 @@ def resolve_operative_criterion_for_plan(
 
 
 def _criterion_clause(criterion: Optional[OperativeCriterion]) -> str:
+    if criterion and criterion.inherited:
+        return (
+            f"\nJudge the entire plan statement, including every added requirement and check.\n{criterion.statement}"
+            f"\nThe inherited clauses below take precedence only in a conflict.\n{criterion.inherited}"
+        )
     if criterion is None or criterion.superseded is None:
         return ""
     return (
@@ -3554,9 +3566,9 @@ def _criterion_clause(criterion: Optional[OperativeCriterion]) -> str:
 
 
 def delivery_supersession_clause(criterion: Optional[OperativeCriterion]) -> str:
-    """Delivery-verifier prompt text naming an amended operative statement as the
-    delivery claims, in place of the plan body's numbered exit-criteria list;
-    empty when no amendment supersedes the plan's own criterion."""
+    """Clarify the authority of inherited clauses or a superseding amendment for delivery."""
+    if criterion and criterion.inherited:
+        return _criterion_clause(criterion)
     if criterion is None or criterion.superseded is None:
         return ""
     return (

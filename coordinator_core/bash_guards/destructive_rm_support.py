@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -35,6 +36,7 @@ from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported 
     settings_reason,
 )
 from coordinator_core import request_cwd
+from coordinator_core.temp_layout import _unescape_mount
 
 
 def _abs_path(p: str, base: Optional[str] = None) -> str:
@@ -468,8 +470,51 @@ def _is_scratch_or_temp(canonical: str) -> bool:
     return _resolves_under_repo_scratch(canonical)
 
 
+_MOUNTINFO = "/proc/self/mountinfo"
+
+
+def _mount_aliases(canonical: str) -> List[str]:
+    """The other names of the directory `canonical`, where its filesystem is mounted more than once (Linux).
+    A name counts only when both lead to the same directory: another mount may lie on top of it."""
+    try:
+        here = os.path.realpath(canonical)
+        with open(_MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
+            rows = [line.split(" ", 5)[2:5] for line in f]
+        at = os.stat(here)
+    except (OSError, ValueError):
+        return []
+    mounts = [(dev, *(_unescape_mount(p).rstrip("/") for p in (root, point))) for dev, root, point in rows]
+    holding = [m for m in mounts if (here + "/").startswith(m[2] + "/")]
+    if not holding:
+        return []
+    # trap: of two mounts on one mountpoint the later row is the visible one; max() returns the first.
+    dev, root, point = max(reversed(holding), key=lambda m: len(m[2]))
+    inside = root + here.rstrip("/")[len(point):]
+    found = []
+    for other_dev, other_root, other_point in mounts:
+        if other_dev != dev or not (inside + "/").startswith(other_root + "/"):
+            continue
+        name = other_point + inside[len(other_root):] or "/"
+        try:
+            if name != here and name not in found and os.path.samestat(at, os.stat(name)):
+                found.append(name)
+        except OSError:
+            continue
+    return found
+
+
 def _protected_reason(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, set]) -> Optional[str]:
-    """Why deleting `canonical` (or, with `contents`, everything in it) is refused."""
+    """Why deleting `canonical` (or, with `contents`, everything in it) is refused, under any name it has."""
+    reason = _reason_by_name(canonical, contents, session_cwd, memo)
+    if reason or not sys.platform.startswith("linux") or not _statable(canonical):
+        return reason
+    if not contents and os.path.islink(canonical):
+        return None  # the link goes, not what it points to
+    names = (_reason_by_name(name, contents, session_cwd, memo) for name in _mount_aliases(canonical))
+    return next((found for found in names if found), None)
+
+
+def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict[str, set]) -> Optional[str]:
     if _ROOT_SPELLING_RE.match(canonical):
         return "empties a filesystem or drive root" if contents else "is a filesystem or drive root"
     keys = _spellings(canonical)

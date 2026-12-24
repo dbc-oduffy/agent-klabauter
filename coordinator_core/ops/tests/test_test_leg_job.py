@@ -169,3 +169,26 @@ def test_durable_outcome_ended_absent_dead_and_live(tmp_path):
     assert job.durable_outcome(plan, tmp_path) == {"state": "not_run", "verdict": None, "job_id": "j"}
     job.write_receipt(plan, tmp_path, _receipt(state="failed", pid=0, ended_at="t1", verdict="RED"))
     assert job.durable_outcome(plan, tmp_path) == {"state": "failed", "verdict": "RED", "job_id": "j"}
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_job_points_to_the_available_result(tmp_path, monkeypatch, existing):
+    from coordinator_core.ops import dispatch_test_leg as dtl
+
+    plan = _manifest(tmp_path)
+
+    def measure(*args):
+        if existing:
+            plan.with_name(job.RESULT_FILE).write_text("{}", encoding="utf-8")
+        result = {"tests_run": 0, "zero_run_cause": "interpreter-pin-defect"}
+        plan.with_name("test-leg.measure.json").write_text(json.dumps(result), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(dtl, "_RUN_LEG", measure)
+    monkeypatch.setattr(dtl, "_plan_test_targets", lambda *_: ["tests/test_one.py"])
+    assert job.main([str(tmp_path), str(plan), "1" * 40]) == 1
+    for path in job.receipt_paths(plan, tmp_path):
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        assert receipt["state"] == "failed"
+        assert receipt["result_path"] == (job.RESULT_FILE if existing else "test-leg.measure.json")
+        assert plan.with_name(receipt["result_path"]).is_file()

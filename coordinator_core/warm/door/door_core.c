@@ -3664,12 +3664,15 @@ static int dg_pytest_deny(char **tok, size_t n, int mode, int depth) {
  * a target that cannot be read, keeps the not-checked note.
  * Invariant: refuses nothing the engine's guard allows; test_protected_delete_native_verdict.py runs
  * one table through both. Not di_walk: comments, `(cd x)` scope and Windows backslashes must read as
- * the engine reads them. No spawn, no directory listing. */
+ * the engine reads them. No spawn; only a record folder is listed, for at most PR_WALK_MS. */
 #define PR_MAX_COMMAND 65536
 #define PR_MAX_DEPTH 4
 #define PR_PATH 2048
 #define PR_BRACES 64
 #define PR_MAX_BYTES (64u << 20)
+
+#define PR_WALK_MS 150
+#define PR_INDEX_BYTES (128l << 20)
 
 #define PR_POINTER_BYTES 1500
 #define PR_REGISTRY_BYTES (1u << 20)
@@ -3683,7 +3686,10 @@ __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int page, unsig
 __declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int page, unsigned long flags, const wchar_t *s, int n,
                                                         char *out, int cap, const char *fallback, int *used);
 __declspec(dllimport) void *__stdcall FindFirstFileW(const wchar_t *path, void *entry);
+__declspec(dllimport) int __stdcall FindNextFileW(void *find, void *entry);
 __declspec(dllimport) int __stdcall FindClose(void *find);
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
 #define PR_UTF8 65001u
 #endif
 
@@ -3702,6 +3708,11 @@ typedef struct {
     pr_words_t reads[PR_MAX_DEPTH + 2]; /* sorted `_guard_reads` of each text around the removal */
     size_t nreads;
     pr_words_t roots;   /* `_scratch_roots` */
+    char untracked[PR_PATH]; /* what `PR_RECORDS` is about */
+    long long walk_left;     /* ms, for all record folders of the command */
+    struct pr_place *places;
+    size_t nplaces;
+    int places_known;
     int roots_known;    /* 0 not read, 1 read, -1 in doubt */
     int finds, narrowed, follows; /* judging the starts of a deleting `find`, not an `rm`: see `pr_find_starts` */
 } pr_ctx_t;
@@ -4138,13 +4149,19 @@ static int pr_canonical(const char *path, const char *base, char *out) {
     return pr_normal(q, out);
 }
 
+/* `_folds`: upper and lower case name the same folder there. */
+static int pr_folds(const char *c) {
+#if defined(_WIN32) || defined(__APPLE__)
+    (void)c;
+    return 1;
+#else
+    return c[0] != '/' || c[1] == '/';
+#endif
+}
+
 /* `_path_key`, in place. */
 static void pr_key(char *c) {
-#if defined(_WIN32) || defined(__APPLE__)
-    int fold = 1;
-#else
-    int fold = c[0] != '/' || c[1] == '/';
-#endif
+    int fold = pr_folds(c);
     size_t n = strlen(c);
     while (n > 1 && c[n - 1] == '/') c[--n] = '\0';
     if (fold) pr_lower(c);
@@ -4221,6 +4238,22 @@ static int pr_stat(const char *path) {
     struct stat st;
     if (lstat(path, &st) != 0) return PR_ABSENT;
     return S_ISLNK(st.st_mode) ? PR_LINK : S_ISDIR(st.st_mode) ? PR_DIR : PR_FILE;
+#endif
+}
+
+/* `os.path.isdir`: also a link that leads to a directory. */
+static int pr_is_dir(const char *path) {
+    int kind = pr_stat(path);
+    if (kind != PR_LINK) return kind == PR_DIR;
+    path = dc_path(path, 1);
+#ifdef _WIN32
+    wchar_t w[PR_PATH + 32];
+    if (!MultiByteToWideChar(PR_UTF8, 0, path, -1, w, PR_PATH + 32)) return 0;
+    unsigned long a = GetFileAttributesW(w);
+    return a != 0xFFFFFFFFul && (a & 0x10ul);
+#else
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 #endif
 }
 
@@ -4745,21 +4778,318 @@ static void pr_look_around(pr_ctx_t *x) {
     pr_key(cur);
 }
 
+static int pr_at_git(const char *s, int fold) {
+    return (fold ? pr_starts_ci(s, "/.git") : pr_starts(s, "/.git")) && (!s[5] || s[5] == '/');
+}
+
 /* `_in_git_store`: `canonical` is a repository's `.git` or a directory in it. The engine lets single files in it go
  * (locks, markers, caches), so a target that is no directory is left to the engine. */
 static int pr_in_git_store(const char *canonical) {
-    for (const char *s = strstr(canonical, "/.git"); s; s = strstr(s + 1, "/.git")) {
-        if (s[5] && s[5] != '/') continue;
+    int fold = pr_folds(canonical);
+    for (const char *s = strchr(canonical, '/'); s; s = strchr(s + 1, '/')) {
+        if (!pr_at_git(s, fold)) continue;
         char parent[PR_PATH];
         snprintf(parent, sizeof parent, "%.*s", (int)(s - canonical), canonical);
         if (s == canonical || s[-1] == ':') { size_t n = strlen(parent); parent[n] = '/'; parent[n + 1] = '\0'; }
-        if (pr_repo_root(parent)) return !s[5] || pr_stat(canonical) == PR_DIR;
+        if (pr_repo_root(parent)) return !s[5] || pr_is_dir(canonical);
     }
     return 0;
 }
 
-/* The judge: why deleting `canonical` (or, with `contents`, all in it) is refused, else NULL. */
-static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
+/* A RECORD FOLDER WITH A FILE GIT DOES NOT TRACK -- C twin of `_rm_untracked.py :: record_folder` and
+ * `Untracked._walk(records=True)`. A verdict needs one such file by name; an index this cannot read (version 4, split,
+ * sha256, a linked worktree), a folder it cannot list and a walk out of time give none. */
+#define PR_RECORDS "is a record folder with an untracked file"
+
+/* `HOMES - _REBUILDABLE_HOMES`; test_protected_delete_native_verdict.py compares them. */
+static const char *const pr_record_homes[] = {
+    "apm-rulings", "audits", "backlog-pass", "backlogs", "baselines", "bash-guards", "bug-backlog", "bug-queue",
+    "capabilities", "completion-receipts", "cross-repo", "cross-repo-commitments", "cross-repo-declarations",
+    "cross-repo-outbound", "debt-backlog", "delivery-verdicts", "fact-contract-gate", "falsifiers",
+    "generator-provenance", "goals", "handoffs", "health", "improvement-queue", "initiatives", "lessons",
+    "measurements", "memos", "mise-inventory", "parked", "pending-patches", "plan-blitz", "pm-flags", "pm-rulings",
+    "post-run", "problems", "queue-grind", "records", "recovery", "red-baseline-2026-07-20", "review-claims",
+    "review-findings", "review-sidecars", "review-slices", "reviews", "roadmap", "rulings", "run-evidence",
+    "run-watermarks", "sizings", "spawn-deletions", "stand-downs", "strategic", "superseding-reviews",
+    "symbol-knowledge", "tasks", "test-red", "test-tiers", "tests", "warm", "warp", "wave-maps", "week-changelog",
+    "workstreams", NULL };
+static const char *const pr_disposable_state[] = { "mise-workflows", "scratch", "cache", NULL };
+static const char *const pr_cache_dirs[] = { "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", NULL };
+/* The engine asks git's ignore rules which folders of `docs` are built. Here every folder counts as built: only what
+ * the engine counts there too is evidence. */
+static const char *const pr_docs_output[] = { "_build", "_site", "build", "dist", ".docusaurus", ".doctrees", NULL };
+static const char *const pr_record_files[] = { ".md", ".yaml", ".yml", ".json", ".jsonl", NULL };
+static const char *const pr_cache_files[] = { ".pyc", ".pyo", ".ds_store", "thumbs.db", NULL };
+
+static long long pr_ms(void) {
+#ifdef _WIN32
+    return (long long)GetTickCount64();
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+}
+
+/* Every entry of the folder `path`, until `each` answers 1. A symlink is PR_LINK, a junction PR_ABSENT. 0 when the
+ * folder could not be listed to its end. */
+static int pr_entries(const char *path, int (*each)(void *, const char *, const char *, int), void *at) {
+    if (strlen(path) >= PR_PATH) return 0;
+#ifdef _WIN32
+    wchar_t wide[PR_PATH + 34];
+    unsigned long entry[160];  /* WIN32_FIND_DATAW: [0] attributes, [9] the reparse tag, [11] the name */
+    int k = MultiByteToWideChar(PR_UTF8, 0, dc_path(path, 1), -1, wide, PR_PATH + 32), whole = 1;
+    if (k <= 0) return 0;
+    memcpy(wide + k - 1, L"\\*", 3 * sizeof *wide);
+    void *h = FindFirstFileW(wide, entry);
+    if (h == (void *)(intptr_t)-1) return 0;
+    for (;;) {
+        char name[1024];
+        int kind = (entry[0] & 0x10ul) ? PR_DIR : PR_FILE;
+        if (entry[0] & 0x400ul) kind = entry[9] == 0xA000000Cul ? PR_LINK : entry[9] == 0xA0000003ul ? PR_ABSENT : kind;
+        if (!WideCharToMultiByte(PR_UTF8, 0, (const wchar_t *)(const void *)(entry + 11), -1, name, sizeof name, NULL, NULL)) {
+            whole = 0;
+            break;
+        }
+        if (!di_eq(name, ".") && !di_eq(name, "..") && each(at, path, name, kind)) break;
+        if (!FindNextFileW(h, entry)) { whole = GetLastError() == 18; break; }  /* ERROR_NO_MORE_FILES */
+    }
+    FindClose(h);
+    return whole;
+#else
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) break;
+        if (di_eq(e->d_name, ".") || di_eq(e->d_name, "..")) continue;
+        int kind = PR_ABSENT;
+#ifdef DT_DIR
+        kind = e->d_type == DT_DIR ? PR_DIR : e->d_type == DT_LNK ? PR_LINK : e->d_type == DT_UNKNOWN ? PR_ABSENT : PR_FILE;
+#endif
+        if (kind == PR_ABSENT && (kind = pr_child(path, e->d_name)) == PR_ABSENT) { errno = EIO; break; }
+        if (each(at, path, e->d_name, kind)) { errno = 0; break; }
+    }
+    int whole = errno == 0;
+    closedir(d);
+    return whole;
+#endif
+}
+
+/* `e.name in HOMES and e.is_dir()`: the name as the disk spells it. */
+static int pr_kept_home(void *at, const char *path, const char *name, int kind) {
+    char p[2 * PR_PATH];
+    if (!dg_in(name, pr_record_homes) && !di_eq(name, pr_disposable_state[0])) return 0;
+    if (kind != PR_DIR && (snprintf(p, sizeof p, "%s/%s", path, name) >= PR_PATH || !pr_is_dir(p))) return 0;
+    return *(int *)at = 1;
+}
+
+/* `record_folder`: 1 when `canonical` is one; `root` gets the repository, `rel` points at the rest of `canonical`. */
+static int pr_record_folder(const char *canonical, char *root, const char **rel) {
+    const char *cut = strrchr(canonical, '/'), *name = cut ? cut + 1 : "";
+    int whole = di_eq_ci(name, "state") || di_eq_ci(name, "docs"), home = 0;
+    if (!whole) {
+        for (const char *const *h = pr_record_homes; *h && !home; h++) home = di_eq_ci(name, *h);
+        if (!home || cut - canonical < 6 || !dg_ieq(cut - 6, "/state", 6)) return 0;
+        cut -= 6;
+    }
+    if (!pr_askable(canonical) || snprintf(root, PR_PATH, "%.*s", (int)(cut - canonical), canonical) >= PR_PATH - 1) return 0;
+    if (cut == canonical || cut[-1] == ':') strcat(root, "/");
+    *rel = cut + 1;
+    if (pr_child(root, ".git") == PR_ABSENT) return 0;
+    if (!whole) return 1;
+    char p[PR_PATH + 8];
+    size_t n = strlen(root);
+    int kept = 0;
+    while (n && root[n - 1] == '/') n--;
+    snprintf(p, sizeof p, "%.*s/state", (int)n, root);
+    return pr_entries(p, pr_kept_home, &kept) && kept;
+}
+
+typedef struct { char *raw; uint32_t *at, n; } pr_index_t;
+
+static uint32_t pr_be32(const char *p) {
+    const unsigned char *u = (const unsigned char *)p;
+    return (uint32_t)u[0] << 24 | (uint32_t)u[1] << 16 | (uint32_t)u[2] << 8 | u[3];
+}
+
+/* Where each path stands in `<root>/.git/index`, in git's order. 0 for an index that is not there or not whole: it proves
+ * nothing about a file. As strict as `git_state.py :: _parse_index_bytes`, and the order is checked for `pr_tracked`. */
+static int pr_index_read(const char *root, pr_index_t *ix, long long deadline) {
+    char p[PR_PATH + 32];
+    size_t n = strlen(root), len = 0, o = 12;
+    memset(ix, 0, sizeof *ix);
+    if (pr_child(root, ".git") != PR_DIR) return 0;
+    while (n && root[n - 1] == '/') n--;
+    snprintf(p, sizeof p, "%.*s/.git/index", (int)n, root);
+    FILE *f = pr_open(p);
+    if (!f) return 0;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size >= 32 && size <= PR_INDEX_BYTES && fseek(f, 0, SEEK_SET) == 0 && (ix->raw = (char *)malloc((size_t)size)) != NULL) {
+        size_t got = 1;
+        while (got && len < (size_t)size && pr_ms() < deadline) {
+            size_t want = (size_t)size - len;
+            len += got = fread(ix->raw + len, 1, want < (1u << 20) ? want : (1u << 20), f);
+        }
+    }
+    fclose(f);
+    if (len < 32 || len != (size_t)size || memcmp(ix->raw, "DIRC", 4) != 0) return 0;
+    uint32_t version = pr_be32(ix->raw + 4), count = pr_be32(ix->raw + 8);
+    size_t body = len - 20;  /* the checksum ends the file */
+    if ((version != 2 && version != 3) || count > body / 64) return 0;
+    ix->at = (uint32_t *)malloc(((size_t)count + 1) * sizeof *ix->at);
+    if (!ix->at) return 0;
+    uint32_t stage = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (body - o < 64 || ((i & 4095) == 0 && pr_ms() >= deadline)) return 0;
+        uint32_t flags = pr_be32(ix->raw + o + 58) & 0xFFFF;
+        size_t head = flags & 0x4000 ? 64 : 62;
+        if (head == 64 && version < 3) return 0;
+        const char *name = ix->raw + o + head, *end = (const char *)memchr(name, '\0', body - o - head);
+        size_t named = end ? (size_t)(end - name) : 0, whole = (head + named + 8) & ~(size_t)7;
+        if (!named || (flags & 0xFFF) != (named < 0xFFF ? named : 0xFFF) || whole > body - o) return 0;
+        int order = i ? strcmp(ix->raw + ix->at[i - 1], name) : -1;
+        uint32_t before = stage;
+        stage = flags & 0x3000;
+        if (order > 0 || (order == 0 && (!before || stage <= before))) return 0;  /* only a conflict names a path twice */
+        ix->at[i] = (uint32_t)(name - ix->raw);
+        o += whole;
+    }
+    /* Extensions fill the rest exactly. A small letter marks one git needs to read the entries: a split or sparse index. */
+    while (o < body) {
+        if (body - o < 8 || pr_ms() >= deadline) return 0;
+        for (int k = 0; k < 4; k++) if (ix->raw[o + k] < 'A' || ix->raw[o + k] > 'Z') return 0;
+        size_t size_of = pr_be32(ix->raw + o + 4);
+        if (size_of > body - o - 8) return 0;
+        o += 8 + size_of;
+    }
+    ix->n = count;
+    return 1;
+}
+
+static int pr_tracked(const pr_index_t *ix, const char *rel) {
+    uint32_t lo = 0, hi = ix->n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(ix->raw + ix->at[mid], rel);
+        if (c == 0) return 1;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+
+/* `_tracked_as_spelled_otherwise`, for a plain ASCII path. */
+static int pr_tracked_ci(const pr_index_t *ix, const char *rel) {
+    size_t n = strlen(rel) + 1;
+    for (uint32_t i = 0; i < ix->n; i++) if (dg_ieq(ix->raw + ix->at[i], rel, n)) return 1;
+    return 0;
+}
+
+typedef struct pr_dir { struct pr_dir *next; char rel[1]; } pr_dir_t;
+typedef struct {
+    pr_index_t ix;
+    const char *root;
+    pr_dir_t *todo;
+    const char *here;
+    int top, stop, docs;
+    unsigned seen;
+    long long deadline;
+    char *found;
+} pr_walk_t;
+
+static void pr_todo(pr_walk_t *w, const char *rel) {
+    size_t n = strlen(rel);
+    pr_dir_t *d = (pr_dir_t *)malloc(sizeof *d + n);
+    if (!d) { w->stop = 1; return; }
+    memcpy(d->rel, rel, n + 1);
+    d->next = w->todo;
+    w->todo = d;
+}
+
+/* In any case: `name` ends in one of `list`, or, with `all`, is one. */
+static int pr_ends_in(const char *name, const char *const *list, int all) {
+    size_t n = strlen(name);
+    for (; *list; list++) {
+        size_t k = strlen(*list);
+        if (n >= k && (!all || n == k) && di_eq_ci(name + n - k, *list)) return 1;
+    }
+    return 0;
+}
+
+/* One entry of `w->here`. PR_ABSENT stands for a junction, which nothing follows; a symlink is a file. */
+static void pr_visit(pr_walk_t *w, const char *name, int kind) {
+    char rel[PR_PATH];
+    if ((++w->seen & 255) == 0 && pr_ms() >= w->deadline) { w->stop = 1; return; }
+    if (snprintf(rel, sizeof rel, "%s/%s", w->here, name) >= (int)sizeof rel) { w->stop = 1; return; }
+    if (kind == PR_ABSENT) return;
+    if (!w->top && di_eq(name, ".git")) {
+        snprintf(w->found, PR_PATH, "%s/", w->here);
+        w->stop = 1;
+        return;
+    }
+    if (kind == PR_DIR) {
+        if (dg_in(name, pr_cache_dirs) || (di_eq_ci(w->here, "state") && dg_in(name, pr_disposable_state))) return;
+        if (w->docs && pr_ends_in(name, pr_docs_output, 1)) return;
+        if (!pr_tracked(&w->ix, rel)) pr_todo(w, rel);  /* a submodule is an index entry */
+        return;
+    }
+    if (pr_tracked(&w->ix, rel)) return;
+    if (pr_ends_in(name, pr_cache_files, 0) || (w->docs && !w->top && !pr_ends_in(name, pr_record_files, 0))) return;
+#if defined(_WIN32) || defined(__APPLE__)
+    for (const char *p = rel; *p; p++) if ((unsigned char)*p > 127) return;
+    int other = pr_tracked_ci(&w->ix, rel);
+    if (pr_ms() >= w->deadline) w->stop = 1;
+    if (other) return;
+#else
+    (void)pr_tracked_ci;
+#endif
+    memcpy(w->found, rel, strlen(rel) + 1);
+    w->stop = 1;
+}
+
+static int pr_walk_entry(void *at, const char *path, const char *name, int kind) {
+    pr_walk_t *w = (pr_walk_t *)at;
+    (void)path;
+    pr_visit(w, name, kind);
+    return w->stop;
+}
+
+static void pr_list(pr_walk_t *w) {
+    char p[2 * PR_PATH];
+    size_t n = strlen(w->root);
+    while (n && w->root[n - 1] == '/') n--;
+    snprintf(p, sizeof p, "%.*s/%s", (int)n, w->root, w->here);
+    if (!pr_entries(p, pr_walk_entry, w)) w->stop = 1;
+}
+
+/* `Untracked.first(records=True)`: 1 with a file of `<root>/<rel>` git does not track in `x->untracked`. */
+static int pr_untracked(pr_ctx_t *x, const char *root, const char *rel) {
+    pr_walk_t w;
+    long long started = pr_ms();
+    memset(&w, 0, sizeof w);
+    w.root = root;
+    w.found = x->untracked;
+    w.top = 1;
+    w.docs = di_eq_ci(rel, "docs");
+    w.deadline = started + x->walk_left;
+    x->untracked[0] = '\0';
+    if (x->walk_left > 0 && pr_index_read(root, &w.ix, w.deadline)) pr_todo(&w, rel);
+    while (w.todo) {
+        pr_dir_t *d = w.todo;
+        w.todo = d->next;
+        w.here = d->rel;
+        if (!w.stop && pr_ms() < w.deadline) pr_list(&w);
+        w.top = 0;
+        free(d);
+    }
+    free(w.ix.raw);
+    free(w.ix.at);
+    x->walk_left -= pr_ms() - started;
+    return x->untracked[0] != '\0';
+}
+
+static const char *pr_judge_name(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
     char key[PR_PATH];
     if (pr_root_spelling(canonical)) return contents ? "empties a filesystem or drive root" : "is a filesystem or drive root";
     snprintf(key, sizeof key, "%s", canonical);
@@ -4773,15 +5103,97 @@ static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, in
             return contents ? "empties a directory that contains the home directory" : "contains the home directory";
     if (pr_maybe_scratch(x, canonical, key)) return NULL;
     int holds_repo = x->held_key[0] && pr_inside(x->held_key, key);
-    int store = !x->finds && pr_guard_reads_key(x, key) && pr_in_git_store(canonical);
-    if (!holds_repo && !store && !((contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical))) return NULL;
+    int store = !x->finds && pr_in_git_store(canonical);
+    int whole = !holds_repo && !store && (contents || pr_guard_reads_key(x, key)) && pr_repo_root(canonical);
+    char root[PR_PATH];
+    const char *rel = NULL;
+    if (!holds_repo && !store && !whole && (x->finds || !pr_record_folder(canonical, root, &rel))) return NULL;
     if (!x->roots_known) x->roots_known = pr_scratch_roots(x) ? 1 : -1;
     if (pr_under_scratch_root(x, key)) return NULL;
     if (holds_repo) return contents ? "empties a directory that contains a repository" : "contains a repository";
     if (store) return PR_GIT_STORE;
+    if (rel) return pr_untracked(x, root, rel) ? PR_RECORDS : NULL;
     if (contents) return "empties a repository root";
     *repo_root = 1;
     return "is the ROOT of a git repository";
+}
+
+#ifdef __linux__
+struct pr_place { dev_t dev; ino_t ino; int settings; char *name; };
+
+/* `_real_id`. */
+static int pr_real_id(const char *canonical, struct pr_place *out) {
+    struct stat st;
+    char *real = pr_askable(canonical) ? realpath(canonical, NULL) : NULL;
+    int plain = real && di_eq(real, canonical);
+    free(real);
+    if (!plain || stat(canonical, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    out->dev = st.st_dev;
+    out->ino = st.st_ino;
+    return 1;
+}
+
+static const struct pr_place *pr_place_of(const pr_ctx_t *x, const struct pr_place *at) {
+    for (size_t i = 0; i < x->nplaces; i++)
+        if (x->places[i].dev == at->dev && x->places[i].ino == at->ino) return &x->places[i];
+    return NULL;
+}
+
+static void pr_add_place(pr_ctx_t *x, size_t cap, const char *name, int settings) {
+    struct pr_place at;
+    if (x->nplaces == cap || !pr_real_id(name, &at) || pr_place_of(x, &at)) return;
+    at.settings = settings;
+    at.name = pr_dup(x, name, strlen(name));
+    if (at.name) x->places[x->nplaces++] = at;
+}
+
+/* `_places`. The settings homes come first: `pr_other_name` asks whether a place is one. */
+static void pr_find_places(pr_ctx_t *x) {
+    const size_t cap = 128;
+    const char *around[3] = { x->home_key[0], x->home_key[1], x->held_key };
+    struct pr_place at;
+    x->places_known = 1;
+    x->places = (struct pr_place *)(void *)pr_alloc(x, cap * sizeof *x->places);
+    if (!x->places) return;
+    for (int i = 0; i < 7; i++) if (x->settings_name[i][0]) pr_add_place(x, cap, x->settings_name[i], 1);
+    for (int i = 0; i < 3; i++) {
+        char up[PR_PATH];
+        if (!around[i][0] || !pr_real_id(around[i], &at)) continue;
+        snprintf(up, sizeof up, "%s", around[i]);
+        for (;;) {
+            pr_add_place(x, cap, up, 0);
+            char *s = strrchr(up, '/');
+            if (!s || !up[1]) break;
+            s[s == up] = '\0';
+        }
+    }
+}
+
+/* `_other_name`: 1 when `canonical` reaches a protected folder through a second mount of its drive. */
+static int pr_other_name(pr_ctx_t *x, const char *canonical, char *out) {
+    struct pr_place at;
+    char up[PR_PATH];
+    if (!x->places_known) pr_find_places(x);
+    if (!x->nplaces || !pr_real_id(canonical, &at)) return 0;
+    const struct pr_place *found = pr_place_of(x, &at);
+    if (found) return snprintf(out, PR_PATH, "%s", found->name) < PR_PATH && !di_eq(out, canonical);
+    snprintf(up, sizeof up, "%s", canonical);
+    char *s = strrchr(up, '/');
+    if (!s || !s[1]) return 0;
+    s[s == up] = '\0';
+    if (!pr_real_id(up, &at) || !(found = pr_place_of(x, &at)) || !found->settings) return 0;
+    return snprintf(out, PR_PATH, "%s%s", found->name, strrchr(canonical, '/')) < PR_PATH && !di_eq(out, canonical);
+}
+#endif
+
+/* The judge: why deleting `canonical` (or, with `contents`, all in it) is refused, else NULL. */
+static const char *pr_judge(pr_ctx_t *x, const char *canonical, int contents, int *repo_root) {
+    const char *why = pr_judge_name(x, canonical, contents, repo_root);
+#ifdef __linux__
+    char name[PR_PATH];
+    if (!why && pr_other_name(x, canonical, name)) why = pr_judge_name(x, name, contents, repo_root);
+#endif
+    return why;
 }
 
 /* `_FIND_ROOT_RE`: a drive root or the home directory, as the engine's guards spell them. */
@@ -4800,7 +5212,7 @@ static int pr_find_root(const char *t) {
 /* `_find_reason`. */
 static const char *pr_find_reason(pr_ctx_t *x, const char *why, const char *canonical) {
     size_t n = strlen(canonical);
-    if (!why && n >= 5 && di_eq(canonical + n - 5, "/.git")) {
+    if (!why && n >= 5 && pr_at_git(canonical + n - 5, pr_folds(canonical))) {
         char parent[PR_PATH];
         int root = 0;
         snprintf(parent, sizeof parent, "%.*s", (int)(n - 5), canonical);
@@ -4878,6 +5290,13 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     if (di_eq(why, PR_GIT_STORE)) {
         if (x->reason && x->rcap)
             snprintf(x->reason, x->rcap, "BLOCKED: '%.300s' %s. Deleting it destroys history that nothing recovers.", operand, why);
+        return 1;
+    }
+    if (di_eq(why, PR_RECORDS)) {
+        if (x->reason && x->rcap)
+            snprintf(x->reason, x->rcap,
+                     "BLOCKED: '%.300s' is a record folder, and git does not track '%.300s' in it, so nothing can restore that "
+                     "file. There may be more. Delete a named file or run folder inside it instead.", operand, x->untracked);
         return 1;
     }
     if (x->reason && x->rcap)
@@ -5130,9 +5549,9 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
         for (size_t i = 0; i < ops.n && !x->failed; i++) {
             pr_block_t *mark = x->blocks;
             size_t used = x->used;
-            int known = x->roots_known;
+            int known = x->roots_known, listed = x->places_known;
             if (pr_refuse_operand(x, ops.w[i], here)) return !x->failed;
-            if (known == x->roots_known) pr_release(x, mark, used);
+            if (known == x->roots_known && listed == x->places_known) pr_release(x, mark, used);
         }
     }
     return 0;
@@ -5157,6 +5576,7 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
     x.reason = reason;
     x.rcap = rcap;
     x.finds = finds;
+    x.walk_left = PR_WALK_MS;
     char *text = pr_dup(&x, cmd, len), base[PR_PATH];
     int r = 0;
     if (text) pr_as_judged(text);

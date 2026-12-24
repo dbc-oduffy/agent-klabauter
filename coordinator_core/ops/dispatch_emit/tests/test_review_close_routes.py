@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ from coordinator_core.ops.dispatch_emit.emit import _meta_block, compose_script
 from coordinator_core.ops.dispatch_emit.spine_read import coded_row_ids, read_spine
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_emit_dag import _write_row
-from coordinator_core.ops.review_stamp import MintRefusal, mint
+from coordinator_core.ops.plan_tasks_mutate import EM_DISCHARGE_KEY, evidence_sidecar_path
+from coordinator_core.ops.review_stamp import MintRefusal, _not_coded_rows, mint
 from coordinator_core.ops.tests.test_review_stamp_superseding_record import _git, _plan, _record, _repo
 from coordinator_core.session import record_homes
 
@@ -171,8 +173,8 @@ def test_rejudge_emits_the_judge_only_script_for_an_unstamped_coded_plan(tmp_pat
 
     script = out.read_text(encoding="utf-8")
     assert script.count("agent(") == 1
-    assert '"rejudge": true' in script
-    assert f'"run_base_sha": "{head}"' in script
+    assert re.search(r'"?rejudge"?:\s*true', script)
+    assert re.search(rf'"?run_base_sha"?:\s*"{head}"', script)
 
 
 def test_rejudge_run_base_prefers_execution_authorized_sha(tmp_path, monkeypatch):
@@ -183,7 +185,7 @@ def test_rejudge_run_base_prefers_execution_authorized_sha(tmp_path, monkeypatch
 
     rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
 
-    assert '"run_base_sha": "deadbeef"' in out.read_text(encoding="utf-8")
+    assert re.search(r'"?run_base_sha"?:\s*"deadbeef"', out.read_text(encoding="utf-8"))
 
 
 def test_rejudge_refuses_an_unstamped_plan_with_an_open_row(tmp_path, monkeypatch):
@@ -193,6 +195,25 @@ def test_rejudge_refuses_an_unstamped_plan_with_an_open_row(tmp_path, monkeypatc
 
     with pytest.raises(rd.ReverifyRefused, match="C2, C3"):
         rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(repo / "o.workflow.mjs"))
+
+
+def test_rejudge_reads_a_discharged_row_as_the_stamp_does(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    plan = _spined_plan(repo, [("C1", "coded"), ("C2", "open"), ("C3", "open")])
+    monkeypatch.setattr(rd, "resolve_delivery_in_force", lambda *a, **k: (None, None))
+    out = repo / "o.workflow.mjs"
+    sidecar = evidence_sidecar_path(plan)
+    entry = {"commit": _git(repo, "rev-parse", "HEAD"), "evidence": "landed by hand"}
+
+    sidecar.write_text(yaml.safe_dump({EM_DISCHARGE_KEY: {"C2": entry}}), encoding="utf-8")
+    assert _not_coded_rows(plan) == ["C3"]
+    with pytest.raises(rd.ReverifyRefused, match="rows not coded: C3$"):
+        rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
+
+    sidecar.write_text(yaml.safe_dump({EM_DISCHARGE_KEY: {"C2": entry, "C3": entry}}), encoding="utf-8")
+    assert _not_coded_rows(plan) == []
+    rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
+    assert re.search(r'"?rejudge"?:\s*true', out.read_text(encoding="utf-8"))
 
 
 def test_record_carries_the_run_base_of_the_emitted_script(tmp_path, monkeypatch):

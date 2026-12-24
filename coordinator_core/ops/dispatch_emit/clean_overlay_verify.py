@@ -2667,13 +2667,14 @@ def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
     return kept, excluded
 
 
-def _pytest_argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str], marker: Optional[str] = None) -> list:
+def _pytest_argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str],
+                 marker: Optional[str] = None, *, python: Optional[str] = None) -> list:
     """`--rootdir` is the symlink-resolved mirror: pytest roots node ids at the realpath of each test file, so a
     rootdir behind a symlink (macOS /var -> /private/var) loses the prefix match and every id becomes a file-less
     `../../..::name`. Every flag precedes `--rootdir`; the targets follow `--basetemp`. `marker` replaces the tier
     `-m` expression (the empty string selects every marker). Never a worker count above 0: when xdist is importable
     `-n 0` overrides a consumer addopts `-n`; `-p no:xdist` would make that addopts an unrecognized argument."""
-    py = _gate_python(root)
+    py = python or _gate_python(root)
     from coordinator_core.bash_guards._test_run_admission import scoped_leg_argv
 
     expr = tier_marker_expr(root) if marker is None else marker

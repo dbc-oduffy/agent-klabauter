@@ -344,12 +344,89 @@ class TestFileCountCap:
         self._seed_body_files(memory_dir, guard.MAX_MEMORY_FILES)
 
         def boom(*_a, **_k):
-            raise OSError("no lessons root")
+            raise PermissionError("lessons root is read-only")
 
         monkeypatch.setattr(_memory_evict, "_write_lesson", boom)
         result = guard.check(_write_payload(str(memory_dir / "new-one.md"), "y"))
         assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert (memory_dir / "body-0.md").exists()
+        assert "Both saves preserved" not in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("name", ["body.md", "x" * 252 + ".md"])
+    def test_long_notice_names_both_saves_after_advisory_clipping(self, name):
+        from coordinator_core.machine_profile import apply_guard_level
+
+        memory = Path("projects") / ("folder" * 38) / "memory"
+        original, held = memory / name, memory / ".evict-abcdefgh" / name
+        notice = guard._two_save_notice(guard.TwoSavesPreserved(original, held))
+        result = apply_guard_level(guard.GUARD_NAME, guard._deny(f"{notice}\\n{'reason ' * 60}"))
+        message = result["hookSpecificOutput"]["additionalContext"]
+        assert notice in message and message.count("Both saves preserved") == 1
+        assert name in message and held.parent.name in message and "memory" in message
+        if name == "body.md":
+            assert str(held.relative_to(memory)) in message and message.count(name) == 2
+
+    @pytest.mark.parametrize("case", ["collision", "oversize", "blocked-restore"])
+    def test_write_names_only_two_preserved_saves(self, memory_dir, monkeypatch, case):
+        from coordinator_core.warm.hook_http import _decision_to_response
+        from coordinator_core.write_guards import _memory_evict
+
+        memory_dir = memory_dir.resolve()
+        self._seed_body_files(memory_dir, guard.MAX_MEMORY_FILES)
+        original = memory_dir / "body-0.md"
+        index = memory_dir / "MEMORY.md"
+        rows = b"- [old](body-0.md)\n"
+        index.write_bytes(rows)
+        ledger = memory_dir.parent / "memory-evictions.jsonl"
+        previous = b'{"name":"previous.md"}\n'
+        ledger.write_bytes(previous)
+        first, second = b"first synthetic save", b"second synthetic save"
+        rename = Path.rename
+
+        def racing_rename(self, dest):
+            if self == original:
+                self.write_bytes(first)
+                held = rename(self, dest)
+                if case != "blocked-restore":
+                    self.write_bytes(second)
+                    assert held.read_bytes() == first and self.read_bytes() == second
+                return held
+            if case == "blocked-restore" and dest == original:
+                raise PermissionError("restore blocked")
+            return rename(self, dest)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rename", racing_rename)
+            if case == "blocked-restore":
+                def blocked_link(*args, **kwargs):
+                    raise PermissionError("restore blocked")
+
+                patch.setattr(_memory_evict.os, "link", blocked_link)
+            result = guard.check(
+                _write_payload(str(memory_dir / "new.md"), "y" * (900 if case == "oversize" else 1))
+            )
+
+        out = _decision_to_response("PreToolUse", result)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny"
+        reason_lines = out["permissionDecisionReason"].splitlines()
+        assert ("800" if case == "oversize" else "eviction failed") in reason_lines[-1]
+        held, = memory_dir.glob(".evict-*/body-0.md")
+        assert held.read_bytes() == first
+        assert index.read_bytes() == rows
+        assert ledger.read_bytes() == previous
+        assert first.decode() not in str(out) and second.decode() not in str(out)
+        if case == "blocked-restore":
+            assert not original.exists()
+            assert len(reason_lines) == 1
+        else:
+            assert original.read_bytes() == second
+            from coordinator_core.machine_profile import _NUDGE_MAX
+
+            notice = f"[memory cap] Both saves preserved: {original} and {held}."
+            if len(notice) > _NUDGE_MAX - 3:
+                notice = f"[memory cap] Both saves preserved in memory: {original.name} and {held.relative_to(memory_dir)}."
+            assert reason_lines[:-1] == [notice]
+            assert str(out).count("Both saves preserved") == 1
 
     @pytest.mark.parametrize("case", ["skip-invalid", "all-invalid", "lossy-lesson"])
     def test_at_cap_retires_only_verified_memory(self, memory_dir, case: str) -> None:

@@ -40,6 +40,10 @@ fixture is the backstop for the ones nobody remembered to pair.
 from __future__ import annotations
 
 import os
+
+# Pytest runs in process. Tests that exercise a served route set it explicitly.
+os.environ.pop("COORDINATOR_EXECUTION_ROUTE", None)
+
 import re
 import shutil
 import site

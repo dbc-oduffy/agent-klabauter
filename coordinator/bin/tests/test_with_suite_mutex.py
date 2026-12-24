@@ -149,6 +149,38 @@ def test_empty_command_after_separator_is_rejected(tmp_path):
     assert "--" in result.stderr
 
 
+def test_leading_assignments_become_the_childs_environment(tmp_path):
+    env = _base_env(tmp_path)
+    env.pop("SUITE_TAG", None)
+    check = "import os, sys; sys.exit(0 if os.environ.get('SUITE_TAG') == 'a b=c' else 9)"
+    assert _run(["--", "SUITE_TAG=a b=c", sys.executable, "-c", check], env=env).returncode == 0
+    assert _run(["--", sys.executable, "-c", check], env=env).returncode == 9
+    alone = _run(["--", "SUITE_TAG=1"], env=env)
+    assert alone.returncode == 2 and "no command after" in alone.stderr
+
+
+def test_the_program_is_looked_up_on_the_assigned_path(tmp_path):
+    env = _base_env(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    name = os.path.basename(sys.executable)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    assert _run(["--", name, "-c", "pass"], env=env).returncode == 0
+    missing = _run(["--", f"PATH={empty}", name, "-c", "pass"], env=env)
+    assert missing.returncode == 127 and "assigned PATH" in missing.stderr
+
+
+def test_assignments_are_part_of_the_reuse_key_and_not_of_the_scope(tmp_path):
+    from coordinator_core.testing.suite_run_reuse import command_key
+
+    keys = [command_key([*words, sys.executable, "-m", "pytest"]) for words in ([], ["A=1"], ["A=2"])]
+    assert len({tuple(key) for key in keys}) == 3
+    assert keys[1] == ["A=1", *keys[0]]
+    wrapper = _load_wrapper_module()
+    (tmp_path / "test_x.py").write_text("", encoding="utf-8")
+    assert wrapper._is_scoped(["python3", "-B", "-m", "pytest", "test_x.py"], str(tmp_path))
+
+
 def test_exit_code_propagates_success(tmp_path):
     env = _base_env(tmp_path)
     result = _run(["--", sys.executable, "-c", "import sys; sys.exit(0)"], env=env)

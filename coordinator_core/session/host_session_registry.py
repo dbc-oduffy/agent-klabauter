@@ -1887,6 +1887,10 @@ def _muse_startup_response(payload: dict, record: dict | None) -> dict:
     except (psutil.Error, OSError, ValueError, KeyError, TypeError):
         return {}
 
+    card_session = env.get("COORDINATOR_MUSE_STARTUP_CARD_SESSION")
+    if not card_session or card_session != env.get("COORDINATOR_SESSION_ID"):
+        return {}
+
     def changed_pid():
         from coordinator_core.hooks.support.friction_log import record_friction
 

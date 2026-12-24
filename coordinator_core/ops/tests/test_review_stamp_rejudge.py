@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -185,7 +186,7 @@ def test_emit_rejudge_fires_only_the_criterion_judge(tmp_path):
     out = tmp_path / "x.workflow.mjs"
     emit_rejudge(repo_root=tmp_path, plan_path=str(p), out_path=str(out))
     script = out.read_text(encoding="utf-8")
-    assert script.count("agent(") == 1 and "exit-criterion-judge" in script and '"rejudge": true' in script
+    assert script.count("agent(") == 1 and "exit-criterion-judge" in script and re.search(r'"?rejudge"?:\s*true', script)
 
 
 _SIZING = "state/sizings/2026-10-09-x.yaml"

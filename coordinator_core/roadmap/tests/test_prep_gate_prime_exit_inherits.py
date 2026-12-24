@@ -13,6 +13,7 @@ keep today's verdict — never a DEFECT and never an exception.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -376,3 +377,123 @@ def test_punctuated_relaxing_tail_is_refused_not_realigned(tmp_path):
         prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
         assert prime["status"] == "DEFECT", tail
         assert prime["kind"] == "prime-exit-diverges-from-sizing"
+
+
+_MUSE_KEPT = (
+    'The complete full-index binary patch state/audits/2026-12-24-muse-card-14bb6e6600b.patch applies'
+    ' to exact 14bb6e6600b4224dc22c9d88d2344d0eccc25855 and changes exactly the six authorized '
+    'product paths, and at the default headless-em-launch muse invocation the existing Muse '
+    'SessionStart consumer delivers the exact 42-byte predicate once for an authentic launcher-minted'
+    ' same-session same-launch grant, with an inclusive +128 UTF-8 byte maximum including framing, '
+    'unchanged ask and seed bytes, worker precedence and silent +0 for missing, malformed, expired, '
+    'stale, env-only, foreign, repeated, resume and compaction cases, while a failed no-grant start '
+    'is attempted once, stale claim markers are cleared without reopening spent grants under '
+    'concurrency, hook faults allow startup, Windows and macOS shim PID mismatches log internally '
+    'without session output or secrets, only Muse takes the grant lock, the offline comparator runs '
+    'the product path, the native test requires explicit opt-in, and tests covering touched files '
+    'pass'
+)
+_MUSE_TAIL = (
+    '. The offline entry points are coordinator/bin/headless-em-launch.py main with default Muse '
+    'arguments and coordinator_core/session/host_session_registry.py main with --event SessionStart '
+    '--provider muse. Run with-suite-mutex -- pytest coordinator/bin/tests/test_headless_em_launch.py'
+    ' -k test_muse_offline_echo_comparator_product'
+)
+_PLACEMENT_KEPT = (
+    'The review patch against 9a60c7443c7 passes tests covering touched files with provider-free '
+    'JavaScriptCore 4.1 evidence that definitive no-box decisions promptly allow local work, only '
+    'selected rows wait, uncertain or post-effect failures cannot duplicate execution, exact leg, out'
+    ' and reply bytes survive, continuation semantics and bypasses hold, repository-root prompt bytes'
+    ' match emit, and before/after CPU time, spawns, patch size and warm operation are reported with '
+    'warm operation under 500 ms'
+)
+_PLACEMENT_TAIL = (
+    '. Exercise the emitted executor and reviewer rows through default `_placeLeg` in JavaScriptCore '
+    '4.1 with the named offline pytest check below.'
+)
+
+
+@pytest.mark.parametrize("sizing_template", [_ENGINE_SIZING, _ACCEPTED_SIZING])
+@pytest.mark.parametrize("kept, tail", [
+    (_MUSE_KEPT, _MUSE_TAIL),
+    (_PLACEMENT_KEPT, _PLACEMENT_TAIL),
+    ("the four fields land  and validate.", " Run `coordinator-invoke plan.prep_gate` and pytest x.py."),
+])
+def test_appended_sentence_keeps_the_inherited_clauses_and_the_check(tmp_path, monkeypatch, sizing_template, kept, tail):
+    from coordinator_core.ops.plan_prep_gate import _handler
+
+    derived_from = "state/sizings/fixture.yaml"
+    sizing = sizing_template.replace(_MATCHING_STATEMENT, kept)
+    _write_sizing(tmp_path, derived_from, sizing.format(statement=json.dumps(kept)))
+    plan = _write_plan(tmp_path, statement=json.dumps(kept + tail), derived_from=derived_from)
+    (tmp_path / "coordinator_core").mkdir()
+    if kept == _PLACEMENT_KEPT:
+        text = plan.read_text(encoding="utf-8")
+        plan.write_text(text.replace("Prose that names nothing.", "## Exit criteria\n\n"
+                                     "`coordinator-invoke plan.prep_gate`"), encoding="utf-8")
+    observed = []
+    check = pg.wiring_clause_refusal
+
+    def observe(statement):
+        observed.append(statement)
+        return check(statement)
+
+    monkeypatch.setattr(pg, "wiring_clause_refusal", observe)
+    monkeypatch.chdir(tmp_path.parent)
+    report = _handler({"plan": plan.relative_to(tmp_path).as_posix()}, tmp_path / ".git")
+    prime = report["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "PASS", prime
+    assert tail.lstrip(". ") in prime["realignment"]
+    assert prime["realignment"]
+    if sizing_template == _ENGINE_SIZING:
+        assert any(tail.lstrip(". ") in statement for statement in observed)
+
+
+@pytest.mark.parametrize("sizing_template", [_ENGINE_SIZING, _ACCEPTED_SIZING])
+@pytest.mark.parametrize("tail", [
+    ", except on a retry", "  unless the probe times out", ". Not required", "; provided it works",
+    ". Optional", ". When run locally", "; IF on Windows", "! Only if installed",
+    "? But just once", ". where possible", "; only with a flag",
+])
+def test_conditions_diverge_before_wiring(tmp_path, sizing_template, tail):
+    derived_from = "state/sizings/fixture.yaml"
+    _write_sizing(tmp_path, derived_from, sizing_template.format(statement=_MATCHING_STATEMENT))
+    plan = _write_plan(
+        tmp_path,
+        statement=json.dumps(
+            _MATCHING_STATEMENT + tail + "; entry point: plan.prep_gate; runnable check: pytest x.py"
+        ),
+        derived_from=derived_from,
+    )
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["kind"] == "prime-exit-diverges-from-sizing"
+    assert "realignment" not in prime
+    assert "effective_statement" not in prime
+
+
+@pytest.mark.parametrize("sizing_template", [_ENGINE_SIZING, _ACCEPTED_SIZING])
+@pytest.mark.parametrize("tail, kind", [
+    ("The full suite passes.", "prime-exit-suite-tier"),
+    ("The sizing reaches shipped.", "prime-exit-post-stamp"),
+    ("The PM's approval of docs/reference/host-install-codex-agy.md recorded verbatim "
+     "in the reference doc's frontmatter.", "prime-exit-doc-approval"),
+])
+def test_added_sentence_still_gets_all_wording_checks(tmp_path, sizing_template, tail, kind):
+    derived_from = "state/sizings/fixture.yaml"
+    _write_sizing(tmp_path, derived_from, sizing_template.format(statement=_MATCHING_STATEMENT))
+    statement = f"{_MATCHING_STATEMENT}. {tail} Entry point: plan.prep_gate. Runnable check: pytest x.py"
+    plan = _write_plan(tmp_path, statement=json.dumps(statement), derived_from=derived_from)
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["kind"] == kind, prime
+
+
+@pytest.mark.parametrize("kept, tail", [
+    (_MATCHING_STATEMENT, "; The full suite passes"),
+    ("the full suite passes", ". Check plan.prep_gate with pytest x.py"),
+])
+def test_existing_acceptance_wording_checks_still_apply(tmp_path, kept, tail):
+    derived_from = "state/sizings/fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING.replace(_MATCHING_STATEMENT, kept))
+    plan = _write_plan(tmp_path, statement=json.dumps(kept + tail), derived_from=derived_from)
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["kind"] == "prime-exit-suite-tier"

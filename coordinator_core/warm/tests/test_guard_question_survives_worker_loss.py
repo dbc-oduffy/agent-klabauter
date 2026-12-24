@@ -541,10 +541,12 @@ def test_questions_do_not_wait_behind_a_replacement_still_starting(ctx, here, mo
 
 
 _A_PARENT_THAT_DIES = """
-import concurrent.futures, os, sys, time
+import concurrent.futures, multiprocessing, os, sys, time
+from coordinator_core.warm import server
 from coordinator_core.warm.tests import test_guard_question_survives_worker_loss as t
 if __name__ == "__main__":
-    pool = concurrent.futures.ProcessPoolExecutor(2, initializer=getattr(t, sys.argv[1]))
+    context = multiprocessing.get_context(server._POOL_START_METHOD)
+    pool = concurrent.futures.ProcessPoolExecutor(2, mp_context=context, initializer=getattr(t, sys.argv[1]))
     asked = [pool.submit(time.sleep, 600) for _ in range(2)]
     while not all(f.running() for f in asked):
         time.sleep(0.05)

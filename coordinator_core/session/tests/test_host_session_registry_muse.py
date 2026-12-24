@@ -68,7 +68,8 @@ def test_main_accepts_provider_muse(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("control", [
-    "none", "worker", "hook_worker", "named_worker", "named_hook_worker", "resume", "compact", "wrong_session",
+    "none", "default", "legacy", "hook_env_only", "wrong_card_session",
+    "worker", "hook_worker", "named_worker", "named_hook_worker", "resume", "compact", "wrong_session",
     "wrong_launch", "foreign_host", "env_only", "other_family", "stale", "wrong_argv", "malformed", "missing_token",
 ])
 def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys, control):
@@ -86,7 +87,8 @@ def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys
     token = grant.write_headless_em_grant(sid, family, muse_session_id=SID_MUSE if family == "muse" else None)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", sid)
     monkeypatch.setenv(grant.HEADLESS_EM_TOKEN_ENV, token)
-    grant.start_muse_granted_child(registry.os.environ, lambda: host)
+    if control != "default":
+        grant.start_muse_granted_child(registry.os.environ, lambda: host)
     if control in ("worker", "named_worker"):
         monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1" if control == "worker" else "muse")
     elif control == "env_only":
@@ -100,6 +102,12 @@ def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys
     elif control == "wrong_launch":
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "other-launch")
     host_env = dict(registry.os.environ)
+    card_env = "COORDINATOR_MUSE_STARTUP_CARD_SESSION"
+    host_env.pop(card_env, None)
+    if control not in ("default", "legacy", "hook_env_only"):
+        host_env[card_env] = "wrong" if control == "wrong_card_session" else host_env.get("COORDINATOR_SESSION_ID", sid)
+    if control == "hook_env_only":
+        monkeypatch.setenv(card_env, sid)
     host.environ = lambda: host_env
     monkeypatch.delenv(grant.HEADLESS_EM_TOKEN_ENV, raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
@@ -107,7 +115,10 @@ def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys
     if control in ("hook_worker", "named_hook_worker"):
         monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1" if control == "hook_worker" else "executor")
     native_sid = "00000000-0000-4000-8000-000000000001" if control == "wrong_session" else SID_MUSE
-    payload = {"session_id": native_sid, "cwd": str(tmp_path), "hook_event_name": "SessionStart",
+    workspace = tmp_path / "foreign-workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    payload = {"session_id": native_sid, "cwd": str(workspace), "hook_event_name": "SessionStart",
                "source": control if control in ("resume", "compact") else "startup"}
 
     def invoke():
@@ -131,6 +142,12 @@ def test_muse_session_start_card_is_delivered_once(tmp_path, monkeypatch, capsys
         assert grant.headless_em_grant_matches(host_env, sid, "muse")
     else:
         assert first == {}
+    if control in ("none", "default", "legacy", "hook_env_only", "wrong_card_session"):
+        registered = registry.lookup(SID_MUSE)
+        assert registered is not None
+        assert (registered["provider"], registered["pid"], registered["cwd"]) == (
+            "muse", host.pid, str(workspace.resolve()))
+        assert grant.headless_em_grant_matches(host_env, sid, "muse")
     assert invoke() == {}
 
 
@@ -145,7 +162,8 @@ def test_muse_session_start_card_reports_only_authenticated_pid_changes(tmp_path
     child = _proc("muse", pid=host.pid if kind == "same_pid_stale_birth" else host.pid + 1,
                   create_time=host.create_time() - 1)
     token = grant.write_headless_em_grant("launcher", "muse", muse_session_id=SID_MUSE)
-    env = {"COORDINATOR_SESSION_ID": "launcher", grant.HEADLESS_EM_TOKEN_ENV: token}
+    env = {"COORDINATOR_SESSION_ID": "launcher", grant.HEADLESS_EM_TOKEN_ENV: token,
+           "COORDINATOR_MUSE_STARTUP_CARD_SESSION": "launcher"}
     monkeypatch.setattr(psutil, "Process", lambda pid: child)
     grant.start_muse_granted_child(env, lambda: child)
     process = lambda pid: host if pid == host.pid else SimpleNamespace(parents=lambda: [host])

@@ -42,8 +42,8 @@ options, and a notice on stderr says when those do not give the session its id o
 --prepare-only prints {argv, session_id, environment, exit_check[, seed_argv]} as JSON (the environment holds the token, and for
 codex on Windows a shaped PATH: real pwsh dir first, Store alias dirs dropped) and execs nothing;
 Windows non-prepare launches are refused because exec must not sit under python.exe.
-The Muse startup card requires the supervised native child's process generation; preparation alone
-mints the ordinary grant and cannot attest a later native spawn.
+The Muse startup card defaults to off. Use --muse-startup-card for one controlled,
+supervised Muse launch. The card requires the native child's process generation.
 """
 from __future__ import annotations
 
@@ -70,6 +70,7 @@ REFUSED = 2
 EXIT_OPEN_RUNS = 3
 SESSION_ENV = "COORDINATOR_SESSION_ID"
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
+_MUSE_CARD_SESSION_ENV = "COORDINATOR_MUSE_STARTUP_CARD_SESSION"
 FAMILIES = ("codex", "agy", "grok", "claude", "mistral", "muse")
 BG_TIMEOUT_S = 60
 SEED_TIMEOUT_S = 150
@@ -803,9 +804,12 @@ def _spawn_muse_events(cmd, env) -> int:
     admission, held = _admit_launch("headless-em-launch-muse")
     if held:
         return 1
-    with start_muse_granted_child(env, lambda: subprocess.Popen(
-            cmd, env=env, stdout=subprocess.PIPE,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))) as child:
+
+    def start():
+        return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    with (start_muse_granted_child(env, start) if _MUSE_CARD_SESSION_ENV in env else start()) as child:
         _register_launch(admission, child)
         failure = 0
         try:
@@ -1034,7 +1038,8 @@ def _codex_workdir(extra: list[str], cwd: str | None) -> str:
 def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, environ=None,
            prepare_only=False, platform=None, native_executable=None, mint=uuid.uuid4,
            name=None, resume=None, cwd=None, runner=subprocess.run, open_runs=None,
-           spawn_captured=_spawn_captured, issued_submit=None, issued_deadline_fd=None) -> int:
+           spawn_captured=_spawn_captured, issued_submit=None, issued_deadline_fd=None,
+           muse_startup_card=False) -> int:
     """Write the grant and run the CLI with the token env; returns an exit code.
 
     claude is not supervised: `claude --bg --resume <session id>` runs captured in `cwd` on both OSes, a new
@@ -1052,6 +1057,9 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     marker = _worker_marker(environ)
     if marker:
         print(f"headless-em-launch: refused: a worker env cannot mint an EM grant ({marker})", file=sys.stderr)
+        return REFUSED
+    if muse_startup_card and (family != "muse" or prepare_only or spawn is not _spawn):
+        print("headless-em-launch: --muse-startup-card requires a supervised Muse launch", file=sys.stderr)
         return REFUSED
     if (name or resume) and family != "claude":
         print("headless-em-launch: --name and --resume apply to claude only", file=sys.stderr)
@@ -1160,7 +1168,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     muse_args = _muse_launch_args(extra, environ, cwd=cwd, session_id=sid) if family == "muse" else []
     if token is None:
         try:
-            if family == "muse":
+            if family == "muse" and muse_startup_card:
                 token = write_headless_em_grant(sid, family, muse_session_id=muse_native_session_id(muse_args))
             else:
                 token = write_headless_em_grant(sid, family)
@@ -1280,8 +1288,15 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         except DeadlineRefused as exc:
             print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
             return REFUSED
-    elif family == "muse" and "--json" in cmd and spawn is _spawn:
-        code = _spawn_muse_events(cmd, {**environ, **child})
+    elif family == "muse":
+        muse_env = {key: value for key, value in environ.items() if key.upper() != _MUSE_CARD_SESSION_ENV}
+        muse_env.update(child)
+        if spawn is _spawn:
+            if muse_startup_card:
+                muse_env[_MUSE_CARD_SESSION_ENV] = sid
+            code = _spawn_muse_events(cmd, muse_env)
+        else:
+            code = spawn(cmd, muse_env)
     elif family == "codex" and extra and extra[0] in _CODEX_SUBCOMMANDS and "--json" in extra and spawn is _spawn:
         code = _spawn(cmd, {**environ, **child}, codex_events=True)
     elif family == "agy" and cwd and spawn is _spawn:
@@ -1468,13 +1483,17 @@ def main(argv=None, **kw):
     ap.add_argument("--issued-submit", type=Path, help="host-owned canonical params for one default-fire submit")
     ap.add_argument("--issued-deadline-fd", type=int)
     ap.add_argument("--native-executable")
+    ap.add_argument("--muse-startup-card", action="store_true")
     ap.add_argument("--name")
     ap.add_argument("--resume")
     ap.add_argument("--cwd")
     ns = ap.parse_args(args)
+    if ns.muse_startup_card and "--muse-startup-card" not in args:
+        ap.error("spell --muse-startup-card in full")
     return launch(ns.family, extra, session_id=ns.session_id, prepare_only=ns.prepare_only,
                   native_executable=ns.native_executable, name=ns.name, resume=ns.resume,
-                  cwd=ns.cwd, issued_submit=ns.issued_submit, issued_deadline_fd=ns.issued_deadline_fd, **kw)
+                  cwd=ns.cwd, issued_submit=ns.issued_submit, issued_deadline_fd=ns.issued_deadline_fd,
+                  muse_startup_card=ns.muse_startup_card, **kw)
 
 
 if __name__ == "__main__":

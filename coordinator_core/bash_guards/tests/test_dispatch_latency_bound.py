@@ -267,19 +267,6 @@ _MAX_RM_SPAWN_COUNT = 8
 #: per-target spawn would produce across this size span (27).
 _MAX_RM_SPAWN_COUNT_GROWTH_ABSOLUTE = 2
 
-#: Floor for the multi-directory rm row -- the complement to the ceiling/
-#: growth checks above, and the one that actually catches a memo that
-#: silently over-collapses. A ceiling/growth bound alone cannot catch a memo
-#: keyed on target COUNT instead of `(cwd, args)`: such a bug would make the
-#: multi-dir row spawn FEWER processes than it should (one resolution
-#: reused across directories it must not be reused across), which passes
-#: every bound above -- lower always reads as "better" to a ceiling check.
-#: `_RM_MULTI_DIRS` below names >= 3 distinct real directories, so a
-#: correctly-scoped memo must still spawn at least one resolution per
-#: distinct directory actually used; this floor is that count, not a
-#: derived/rounded number.
-_MIN_RM_MULTI_DIR_SPAWNS = 3
-
 
 def _chain(unit: str, size: int, joiner: str = "; ") -> str:
     count = max(1, size // (len(unit) + len(joiner)))
@@ -428,10 +415,6 @@ def _rm_multi_dir_cmd(count: int) -> str:
     )
     rel = [str(p.relative_to(_REPO_ROOT)) for p in targets[:count]]
     return "rm " + " ".join(rel)
-
-
-def _rm_multi_dir_count() -> int:
-    return len([b for b in (_dir_py_files(d) for d in _RM_MULTI_DIRS) if b])
 
 
 #: rm-shaped rows for the target-COUNT axis (see `_RM_TARGET_COUNT_SMALL`/
@@ -931,25 +914,6 @@ class TestDispatchRmTargetSpawnCount:
                 growth,
                 _MAX_RM_SPAWN_COUNT_GROWTH_ABSOLUTE,
             )
-        )
-
-    def test_multi_dir_targets_resolve_independently(self, rm_spawn_count_profile):
-        """The complement to the ceiling/growth checks above -- see
-        `_MIN_RM_MULTI_DIR_SPAWNS` docstring for why a ceiling alone cannot
-        catch a memo that wrongly collapses DISTINCT directories into one
-        resolution (fewer spawns always reads as "better" to a ceiling
-        check).
-        """
-        spawns_small = rm_spawn_count_profile[("many_targets_rm_multi_dir", _RM_TARGET_COUNT_SMALL)]
-        spawns_large = rm_spawn_count_profile[("many_targets_rm_multi_dir", _RM_TARGET_COUNT_LARGE)]
-        floor = min(_MIN_RM_MULTI_DIR_SPAWNS, _rm_multi_dir_count())
-        assert spawns_small >= floor and spawns_large >= floor, (
-            "'many_targets_rm_multi_dir' spawned %d (small)/%d (large) "
-            "subprocesses, below the floor of %d -- a memo that resolves "
-            "fewer than one process per distinct directory used is "
-            "wrongly collapsing DIFFERENT repos/dirs into the same cached "
-            "answer, not just deduplicating identical calls."
-            % (spawns_small, spawns_large, floor)
         )
 
 

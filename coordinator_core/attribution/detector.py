@@ -158,6 +158,73 @@ def scan_text(text: str, path: str) -> list[Match]:
     return matches
 
 
+_HUNK_HEADER = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(?: .*)?")
+_NO_NEWLINE = r"\ No newline at end of file"
+
+
+def _recorded_hunk_lines(lines: list[str]) -> set[int]:
+    """Return context and removal line numbers from complete unified hunks."""
+    recorded: set[int] = set()
+
+    def file_headers(at: int) -> bool:
+        return (
+            0 <= at < len(lines) - 1
+            and lines[at].startswith("--- ") and lines[at][4:].strip() != ""
+            and lines[at + 1].startswith("+++ ") and lines[at + 1][4:].strip() != ""
+        )
+
+    next_hunk = -1
+    for header_idx, line in enumerate(lines):
+        if not line.startswith("@@ -"):
+            continue
+        if header_idx != next_hunk and not file_headers(header_idx - 2):
+            continue
+        header = _HUNK_HEADER.fullmatch(line)
+        if header is None:
+            continue
+        old_start, old_count, new_start, new_count = header.groups()
+        try:
+            old_left = int(old_count or "1")
+            new_left = int(new_count or "1")
+        except ValueError:
+            continue
+        if (old_left and not old_start.strip("0")) or (new_left and not new_start.strip("0")):
+            continue
+
+        candidate: list[int] = []
+        changed = old_ended = new_ended = False
+        idx = header_idx + 1
+        while (old_left or new_left) and idx < len(lines):
+            kind = lines[idx][:1]
+            if kind not in (" ", "-", "+") or (kind == "-" and file_headers(idx)):
+                break
+            uses_old = kind != "+"
+            uses_new = kind != "-"
+            if (uses_old and (old_ended or not old_left)) or (
+                uses_new and (new_ended or not new_left)
+            ):
+                break
+            old_left -= uses_old
+            new_left -= uses_new
+            changed |= kind != " "
+            if uses_old:
+                candidate.append(idx + 1)
+            idx += 1
+            if idx < len(lines) and lines[idx] == _NO_NEWLINE:
+                old_ended |= uses_old
+                new_ended |= uses_new
+                idx += 1
+        if not changed or old_left or new_left:
+            continue
+        # A surplus hunk line invalidates the counts, even if the prefix fit.
+        if idx < len(lines) and lines[idx].startswith((" ", "-", "+", "\\")):
+            if lines[idx] != "-- " and not file_headers(idx):
+                continue
+        recorded.update(candidate)
+        next_hunk = idx
+    return recorded
+
+
 def scan_added_lines(
     new_text: str, old_text: Union[str, Counter, None], path: str
 ) -> list[Match]:
@@ -175,6 +242,10 @@ def scan_added_lines(
     quadratic in a mass rename. `old_text=None` (a path with nothing to compare
     against -- absent at HEAD and unresolved by any rename source) means
     EVERY line in `new_text` counts as added.
+
+    In a recorded .diff or .patch, context and removal lines of complete
+    unified hunks are ignored. For identical text, an occurrence outside
+    those lines takes precedence in the multiset difference.
 
     Which of several identical-text occurrences is treated as "the" added
     one is arbitrary (file order, first-seen) -- immaterial, since the
@@ -196,11 +267,21 @@ def scan_added_lines(
         added_counts = Counter(new_lines) - old_counts
     if not added_counts:
         return []
+    recorded: set[int] = set()
+    if path.endswith((".diff", ".patch")):
+        # splitlines() also splits at Unicode separators that unified diffs
+        # treat as payload. An ambiguous line axis cannot exempt a match.
+        physical_lines = new_text.count("\n") + bool(new_text and not new_text.endswith("\n"))
+        if physical_lines == len(new_lines):
+            recorded = _recorded_hunk_lines(new_lines)
+
     remaining = dict(added_counts)
     from .patterns import PATTERNS
 
     matches: list[Match] = []
     for idx, line in enumerate(new_lines, start=1):
+        if idx in recorded:
+            continue
         left = remaining.get(line)
         if not left:
             continue

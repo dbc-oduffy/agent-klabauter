@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -170,9 +173,18 @@ _KNOWN_GAPS = [(B, "find / -name x"), (B, "rm -rf $(echo /)"), (B, "rm -rf {repo
 _GIT_STORE = ["rm -rf .git", "rm -rf ./.git/", "rm -fr {repo}/.git", 'rm -rf "{repo}/.git"', "rm -rf .git/objects", "rm -rf {repo}/.git/refs/",
               "rm -rf build .git", "sudo rm -rf .git", "/bin/rm -rf .git", "ls; rm -rf .git", "cd {repo} && rm -rf .git", "rm -rf build/../.git",
               "bash -c 'rm -rf .git'", "rm -rf .git 2>/dev/null", "rm -rf .git || true", "rm -rf .git && ls", "rm -rf .git build", "rm -rf .git/objects .git/refs"]
+_GIT_STORE += ["rm -rf .git/*", "rm -rf {repo}/.git/*", "rm -rf ./.git/objects/*", "rm -rf .git/{{objects,refs}}", "rm -rf .git/{{no-such,refs}}",
+               "rm -rf .git/{{*,.*}}", "cd .git && rm -rf ./*", "cd .git && rm -rf objects", "bash -c 'rm -rf .git/*'", "if true; then rm -rf .git; fi",
+               "ls | xargs rm -rf .git/objects", "rm -rf build .git/refs/*"]
+if os.name == "nt" or sys.platform == "darwin":
+    _GIT_STORE += ["rm -rf .GIT", "rm -rf {repo}/.Git/objects", "rm -rf .GIT/*", "find .GIT -delete"]
 _REFUSE += [(B, c) for c in _GIT_STORE] + [(P, "Remove-Item -Recurse -Force .git"), (P, "Remove-Item -Recurse -Force {repo}/.git/objects")]
 _ALLOW += [(B, "rm -rf .git-old"), (B, "rm -rf build/.git"), (B, "ls .git"), (B, "echo 'rm -rf .git'"),
-           (B, "rm -f .git/index.lock"), (B, "git commit -m 'rm -rf .git'"), (B, "rm -rf /tmp/some-repo/.git"), (B, "rm -rf .git/no-such-folder")]
+           (B, "rm -f .git/index.lock"), (B, "git commit -m 'rm -rf .git'"), (B, "rm -rf /tmp/some-repo/.git"), (B, "rm -rf .git/no-such-folder"),
+           (B, "rm -rf .git/no-such-folder/*"), (B, "rm -rf .git-old/*"), (B, "rm -rf build/{{.git,x}}"), (B, "rm -f .git/*.lock"),
+           (B, "rm -rf /tmp/some-repo/.git/*"), (B, "find .git/objects -type f -empty -delete")]
+if sys.platform.startswith("linux"):
+    _ALLOW += [(B, "rm -rf .GIT"), (B, "rm -rf .GIT/*")]
 
 
 @pytest.fixture
@@ -261,6 +273,200 @@ def test_only_the_settings_home_and_a_drive_count_as_links(places, monkeypatch):
     for target, refused in (("~/.coordinator-claude-settings", True), ("/", True), ("~/.coordinator-claude-settings/state", False),
                             ("~/.coordinator-claude-settings/state/", True), ("~", False)):
         assert bool(protected_rm_target.native_refusal(_payload(B, f"rm -rf {target}", places))) is refused, target
+
+
+def test_a_link_in_the_git_store_is_followed_only_with_a_slash(places, tmp_path, monkeypatch):
+    store = tmp_path / "some-folder" / ".git"
+    for name in ("objects", "refs"):
+        (store / name).mkdir(parents=True)
+    (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    try:
+        (store / "linked").symlink_to(store / "objects", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make links")
+    # The rule itself: pytest's own folder is a temp folder, which every leg exempts.
+    monkeypatch.setattr(protected_rm_target, "_maybe_scratch", lambda *a: False)
+    judge = protected_rm_target._native_judge(str(tmp_path))
+    base = protected_rm_target._canonical(str(store))
+    for tail, refused in (("linked", False), ("linked/", True), ("linked/*", True), ("objects", True), ("HEAD", False)):
+        assert bool(protected_rm_target.protected_target(f"rm -rf '{base}/{tail}'", base, judge)) is refused, tail
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a drive mounted twice")
+def test_a_protected_folder_is_refused_under_a_second_mount(places, monkeypatch):
+    real = protected_rm_target._real_id
+    monkeypatch.setattr(protected_rm_target, "_real_id",
+                        lambda path: real(path[len("/second"):] or "/") if (path + "/").startswith("/second/") else real(path))
+    for target, refused in (("", True), ("{home}", True), ("{home}/*", True), ("{parent}", True), ("{settings}", True), ("{settings}/state", True),
+                            ("{home}/some-ordinary-folder", False), ("{settings}/state/some/deep", False)):
+        Path(places["settings"], "state", "some", "deep").mkdir(parents=True, exist_ok=True)
+        assert bool(protected_rm_target.native_refusal(_payload(B, f"rm -rf /second{target}", places))) is refused, target
+
+
+def test_every_folder_above_a_home_is_a_place_and_none_above_a_settings_home(monkeypatch):
+    ids: dict[str, tuple[int, int]] = {}
+    monkeypatch.setattr(protected_rm_target, "_real_id", lambda path: ids.setdefault(path, (1, len(ids))))
+    found = protected_rm_target._places({"/a/b/c/d"}, {"/s/t/settings"})
+    assert sorted(found.values()) == ["/", "/a", "/a/b", "/a/b/c", "/a/b/c/d", "/s/t/settings"]
+    assert protected_rm_target._places(set(), {"/s/t/settings"}) == {ids["/s/t/settings"]: "/s/t/settings"}
+
+
+def test_the_door_knows_every_record_folder():
+    from coordinator_core.bash_guards import _rm_untracked
+    from coordinator_core.session.record_homes import HOMES
+
+    text = (Path(protected_rm_target.__file__).parent / "warm" / "door" / "door_core.c").read_text(encoding="utf-8")
+
+    def words(name: str) -> set[str]:
+        return set(re.findall(r'"([^"]+)"', re.search(name + r"\[\] = \{(.*?)\};", text, re.DOTALL).group(1)))
+
+    assert words("pr_record_homes") == HOMES - _rm_untracked._REBUILDABLE_HOMES
+    assert words("pr_disposable_state") == _rm_untracked._DISPOSABLE_STATE
+    assert words("pr_cache_dirs") == _rm_untracked._CACHE_DIRS
+    assert words("pr_cache_files") == set(_rm_untracked._CACHE_FILES)
+    assert words("pr_docs_output") == _rm_untracked._DOCS_OUTPUT
+    assert words("pr_record_files") == set(_rm_untracked._RECORD_FILES)
+
+
+_RECORDS_REFUSE = [
+    (B, "rm -rf state"), (B, "rm -rf ./state/"), (B, "rm -rf state/*"), (B, "rm -rf state/handoffs"), (B, "rm -rf state/{warp,handoffs}"),
+    (B, "rm -rf src docs"), (B, "rm -rf docs/*"), (B, "cd state && rm -rf *"), (B, "ls | xargs rm -rf state/handoffs"),
+    (B, "if true; then rm -rf docs; fi"), (B, "bash -c 'rm -rf state/handoffs'"), (B, "rm -rf state/warp"),
+    (P, "Remove-Item -Recurse -Force state"), (P, "Remove-Item -Recurse -Force state/handoffs"),
+]
+_RECORDS_ALLOW = [
+    (B, "rm -rf state/sizings"), (B, "rm -rf state/sizings/*"), (B, "rm -rf state/scratch"), (B, "rm -rf state/mise-workflows"),
+    (B, "rm -rf state/warp/run-1"), (B, "rm -rf src"), (B, "rm -rf no-such/state"), (B, "rm -f state/handoffs/h.md"),
+    (B, "find state/handoffs -mtime +9 -delete"), (B, "echo 'rm -rf state'"),
+]
+
+
+@pytest.fixture
+def record_repo(tmp_path, monkeypatch) -> Path:
+    if _SCRATCH & {part.casefold() for part in tmp_path.parts}:
+        pytest.skip("scratch folders are exempt: run with --basetemp outside every folder named tmp, temp or scratch")
+    (tmp_path / "os-temp").mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(tmp_path / "os-temp"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "os-temp"))
+    home = tmp_path / "home"
+    (home / "settings-home").mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / "settings-home"))
+    monkeypatch.delenv("COORDINATOR_ALLOW_RM", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "fleet" / "repo"
+    ignored = ("state/handoffs/h.md", "state/scratch/x.log", "state/warp/run-1/raw/o.log", "state/mise-workflows/w.log", "docs/x.log")
+    kept = ("src/a.py", "docs/plans/p.md", "state/sizings/s.yaml", "state/warp/run-1/plan.md")
+    for rel in ignored + kept + (".gitignore",):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("*.log\nstate/handoffs/\ndocs/_build/\ndocs/out/\n" if rel == ".gitignore" else "x\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "seed"]):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    return root
+
+
+def test_a_record_folder_with_an_ignored_file_is_refused_on_every_route(door, record_repo, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    wrong = []
+    try:
+        for refused, rows in ((True, _RECORDS_REFUSE), (False, _RECORDS_ALLOW)):
+            for tool, command in rows:
+                payload = _payload(tool, "", {"repo": str(record_repo).replace("\\", "/")})
+                payload["tool_input"]["command"] = command
+                got = (bool(_reason(_run_door(harness._exe, harness.root, payload))),
+                       bool(protected_rm_target.native_refusal(payload)), _engine_denies(payload))
+                if got != (refused,) * 3:
+                    wrong.append((command, got))
+    finally:
+        harness.close()
+    assert not wrong
+
+
+def _every_route(harness, payload: dict) -> tuple[bool, bool, bool]:
+    return (bool(_reason(_run_door(harness._exe, harness.root, payload))),
+            bool(protected_rm_target.native_refusal(payload)), _engine_denies(payload))
+
+
+def test_built_docs_may_go_and_a_record_among_them_may_not(door, record_repo, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    payload = _payload(B, "rm -rf docs", {"repo": str(record_repo).replace("\\", "/")})
+    (record_repo / "docs" / "x.log").unlink()
+    for rel in ("docs/_build/index.json", "docs/out/page.html"):
+        (record_repo / rel).parent.mkdir()
+        (record_repo / rel).write_text("x\n", encoding="utf-8")
+    try:
+        assert _every_route(harness, payload) == (False,) * 3
+        (record_repo / "docs" / "out" / "note.md").write_text("x\n", encoding="utf-8")
+        assert _every_route(harness, payload) == (True,) * 3
+    finally:
+        harness.close()
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs a folder its owner cannot list")
+def test_a_folder_that_cannot_be_listed_ends_the_doors_walk(door, record_repo, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    payload = _payload(B, "rm -rf state/handoffs", {"repo": str(record_repo)})
+    shut = record_repo / "state" / "handoffs"
+    try:
+        shut.chmod(0)
+        assert _reason(_run_door(harness._exe, harness.root, payload)) is None
+    finally:
+        shut.chmod(0o755)
+        harness.close()
+
+
+def _broken_indexes(good: bytes) -> dict[str, bytes]:
+    """`good` is a version 2 index of plain entries; each value is one git would not read as it stands."""
+    count, at, starts = int.from_bytes(good[8:12], "big"), 12, []
+    for _ in range(count):
+        starts.append(at)
+        at += (62 + int.from_bytes(good[at + 60:at + 62], "big") % 0x1000 + 8) // 8 * 8
+    body, entries, tail = good[12:at], [good[a:b] for a, b in zip(starts, starts[1:] + [at])], b"\1" * 20
+    extended = bytearray(entries[0])
+    extended[60] |= 0x40
+
+    def stages(*numbers: int) -> bytes:
+        """The first path once per number, as in a conflict."""
+        rows = [bytearray(entries[0]) for _ in numbers]
+        for row, number in zip(rows, numbers):
+            row[60] |= number << 4
+        return index(b"".join(rows + entries[1:]), count + len(numbers) - 1)
+
+    def index(entries: bytes, number: int = count, after: bytes = b"", version: int = 2) -> bytes:
+        return b"DIRC" + version.to_bytes(4, "big") + number.to_bytes(4, "big") + entries + after + tail
+
+    return {
+        "version 4": index(body, version=4), "half a file": good[: len(good) // 2], "empty": b"",
+        "too many entries": index(body, 2**32 - 1), "one entry more than there is": index(body, count + 1),
+        "last entry cut in its padding": index(body[:-1]), "last name runs into the checksum": index(body.rstrip(b"\0")),
+        "extended flag in version 2": index(bytes(extended) + b"".join(entries[1:])),
+        "out of order": index(b"".join(reversed(entries))),
+        "a path twice": stages(0, 0), "a path plain and in conflict": stages(0, 2),
+        "a stage twice": stages(2, 2), "stages out of order": stages(3, 1),
+        "an extension past the end": index(body, after=b"TREE" + (2**31).to_bytes(4, "big")),
+        "an extension one byte too long": index(body, after=b"TREE\0\0\0\5abcd"),
+        "a cut extension header": index(body, after=b"TREE\0"),
+        "a split index": index(body, after=b"link\0\0\0\0"), "a sparse index": index(body, after=b"sdir\0\0\0\0"),
+        "an unknown extension git must know": index(body, after=b"abcd\0\0\0\0"),
+    }
+
+
+def test_an_index_the_door_cannot_read_gives_no_verdict(door, record_repo, tmp_path, monkeypatch):
+    harness = _Harness(door, tmp_path, "print('{}')\n", monkeypatch)
+    payload = _payload(B, "rm -rf state", {"repo": str(record_repo).replace("\\", "/")})
+    index = record_repo / ".git" / "index"
+    good = index.read_bytes()
+    try:
+        assert "state/" in _reason(_run_door(harness._exe, harness.root, payload))
+        for name, bad in _broken_indexes(good).items():
+            index.write_bytes(bad)
+            assert _reason(_run_door(harness._exe, harness.root, payload)) is None, name
+        index.unlink()
+        assert _reason(_run_door(harness._exe, harness.root, payload)) is None
+    finally:
+        harness.close()
 
 
 def _elsewhere(places, command: str, home: str | None = None) -> dict:

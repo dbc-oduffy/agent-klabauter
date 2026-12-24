@@ -698,9 +698,10 @@ def _cold_payload(host, tool, args, cwd):
 
 
 @pytest.mark.parametrize("host", ["codex", "agy"])
-def test_cold_shell_command_runs_the_chain_and_writes_no_guard_degrade_row(host, tmp_path):
+def test_cold_shell_command_runs_the_chain_and_writes_no_guard_degrade_row(host, tmp_path, engine_route):
     """A shell command reaches the in-process chain and is allowed: state neutral-unknown, no guard degrade row,
     and agy's answer is not the fail-open reason. A tool the chain does not cover (view_file) answers the fail-open reason."""
+    engine_route("0")
     shell = ("run_command", {"CommandLine": "ls"}) if host == "agy" else ("Bash", {"command": "ls"})
     answer, state = hg.guard(host, _cold_payload(host, *shell, str(tmp_path)), str(REPO))
     assert state == "neutral-unknown"
@@ -934,8 +935,9 @@ def test_evaluated_allow_state_needs_a_valid_evaluation_naming_the_guard():
     assert not names(None) and not names({"route": "warm"})
 
 
-def test_unreachable_engine_codex_ls_records_a_cold_evaluated_allow(tmp_path, settings_home):
+def test_unreachable_engine_codex_ls_records_a_cold_evaluated_allow(tmp_path, settings_home, engine_route):
     """Real shim, no warm engine: the production path records route cold naming the backstop only."""
+    engine_route("0")
     answer, state = hg.guard("codex", _cold_payload("codex", "Bash", {"command": "ls"}, str(tmp_path)), str(REPO))
     assert (answer, state) == ({}, "neutral-unknown")
     (row,) = allow_rows(settings_home)

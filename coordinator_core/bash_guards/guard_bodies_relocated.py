@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Callable, FrozenSet, Optional
+from typing import Callable, FrozenSet, List, Optional, Tuple
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.session_hub_path import hub_for_common
@@ -18,6 +18,7 @@ def rm_peer_claim_of(
     tgt_abs: str,
     root: str,
     dirty_paths_lookup: "Optional[Callable[[str], Optional[FrozenSet[str]]]]" = None,
+    dirty_among: "Optional[Callable[[str, List[str]], Optional[FrozenSet[str]]]]" = None,
 ) -> str:
     """Port of bash's `_rm_peer_claim_of` / `_gr_peer_claim_of` (identical
     trees in both source hooks; this one function serves both
@@ -44,6 +45,8 @@ def rm_peer_claim_of(
     a per-target loop MUST build one memo with ``_new_dirty_paths_memo()``
     and pass it into every call, or it pays the per-item git spawn this gate
     exists to forbid (`test_no_unbatched_per_item_git_spawn.py`).
+    ``dirty_among(root, claimed_paths)`` answers for the matched paths only and
+    goes ahead of it. Neither is asked when no claim matches.
 
     FAIL SAFE: ``dirty_paths_lookup`` returning ``None`` (the whole-tree
     ``git status`` itself failed) disables this filter entirely for that
@@ -134,15 +137,7 @@ def rm_peer_claim_of(
     except OSError:
         return ""
 
-    # Uncommitted-delta gate: resolved ONCE per call (never per-sid, never
-    # per-candidate-path) -- see this function's own docstring for why a
-    # shared, caller-supplied memo is required to keep this at one spawn
-    # per root rather than one per target. A caller that omitted
-    # ``dirty_paths_lookup`` gets a private one-shot memo here, correct for
-    # a standalone call but NOT for a per-target loop -- see the docstring.
-    _dirty_lookup = dirty_paths_lookup or _new_dirty_paths_memo()
-    dirty_now = _dirty_lookup(root)
-
+    matched: List[Tuple[str, str]] = []
     for sid in entries:
         if sid in (".archive", ".agents"):
             continue
@@ -221,13 +216,16 @@ def rm_peer_claim_of(
                 or opath == tgt_rel
             ):
                 continue
-            # Uncommitted-delta gate: a claim on a path with NO outstanding
-            # delta right now is a touch record that outlived the commit
-            # that landed it, not a live contest. ``dirty_now is None``
-            # means the whole-tree status probe itself failed -- fail SAFE,
-            # skip this filter, keep the pre-existing (unfiltered) contested
-            # verdict rather than ever reading an unreadable tree as clean.
-            if dirty_now is not None and opath not in dirty_now:
-                continue
-            return sid
-    return ""
+            matched.append((sid, opath))
+    if not matched:
+        return ""
+    # Uncommitted-delta gate, asked ONCE per call (never per-sid, never
+    # per-path): a claim on a path with NO outstanding delta right now is a
+    # touch record that outlived the commit that landed it, not a live
+    # contest. ``None`` means the status probe itself failed -- fail SAFE,
+    # every matched claim stays contested.
+    if dirty_among is not None:
+        dirty_now = dirty_among(root, [opath for _sid, opath in matched])
+    else:
+        dirty_now = (dirty_paths_lookup or _new_dirty_paths_memo())(root)
+    return next((sid for sid, opath in matched if dirty_now is None or opath in dirty_now), "")

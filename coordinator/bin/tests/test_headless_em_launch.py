@@ -1710,7 +1710,7 @@ def test_muse_launch_args_caller_flags_win_and_workspace_session_bind() -> None:
 
 
 @pytest.mark.parametrize("flag_style", ["default", "split", "equals", "ambiguous"])
-def test_muse_launcher_binds_card_to_effective_native_session(flag_style, capsys):
+def test_muse_launcher_binds_card_to_effective_native_session(flag_style, capsys, monkeypatch):
     import psutil
 
     sid = "5a1c0de2-1111-4222-8333-444455556666"
@@ -1728,7 +1728,15 @@ def test_muse_launcher_binds_card_to_effective_native_session(flag_style, capsys
     child = psutil.Process(os.getpid())
     witness = {"host_pid": child.pid, "host_start_time": child.create_time()}
     assert not g.claim_muse_startup_card(env, expected, **witness)
-    # Preparation does not start a child; the supervised spawn binds its actual generation.
+    assert not g._startup_file(g.grant_path(sid)).exists()
+    assert "COORDINATOR_MUSE_STARTUP_CARD_SESSION" not in env
+
+    env = {}
+    monkeypatch.setattr(hel, "_spawn_muse_events", lambda cmd, child_env: env.update(child_env) or 0)
+    assert hel.launch("muse", [*extra, "--prompt-file", "ask.txt"], session_id=sid, environ={},
+                      muse_startup_card=True, native_executable="muse", platform="linux", open_runs=lambda *_: []) == 0
+    assert env["COORDINATOR_MUSE_STARTUP_CARD_SESSION"] == sid
+    assert not g.claim_muse_startup_card(env, expected, **witness)
     assert g.start_muse_granted_child(env, lambda: child) is child
     assert not g.claim_muse_startup_card(env, other, **witness)
     assert g.claim_muse_startup_card(env, expected, **witness) == (flag_style != "ambiguous")
@@ -2062,7 +2070,7 @@ def compare_muse_echo_requests(baseline, candidate, *, granted, provider="echo")
     }
 
 
-@pytest.mark.parametrize("mode", ["granted", "ungranted", "vanilla"])
+@pytest.mark.parametrize("mode", ["granted", "default", "ungranted", "vanilla"])
 def test_muse_offline_echo_comparator(tmp_path, monkeypatch, capsys, mode):
     """Exercise the real launcher and SessionStart. Only the host and framing are simulated."""
     import io
@@ -2101,13 +2109,17 @@ def test_muse_offline_echo_comparator(tmp_path, monkeypatch, capsys, mode):
         monkeypatch.setattr(hel, "_register_launch", lambda *_: None)
         monkeypatch.setattr(hel, "_release_launch", lambda *_: None)
         monkeypatch.setattr(hel, "subprocess", SimpleNamespace(PIPE=subprocess.PIPE, Popen=Child))
-        assert hel.main(["muse", "--native-executable", argv[0], "--session-id", sid, "--cwd", str(tmp_path),
-                         "--", "exec", "--json", "--prompt-file", str(prompt)],
+        launcher = ["muse", "--native-executable", argv[0], "--session-id", sid, "--cwd", str(tmp_path)]
+        opt_in = ["--muse-startup-card"] if mode in ("granted", "ungranted") else []
+        native_args = ["--", "exec", "--json", "--prompt-file", str(prompt)]
+        assert hel.main([*launcher, *opt_in, *native_args],
                         platform="linux", open_runs=lambda *_: []) == 0
         argv = saved["argv"]
         assert argv[1] == "exec" and argv[-2:] == ["--prompt-file", str(prompt)]
         assert g.muse_native_session_id(argv) == sid
         assert g.headless_em_grant_matches(saved["env"], sid, "muse")
+        if mode == "default":
+            assert not g._startup_file(g.grant_path(sid)).exists()
         if mode == "ungranted":
             saved["env"].pop(g.HEADLESS_EM_TOKEN_ENV)
         capsys.readouterr()
@@ -2126,6 +2138,19 @@ def test_muse_offline_echo_comparator(tmp_path, monkeypatch, capsys, mode):
         delivered.append(json.loads(hook.out).get("hookSpecificOutput", {}).get("additionalContext"))
     granted = mode == "granted"
     assert delivered == [_MUSE_GRANT_CARD if granted else None, None]
+
+    if granted:
+        # A later invocation cannot inherit the previous child's card selection.
+        card_env = "COORDINATOR_MUSE_STARTUP_CARD_SESSION"
+        monkeypatch.setenv(card_env, saved["env"][card_env])
+        saved.clear()
+        assert hel.main([*launcher, *native_args], platform="linux", open_runs=lambda *_: []) == 0
+        assert card_env not in saved["env"]
+        assert not g._startup_file(g.grant_path(sid)).exists()
+        assert g.headless_em_grant_matches(saved["env"], sid, "muse")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert registry.main(["--event", "SessionStart", "--provider", "muse"]) == 0
+        assert capsys.readouterr().out == "{}\n"
 
     def trace(path, updates):
         rules = {"id": "rules_file", "role": "developer", "text": "unchanged rules"}
@@ -2159,6 +2184,28 @@ def test_muse_offline_echo_comparator(tmp_path, monkeypatch, capsys, mode):
         with pytest.raises(AssertionError, match="standalone card"):
             compare_muse_echo_requests(baseline, trace(tmp_path / "duplicate.jsonl", delivered[:1] * 2),
                                        granted=True)
+
+
+@pytest.mark.parametrize("args", [
+    ["muse", "--prepare-only"],
+    ["mistral"],
+])
+def test_muse_startup_card_requires_supervised_muse_launch(home, capsys, args):
+    assert hel.main([*args, "--muse-startup-card", "--session-id", "probe"],
+                    platform="linux") == hel.REFUSED
+    assert "requires a supervised Muse launch" in capsys.readouterr().err
+    assert not g.grant_path("probe").exists()
+
+
+def test_muse_startup_card_requires_the_exact_launcher_option(home, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(BIN.parents[1]))
+    seen = []
+    monkeypatch.setattr(hel, "launch", lambda *args, **kw: seen.append((args, kw)) or 0)
+    with pytest.raises(SystemExit) as exc:
+        hel.main(["muse", "--muse-startup"])
+    assert exc.value.code == 2 and not seen
+    assert hel.main(["muse", "--", "--muse-startup-card"]) == 0
+    assert not seen[0][1]["muse_startup_card"]
 
 
 def _muse_native_echo_binary(env):
@@ -2276,7 +2323,7 @@ def test_muse_offline_echo_comparator_native(home, tmp_path):
                     "--native-executable", str(binary), "--session-id", session,
                     "--cwd", str(workspace)]
         if arm == "granted":
-            run([*launcher, "--", *extra], name, witness=True)
+            run([*launcher, "--muse-startup-card", "--", *extra], name, witness=True)
         elif arm == "ungranted":
             prepared = json.loads(run([*launcher, "--prepare-only", "--", *extra], name + "-prepare"))
             child_env = {**env, **prepared["environment"]}

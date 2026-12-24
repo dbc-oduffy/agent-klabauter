@@ -23,6 +23,7 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISREG
 from typing import Iterator, Optional
 
 INDEX_NAME = "MEMORY.md"
@@ -136,6 +137,15 @@ def eligible_bodies(mem_dir: Path) -> Iterator[tuple[Path, str]]:
         raise OSError("no eligible UTF-8 memory body")
 
 
+class TwoSavesPreserved(OSError):
+    """Restoration collided with a concurrent save and both files are present."""
+
+    def __init__(self, original: Path, held: Path) -> None:
+        super().__init__(f"memory preserved at {held}, could not restore {original}")
+        self.original = original
+        self.held = held
+
+
 def _retire(path: Path, source: bytes, lesson: Path, saved: bytes) -> None:
     # A concurrent save can replace the public name between a comparison and unlink.
     hold = Path(tempfile.mkdtemp(dir=path.parent, prefix=".evict-"))
@@ -155,6 +165,12 @@ def _retire(path: Path, source: bytes, lesson: Path, saved: bytes) -> None:
                     with suppress(OSError):
                         held.unlink()
             except OSError as exc:
+                if isinstance(exc, FileExistsError):
+                    both_files = False
+                    with suppress(OSError):
+                        both_files = S_ISREG(path.lstat().st_mode) and S_ISREG(held.lstat().st_mode)
+                    if both_files:
+                        raise TwoSavesPreserved(path, held) from exc
                 raise OSError(f"memory preserved at {held}, could not restore {path}") from exc
             raise
     finally:

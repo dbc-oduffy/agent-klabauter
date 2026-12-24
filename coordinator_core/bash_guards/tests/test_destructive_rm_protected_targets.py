@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -370,3 +371,64 @@ def test_the_check_starts_no_process_and_lists_no_directory(world, monkeypatch):
         patched.setattr("subprocess.Popen", forbidden)
         for command in ("rm -rf /", "rm -rf ~/*", "rm -rf ..", "rm -rf ./*"):
             assert destructive_rm_support._protected_rm_target(command, world["repo"]), command
+
+
+def _mount_table(world, monkeypatch, tmp_path, second_root="/", hidden=False):
+    """The world's folder mounted a second time at `second`; `os.stat` answers as the mount would."""
+    base = os.path.dirname(world["work"])
+    second = tmp_path.resolve() / "second mount"
+    second.mkdir()
+    rows = [("/", "/"), ("/", base), (second_root, str(second))]
+    table = tmp_path / "mountinfo"
+    table.write_text("".join(
+        "%d 1 259:%d %s %s rw - ext4 /dev/x rw\n" % (i, 1 if i else 9, root, point.replace(" ", "\\040"))
+        for i, (root, point) in enumerate(rows)
+    ))
+    real_stat = os.stat
+    below = "%s%s" % (base, second_root.rstrip("/"))
+
+    def behind(path):
+        text = os.fspath(path) if not isinstance(path, int) else ""
+        return below + text[len(str(second)):] if isinstance(text, str) and (text + "/").startswith(str(second) + "/") else path
+
+    monkeypatch.setattr(destructive_rm_support, "_MOUNTINFO", str(table))
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: real_stat(p if hidden else behind(p), *a, **k))
+    return str(second)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the Linux mount table")
+class TestSecondMount:
+    def _reason(self, world, path, contents=False):
+        return destructive_rm_support._protected_reason(path, contents, world["repo"], {})
+
+    @pytest.mark.parametrize("contents", [False, True])
+    @pytest.mark.parametrize("inside", ["users/someone", "users", "work", "fleet", "users/someone/.agent-coordinator-settings"])
+    def test_a_protected_directory_is_refused_under_its_other_name(self, world, monkeypatch, tmp_path, inside, contents):
+        second = _mount_table(world, monkeypatch, tmp_path)
+        first = "%s/%s" % (os.path.dirname(world["work"]), inside)
+        assert self._reason(world, first, contents)
+        assert self._reason(world, "%s/%s" % (second, inside), contents) == self._reason(world, first, contents)
+
+    @pytest.mark.parametrize("inside", ["users/someone/dev/plain", "work/session-repo/docs", "work/scratch/x"])
+    def test_an_ordinary_directory_stays_allowed(self, world, monkeypatch, tmp_path, inside):
+        assert self._reason(world, "%s/%s" % (_mount_table(world, monkeypatch, tmp_path), inside)) is None
+
+    def test_a_mount_of_a_subfolder_is_followed(self, world, monkeypatch, tmp_path):
+        second = _mount_table(world, monkeypatch, tmp_path, second_root="/users")
+        assert self._reason(world, second + "/someone") == "is the home directory"
+
+    def test_another_directory_at_the_translated_name_does_not_count(self, world, monkeypatch, tmp_path):
+        second = _mount_table(world, monkeypatch, tmp_path, hidden=True)
+        os.makedirs(second + "/users/someone")
+        assert self._reason(world, second + "/users/someone") is None
+
+    def test_a_link_to_a_protected_directory_may_be_removed(self, world, monkeypatch, tmp_path):
+        second = _mount_table(world, monkeypatch, tmp_path)
+        link = tmp_path / "link"
+        link.symlink_to(second)
+        assert self._reason(world, str(link)) is None
+
+    def test_an_unreadable_mount_table_changes_nothing(self, world, monkeypatch):
+        monkeypatch.setattr(destructive_rm_support, "_MOUNTINFO", "/nonexistent")
+        assert self._reason(world, world["home"]) == "is the home directory"
+        assert self._reason(world, world["home"] + "/dev/plain") is None

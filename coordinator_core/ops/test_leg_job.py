@@ -252,6 +252,10 @@ def main(argv: "list[str] | None" = None) -> int:
             pass
     try:
         if receipt is not None:
+            if plan_file.name == "manifest.json":
+                measured = plan_file.with_name("test-leg.measure.json")
+                if not plan_file.with_name(RESULT_FILE).is_file() and measured.is_file():
+                    receipt["result_path"] = measured.name
             write_receipt(plan_file, root, {**receipt, "state": state, "ended_at": _now(), "verdict": verdict})
     except Exception:  # noqa: BLE001
         return 1

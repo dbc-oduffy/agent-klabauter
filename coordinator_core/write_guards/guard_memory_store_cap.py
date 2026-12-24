@@ -125,7 +125,13 @@ from coordinator_core.write_guards._case_fold_path import (
     casefold_path,
     strip_extended_length_prefix,
 )
-from coordinator_core.write_guards._memory_evict import _row_links, eligible_bodies, evict_body, evict_oldest
+from coordinator_core.write_guards._memory_evict import (
+    TwoSavesPreserved,
+    _row_links,
+    eligible_bodies,
+    evict_body,
+    evict_oldest,
+)
 
 GUARD_NAME = "guard-memory-store-cap"
 
@@ -456,12 +462,29 @@ def _check_new_body_file_count(resolved: Path, display: str) -> "Optional[str]":
     return _deny_reason_file_count(dir_display, count, oldest_name)
 
 
+def _two_save_notice(failure: TwoSavesPreserved) -> str:
+    from coordinator_core.machine_profile import _NUDGE_MAX
+
+    original, held = failure.original, failure.held
+    label = "[memory cap] Both saves preserved"
+    full = f"{label}: {original} and {held}."
+    # The advisory may end with an ellipsis after clipping the following cap reason.
+    if len(full) <= _NUDGE_MAX - 3:
+        return full
+    relative = f"{label} in memory: {original.name} and {held.relative_to(original.parent)}."
+    if len(relative) <= _NUDGE_MAX - 3:
+        return relative
+    return f"{label}: {original.name} in memory and its {held.parent.name} subfolder."
+
+
 def _evict_for_new_file(
     resolved: Path, refusal: str, who: "Dict[str, Any]"
-) -> "Optional[str]":
-    """Evict the oldest memory to make room; ``None`` on success, else the deny reason."""
+) -> str | TwoSavesPreserved | None:
+    """Evict the oldest memory, returning any collision or ordinary failure."""
     try:
         evict_oldest(resolved.parent, **who)
+    except TwoSavesPreserved as collision:
+        return collision
     except OSError:
         return refusal
     return None
@@ -480,7 +503,10 @@ def memory_cap_verdict(
     display = f"{store_dir.parent.name}/{store_dir.name}/{filename}"
     refusal = _check_new_body_file_count(store_dir / filename, display)
     who = {"cwd": cwd, "session_id": session_id}
-    return _evict_for_new_file(store_dir / filename, refusal, who) if refusal else None
+    if not refusal:
+        return None
+    result = _evict_for_new_file(store_dir / filename, refusal, who)
+    return refusal if isinstance(result, TwoSavesPreserved) else result
 
 
 def bash_write_verdict(target: str) -> "Optional[str]":
@@ -610,22 +636,23 @@ def _decide(
             new_content = _simulate(tool_name, tool_input, str(resolved))
         except Exception:
             new_content = None
-        if new_content is None:
-            if count_refusal is None:
-                return None
-            reason = _evict_for_new_file(resolved, count_refusal, who)
-            return _deny(reason) if reason else None
-
-        new_size = len(new_content.encode("utf-8"))
+        new_size = len(new_content.encode("utf-8")) if new_content is not None else 0
 
         if count_refusal is not None:
             # Evict before the size verdict: a deny at the log level lets the
             # oversize body land, and a store that never evicts grows unbounded.
-            reason = _evict_for_new_file(resolved, count_refusal, who)
+            failure = _evict_for_new_file(resolved, count_refusal, who)
             body_refusal = _check_body_file(new_size, display)
-            if body_refusal is not None:
-                return _deny(body_refusal)
+            if isinstance(failure, TwoSavesPreserved):
+                return _deny(
+                    f"{_two_save_notice(failure)}\n"
+                    f"{body_refusal or count_refusal}"
+                )
+            reason = body_refusal or failure
             return _deny(reason) if reason else None
+
+        if new_content is None:
+            return None
 
         try:
             old_size = os.path.getsize(resolved) if resolved.exists() else 0

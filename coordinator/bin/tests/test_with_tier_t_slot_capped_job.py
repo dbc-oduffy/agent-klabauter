@@ -44,7 +44,7 @@ def _arrange(wrapper, monkeypatch):
     calls["popen_env"] = []
     monkeypatch.setattr(wrapper.subprocess, "Popen", lambda argv, **kw: (
         calls["popen"].append(argv), calls["popen_env"].append(kw.get("env"))) and _Proc())
-    monkeypatch.setattr(wrapper, "_win32_resolve_command", lambda c: list(c))
+    monkeypatch.setattr(wrapper, "_win32_resolve_command", lambda c, assigned: list(c))
     monkeypatch.setattr(wrapper.tier_t_slots, "acquire_slot", lambda *a, **k: object())
     monkeypatch.setattr(wrapper.tier_t_slots, "release_slot", lambda s: None)
     return calls
@@ -52,7 +52,8 @@ def _arrange(wrapper, monkeypatch):
 
 @pytest.mark.parametrize(
     "command",
-    [["python", "-m", "pytest", "tests/test_x.py"], ["pytest", "tests/test_x.py"]],
+    [["python", "-m", "pytest", "tests/test_x.py"], ["pytest", "tests/test_x.py"],
+     ["python3", "-B", "-W", "error", "-m", "pytest", "tests/test_x.py"]],
 )
 def test_pytest_child_runs_in_capped_job_with_depth_sentinel(wrapper, monkeypatch, command):
     from coordinator_core.testing import spawn_depth
@@ -122,4 +123,6 @@ def test_close_runs_when_the_wait_raises(wrapper, monkeypatch):
 def test_is_pytest_command_refuses_lookalikes(wrapper):
     assert not wrapper._is_pytest_command(["python", "script.py", "-m", "pytest"])
     assert not wrapper._is_pytest_command(["npx", "vitest"])
+    assert not wrapper._is_pytest_command(["python", "-c", "x", "-m", "pytest"])
+    assert not wrapper._is_pytest_command(["python", "-B", "-m", "pytest_other"])
     assert not wrapper._is_pytest_command([])

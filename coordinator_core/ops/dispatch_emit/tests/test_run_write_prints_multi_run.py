@@ -519,3 +519,58 @@ def test_an_unresolved_tie_misses_to_every_candidate_run_and_journals_nothing(
         lines = (record_dir(tmp_path, run_id) / record_run_own_edit.MISS_FILE).read_text(encoding="utf-8").splitlines()
         misses = [json.loads(line) for line in lines]
         assert [(m["run_id"], m["path"], m["agent_id"]) for m in misses] == [(run_id, "free.txt", "stranger")]
+
+
+def _seal(root: Path, run_id: str, how: str) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run, run_hold
+
+    d = record_dir(root, run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    if how == "held":
+        run_hold.write_hold(d, run_hold.HeldRun("S1", "turn", "the PM says so"))
+    elif how == "unreadable hold":
+        (d / run_hold.HELD_FILE).write_text("{", encoding="utf-8")
+    else:
+        (d / halted_run.HALTED_FILE).write_text(json.dumps({"run_id": run_id, "status": how}), encoding="utf-8")
+
+
+def _tree(root: Path, run_id: str) -> dict:
+    return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in record_dir(root, run_id).iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize("how", ["closed", "landed", "superseded", "held", "unreadable hold"])
+@pytest.mark.parametrize("token", ["live", "expired"])
+def test_the_sessions_own_edit_leaves_an_ended_or_held_run_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, token: str
+) -> None:
+    """The run keeps a fresh token and an earlier binding of the session; neither may bring the edit in."""
+    _two_runs(tmp_path, monkeypatch)
+    _live(monkeypatch, A)
+    _own_edit_hook(tmp_path, "em", monkeypatch)
+    before = _tree(tmp_path, A)
+    assert "own-edits.jsonl" in before and _agents(tmp_path, A) == {"em": True}
+    _seal(tmp_path, A, how)
+    if token == "expired":
+        _live(monkeypatch)
+    sealed = _tree(tmp_path, A)
+
+    _own_edit_hook(tmp_path, "em", monkeypatch)
+
+    assert _tree(tmp_path, A) == sealed
+
+
+def test_the_sessions_own_edit_goes_to_its_open_run_beside_a_closed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    _seal(tmp_path, A, "closed")
+
+    assert run_write_prints.attribute(tmp_path, "S1", "em", "a.txt") == (B, [])
+
+
+def test_a_worker_still_writing_for_a_held_run_stays_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    _member(tmp_path, "agentA", A)
+    _seal(tmp_path, A, "held")
+
+    assert run_write_prints.attribute(tmp_path, "S1", "agentA", "a.txt") == (A, [])

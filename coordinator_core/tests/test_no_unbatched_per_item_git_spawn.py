@@ -9193,7 +9193,10 @@ def _rm_verdict_with_status_batch(tmp_path, monkeypatch, status_result):
     monkeypatch.chdir(repo)
     import subprocess as _sp
 
-    _sp.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+    # Tracked, or the guard finds the untracked file by itself and never asks for the status.
+    for args in (["init", "-q"], ["add", "work"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "work"]):
+        _sp.run(["git", *args], cwd=repo, check=True, capture_output=True)
     return dc.check_destructive_rm(f"rm -rf {repo / 'work'}", session_id="fail-closed", payload={"cwd": str(repo)})
 
 

@@ -31,16 +31,17 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from coordinator_core.bash_guards import _dc_git_probe, _unborn_scratch_repo
+from coordinator_core.bash_guards import _dc_git_probe, _rm_repo_lookup, _rm_untracked, _unborn_scratch_repo
 from coordinator_core.bash_guards._command_tokenizer import (
     split_unquoted_newlines as _bt_split_unquoted_newlines,
 )
 from coordinator_core.bash_guards._dc_git_probe import (
-    _new_dirty_paths_memo,
     _rm_peer_claim_of,
 )
+from coordinator_core.protected_rm_target import _GIT_STORE, _in_git_store, protected_target
 from coordinator_core.bash_guards._dc_git_shared import _bt_leading_cd_prefix_cwd, _new_git_memo
 from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
@@ -65,6 +66,7 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _CMD_SWITCH_RE,
     _CMD_SWITCH_VERBS,
     _STATUS_UNKNOWN,
+    _is_scratch_or_temp,
     _protected_rm_target,
     _abs_path,
     _attribute_porcelain_z,
@@ -96,6 +98,31 @@ def _is_repo_regenerable_cache_dir(resolved: str) -> bool:
         if os.path.exists(os.path.join(parent, ".git")):
             return True
         cur = parent
+
+
+def _peer_deny(tgt: str, peer_sid: str) -> Dict[str, Any]:
+    return _alt_record(
+        "deny", "destructive-rm",
+        "BLOCKED (not overridable): '%s' holds "
+        "untracked/uncommitted work claimed by LIVE peer "
+        "session %s in this shared worktree. "
+        "Untracked files are byte-indistinguishable from "
+        "your own and git CANNOT recover them. If you "
+        "believe it is stale, confirm with the peer or "
+        "wait for their handoff — do not delete a live "
+        "peer's uncommitted work." % (tgt, peer_sid), (),
+        report="the removal you need", authorize="deleting a live peer's work",
+        em_text=(
+            "BLOCKED (not overridable): '%s' holds "
+            "untracked/uncommitted work claimed by LIVE peer "
+            "session %s in this shared worktree. "
+            "Untracked files are byte-indistinguishable from "
+            "your own and git CANNOT recover them. If you "
+            "believe it is stale, confirm with the peer or "
+            "wait for their handoff — do not delete a live "
+            "peer's uncommitted work." % (tgt, peer_sid)
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +179,7 @@ def check_destructive_rm(
     if not _has_bash_rm_word and not _has_ps_remove_word:
         return None
 
+    _asked_at = time.monotonic()
     rm_override = _override("COORDINATOR_ALLOW_RM", payload=payload)
     # A relative target is relative to the session's cwd: on the warm engine the process
     # cwd is wherever the server booted, and an unresolved target is silently skipped.
@@ -178,10 +206,41 @@ def check_destructive_rm(
     # Per-call memo keyed on (cwd, args); deliberately NOT module-level (see
     # `_new_git_memo`).
     _memo_run_git = _new_git_memo()
+    _repos = _rm_repo_lookup.RepoLookup(_memo_run_git)
 
-    # Built once and threaded through `_rm_peer_claim_of` (see
-    # `_new_dirty_paths_memo`), or its fallback spawns `git status` per target.
-    _dirty_paths_lookup = _new_dirty_paths_memo()
+    # One of each per command, or every target reads the index and asks git again.
+    _untracked = _rm_untracked.Untracked()
+    _claimed_dirty = _rm_untracked.ClaimedDirty(_untracked)
+
+    def _peer_of(tgt_abs: str, root: str, refused_anyway: bool) -> str:
+        def look() -> str:
+            return _rm_peer_claim_of(tgt_abs, root, dirty_among=_claimed_dirty)
+
+        # Under the override the peer refusal is the only one left, so a slow lookup may not skip it.
+        if rm_override or not refused_anyway:
+            return look()
+        return _rm_untracked.within(look, _claimed_dirty, _asked_at + _rm_untracked.PEER_ANSWER_SECONDS)
+
+    _record_verdicts: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    def _record_folder_verdict(tgt: str, tgt_abs: str) -> Optional[Dict[str, Any]]:
+        if tgt_abs not in _record_verdicts:
+            _record_verdicts[tgt_abs] = _judge_record_folder(tgt, tgt_abs)
+        return _record_verdicts[tgt_abs]
+
+    def _judge_record_folder(tgt: str, tgt_abs: str) -> Optional[Dict[str, Any]]:
+        folder = _rm_untracked.record_folder(tgt_abs)
+        if folder is None:
+            return None
+        walk = _untracked.first(folder.root, folder.rel, records=True)
+        if walk.found is None:
+            if not walk.finished and not rm_override:
+                _dc_git_probe._git_probe_unanswered.set(True)
+            return None
+        peer = _peer_of(tgt_abs, folder.root, True)
+        if peer:
+            return _peer_deny(tgt, peer)
+        return None if rm_override else _rm_untracked.record_folder_deny(tgt, walk.found)
 
     # Per-call, per-ROOT batched `git status --porcelain`: one spawn per repo root.
     #
@@ -225,10 +284,8 @@ def check_destructive_rm(
             return _STATUS_UNKNOWN
         return table.get(os.path.normcase(os.path.normpath(tgt_abs)), _STATUS_UNKNOWN)
 
-    cur_repo = None
-    rc, out = _dc_git_probe._run_git(["rev-parse", "--show-toplevel"])
-    if rc == 0:
-        cur_repo = out.strip()
+    def _cur_repo() -> Optional[str]:
+        return _repos.toplevel(_abs_path(request_cwd.current())) or None
 
     # Every target this call lets through (bash `rm` or `git rm`) is collected
     # here and flushed as a TOUCH record ONLY at the final `return None`. Load-
@@ -408,6 +465,18 @@ def check_destructive_rm(
             if tok == "--" or tok.startswith("-"):
                 continue
             raw_tok = tok
+            _emptied = (
+                _rm_untracked.contents_glob_folder(_expand_home_var(tok) or tok.rstrip(")")) if recursive else None
+            )
+            if _emptied is not None:
+                _emptied_abs = _abs_path(os.path.join(_rm_cwd, os.path.expanduser(_emptied)))
+                _verdict = (
+                    None if _resolves_under_repo_scratch(_emptied_abs)
+                    else _record_folder_verdict(tok, _emptied_abs)
+                )
+                if _verdict:
+                    return _verdict
+                continue
             if "$" in tok:
                 expanded = _expand_home_var(tok)
                 if expanded is None or any(c in expanded for c in ("*", "?", "[")):
@@ -581,13 +650,14 @@ def check_destructive_rm(
             # `tgt_top`/`tgt_is_bare` are computed ONCE here and reused by the
             # dirty-work branch below rather than re-spawning `_run_git`.
             tgt_is_dir = os.path.isdir(tgt_resolved)
+            # Ahead of every git start: it needs none unless a live claim matches.
+            _verdict = _record_folder_verdict(tgt, tgt_abs) if tgt_is_dir else None
+            if _verdict:
+                return _verdict
             tgt_top = ""
             tgt_is_bare = False
             if tgt_is_dir:
-                # F0-b: memoized -- safe to reuse if the same dir target
-                # repeats (e.g. `rm -rf dirA dirA`); see `_new_git_memo`.
-                rc_top, out_top = _memo_run_git(["-C", tgt_abs, "rev-parse", "--show-toplevel"])
-                tgt_top = out_top.strip() if rc_top == 0 else ""
+                tgt_top = _repos.toplevel(tgt_abs)
                 if not tgt_top:
                     # `--show-toplevel` fails inside a BARE repo, which would then
                     # fall through both branches undenied, so probe for one. It
@@ -709,18 +779,14 @@ def check_destructive_rm(
             # Scratch allowlist.
             scratch_bn = os.path.basename(tgt_abs)
             scratch_par_abs = os.path.dirname(tgt_abs)
-            # Memoized: identical argv for every target sharing this parent, and
-            # for the file-target `probe_dir` call further below.
-            rc_s, out_s = _memo_run_git(["-C", scratch_par_abs, "rev-parse", "--show-toplevel"])
-            scratch_repo = out_s.strip() if rc_s == 0 else None
+            scratch_repo = _repos.toplevel(scratch_par_abs)
             if (
                 scratch_repo
-                and cur_repo
-                and os.path.normcase(scratch_repo) == os.path.normcase(cur_repo)
                 and not os.path.islink(tgt_resolved.rstrip("/"))
                 and os.path.isdir(os.path.join(scratch_repo, "tasks"))
                 and os.path.normcase(scratch_par_abs) == os.path.normcase(os.path.join(scratch_repo, "tasks"))
                 and re.match(r"^[a-zA-Z0-9_-]+-scratch$", scratch_bn)
+                and os.path.normcase(scratch_repo) == os.path.normcase(_cur_repo() or "")
             ):
                 continue
 
@@ -739,12 +805,13 @@ def check_destructive_rm(
                 if tgt_is_dir:
                     root = tgt_top
                 else:
-                    probe_dir = os.path.dirname(tgt_abs)
-                    # Memoized: same argv as `scratch_par_abs` above.
-                    rc_r, out_r = _memo_run_git(["-C", probe_dir, "rev-parse", "--show-toplevel"])
-                    root = out_r.strip() if rc_r == 0 else ""
+                    root = scratch_repo
                 if not root:
                     continue
+                _walked = (
+                    _untracked.first(root, os.path.relpath(tgt_abs, root).replace(os.sep, "/"), records=False).found
+                    if tgt_is_dir and _is_within(tgt_abs, root) else None
+                )
                 # BATCHED per repo root: the pathspec varies per target, so the
                 # (cwd, args) memo cannot absorb it. `_batched_status_for` fills
                 # on first need (never a pre-pass; see its docstring).
@@ -755,37 +822,19 @@ def check_destructive_rm(
                     for _joined in [os.path.join(_rm_cwd, os.path.expanduser(t) if t.startswith("~") else te)]
                     if os.path.exists(_joined)
                 ]
-                out_st = _batched_status_for(root, tgt_abs, _all_tgt_abs)
+                out_st = "?? " + _walked if _walked else _batched_status_for(root, tgt_abs, _all_tgt_abs)
                 status = "\n".join(out_st.splitlines()[:9])
                 if status:
-                    peer_sid = _rm_peer_claim_of(tgt_abs, root, _dirty_paths_lookup)
+                    peer_sid = _peer_of(tgt_abs, root, bool(_walked))
                     if peer_sid:
-                        return _alt_record(
-                            "deny", "destructive-rm",
-                            "BLOCKED (not overridable): '%s' holds "
-                            "untracked/uncommitted work claimed by LIVE peer "
-                            "session %s in this shared worktree. "
-                            "Untracked files are byte-indistinguishable from "
-                            "your own and git CANNOT recover them. If you "
-                            "believe it is stale, confirm with the peer or "
-                            "wait for their handoff — do not delete a live "
-                            "peer's uncommitted work." % (tgt, peer_sid), (),
-                            report="the removal you need", authorize="deleting a live peer's work",
-                            em_text=(
-                                "BLOCKED (not overridable): '%s' holds "
-                                "untracked/uncommitted work claimed by LIVE peer "
-                                "session %s in this shared worktree. "
-                                "Untracked files are byte-indistinguishable from "
-                                "your own and git CANNOT recover them. If you "
-                                "believe it is stale, confirm with the peer or "
-                                "wait for their handoff — do not delete a live "
-                                "peer's uncommitted work." % (tgt, peer_sid)
-                            ),
-                        )
+                        return _peer_deny(tgt, peer_sid)
                     if rm_override:
                         continue
                     disp = "\n".join(status.splitlines()[:8])
-                    more = "\n  ... and more (first 8 shown)" if len(status.splitlines()) > 8 else ""
+                    more = (
+                        "\n  ... there may be more (stopped at the first)" if _walked
+                        else "\n  ... and more (first 8 shown)" if len(status.splitlines()) > 8 else ""
+                    )
                     # Name the flag when recursion is the ONLY reason this armed
                     # (a file target); a directory target needs no flag.
                     why = ""
@@ -827,6 +876,38 @@ def check_destructive_rm(
                         ),
                     )
 
+    # Last, so a leg above that knows the target better has answered. The walker reads what the loop cannot look up:
+    # `.git/*`, `state/{a,b}`, `xargs rm -rf state`. `sh -c` text is followed from here.
+    _late: List[Dict[str, Any]] = []
+
+    def _late_judge(canonical: str, _contents: bool, _texts: Tuple[str, ...]) -> Optional[str]:
+        store = not rm_override and _in_git_store(canonical)
+        if not store and _rm_untracked.record_folder(canonical) is None:
+            return None
+        if _is_scratch_or_temp(canonical):
+            return None
+        if store:
+            return _GIT_STORE
+        verdict = _record_folder_verdict(canonical, _abs_path(canonical))
+        if verdict is None:
+            return None
+        _late.append(verdict)
+        return "is a record folder"
+
+    _late_target = None if _unwrapped else protected_target(cmd, _rm_session_cwd, _late_judge)
+    if _late_target and _late_target[1] != _GIT_STORE:
+        return _late[-1]
+    if _late_target:
+        _text = (
+            "BLOCKED: 'rm' would delete part of the git store at '%s'. This corrupts/destroys repository history "
+            "irreversibly — no checkout, reflog, or stash recovers it." % _late_target[0]
+        )
+        return _alt_record(
+            "deny", "destructive-rm", _text, (),
+            report="the git-store removal you need", authorize="deleting part of the git store",
+            em_text=_text,
+        )
+
     # BX-13: a `sh -c '...'`/`bash -c "..."` (etc.) wrapper's quoted argument
     # is executed, not inert text -- unwrap and re-scan it too.
     #: The loop variable is the unwrapped COMMAND STRING, not the guard payload
@@ -845,7 +926,9 @@ def check_destructive_rm(
     # this call is actually about to ALLOW the removal through. Flushing
     # here, and nowhere earlier, is what keeps a denied `rm` from ever
     # recording a touch for work that never actually happened.
-    _rm_flush_touch(_pending_rm_touch_paths, session_id, cur_repo)
+    # A touch is recorded only for paths inside the current repository.
+    if not all(map(_repos.is_outside, _pending_rm_touch_paths)):
+        _rm_flush_touch(_pending_rm_touch_paths, session_id, _cur_repo())
     return None
 
 

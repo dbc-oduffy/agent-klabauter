@@ -1673,6 +1673,11 @@ EXIT_CRITERION_RULES_CLAUSE = (
     " The exit_criterion names no test tier and no tier-valued argument; "
     f"word verification as \"{SUITE_TIER_REMEDIATION}\"."
 )
+#: The scout's alone: a reworded criterion keeps the limit it already states.
+PATCH_ONLY_CRITERION_CLAUSE = (
+    " When the ask or the EM brief limits the delivery to a patch file, the exit_criterion says so: "
+    "a patch file and no change in the tree."
+)
 #: The chained run's `dispatch.emit` reply as an agent relays it: the two fields the ask script's chain check reads.
 _CHAIN_EMIT_RELAY = {
     "type": ["object", "null"],
@@ -5092,7 +5097,7 @@ _PRODUCTION_PATH_CLAUSE = (
 )
 _JUDGE_PATH_CLAUSE = (
     "\n\nThe plan_path below is the plan, or on the XS route (no plan is authored) the sizing: "
-    "then its exit_criterion is the spec and there is no Verification section." + _PRODUCTION_PATH_CLAUSE
+    "then its exit_criterion is the spec and there is no Verification section."
 )
 #: The scout's folded falsifier act. Trap: the scout assembled the criterion, so the probe must hit
 #: the criterion's observable outcome and never the scout's own premise evidence.
@@ -5104,7 +5109,11 @@ _FALSIFIER_ACT = (
     "repo file. The how runs this repo's own code from the working tree, a module or test run from "
     "the repo root; the installed CLI and warm engine serve the published engine and cannot see "
     "this run's uncommitted change. It probes observable output, not an internal name the change "
-    "may rename. Return how (one runnable observation, verbatim), baseline_output and "
+    "may rename. Only when the criterion asks for a patch file and for no change in the tree, the one how "
+    "instead puts the named base in scratch, applies the patch file there once if it exists, and runs the entry "
+    "with every import and path from there; a patch that is missing or does not apply cleanly never shows "
+    "expected_when_true. "
+    "Return how (one runnable observation, verbatim), baseline_output and "
     "expected_when_true (what the same observation shows once the criterion holds)."
     + _PRODUCTION_PATH_CLAUSE
 )
@@ -5123,7 +5132,7 @@ _AS_PLAN_FALSIFIER_JS = (
 #: Rides the judge prompt at run time; XS authors none, so `_falsifierSpec` may be null.
 _FALSIFIER_SUFFIX_JS = (
     "(_falsifierSpec ? '\\n\\nrecorded falsifier (authored before any change by ' + (_falsifierSpec.authored_by ?? 'unknown') "
-    "+ '; run its how verbatim at HEAD, "
+    "+ '; run its how verbatim, "
     "compare to expected_when_true and baseline_output, and rule not_met when it still shows the baseline). "
     "When its how cannot run as written (a missing name, an engine that predates the change, a refused fixture), "
     "report falsifier verdict error with the cause in output_anchor; fail is only for a how that ran and still shows the baseline. "
@@ -9339,7 +9348,7 @@ def compose_ask_script(
             + SCOUT_RETURN_CLAUSE
             + " `writes` includes any deliverable/summary file requested (e.g. DELIVERY.md); "
             "on XS, name it in `intent` & `exit_criterion` for X1. "
-            + EXIT_CRITERION_RULES_CLAUSE
+            + EXIT_CRITERION_RULES_CLAUSE + PATCH_ONLY_CRITERION_CLAUSE
             + " " + LITERAL_TEST_PATHS_CLAUSE
             + " " + RESEARCH_CLASSIFY_CLAUSE
             + " " + ACCEPTANCE_ROWS_CLAUSE

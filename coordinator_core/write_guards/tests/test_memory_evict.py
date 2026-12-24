@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -215,8 +216,13 @@ def test_oserror_propagates(tmp_path: Path) -> None:
         evict_oldest(tmp_path / "missing")
 
 
-@pytest.mark.parametrize("race", ["replace-before", "replace-after", "change-lesson", "dual-save"])
+@pytest.mark.parametrize(
+    "race", ["replace-before", "replace-after", "change-lesson", "dual-save", "dual-save-windows"]
+)
 def test_the_file_retired_is_the_file_checked(tmp_path, monkeypatch, race):
+    from coordinator_core.write_guards import _memory_evict
+
+    dual_save = race.startswith("dual-save")
     mem = tmp_path / "memory"
     _seed(mem, [("a.md", "user")])
     path = mem / "a.md"
@@ -227,11 +233,15 @@ def test_the_file_retired_is_the_file_checked(tmp_path, monkeypatch, race):
     unlink = Path.unlink
 
     def racing_rename(self, dest):
-        if self == path and race in ("replace-before", "dual-save"):
+        if race == "dual-save-windows" and dest == path:
+            raise FileExistsError(path)
+        if self == path and (race == "replace-before" or dual_save):
             path.write_bytes(b"first concurrent save")
         result = rename(self, dest)
-        if self == path and race == "dual-save":
+        if self == path and dual_save:
             path.write_bytes(b"second concurrent save")
+            assert result.read_bytes() == b"first concurrent save"
+            assert path.read_bytes() == b"second concurrent save"
         if self == path and race == "change-lesson":
             lesson = next((tmp_path / "lessons-root").rglob("*.yaml"))
             lesson.write_bytes(b"body: changed\n")
@@ -245,12 +255,18 @@ def test_the_file_retired_is_the_file_checked(tmp_path, monkeypatch, race):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "rename", racing_rename)
         patch.setattr(Path, "unlink", racing_unlink)
-        with pytest.raises(OSError):
+        if race == "dual-save-windows":
+            patch.setattr(_memory_evict, "os", SimpleNamespace(name="nt"))
+        with pytest.raises(OSError) as caught:
             evict_oldest(mem)
 
-    if race == "dual-save":
+    if dual_save:
+        held, = mem.glob(".evict-*/a.md")
         assert path.read_bytes() == b"second concurrent save"
-        assert [p.read_bytes() for p in mem.glob(".evict-*/a.md")] == [b"first concurrent save"]
+        assert held.read_bytes() == b"first concurrent save"
+        assert isinstance(caught.value, _memory_evict.TwoSavesPreserved)
+        assert caught.value.original == path
+        assert caught.value.held == held
     elif race == "change-lesson":
         assert path.read_bytes() == original
     else:

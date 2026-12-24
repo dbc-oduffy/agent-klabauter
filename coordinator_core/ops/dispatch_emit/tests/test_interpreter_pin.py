@@ -98,10 +98,8 @@ def test_unpinned_foreign_selects_later_path_python_with_declared_pyproject_deps
     bare_repo.mkdir()
     assert ti.interpreter_clause(bare_repo) == f"{ti.PORTABLE_CLAUSE} {ti.literal_paths_clause()}"
     assert ti.short_interpreter_clause(bare_repo) == ""
-    assert probed == [
-        (os.path.realpath(py315), (("zstandard", ""), ("watchdog", ""), ("onnxruntime", ""))),
-        (os.path.realpath(py314), (("zstandard", ""), ("watchdog", ""), ("onnxruntime", ""))),
-    ]
+    deps = (("zstandard", ""), ("watchdog", ""), ("onnxruntime", ""))
+    assert probed == [(os.path.realpath(py), deps) for py in (py315, py314, py315, py315)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PATH executable layout without .exe PATHEXT")

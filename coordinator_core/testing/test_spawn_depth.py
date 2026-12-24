@@ -19,6 +19,32 @@ def _norm(p) -> str:
     return os.path.normcase(os.path.realpath(str(p)))
 
 
+# --- reading a command ----------------------------------------------------
+
+
+@pytest.mark.parametrize("command,expected", [
+    (("pytest", "a"), ["a"]),
+    (("python3", "-B", "-m", "pytest", "a"), ["a"]),
+    (("/v/bin/python3.13", "-Bm", "pytest", "a"), ["a"]),
+    (("python", "-mpytest", "a"), ["a"]),
+    (("python", "-Werror", "-X", "dev", "--check-hash-based-pycs", "always", "-m", "pytest"), []),
+    (("C:\\v\\python.EXE", "-m", "pytest"), []),
+    (("py", "-3.13", "-m", "pytest", "a"), ["a"]),
+    (("pyrunner", "-m", "pytest"), None),
+    (("python", "--", "-m", "pytest"), None),
+    (("python", "-", "-m", "pytest"), None),
+    (("python", "-c", "x", "-m", "pytest"), None),
+    (("python", "-Bc", "x", "-m", "pytest"), None),
+    (("python", "s.py", "-m", "pytest"), None),
+    (("python", "-W", "-m", "pytest"), None),
+    (("python", "-m"), None),
+    ((), None),
+])
+def test_pytest_args_reads_the_command_as_python_does(command, expected):
+    assert sd.pytest_args(command) == expected
+    assert sd.pytest_args(list(command)) == expected
+
+
 # --- depth counting -------------------------------------------------------
 
 

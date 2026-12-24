@@ -829,10 +829,11 @@ def compose_reverify_script(
             f"Row evidence recorded through evidence-append is in {evidence_path}; a claim it "
             "records is backed there, not only by the diff.\n"
         )
+    delivery_note = delivery_supersession_clause(criterion).lstrip()
     prompt = (
         f"{_DELIVERY_VERIFIER_ROLE_PREAMBLE}\n\n"
         f"{lead}"
-        f"{delivery_supersession_clause(criterion).lstrip()}{chr(10) if criterion and criterion.superseded else ''}"
+        f"{delivery_note}{chr(10) if delivery_note else ''}"
         f"{_READ_NOT_CHECKOUT}\n"
         f"{_NO_SIDECAR_NOTE}\n"
         f"{NEW_GATE_CORPUS_PROBE_CLAUSE}\n"
@@ -1883,16 +1884,19 @@ def recorded_unmet_criterion(
 
 
 def _refuse_open_rows(plan_path: str) -> None:
-    """Raise unless every spine row is `coded` or deferred (spun off, backlogged, wont_do, voided)."""
+    """Raise unless every spine row is `coded`, deferred (spun off, backlogged, wont_do, voided), or closed by an
+    `em-discharge` or another repo's landing (`drop_em_discharged`, as in the stamp's `_not_coded_rows`)."""
     from coordinator_core.ops.dispatch_emit.spine_read import (
         NON_DISPATCHABLE_DISPOSITIONS,
         SpineReadError,
+        drop_em_discharged,
         load_rows_memo,
         with_canonical_disposition,
     )
 
     try:
-        result = load_rows_memo(Path(plan_path).read_text(encoding="utf-8", errors="replace"))
+        text = Path(plan_path).read_text(encoding="utf-8", errors="replace")
+        result = load_rows_memo(text)
         rows = [with_canonical_disposition(r) for r in result.rows]
     except (SpineReadError, OSError, AttributeError, TypeError) as exc:
         raise ReverifyRefused(f"rejudge: {plan_path} task spine unreadable: {exc}") from exc
@@ -1900,6 +1904,7 @@ def _refuse_open_rows(plan_path: str) -> None:
         str(r.get("id")) for r in rows
         if isinstance(r, dict) and r.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS
     ]
+    open_ids = drop_em_discharged(plan_path, text, result.rows, open_ids)
     if not rows or open_ids:
         named = ", ".join(open_ids) if open_ids else "no spine rows"
         raise ReverifyRefused(f"rejudge: {plan_path} has rows not coded: {named}")

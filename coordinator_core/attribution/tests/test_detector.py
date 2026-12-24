@@ -212,3 +212,101 @@ def test_form_feed_in_fixture_string_not_flagged():
     text = 'X = """\x0c\n### Finding 3\n"""\n'
     assert scan_text(text, _T) == []
     assert scan_added_lines(text, None, _T) == []
+
+_DIFF_HEADERS = "--- a/example.py\n+++ b/example.py\n"
+
+
+def _review_line_numbers(text, path, old_text=None):
+    from coordinator_core.attribution import scan_added_lines
+
+    return [match.line_no for match in scan_added_lines(text, old_text, path)]
+
+
+def test_recorded_diff_checks_plus_lines_but_not_context_or_removals():
+    diff = (
+        "--- a/example.py\n"
+        "+++ b/example.py\n"
+        "@@ -1,3 +1,3 @@ description\n"
+        " # Review: code-reviewer\n"
+        "-# Finding 1\n"
+        "+# Finding 2\n"
+        " retained\n"
+        "@@ -9 +9 @@\n"
+        "-# Finding 3\n"
+        "\\ No newline at end of file\n"
+        "+# Finding 4\n"
+    )
+    for path in (r"runs\work.diff", "runs/work.patch"):
+        for newline in ("\n", "\r\n"):
+            assert _review_line_numbers(diff.replace("\n", newline), path) == [6, 11]
+    assert _review_line_numbers(diff, "runs/work.txt") == [4, 5, 6, 9, 11]
+
+
+def test_recorded_diff_checks_lines_outside_completed_hunks():
+    diff = (
+        " # Finding 1\n"
+        + _DIFF_HEADERS
+        + "@@ -1,2 +1 @@\n"
+        " # Finding 2\n"
+        "-# Finding 3\n"
+        "diff --git a/next.py b/next.py\n"
+        "-# Finding 4\n"
+        + _DIFF_HEADERS
+        + "@@ -4 +4 @@\n"
+        "-# Finding 5\n"
+        "+# Finding 6\n"
+    )
+    assert _review_line_numbers(diff, "work.patch") == [1, 8, 13]
+
+
+def test_recorded_diff_checks_lines_in_malformed_hunks():
+    for header, lines in (
+        ("@@ -1,2 +1,2 @@", [" # Finding 1", "-# Finding 2", "diff --git a/x b/x"]),
+        ("@@ -1,1 +1,2 @@", [" # Finding 1", "-# Finding 2", "+ok"]),
+        ("@@ -1 +1 @@", ["-# Finding 1", "+ok", "-extra"]),
+        ("@@ -1 +1 @@", ["-# Finding 1", "+ok", " surplus"]),
+        ("@@ -1 +1 @@", ["-# Finding 1", "+ok", "+extra"]),
+        ("@@ -1 +1 @@", ["-# Finding 1", "+ok", "\\ No newline at end of file", "\\ No newline at end of file"]),
+        ("@@ -bad +1 @@", ["-# Finding 1", "+ok"]),
+        ("@@ -0 +1 @@", ["-# Finding 1", "+ok"]),
+        ("@@ -1 +1 @@", ["\\ No newline at end of file", "-# Finding 1", "+ok"]),
+        ("@@ -1 +1 @@", ["-# Finding 1"]),
+        ("@@ -1 +1 @@", ["-# Finding 1\v+ok"]),
+    ):
+        diff = _DIFF_HEADERS + "\n".join([header, *lines, ""])
+        expected = [i for i, line in enumerate(diff.splitlines(), 1) if "# Finding" in line]
+        assert _review_line_numbers(diff, "work.diff") == expected
+
+
+def test_recorded_diff_keeps_eligible_duplicate_attribution_visible():
+    from collections import Counter
+
+    line = " # Finding 1"
+    old = _DIFF_HEADERS + "@@ -1,2 +1 @@\n" + line + "\n-obsolete\n"
+    new = old + "\n" + line + "\n"
+    assert _review_line_numbers(old, "work.diff", old) == []
+    assert _review_line_numbers(new, "work.diff", old) == [7]
+    assert _review_line_numbers(new, "work.diff", Counter(old.splitlines())) == [7]
+
+
+def test_incomplete_file_pair_cannot_hide_a_match():
+    body = "@@ -1 +1 @@\n-# Finding 1\n+ok\n"
+    for pre in ("", "plain text\n", "--- a/x\n", "--- \n+++ b/x\n", "--- a/x\n+++ b/x\nprose\n"):
+        assert _review_line_numbers(pre + body, "example.diff") == [pre.count("\n") + 2]
+
+
+def test_counted_new_file_and_deleted_file_next_to_each_other():
+    text = (
+        "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-# Finding 1\n"
+        "--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+# Finding 2\n"
+    )
+    assert _review_line_numbers(text, "example.patch") == [8]
+
+
+def test_format_patch_signature_ends_a_complete_hunk_only():
+    body = _DIFF_HEADERS + "@@ -1,2 +1 @@\n # Finding 1\n-removed\n"
+    trailer = "-- \n2.49.0\n"
+    assert _review_line_numbers(body + trailer, "work.patch") == []
+    assert _review_line_numbers(body + trailer + "# Finding 2\n", "work.patch") == [8]
+    assert _review_line_numbers(body + "-- extra\n2.49.0\n", "work.patch") == [4]
+    assert _review_line_numbers(body.replace("-1,2", "-1,4") + trailer, "work.patch") == [4]

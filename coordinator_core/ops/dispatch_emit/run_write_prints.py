@@ -503,6 +503,8 @@ def candidate_runs(root: Path, session_id: str, agent_id: str, run_link: Optiona
             found.setdefault(run_id, "ambiguous" if run_id in live else "not live")
     except Exception:  # noqa: BLE001 -- partial candidates still name a miss
         pass
+    if agent_id == SESSION_AGENT:
+        found = {run_id: why for run_id, why in found.items() if not _sealed(Path(root), run_id)}
     return sorted(found.items())
 
 
@@ -650,6 +652,14 @@ def _is_terminal(root: Path, run_id: str) -> bool:
         return False
 
 
+def _sealed(root: Path, run_id: str) -> bool:
+    """True when the session's own edits must leave no trace in `run_id`'s record dir: the run ended or is held.
+    Its token stays fresh for a day after either, so a live token does not settle this."""
+    from coordinator_core.ops.dispatch_emit import run_hold
+
+    return _is_terminal(root, run_id) or run_hold.blocks_launch(root, run_id)
+
+
 def _bound_to(root: Path, agent_id: str, runs: Sequence[str]) -> list:
     """Runs whose `agent_runs.json` binds `agent_id`: the live `runs` and the binding log's."""
     logged = _logged_runs(root, agent_id)
@@ -709,17 +719,19 @@ def attribute(
     prompt names; the run its workflow folder names. A named run the session owns need not be live, but a
     terminal one takes only a miss. A binding that contradicts the workflow is a miss to both. A readable
     agent with no evidence gets nothing; an unreadable one a miss. The session itself (`SESSION_AGENT`) is
-    resolved by the path tiers over its live runs. Binds the agent to the run found. Zero spawn; never raises.
+    resolved by the path tiers over its live runs that are neither ended nor held (`_sealed`). Binds the agent to the run found. Zero spawn; never raises.
     """
     root = Path(root)
     try:
         from coordinator_core.ops.dispatch_emit import run_token
 
         linked = _linked_live_run(root, run_link)
-        if linked is not None:
+        if linked is not None and not (agent_id == SESSION_AGENT and _sealed(root, linked)):
             _bind(root, linked, agent_id)
             return linked, []
         runs = sorted({r["run_id"] for r in run_token.live_records(root) if _session_owns(root, r, session_id)})
+        if agent_id == SESSION_AGENT:
+            runs = [r for r in runs if not _sealed(root, r)]
         rel = _norm(rel)
         bound = [r for r in _bound_to(root, agent_id, runs) if _owns_run(root, r, session_id)]
         if agent_id == SESSION_AGENT:

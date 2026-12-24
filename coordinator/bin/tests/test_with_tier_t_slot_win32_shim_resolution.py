@@ -28,6 +28,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -82,7 +83,7 @@ def _write_cmd_shim(bin_dir: Path, name: str, js_rel: str) -> Path:
 def test_win32_npm_shim_resolves_target_and_preserves_args(tmp_path, wrapper, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(wrapper, "is_executable", lambda p: os.path.isfile(p))
-    monkeypatch.setattr(wrapper.shutil, "which", lambda name: r"C:\fake\node.exe" if name == "node" else None)
+    monkeypatch.setattr(shutil, "which", lambda name: r"C:\fake\node.exe" if name == "node" else None)
 
     bin_dir = tmp_path / "node_modules" / ".bin"
     bin_dir.mkdir(parents=True)
@@ -92,7 +93,7 @@ def test_win32_npm_shim_resolves_target_and_preserves_args(tmp_path, wrapper, mo
     _write_cmd_shim(bin_dir, "tsc", r"..\typescript\bin\tsc")
 
     argv0 = str(bin_dir / "tsc")
-    result = wrapper._win32_resolve_command([argv0, "--version"])
+    result = wrapper._win32_resolve_command([argv0, "--version"], {})
 
     assert result is not None
     assert result[0] == r"C:\fake\node.exe"
@@ -107,7 +108,7 @@ def test_win32_non_npm_cmd_fails_loudly(tmp_path, wrapper, monkeypatch, capsys):
     shim = tmp_path / "some-tool.cmd"
     shim.write_text("@ECHO off\necho hello\n", encoding="utf-8")
 
-    result = wrapper._win32_resolve_command([str(shim), "--flag"])
+    result = wrapper._win32_resolve_command([str(shim), "--flag"], {})
 
     assert result is None
     err = capsys.readouterr().err
@@ -115,7 +116,46 @@ def test_win32_non_npm_cmd_fails_loudly(tmp_path, wrapper, monkeypatch, capsys):
     assert "node <script>" in err
 
 
+@pytest.mark.parametrize("name", ["python3", "python3.exe", "python3.13"])
+def test_win32_lookup_asks_the_assigned_path_before_the_current_folder(wrapper, monkeypatch, name):
+    file = name if name.endswith(".exe") else name + ".EXE"
+    present = {os.path.join("venv", file), name, name + ".exe"}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.CMD")
+    monkeypatch.setattr(wrapper, "is_executable", lambda p: p in present)
+    monkeypatch.setattr(shutil, "which", lambda n: n if n in present else None)
+    assert wrapper._win32_resolve_command([name, "x"], {"PATH": "venv"}) == [os.path.join("venv", file), "x"]
+    assert wrapper._win32_resolve_command([name, "x"], {"PATH": "other"}) is None
+    local = os.path.join(".", "tool.exe")
+    present.add(local)
+    assert wrapper._win32_resolve_command([local], {"PATH": "venv"}) == [local]
+
+
+@pytest.mark.parametrize("name", ["python3.exe", "python3.13"])
+def test_win32_bare_name_with_a_dot_is_found_on_the_own_path(wrapper, monkeypatch, name):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(wrapper, "is_executable", lambda p: False)
+    monkeypatch.setattr(shutil, "which", lambda n: "parent/python.exe")
+    assert wrapper._win32_resolve_command([name, "x"], {}) == ["parent/python.exe", "x"]
+
+
+def test_win32_npm_shim_without_node_on_the_assigned_path_is_refused(tmp_path, wrapper, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(wrapper, "is_executable", lambda p: os.path.isfile(p))
+    monkeypatch.setattr(shutil, "which", lambda name: "parent/node.exe" if name == "node" else None)
+    target = tmp_path / "typescript" / "bin" / "tsc"
+    target.parent.mkdir(parents=True)
+    target.write_text("", encoding="utf-8")
+    bin_dir = tmp_path / ".bin"
+    bin_dir.mkdir()
+    _write_cmd_shim(bin_dir, "tsc", r"..\typescript\bin\tsc")
+    command = [str(bin_dir / "tsc")]
+    assert wrapper._win32_resolve_command(command, {"PATH": "venv"}) is None
+    assert "needs node" in capsys.readouterr().err
+    assert wrapper._win32_resolve_command(command, {})[0] == "parent/node.exe"
+
+
 def test_posix_path_is_a_passthrough(wrapper, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     command = ["./node_modules/.bin/tsc", "--version"]
-    assert wrapper._win32_resolve_command(command) == command
+    assert wrapper._win32_resolve_command(command, {}) == command

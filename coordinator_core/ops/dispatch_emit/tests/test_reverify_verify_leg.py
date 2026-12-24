@@ -5,8 +5,15 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from coordinator_core.bash_guards.guard_heavy_command_admission import _VERIFIER_TYPES
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+from coordinator_core.ops.review_mint.execute_review import (
+    compose_execute_review,
+    resolve_operative_criterion_for_plan,
+)
+from coordinator_core.ops.review_mint.roster import parse_execute_review
 from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _v5_fragment
 
 _JUDGE_TYPE = "coordinator:exit-criterion-judge"
@@ -108,3 +115,80 @@ def test_a_degraded_host_merges_the_two_legs_like_any_other():
 
     assert script == _compose()
     assert "Verify" in script and "Tests re-run" not in script
+
+
+_MUSE_KEPT = (
+    'The complete full-index binary patch state/audits/2026-12-24-muse-card-14bb6e6600b.patch applies'
+    ' to exact 14bb6e6600b4224dc22c9d88d2344d0eccc25855 and changes exactly the six authorized '
+    'product paths, and at the default headless-em-launch muse invocation the existing Muse '
+    'SessionStart consumer delivers the exact 42-byte predicate once for an authentic launcher-minted'
+    ' same-session same-launch grant, with an inclusive +128 UTF-8 byte maximum including framing, '
+    'unchanged ask and seed bytes, worker precedence and silent +0 for missing, malformed, expired, '
+    'stale, env-only, foreign, repeated, resume and compaction cases, while a failed no-grant start '
+    'is attempted once, stale claim markers are cleared without reopening spent grants under '
+    'concurrency, hook faults allow startup, Windows and macOS shim PID mismatches log internally '
+    'without session output or secrets, only Muse takes the grant lock, the offline comparator runs '
+    'the product path, the native test requires explicit opt-in, and tests covering touched files '
+    'pass'
+)
+_MUSE_TAIL = (
+    '. The offline entry points are coordinator/bin/headless-em-launch.py main with default Muse '
+    'arguments and coordinator_core/session/host_session_registry.py main with --event SessionStart '
+    '--provider muse. Run with-suite-mutex -- pytest coordinator/bin/tests/test_headless_em_launch.py'
+    ' -k test_muse_offline_echo_comparator_product'
+)
+
+
+@pytest.mark.parametrize("with_delivery", [True, False])
+def test_default_delivery_and_judge_use_inherited_muse_clauses(monkeypatch, tmp_path, with_delivery):
+    root = tmp_path / "repo"
+    plan = "docs/plans/2026-12/fixture.md"
+    sizing = "state/sizings/2026-12/fixture.yaml"
+    kept = _MUSE_KEPT
+    doc = {
+        "plan_id": "fixture",
+        "prime_exit_criterion": {"statement": kept + _MUSE_TAIL, "derived_from": sizing},
+    }
+    (root / plan).parent.mkdir(parents=True)
+    (root / plan).write_text("---\n" + json.dumps(doc) + "\n---\n", encoding="utf-8")
+    (root / sizing).parent.mkdir(parents=True)
+    (root / sizing).write_text(
+        json.dumps({"exit_criterion": {
+            "statement": kept + "; UNWIRED: pending",
+            "accepted": {"source": "engine-size-rule"},
+        }}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    fragment = _v5_fragment()
+    stages = fragment["execute_review"]["stages"]
+    stages.append({
+        "kind": "judge",
+        "agents": [{"agentType": _JUDGE_TYPE, "model": "sonnet", "effort": "low", "schema": "judge-result"}],
+    })
+    if not with_delivery:
+        for stage in stages:
+            stage["agents"] = [
+                agent for agent in stage["agents"]
+                if agent.get("agentType") != "coordinator:delivery-verifier"
+            ]
+    schemas = {**_STAGE_SCHEMAS, "judge-result": {"type": "object", "properties": {"status": {"type": "string"}}}}
+    script = rd.compose_reverify_script(
+        fragment=fragment, stage_schemas=schemas, plan_path=plan, run_record_rel=plan,
+        plan_id=doc["plan_id"], run_base_sha=None, head_sha="HEAD", claims=[], repo_root=root,
+    )
+    verifier, judge = script.split("const _judge = await ", 1)
+    full = kept + _MUSE_TAIL
+    assert full in judge
+    assert "take precedence only in a conflict" in judge
+    assert (full in verifier) is with_delivery
+
+    criterion = resolve_operative_criterion_for_plan(plan, root)
+    assert criterion.statement == full
+    assert criterion.inherited == kept
+    if with_delivery:
+        phases = compose_execute_review(
+            parse_execute_review(fragment), stage_schemas=schemas, plan_path=plan,
+            run_base_sha="a" * 40, declared_paths=[plan], criterion=criterion,
+        )
+        assert any(full in phase and "take precedence only in a conflict" in phase for _, phase in phases)

@@ -8,7 +8,6 @@ machine-read.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -37,8 +36,12 @@ class Reuse:
 
 
 def command_key(argv: List[str]) -> List[str]:
-    """argv with its executable resolved the way with-suite-mutex records it."""
-    return [shutil.which(argv[0]) or argv[0], *argv[1:]]
+    """argv with its executable resolved the way with-suite-mutex records it; leading NAME=value words stay in the
+    key, so runs under different settings never answer for each other."""
+    from coordinator_core.testing.spawn_depth import split_env, which
+
+    words, assigned, rest = split_env(argv)
+    return [*words, *([which(rest[0], assigned) or rest[0], *rest[1:]] if rest else [])]
 
 
 def _suite_runs(params: dict) -> dict:

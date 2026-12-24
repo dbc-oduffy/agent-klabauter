@@ -93,7 +93,11 @@ def test_check_destructive_rm_status_probe_precedes_subcommand(tmp_path: Path):
     _init_repo(repo)
     target_dir = repo / "subdir"
     target_dir.mkdir()
-    (target_dir / "f.txt").write_text("x", encoding="utf-8")
+    tracked = target_dir / "f.txt"
+    tracked.write_text("x", encoding="utf-8")
+    # An untracked file is found without git, so only a tracked folder reaches the status probe.
+    subprocess.run(["git", "add", "subdir"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "subdir"], cwd=repo, check=True, capture_output=True)
 
     calls = []
     real_run = subprocess.run
@@ -110,6 +114,29 @@ def test_check_destructive_rm_status_probe_precedes_subcommand(tmp_path: Path):
     for argv in status_calls:
         assert argv[0] == "git"
         _assert_precedes_subcommand(argv, "status")
+
+
+def test_check_destructive_rm_refuses_an_untracked_folder_without_a_status_call(tmp_path: Path):
+    from coordinator_core.bash_guards import dispatch_checks
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    target_dir = repo / "subdir"
+    target_dir.mkdir()
+    (target_dir / "f.txt").write_text("x", encoding="utf-8")
+
+    calls = []
+    real_run = subprocess.run
+
+    def _spy_run(argv, *args, **kwargs):
+        calls.append(list(argv))
+        return real_run(argv, *args, **kwargs)
+
+    with patch.object(dispatch_checks.subprocess, "run", side_effect=_spy_run):
+        verdict = dispatch_checks.check_destructive_rm(f"rm -rf {target_dir}")
+
+    assert verdict is not None and verdict.verdict_kind == "deny", verdict
+    assert not [c for c in calls if "status" in c], calls
 
 
 def test_check_destructive_git_revert_status_oracle_precedes_subcommand():

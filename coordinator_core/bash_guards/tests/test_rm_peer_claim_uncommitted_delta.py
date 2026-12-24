@@ -13,7 +13,8 @@ then commit" a non-terminating loop while the holder stays alive: the held
 set never shrinks on its own, even after the holder's own commits land.
 
 THE FIX. ``_rm_peer_claim_of`` now additionally requires the matched claimed
-path to carry a CURRENT uncommitted delta (``_new_dirty_paths_memo`` -- one
+path to carry a CURRENT uncommitted delta (``_rm_untracked.ClaimedDirty``, or for
+the other callers ``_new_dirty_paths_memo`` -- one
 whole-tree ``git status --porcelain`` per root, resolved once per guard
 invocation and shared across every target/candidate a caller's loop checks,
 never spawned per item). A claim on a path with no outstanding delta right
@@ -140,7 +141,7 @@ class TestUncommittedDeltaGate:
         original = dc._run_git
 
         def _flaky(args, *a, **k):
-            if list(args) == ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"]:
+            if "--untracked-files=no" in args:
                 return 1, ""
             return original(args, *a, **k)
 
@@ -178,7 +179,7 @@ class TestUncommittedDeltaGate:
         original = dc._run_git
 
         def _counting(args, *a, **k):
-            if list(args) == ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"]:
+            if "--untracked-files=no" in args:
                 calls.append(tuple(args))
             return original(args, *a, **k)
 

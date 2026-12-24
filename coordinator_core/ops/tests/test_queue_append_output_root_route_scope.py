@@ -46,55 +46,89 @@ def test_in_process_route_honours_the_redirect(_redirect, monkeypatch: pytest.Mo
     assert queue_append._output_root_override() == _redirect
 
 
-def test_pytest_startup_clears_inherited_server_route(tmp_path: Path) -> None:
+_PYTEST_STARTUP_PROBE = '''import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+route_env = "COORDINATOR_EXECUTION_ROUTE"
+assert os.environ[route_env] == "warm_server"
+routes_at_import = {}
+
+class RouteImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in {
+            "coordinator_core.machine_local_spawn",
+            "coordinator_core.telemetry.op_latency",
+            "coordinator_core.ops.queue_append",
+        }:
+            routes_at_import.setdefault(fullname, os.environ.get(route_env))
+
+class Probe:
+    def pytest_collection_finish(self, session):
+        actual_config = session.config.inipath
+        assert actual_config == Path(sys.argv[1])
+        assert session.items
+        override = Path(os.environ["QUEUE_APPEND_OUTPUT_ROOT"])
+        from coordinator_core.ops import queue_append
+
+        # A resolved session would create an ownership marker under the override.
+        with patch.object(queue_append, "resolve_current_session_id", return_value=None):
+            destination = Path(queue_append._output_path(
+                "lessons", "Pytest route isolation", Path.cwd(), None, "0" * 12,
+            ))
+        expected_parent = override / "state" / "lessons"
+        print(
+            f"{actual_config.name}: imports={routes_at_import}, "
+            f"redirect_selected={destination.parent == expected_parent}"
+        )
+        assert "coordinator_core.telemetry.op_latency" in routes_at_import
+        assert set(routes_at_import.values()) == {None}
+        assert destination.parent == expected_parent
+        assert not list(override.iterdir())
+
+sys.meta_path.insert(0, RouteImports())
+raise SystemExit(pytest.main(sys.argv[2:], plugins=[Probe()]))
+'''
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    ("config", "node"),
+    [
+        (
+            "pyproject.toml",
+            "coordinator/tests/test_agent_sessions_schema.py::"
+            "test_negative_path_rejects_non_string_agent_sessions_item",
+        ),
+        (
+            "coordinator_core/pytest.ini",
+            "coordinator_core/ops/tests/test_queue_append_output_root_route_scope.py::"
+            "test_in_process_route_honours_the_redirect",
+        ),
+    ],
+    ids=["root", "nested"],
+)
+def test_pytest_startup_clears_inherited_server_route(
+    tmp_path: Path, config: str, node: str,
+) -> None:
     repo_root = Path(__file__).resolve().parents[3]
     override = tmp_path / "override"
     override.mkdir()
-    fallback = tmp_path / "fallback"
-    (fallback / ".git").mkdir(parents=True)
-    child_test = tmp_path / "test_append_lesson.py"
-    child_test.write_text(
-        '''import os
-from pathlib import Path
-
-from coordinator_core.ipc import get_op_handler
-
-route_at_collection = os.environ.get("COORDINATOR_EXECUTION_ROUTE")
-
-
-def test_append_lesson():
-    root = Path(__file__).parent
-    result = get_op_handler("queue.append")(
-        {
-            "schema": "lessons",
-            "title": "Pytest route isolation",
-            "body": "Synthetic lesson for pytest route isolation.",
-            "scope": "universal",
-            "from_repo": "pytest",
-            "created": "2026-12-24",
-            "session_id": "",
-        },
-        repo_root=root / "fallback" / ".git",
-    )
-    assert not list((root / "fallback").rglob("*.yaml")), result
-    lesson = Path(result["out_path"])
-    assert lesson.parent == root / "override" / "state" / "lessons"
-    assert "Synthetic lesson for pytest route isolation." in lesson.read_text(encoding="utf-8")
-    assert route_at_collection is None
-''',
-        encoding="utf-8",
-    )
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     env[op_latency.ROUTE_ENV] = op_latency.WARM_SERVER
     env[queue_append._QUEUE_APPEND_OUTPUT_ROOT_ENV] = str(override)
     result = subprocess.run(
         [
-            sys.executable, "-m", "pytest", "-q", "-c", str(repo_root / "pyproject.toml"),
-            "-p", "conftest", "--confcutdir", str(tmp_path),
-            "--basetemp", str(tmp_path / "child-temp"), str(child_test),
+            sys.executable, "-c", _PYTEST_STARTUP_PROBE, str(repo_root / config),
+            "-q", "-s", "--collect-only", "-p", "no:cacheprovider",
+            "--basetemp", str(tmp_path / "child-temp"), str(repo_root / node),
         ],
-        cwd=repo_root,
+        cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
@@ -102,6 +136,7 @@ def test_append_lesson():
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "redirect_selected=True" in result.stdout
 
 
 @pytest.mark.parametrize("route", [op_latency.WARM_SERVER, op_latency.HTTP_SERVER])

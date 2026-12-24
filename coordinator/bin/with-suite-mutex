@@ -191,6 +191,7 @@ require_colocated_engine_on_path(__file__)
 from coordinator_core.atomic_replace import atomic_write_bytes  # noqa: E402
 from coordinator_core.session.tier_u_gate import enforce_tier_u_gate  # noqa: E402
 from coordinator_core.testing import (  # noqa: E402
+    spawn_depth,
     suite_admission,
     suite_mutex,
     suite_run_record,
@@ -385,15 +386,8 @@ def _pytest_positionals(command: List[str]) -> Optional[List[str]]:
     ``_PYTEST_VALUE_OPTIONS`` written without ``=`` consumes the next token, so an option value
     is never read as a positional; every token after ``--`` is a positional.
     """
-    if not command:
-        return None
-    head = os.path.basename(command[0]).lower()
-    stem = head[:-4] if head.endswith(".exe") else head
-    if stem in ("pytest", "py.test"):
-        rest = command[1:]
-    elif stem.startswith("python") and command[1:3] == ["-m", "pytest"]:
-        rest = command[3:]
-    else:
+    rest = spawn_depth.pytest_args(command)
+    if rest is None:
         return None
     positionals: List[str] = []
     index = 0
@@ -1372,16 +1366,21 @@ def main(argv: List[str]) -> int:
     if not command:
         return 2
     argv_as_given = list(command)
+    env_words, assigned, command = spawn_depth.split_env(command)
+    if not command:
+        print("with-suite-mutex: no command after the NAME=value words.", file=sys.stderr)
+        return 2
+    stripped = list(command)
     wrapper_flags = argv[: argv.index("--")]
     derive_ceiling = max_runtime == float(_DEFAULT_MAX_RUNTIME_SECS) and not any(
         flag == "--max-runtime" or flag.startswith("--max-runtime=") for flag in wrapper_flags
     )
     if collection is None:
-        collection = _default_collection(owner_label, argv_as_given)
+        collection = _default_collection(owner_label, stripped)
 
     prefix = owner_label if owner_label else _DEFAULT_OWNER_PREFIX
     owner = suite_mutex.mutex_owner(prefix)
-    cmd_str = " ".join(command)
+    cmd_str = " ".join(argv_as_given)
 
     # The child's stdout/stderr are pipes this wrapper forwards live (see _Tee), so
     # CREATE_NO_WINDOW is safe: its hidden console is harmless once both streams
@@ -1395,16 +1394,20 @@ def main(argv: List[str]) -> int:
     # genuinely-absent binary still surfaces Popen's own FileNotFoundError
     # naming it, rather than a substituted error from this lookup. shell=True
     # is NOT the fix -- it would re-parse the already-split argv and mangle any
-    # argument containing a space or quote.
-    resolved = shutil.which(command[0])
+    # argument containing a space or quote. Trap: with an assigned PATH that lacks the
+    # name, CreateProcess would search this process's PATH and run another program.
+    resolved = spawn_depth.which(command[0], assigned)
     if resolved is not None:
         command = [resolved, *command[1:]]
+    elif "PATH" in assigned:
+        print(f"with-suite-mutex: {command[0]!r} is not on the assigned PATH.", file=sys.stderr)
+        return 127
 
     resources = (
         *suite_admission.resource_key(Path.cwd()),
         *suite_admission.class_resources(command, declared),
     )
-    scoped = _is_scoped(argv_as_given, os.getcwd())
+    scoped = _is_scoped(stripped, os.getcwd())
     repo_root = suite_run_record.repo_root_for(os.getcwd())
     if repo_root is None:
         print("with-suite-mutex: not inside a git repo; no suite-run record.", file=sys.stderr)
@@ -1417,7 +1420,7 @@ def main(argv: List[str]) -> int:
             print(suite_run_reuse.reused_line(reuse), file=sys.stderr)
             return reuse.exit_code
         gate = enforce_tier_u_gate(
-            shlex.join(argv_as_given),
+            shlex.join(stripped),
             repo_root=str(repo_root) if repo_root is not None else None,
         )
         if not gate.proceed:
@@ -1435,6 +1438,7 @@ def main(argv: List[str]) -> int:
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env={**os.environ, **assigned} if assigned else None,
         **{**no_console_creationflags(), **_own_tree_popen_kwargs()},
     )
     lower_child_priority(process.pid)
@@ -1540,7 +1544,7 @@ def main(argv: List[str]) -> int:
             else:
                 print("suite-admission: exclusive", file=sys.stderr, flush=True)
             ceiling_source = ""
-            named_tests = _named_files_test_count(argv_as_given, os.getcwd()) if derive_ceiling else None
+            named_tests = _named_files_test_count(stripped, os.getcwd()) if derive_ceiling else None
             if named_tests is not None:
                 max_runtime = _count_ceiling_secs(named_tests)
                 ceiling_source = f" (derived from {named_tests} tests in the named files)"
@@ -1603,7 +1607,7 @@ def main(argv: List[str]) -> int:
                 complete = tee.finish()
                 if repo_root is not None and log_path is not None:
                     suite_run_reuse.record_run(
-                        str(repo_root), collection, command, head_sha, dirty_paths,
+                        str(repo_root), collection, [*env_words, *command], head_sha, dirty_paths,
                         started_at, started_mono, exit_code, outcome, bool(acquired),
                         log_path, not complete,
                     )

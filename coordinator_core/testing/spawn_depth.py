@@ -15,6 +15,8 @@ that resolves to the calling test's own file (or a directory holding it) via
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sys
 from typing import Mapping, MutableMapping, Optional, Sequence
 
@@ -165,6 +167,9 @@ def refusal_for_spawn(env: Mapping[str, str]) -> Optional[str]:
     return None
 
 
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
 def child_env(env: Mapping[str, str]) -> dict:
     """Copy of ``env`` for a spawned pytest: ``child_depth`` stamped, PYTEST_CURRENT_TEST stripped, BLAS pools at one thread unless set."""
     out = dict(env)
@@ -174,6 +179,71 @@ def child_env(env: Mapping[str, str]) -> dict:
     out.pop(CURRENT_TEST_KEY, None)
     out.pop(COUNTED_KEY, None)
     return out
+
+
+def split_env(command: Sequence[str]) -> tuple[list[str], dict[str, str], list[str]]:
+    """``(words, env, rest)``: the leading ``NAME=value`` words of ``command``, the same as an environment, and the
+    command after them. Trap: a guard or a person puts a wrapper in front of a whole shell command, so an assignment
+    prefix arrives as argv[0] and would be launched as a program."""
+    count = 0
+    while count < len(command) and _ENV_ASSIGN_RE.match(command[count]):
+        count += 1
+    words = list(command[:count])
+    env = {}
+    for word in words:
+        name, value = word.split("=", 1)
+        env[name.upper() if sys.platform == "win32" else name] = value
+    return words, env, list(command[count:])
+
+
+def which(name: str, assigned: Mapping[str, str]) -> Optional[str]:
+    """``shutil.which`` on the PATH the child gets: the one in ``assigned``, else this process's. Trap: on Windows
+    ``shutil.which`` tries the current folder before any PATH, so an assigned one is searched folder by folder."""
+    if "PATH" not in assigned or os.path.dirname(name):
+        return shutil.which(name)
+    if sys.platform != "win32":
+        return shutil.which(name, path=assigned["PATH"])
+    known = [ext for ext in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+    endings = [""] if name.lower().endswith(tuple(ext.lower() for ext in known)) else known
+    candidates = (os.path.join(folder, name + end)
+                  for folder in assigned["PATH"].split(os.pathsep) if folder for end in endings)
+    return next(filter(None, map(shutil.which, candidates)), None)
+
+
+_PYTHON_RE = re.compile(r"(?:python|pypy)[\d.]*t?w?|pyw?")
+
+
+def pytest_args(command: Sequence[str]) -> Optional[list[str]]:
+    """The arguments pytest gets from ``pytest ...`` or ``<python> [flags] -m pytest ...``; None for any other command."""
+    if not command:
+        return None
+    head = re.split(r"[\\/]", command[0])[-1].lower().removesuffix(".exe")
+    if head in ("pytest", "py.test"):
+        return list(command[1:])
+    if not _PYTHON_RE.fullmatch(head):
+        return None
+    index = 1
+    while index < len(command):
+        word = command[index]
+        index += 1
+        if word in ("-", "--") or not word.startswith("-"):
+            return None
+        if word.startswith("--"):
+            index += word == "--check-hash-based-pycs"
+            continue
+        # One word may hold several short options; the first that takes a value takes the rest of the word or the next.
+        option = re.search("[cmWX]", word)
+        if option is None:
+            continue
+        value = word[option.end():]
+        if not value:
+            value = command[index] if index < len(command) else ""
+            index += 1
+        if option.group() == "c":
+            return None
+        if option.group() == "m":
+            return list(command[index:]) if value == "pytest" else None
+    return None
 
 
 def _norm(path: str) -> str:

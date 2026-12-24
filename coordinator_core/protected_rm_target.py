@@ -241,10 +241,14 @@ def _canonical(path: str, base: Optional[str] = None) -> Optional[str]:
     return head if tail == "/" and head.startswith("//") else head + tail
 
 
+def _folds(canonical: str) -> bool:
+    """Upper and lower case name the same folder there."""
+    return sys.platform in ("win32", "darwin") or not canonical.startswith("/") or canonical.startswith("//")
+
+
 def _path_key(canonical: str) -> str:
-    insensitive = sys.platform in ("win32", "darwin") or not canonical.startswith("/") or canonical.startswith("//")
     key = canonical.rstrip("/") or "/"
-    return key.casefold() if insensitive else key
+    return key.casefold() if _folds(canonical) else key
 
 
 def _statable(canonical: str) -> bool:
@@ -762,11 +766,52 @@ def _scratch_roots() -> Optional[set]:
 def _in_git_store(canonical: str) -> bool:
     """`canonical` is a repository's `.git` or a directory in it. The engine lets single files in it go (locks,
     markers, caches), so a target that is no directory is left to the engine."""
-    for found in re.finditer(r"/\.git(?=/|$)", canonical):
+    for found in re.finditer(r"/\.git(?=/|$)", canonical, re.ASCII | (re.IGNORECASE if _folds(canonical) else 0)):
         parent = canonical[: found.start()]
         if _is_repo_root(parent + "/" if not parent or parent.endswith(":") else parent):
             return found.end() == len(canonical) or os.path.isdir(canonical)
     return False
+
+
+def _real_id(canonical: str) -> Optional[Tuple[int, int]]:
+    """What the directory `canonical` is on disk; None when a link stands in the path, or nothing is there."""
+    try:
+        if not _askable(canonical) or os.path.realpath(canonical) != canonical:
+            return None
+        st = os.stat(canonical)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
+
+
+def _places(around: set, settings: set) -> Dict[Tuple[int, int], str]:
+    """By identity: the homes and the held repository with every folder above them, and the settings homes."""
+    found: Dict[Tuple[int, int], str] = {}
+    for start in sorted(around | settings):
+        at = _real_id(start)
+        if not at:
+            continue
+        found.setdefault(at, start)
+        above = os.path.dirname(start) if start in around else start
+        while above != start:
+            start, above = above, os.path.dirname(above)
+            at = _real_id(start)
+            if at:
+                found.setdefault(at, start)
+    return found
+
+
+def _other_name(canonical: str, places: Dict[Tuple[int, int], str], settings: set) -> Optional[str]:
+    """The name a protected folder is known by when `canonical` reaches it through a second mount of its drive."""
+    at = _real_id(canonical)
+    if not at:
+        return None
+    name = places.get(at)
+    if name is None:
+        up, last = os.path.split(canonical)
+        above = places.get(_real_id(up) or (-1, -1))
+        name = above.rstrip("/") + "/" + last if above in settings else None
+    return name if name != canonical else None
 
 
 def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool, Tuple[str, ...]], Optional[str]]:
@@ -776,6 +821,18 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
     held = _key_set([_enclosing_repo(session_cwd) if _askable(_canonical(session_cwd) or "//") else None])
     read: Dict[str, set] = {}
     roots: List[Optional[set]] = []
+    places: List[Dict[Tuple[int, int], str]] = []
+    walks: list = []
+
+    def untracked(canonical: str) -> Optional[str]:
+        """A file of the record folder `canonical` that git does not track; no process start."""
+        from coordinator_core.bash_guards import _rm_untracked
+
+        folder = _rm_untracked.record_folder(canonical)
+        if folder is None:
+            return None
+        walks[:] = walks or [_rm_untracked.Untracked(ask_git=False)]
+        return walks[0].first(folder.root, folder.rel, records=True).found
 
     def guard_reads(key: str, texts: Tuple[str, ...]) -> bool:
         for text in texts:
@@ -784,6 +841,15 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
         return any(key in read[text] for text in texts)
 
     def judge(canonical: str, contents: bool, texts: Tuple[str, ...]) -> Optional[str]:
+        reason = by_name(canonical, contents, texts)
+        if reason or not sys.platform.startswith("linux"):
+            return reason
+        if not places:
+            places.append(_places(homes | held, settings))
+        name = _other_name(canonical, places[0], settings)
+        return by_name(name, contents, texts) if name else None
+
+    def by_name(canonical: str, contents: bool, texts: Tuple[str, ...]) -> Optional[str]:
         if _ROOT_SPELLING_RE.match(canonical):
             return "empties a filesystem or drive root" if contents else "is a filesystem or drive root"
         key, does, holds = _path_key(canonical), "empties " if contents else "is ", "contains "
@@ -799,8 +865,10 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
         if _maybe_scratch(canonical, key, temps):
             return None
         holds_repo = _is_strict_ancestor(key, held)
-        store = not finds and guard_reads(key, texts) and _in_git_store(canonical)
-        if not (holds_repo or store or ((contents or guard_reads(key, texts)) and _is_repo_root(canonical))):
+        store = not finds and _in_git_store(canonical)
+        whole = not (holds_repo or store) and (contents or guard_reads(key, texts)) and _is_repo_root(canonical)
+        found = None if finds or holds_repo or store or whole or not _askable(canonical) else untracked(canonical)
+        if not (holds_repo or store or whole or found):
             return None
         if not roots:
             roots.append(_scratch_roots())
@@ -810,6 +878,8 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
             return holds + "a repository"
         if store:
             return _GIT_STORE
+        if found:
+            return _RECORDS + found
         if contents:
             return "empties a repository root"
         return _REPO_ROOT
@@ -829,12 +899,17 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
         return None
     if found[1] == _GIT_STORE:
         return "BLOCKED: '%s' %s. Deleting it destroys history that nothing recovers." % found
+    if found[1].startswith(_RECORDS):
+        return RECORDS_REFUSAL % (found[0], found[1][len(_RECORDS):])
     if found[1] == _REPO_ROOT:
         return "BLOCKED: '%s' is the ROOT of a git repository. Delete a named folder inside it instead." % found[0]
     return "BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % found
 
 
 _REPO_ROOT = "is the ROOT of a git repository"
+_RECORDS = "is a record folder with an untracked file: "
+RECORDS_REFUSAL = ("BLOCKED: '%s' is a record folder, and git does not track '%s' in it, so nothing can restore that file. "
+                   "There may be more. Delete a named file or run folder inside it instead.")
 _GIT_STORE = "is part of a repository's .git"
 
 
@@ -934,7 +1009,7 @@ def _find_starts(args: List[str], later: List[List[str]]) -> Tuple[List[str], bo
 def _find_reason(reason: Optional[str], canonical: str, narrowed: bool, judge: Callable[[str], Optional[str]]) -> Optional[str]:
     """Why a deleting `find` may not start at `canonical`: the reason `rm -rf` of what is in it gets, or that it is
     a repository's `.git`. A narrowing test lifts all but a drive, the home and the settings home."""
-    if not reason and canonical.endswith("/.git"):
+    if not reason and (canonical[-5:].lower() if _folds(canonical) else canonical[-5:]) == "/.git":
         parent = canonical[:-5]
         above = judge(parent + "/" if parent in ("",) or parent.endswith(":") else parent)
         reason = "is the .git of a repository" if above and "repository" in above else None

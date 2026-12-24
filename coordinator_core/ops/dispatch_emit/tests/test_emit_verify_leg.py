@@ -213,6 +213,20 @@ def test_the_judge_suffix_reports_an_unrunnable_how_as_error_and_keeps_the_verba
     assert "rule not_met when it still shows the baseline" in _FALSIFIER_SUFFIX_JS
 
 
+def test_only_a_patch_only_criterion_is_probed_on_the_patch_and_the_judge_has_no_exception():
+    from coordinator_core.ops.dispatch_emit.ask_compose import (
+        _FALSIFIER_ACT, _FALSIFIER_SUFFIX_JS, PATCH_ONLY_CRITERION_CLAUSE,
+    )
+
+    assert "the EM brief limits the delivery to a patch file" in PATCH_ONLY_CRITERION_CLAUSE
+    assert "a patch file and no change in the tree" in PATCH_ONLY_CRITERION_CLAUSE
+    assert "at HEAD" not in _FALSIFIER_SUFFIX_JS
+    assert "patch" not in _FALSIFIER_SUFFIX_JS
+    assert "Only when the criterion asks for a patch file and for no change in the tree" in _FALSIFIER_ACT
+    assert "applies the patch file there once if it exists" in _FALSIFIER_ACT
+    assert "missing or does not apply cleanly never shows expected_when_true" in _FALSIFIER_ACT
+
+
 def test_the_register_holds_verify_and_still_holds_the_arms_that_keep_the_absorbed_legs():
     for label in ("verify", "test:terminal", "review:coordinator:exit-criterion-judge"):
         assert leg_register.lookup("emit", label) is not None, label
