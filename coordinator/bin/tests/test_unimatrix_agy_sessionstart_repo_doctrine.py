@@ -161,7 +161,7 @@ def test_register_accepts_integer_agy_pid_without_cwd(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
     monkeypatch.setattr(sess, "_child_session", lambda payload, engine_root=None: False)
-    monkeypatch.setattr(sess, "bind_peer", lambda conv, record: None)
+    monkeypatch.setattr(sess, "bind_peer", lambda conv, record, payload=None: None)
     conv = "abcdef12-0000-0000-0000-000000000000"
 
     assert sess.register({"conversationId": conv}, os.getpid()) is True

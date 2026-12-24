@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -53,7 +54,7 @@ publish = _load_publish_module()
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 

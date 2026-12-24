@@ -53,6 +53,17 @@ def _fake_ls_files(monkeypatch):
     monkeypatch.setattr(tree_census, "run_git", _run)
 
 
+@pytest.fixture(autouse=True)
+def _rag_daemon_down(monkeypatch):
+    """No gate test reaches the live daemon: every door call fetch makes finds it unreachable."""
+    from coordinator_core.architecture_survey import structure
+
+    def _down(*a, **k):
+        raise structure.StructureUnavailable("rag daemon unreachable")
+
+    monkeypatch.setattr(structure, "_default_post", _down)
+
+
 def _config(repo: Path, tmp_path: Path) -> dict:
     return {
         "repo_root": str(repo),
@@ -84,6 +95,22 @@ def test_rag_present_yields_tree_census_and_invokes_no_op(gate, tmp_path, monkey
     assert out["coverage"]["total_on_disk"] == 3
 
 
+def test_split_buckets_count_toward_their_owner(gate, tmp_path, monkeypatch):
+    _no_rag_registration(gate, monkeypatch)
+    from coordinator_core.distill import prompt_tier
+
+    monkeypatch.setattr(prompt_tier, "LONG_PROMPT_TIER_TOKENS", 0)
+    repo = _git_repo(tmp_path, rag=True)
+
+    out = gate.run_gate(_config(repo, tmp_path))
+
+    ids = [r["bucket_id"] for r in out["chunk_table"]["censusShapedResults"]]
+    assert ids == ["A-s1", "A-s2", "B-s1"]
+    assert {k: v["inventoried"] for k, v in out["coverage"]["buckets"].items()} == {"A": 2, "B": 1}
+    assert out["coverage"]["total_inventoried"] == 3
+    assert out["coverage"]["overall_ratio"] == 1.0
+
+
 def test_rag_present_writes_structure_json_and_reports_its_path(gate, tmp_path, monkeypatch):
     _no_rag_registration(gate, monkeypatch)
     repo = _git_repo(tmp_path, rag=True)
@@ -92,7 +119,10 @@ def test_rag_present_writes_structure_json_and_reports_its_path(gate, tmp_path, 
 
     path = Path(out["structure_path"])
     assert path == tmp_path / "run" / "structure.json"
-    assert json.loads(path.read_text(encoding="utf-8"))["needs"]["dead-paths"]["covered"] is False
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["needs"]["dead-paths"]["covered"] is False
+    assert written["index"]["state"] == "unmeasured"
+    assert "StructureUnavailable" in written["index"]["reason"]
     assert "structure_unavailable_reason" not in out
 
 

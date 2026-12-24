@@ -4402,7 +4402,7 @@ def _scaffold_plan(
         "  # per-row: do <- open/coded; spun_off <- spun_off; defer <- backlogged;",
         "  # ruled_out <- wont_do. A row may not CLOSE into a gated grouping until that",
         "  # grouping's block reads `approved`. Flipping one needs three things together:",
-        "  # `approver` (PM, G-EM, or Uhura handle), `pm_utterance` (their verbatim words —",
+        "  # `approver` (PM, APM, or Uhura handle), `pm_utterance` (their verbatim words —",
         "  # testimonial, never inferred or backfilled from disk), and a `digest` recomputed",
         "  # over the CURRENT membership of that grouping (schema_validate.py's",
         "  # compute_grouping_digest). Adding a row to an approved grouping invalidates the",

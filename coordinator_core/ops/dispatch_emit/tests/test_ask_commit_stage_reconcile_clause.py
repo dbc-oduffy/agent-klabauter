@@ -9,6 +9,11 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose, 
 from coordinator_core.ops.dispatch_emit.tests.test_invoke_prompts_carry_reconcile_clause import _prompts
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _readable_ask_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 _TERMINAL = f"coordinator-invoke {OP_NAME} --params-file"
 
 

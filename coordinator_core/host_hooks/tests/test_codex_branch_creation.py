@@ -1,9 +1,11 @@
 """Codex sessions are refused non-day-branch creation (local and pushed) at the host shim, warm engine or not."""
 from __future__ import annotations
 
+import subprocess
 import pytest
 
 from coordinator_core.host_hooks import shim
+from coordinator_core.testing import git_setup
 
 DAY = "example-operator/machine-a/2026-11-20"
 
@@ -94,7 +96,7 @@ def _clone(path, with_marker=True):
     import subprocess
 
     path.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    git_setup.run(["git", "init", "-q", str(path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if with_marker:
         (path / ".coordinator-local").mkdir()
     return path
@@ -122,7 +124,7 @@ def test_candidate_admitted_in_publish_mirror_and_sharing_clone(repo, tmp_path, 
     mirror = _clone(tmp_path / "mirror")
     clone = _clone(tmp_path / "clone")
     for path in (mirror, clone):
-        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
+        git_setup.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _mirror_registry(monkeypatch, [mirror])
     for where in (mirror, clone):
         assert not _denied(_run(repo, "cd %s && git push origin HEAD:refs/heads/candidate" % where))
@@ -139,14 +141,14 @@ def test_candidate_admitted_from_published_engine_shape_via_doe_repo_setup(repo,
     assert not (engine.parents[1] / "setup").exists()
     monkeypatch.setattr(bash_guard, "__file__", str(engine / "block_noncanonical_branch_creation.py"))
     mirror = _clone(tmp_path / "agent-coordinator")
-    subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin",
-                    "https://github.com/example/agent-coordinator.git"], check=True)
+    git_setup.run(["git", "-C", str(mirror), "remote", "add", "origin",
+                    "https://github.com/example/agent-coordinator.git"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     clone = _clone(tmp_path / "release-clone")
-    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin",
-                    "git@github.com:Example/agent-coordinator"], check=True)
+    git_setup.run(["git", "-C", str(clone), "remote", "add", "origin",
+                    "git@github.com:Example/agent-coordinator"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ordinary = _clone(tmp_path / "work")
-    subprocess.run(["git", "-C", str(ordinary), "remote", "add", "origin",
-                    "https://github.com/example/unrelated.git"], check=True)
+    git_setup.run(["git", "-C", str(ordinary), "remote", "add", "origin",
+                    "https://github.com/example/unrelated.git"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     doe = tmp_path / "coordinator-content-repo"
     (doe / "setup").mkdir(parents=True)
     (doe / "setup" / "publish-targets.portable").write_text(
@@ -164,9 +166,9 @@ def test_candidate_still_refused_in_ordinary_repo(repo, tmp_path, monkeypatch):
     import subprocess
 
     mirror = _clone(tmp_path / "mirror")
-    subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin", "https://example.invalid/pub.git"], check=True)
+    git_setup.run(["git", "-C", str(mirror), "remote", "add", "origin", "https://example.invalid/pub.git"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ordinary = _clone(tmp_path / "work")
-    subprocess.run(["git", "-C", str(ordinary), "remote", "add", "origin", "https://example.invalid/other.git"], check=True)
+    git_setup.run(["git", "-C", str(ordinary), "remote", "add", "origin", "https://example.invalid/other.git"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _mirror_registry(monkeypatch, [mirror])
     assert _denied(_run(ordinary, "git push origin HEAD:refs/heads/candidate"))
     assert _denied(_run(repo, "git -C %s checkout -b candidate" % ordinary))

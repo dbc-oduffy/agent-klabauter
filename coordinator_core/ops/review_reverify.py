@@ -196,6 +196,7 @@ from coordinator_core.session.core import resolve_session_id
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.machinery_paths import share_dir
 from coordinator_core.session.touch_record import compute_content_hash
+from coordinator_core.testing.nested_session_guard import guarded_child_env
 
 MUTATES = [
     ".coordinator-local/subagent-share/*/*.pre-review/reverify.json",
@@ -335,6 +336,15 @@ def _no_assertion_text(text: object) -> bool:
     """True when a failing node's failure text carries no assertion, exception, ``E`` traceback line or source
     path: a runner, collection or environment fault names nothing the product could answer for."""
     return _ASSERTION_EVIDENCE.search(str(text or "")) is None
+
+
+def _pytest_tail_for(node: str, tail: List[str]) -> str:
+    """The ``failing_output`` of a failing id that carries no failure message: the rerun's output tail,
+    else a line naming that no output was captured. Never an empty string."""
+    lines = [ln for ln in tail if ln.strip()]
+    if lines:
+        return f"no failure message for {node}; pytest output tail:\n" + "\n".join(lines)
+    return f"no failure message and no pytest output captured for {node}: the runner sidecar was errored or empty"
 
 
 def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
@@ -1864,7 +1874,7 @@ def _owner_run(repo_root: Path, hit: dict) -> dict:
         return run
     argv = [py, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *tests]
     run["argv"] = argv
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = guarded_child_env({**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, owner_root)
     try:
         proc = subprocess.run(
             argv, cwd=owner_root, env=env, capture_output=True, text=True, errors="replace",
@@ -2014,6 +2024,9 @@ def review_reverify(
         except TripwireScanUnavailable as exc:
             picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
             scan_error = f"tripwire scan unavailable: {exc}"
+        except FileNotFoundError as exc:
+            picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
+            scan_error = f"list input missing: {exc.filename or exc.strerror or 'unnamed path'}"
         scan_notes: List[str] = []
         scan_degraded: List[str] = []
         scanned = sorted({*edited, *created})
@@ -2162,6 +2175,7 @@ def review_reverify(
             if n not in skip and n not in held_red and failing_output is not None and _no_assertion_text(failing_output.get(n))
         }
         skip |= set(test_infra)
+        failing_tails = {n: _pytest_tail_for(n, rerun_tail) for n in sorted({*mirror_only, *indeterminate})}
         base_green -= set(fixture_leak) | set(indeterminate) | set(test_infra)
     else:
         pre_existing, owned_red, not_base_red, renamed_node, skip, base_green = [], [], [], [], set(), set()
@@ -2177,6 +2191,7 @@ def review_reverify(
         fixture_leak: List[str] = []
         indeterminate: Dict[str, dict] = {}
         test_infra: Dict[str, dict] = {}
+        failing_tails: Dict[str, str] = {}
     foreign_set, foreign_ids = set(foreign), []  # type: Set[str], List[str]
     foreign_node = {n for n in ids if n not in skip and n not in base_green and _node_file(n) in foreign_set}
     implication = _implication(repo_root, [n for n in ids if n not in skip and n not in foreign_node], edited, created)
@@ -2414,6 +2429,7 @@ def review_reverify(
         "fixture_leak": fixture_leak,
         "test_verdict_indeterminate": indeterminate,
         "test_infra_failure": test_infra,
+        "failing_output": failing_tails,
         "foreign_red_runs": foreign_red_runs,
         "kept": kept,
         "foreign": foreign_ids,

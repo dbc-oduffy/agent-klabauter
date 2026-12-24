@@ -115,13 +115,14 @@ def test_verify_runs_in_the_working_tree_and_makes_no_mirror_or_clone(tmp_path, 
     assert not hasattr(cov, "mirror_root") and not hasattr(cov, "reset_mirror")
 
 
-def test_a_peer_untracked_file_in_the_working_tree_is_present_to_the_verify(tmp_path):
+def test_a_red_that_needs_a_peers_edit_is_green_at_the_landings_bytes(tmp_path):
     root, head = _repo(tmp_path)
     _write(root, "t/data.txt", "peer dirt\n")
 
     out = cov.verify(root, "run1", head, [READER])
 
-    assert out.verdict == "red", out
+    assert out.verdict == "green", out
+    assert "red only with uncommitted edits of others" in out.detail and READER in out.detail
     assert (root / "t" / "data.txt").read_text() == "peer dirt\n"
 
 
@@ -348,7 +349,7 @@ def _pytest_calls(monkeypatch, tmp_path, run_ids):
 def test_each_overlay_run_claims_its_own_run_scratch_holder_with_matching_basetemp_and_tmp(tmp_path, monkeypatch):
     (argv_a, env_a), (argv_b, env_b) = _pytest_calls(monkeypatch, tmp_path, ["run-a", "run-b"])
     base_a, base_b = (Path(a[a.index("--basetemp") + 1]) for a in (argv_a, argv_b))
-    kind_dir = tmp_path / "scratch" / "repo" / cov.RUN_HOLDER_KIND
+    kind_dir = tmp_path / "scratch" / cov._repo_segment(tmp_path / "repo") / cov.RUN_HOLDER_KIND
     for base, env, run_id in ((base_a, env_a, "run-a"), (base_b, env_b, "run-b")):
         holder = base.parent
         assert holder.parent == kind_dir and holder.name.startswith(run_id + ".")

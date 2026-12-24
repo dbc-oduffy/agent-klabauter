@@ -9,6 +9,8 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit import research_belts, research_emit, ue_mandatory_belt
+from coordinator_core.ops.dispatch_emit.tests import test_research_route_declared_belt_providers as belt_fx
 from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import _run, repo  # noqa: F401
 
 
@@ -65,3 +67,49 @@ def test_the_receipt_and_reply_never_carry_a_backslash(repo, capsys):
     code, reply = _run(capsys, ["--research", "--ask", "What is X?", "--list", "questions=What is X?"])
     assert code == cli_module.EXIT_OK, reply
     assert "\\" not in json.dumps({k: reply[k] for k in ("scratch_dir", "brief", "run_output_root") if k in reply})
+
+
+def test_context_files_under_scratch_are_named_absolute_and_others_stay_relative(repo):
+    scratch = (repo / "state" / "run-scratch").as_posix()
+    saved = ["scratch/saved.md", "state/run-scratch/own.md", "notes.md"]
+    for rel in saved:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("n\n", encoding="utf-8")
+    ask = research_emit.write_ask(repo, scratch, "What is X?")
+    research_emit.bind_context(repo, scratch, ask, saved)
+    text = (repo / ask).read_text(encoding="utf-8")
+    assert f"- `{(repo / saved[0]).as_posix()}`" in text
+    assert f"- `{(repo / saved[1]).as_posix()}`" in text
+    assert "- `notes.md`" in text
+
+
+@pytest.fixture
+def ue_belts(repo, monkeypatch, tmp_path_factory):
+    plugins = tmp_path_factory.mktemp("plugins")
+    roots = [belt_fx._declare(plugins, belt_fx.GAME_DEV), belt_fx._declare(plugins, belt_fx.ADDON)]
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: roots)
+    monkeypatch.setattr(ue_mandatory_belt, "installed_plugin_roots", lambda: roots)
+    monkeypatch.setattr(
+        "coordinator_core.ops.dispatch_emit.agent_route._Definitions", lambda: belt_fx._Defs(belt_fx.AGENTS)
+    )
+    monkeypatch.setattr(ue_mandatory_belt, "readiness", lambda *a, **k: [])  # stop-guard install is not under test
+    (repo / "Example-Game-Repo.uproject").write_text("{}", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n", encoding="utf-8")
+    return repo
+
+
+def test_the_emitted_belt_changed_paths_stay_repo_relative(ue_belts, capsys):
+    code, reply = _run(capsys, ["--research", "--ask", "What is X?", "--list", "questions=What is X?"])
+    assert code == cli_module.EXIT_OK, reply
+    script = Path(reply["path"]).read_text(encoding="utf-8")
+    relative = f"{op_module.RUN_DIR_ROOT}/{reply['run_id']}"
+    # The delivered script is minified, so the changed-paths const is found by its value.
+    assert re.search(rf'const \w+ = \["{re.escape(relative)}"\];', script), "changed paths are repo-relative"
+
+
+def test_a_relative_root_still_gives_the_belts_an_absolute_repo_root(ue_belts):
+    belts = op_module._research_belts_for(
+        Path("."), sizing_rel="", tshirt="M", ask_text="What is X?", writes=["state/scratch/y"]
+    )
+    assert belts is not None
+    assert belts.repo_root == ue_belts.absolute().as_posix()

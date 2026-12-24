@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ipc import CallerFacingValidationError
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import dispatch_test_leg as leg
 from coordinator_core.ops import verdict_record_op
 from coordinator_core.ops.dispatch_emit.verdict_supersession import record_tests_supersession
@@ -28,7 +29,7 @@ def _repo(tmp_path: Path) -> "tuple[Path, str]":
            "GIT_COMMITTER_EMAIL": "t@t", "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}
 
     def git(*a):
-        return subprocess.run(["git", *a], cwd=root, env=env, capture_output=True, text=True, check=True,
+        return git_setup.run(["git", *a], cwd=root, env=env, capture_output=True, text=True, check=True,
                               **no_console_creationflags()).stdout.strip()
 
     git("init", "-q")

@@ -71,12 +71,17 @@ def _own_edits(root) -> None:
     _write(root, CODED, "v = 2000\n")
 
 
+def _halt_commit_names(root, out) -> set:
+    return set(_landed(root, {**out, "sha": out["halt_commit"]["sha"]}, "--name-only"))
+
+
 def _assert_never_stranded(root, out, *, landed: set, withheld: dict, product_lands: bool = False) -> None:
     """The coded path is withheld with a reason and still dirty; the peer path is neither.
 
     ``product_lands`` is for the land_run halted mode only, whose separate verified-code commit lands product
     by design; the terminal_commit halt-record commit never carries it."""
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert CREDITED in out["missing_code_writes"], out
     named = {p for p, reason in withheld.items() if isinstance(reason, str) and reason.strip()}
     for own in (CREDITED, CODED):
         if product_lands:
@@ -114,7 +119,7 @@ def test_a_coded_uncredited_own_path_is_withheld_not_landed_with_a_peer_live(pee
 
     _assert_never_stranded(
         peer_live_run, out,
-        landed=set(_landed(peer_live_run, out, "--name-only")),
+        landed=_halt_commit_names(peer_live_run, out),
         withheld=out["run_artifacts"]["withheld"],
     )
 
@@ -122,7 +127,7 @@ def test_a_coded_uncredited_own_path_is_withheld_not_landed_with_a_peer_live(pee
 def test_a_peer_only_dirty_path_is_neither_landed_nor_withheld_as_own(peer_live_run):
     out = _call(peer_live_run, HALT, **PASSING)
 
-    assert PEER_DIRT not in _landed(peer_live_run, out, "--name-only")
+    assert PEER_DIRT not in _halt_commit_names(peer_live_run, out)
     assert PEER_DIRT not in out["run_artifacts"]["withheld"]
     assert PEER_DIRT in _git(["status", "--porcelain", "-uall"], peer_live_run)
 
@@ -142,7 +147,7 @@ def test_the_land_run_halted_mode_never_strands_a_coded_uncredited_own_path(land
 
     out = land_fixtures._call(root, HALT, **PASSING)
 
-    names = set(land_fixtures._names(root, land_fixtures._sha(out))) if out.get("committed") else set()
+    names = set(land_fixtures._names(root, out["halt_commit"]["sha"]))
     _assert_never_stranded(root, out, landed=names, withheld=out.get("withheld") or {}, product_lands=True)
 
 
@@ -153,6 +158,6 @@ def test_a_populated_run_written_still_withholds_the_coded_uncredited_path(peer_
 
     _assert_never_stranded(
         peer_live_run, out,
-        landed=set(_landed(peer_live_run, out, "--name-only")),
+        landed=_halt_commit_names(peer_live_run, out),
         withheld=out["run_artifacts"]["withheld"],
     )

@@ -307,7 +307,7 @@ def test_the_implemented_stamp_prose_carries_the_reason(tmp_path, monkeypatch, r
     judged = {
         "criterion": {
             "authored_by": "coordinator:exit-criterion-judge",
-            "falsifier": {"verdict": "pass", "output": "1 passed"},
+            "falsifier": {"verdict": "pass", "output": "1 passed", "engine_run": {"status": "pass"}},
         },
         "tests": {"status": "pass", "run": 1},
     }

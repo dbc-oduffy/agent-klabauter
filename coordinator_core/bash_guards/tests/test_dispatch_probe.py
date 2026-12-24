@@ -34,6 +34,7 @@ from coordinator_core.bash_guards import dispatch_checks as _dc
 from coordinator_core.bash_guards.dispatch import evaluate_payload_json
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.ops.warm_guard_evaluate import _verdict_from_envelope, NO_OBJECTION
+from coordinator_core.session import worker_pointers
 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -52,6 +53,13 @@ def _is_deny(out: Any) -> bool:
 def _deny_reason(out: Any) -> str:
     assert _is_deny(out), out
     return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_pointer_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probes run with `cwd` at this checkout, and a guard's first worker-receipt miss in a
+    process backfills pointer files into that checkout's live session hub."""
+    monkeypatch.setattr(worker_pointers, "backfill_once", lambda *_a: False)
 
 
 def _probe(cmd: str, tool_name: str, session_id: str = "probe", env: Optional[Dict[str, Any]] = None) -> Any:
@@ -123,7 +131,7 @@ def test_ac1_ac2_powershell_find_root_denies_via_runaway_find():
 # AC3 -- head-tail-plumbing-rewrite is now stale (widened by a peer chunk);
 # grep-via-bash-rewrite replaces it as the ADVISORY_REWRITE-band oracle.
 # ---------------------------------------------------------------------------
-def test_ac3_powershell_grep_rewrite_advisory_fires_via_matcher_widening():
+def test_ac3_powershell_grep_rewrite_advisory_fires_via_matcher_widening(monkeypatch):
     """AC3: a corroborating ADVISORY oracle proves the normalization reaches
     matcher selection for the `ADVISORY_REWRITE` band too, not only
     `CONFINEMENT_DENY`. `grep -rn foo coordinator_core` under `tool_name="PowerShell"`
@@ -145,6 +153,10 @@ def test_ac3_powershell_grep_rewrite_advisory_fires_via_matcher_widening():
     rules out "the assertion below happens to match some OTHER guard's
     output" as a false-positive shape.
     """
+    # A repo example-retrieval-repo serves gets the rag hint instead of the rewrite, and
+    # that verdict is machine state.
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda cwd=None: False)
+
     out = _probe("grep -rn foo coordinator_core", "PowerShell")
     assert isinstance(out, dict), out
     hso = out.get("hookSpecificOutput")
@@ -180,11 +192,12 @@ def test_ac4_bash_labelled_payload_reaches_every_guard_identically():
     assert _is_deny(find_out)
     assert "anchored at" in _deny_reason(find_out)
 
-    grep_out = _probe("grep -rn foo coordinator_core", "Bash")
+    # One named file: the in-process answerer declines a search over its process-time
+    # budget, so a whole-tree target makes the verdict depend on tree size.
+    grep_out = _probe("grep -n foo coordinator_core/bash_guards/_tool_names.py", "Bash")
     hso = grep_out["hookSpecificOutput"]
     # On Bash an earlier-registered in-process guard answers a repo-scoped grep
-    # (the command is rewritten to `true`); the grep-via-bash rewrite itself is
-    # PowerShell-labelled here (AC3).
+    # (the command is rewritten to `true`), ahead of the grep-via-bash rewrite.
     assert hso.get("updatedInput", {}).get("command") == "true"
     assert "Answered in-process" in hso.get("additionalContext", "")
 

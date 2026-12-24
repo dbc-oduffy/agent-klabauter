@@ -1,4 +1,4 @@
-"""`verify` at default arguments carries the run's own untracked write-set paths (a new module and the new test importing it) into the clean mirror, names them in its verdict, and leaves a peer's untracked file out."""
+"""`verify` at default arguments runs the run's own untracked write-set paths (a new module and the new test importing it) in the working tree and leaves a peer's untracked file as it is."""
 from __future__ import annotations
 
 import json
@@ -20,8 +20,8 @@ PEER_TEST = "t/test_peer_absent.py"
 _MODULE_SRC = "VALUE = 7\n"
 _TEST_SRC = "from own_new_module import VALUE\n\n\ndef test_value():\n    assert VALUE == 7\n"
 _PEER_TEST_SRC = (
-    "import pathlib\n\n\ndef test_the_peer_file_is_not_in_the_mirror():\n"
-    "    assert not pathlib.Path(__file__).with_name('peer_untracked.py').exists()\n"
+    "import pathlib\n\n\ndef test_the_peer_file_is_left_in_place():\n"
+    "    assert pathlib.Path(__file__).with_name('peer_untracked.py').read_text() == 'PEER = True\\n'\n"
 )
 
 
@@ -38,16 +38,16 @@ def _world(tmp_path):
     return root, head
 
 
-def test_a_new_untracked_module_and_the_test_importing_it_go_green_and_the_verdict_names_them(tmp_path):
+def test_a_new_untracked_module_and_the_test_importing_it_go_green_in_the_working_tree(tmp_path):
     root, head = _world(tmp_path)
 
     out = cov.verify(root, RUN, head, [TEST], touched=[TEST])
 
     assert out.verdict == "green", out
-    assert "overlaid own path" in out.detail and MODULE in out.detail and TEST in out.detail
+    assert "1 passed" in out.detail
 
 
-def test_a_peer_untracked_file_outside_the_write_set_stays_absent_from_the_mirror(tmp_path):
+def test_a_peer_untracked_file_outside_the_write_set_is_left_in_place_and_not_named(tmp_path):
     root, head = _world(tmp_path)
 
     out = cov.verify(root, RUN, head, [PEER_TEST], touched=[PEER_TEST])

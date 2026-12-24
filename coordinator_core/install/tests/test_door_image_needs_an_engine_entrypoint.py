@@ -26,7 +26,11 @@ separate, roster- and manifest-independent mechanism
 (`_sweep_orphaned_agent_helpers`'s `_KILLED_OP_ORPHAN_NAMES` match) that
 actually retires a killed op's stale image.
 
-SO THEY GET NO LAUNCHER (PM ruling 2026-08-29, on `publish`: "we shouldn't
+SO NEITHER GETS A DOOR IMAGE. A renamed name (the engine carries its script
+under the published spelling) gets a Python forwarder on macOS and Linux; an
+excluded name gets no launcher at all.
+
+EXCLUDED NAMES GET NO LAUNCHER (PM ruling 2026-08-29, on `publish`: "we shouldn't
 need a publish.exe nor a publish.cmd"). Under ONE ENTRYPOINT PER PLATFORM the
 door image is the only launcher a name gets -- no `.cmd` is written for any
 name and `_write_agent_cmd_forwarder` is deleted -- so declining to write it
@@ -171,6 +175,39 @@ def test_the_forwarder_loop_writes_nothing_at_all_for_an_unservable_name(
         f"{left_behind}. An extensionless entry here is the Windows-"
         "unexecutable Python forwarder this test exists to keep out."
     )
+
+
+@pytest.mark.parametrize(
+    "platform, launched", [("darwin", True), ("linux", True), ("win32", False)]
+)
+def test_a_renamed_name_gets_a_forwarder_to_the_published_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, launched: bool
+) -> None:
+    root = _engine_root(tmp_path, names=["check-published-sentinel"], stamped=True)
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / "check-source-sentinel").write_bytes(b"MZ-an-earlier-image")
+    monkeypatch.setattr(
+        door_install,
+        "publish_rename_table",
+        lambda: {"check-source-sentinel.py": "check-published-sentinel.py"},
+    )
+    monkeypatch.setattr(door_install, "install_door", lambda *a, **k: None)
+    monkeypatch.setattr(door_install, "install_named_forwarder", lambda *a, **k: None)
+    monkeypatch.setattr(substrate.sys, "platform", platform)
+
+    substrate._write_agent_helper_forwarders(
+        {"check-source-sentinel": "check-source-sentinel.py"},
+        bin_dst,
+        False,
+        engine_root=root,
+    )
+
+    body = bin_dst / "check-source-sentinel"
+    if launched:
+        assert 'exec_cli("check-published-sentinel.py")' in body.read_text(encoding="utf-8")
+    else:
+        assert not body.exists()
 
 
 def test_a_stale_launcher_from_an_earlier_install_is_taken_back(

@@ -115,7 +115,7 @@ def test_stalled_index_write_degrades_instead_of_hanging(tmp_path, monkeypatch):
     assert idx.add(root, "r0", 1.0) is True
     gate = threading.Event()
     real = hrr.atomic_write_bytes
-    monkeypatch.setattr(hrr, "atomic_write_bytes", lambda p, d: (gate.wait(5), real(p, d))[1])
+    monkeypatch.setattr(hrr, "atomic_write_bytes", lambda p, d, **kw: (gate.wait(5), real(p, d, **kw))[1])
     monkeypatch.setattr(idx, "WRITE_DEADLINE_MS", 50.0)
     t0 = time.perf_counter()
     assert idx.add(root, "r1", 1.0) is False

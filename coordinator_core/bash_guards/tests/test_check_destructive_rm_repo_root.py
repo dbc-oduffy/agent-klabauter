@@ -47,6 +47,7 @@ from coordinator_core.bash_guards.dispatch_checks import (
     _is_same_dir,
     check_destructive_rm,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
@@ -62,7 +63,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,

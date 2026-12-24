@@ -1,9 +1,11 @@
+import subprocess
 import os
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.testing import fs_containment as fc
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -370,6 +372,7 @@ def _plugin_pytest(tmp_path, body):
         env=env,
         capture_output=True,
         text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return proc, work
 
@@ -736,7 +739,7 @@ _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsig
 def _git(repo, *args):
     import subprocess
 
-    subprocess.run([*_GIT, *args], cwd=repo, check=True, capture_output=True)
+    git_setup.run([*_GIT, *args], cwd=repo, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _tracked_repo(path):

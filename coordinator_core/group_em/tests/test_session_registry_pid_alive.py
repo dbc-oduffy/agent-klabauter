@@ -19,8 +19,8 @@ def _fake_ctypes(monkeypatch, *, handle, last_error=0, exit_code=259):
         CloseHandle=lambda h: True,
     )
     fake = types.SimpleNamespace(
-        windll=types.SimpleNamespace(kernel32=k32),
-        GetLastError=lambda: last_error,
+        WinDLL=lambda name, use_last_error=False: k32,
+        get_last_error=lambda: last_error,
         c_ulong=_Code,
         byref=lambda x: x,
     )

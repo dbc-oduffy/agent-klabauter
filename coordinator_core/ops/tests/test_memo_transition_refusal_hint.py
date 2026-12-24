@@ -23,6 +23,7 @@ import pytest
 import asyncio
 
 from coordinator_core.ops.memo_transition import _action, _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -48,10 +49,10 @@ created: 2026-06-01
 
 def _git_init(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "work/test", str(path)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-b", "work/test", str(path)], check=True, capture_output=True, **no_console_creationflags())
     (path / ".gitkeep").touch()
-    subprocess.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(path), "commit", "-m", "init", "--allow-empty-message"],
         check=True, capture_output=True, env=_ENV, **no_console_creationflags(),
     )
@@ -59,9 +60,9 @@ def _git_init(path: Path) -> None:
 
 def _git_track(repo: Path, target: Path) -> None:
     rel = str(target.relative_to(repo))
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel],
+    git_setup.run(["git", "-C", str(repo), "add", "--", rel],
                     check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "deliver memo", "--", rel],
+    git_setup.run(["git", "-C", str(repo), "commit", "-m", "deliver memo", "--", rel],
                     check=True, capture_output=True, env=_ENV, **no_console_creationflags())
 
 

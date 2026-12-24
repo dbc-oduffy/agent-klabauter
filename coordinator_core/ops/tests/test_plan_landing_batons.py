@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -303,7 +304,8 @@ def test_landing_sha_falls_back_to_head(tmp_path: Path) -> None:
 
     repo = _make_git_repo(tmp_path)
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=True
+        ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
     assert landing_sha(repo, _plan(repo)) == head

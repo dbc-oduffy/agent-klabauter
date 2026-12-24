@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -28,7 +29,7 @@ def _load_cli_module():
 
 
 def _git(repo, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True
     ).stdout
 

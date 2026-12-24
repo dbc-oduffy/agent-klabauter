@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_CLAUSE, CITATION_MARK, CLAUSE
@@ -12,6 +12,12 @@ import pytest
 
 _MARK = "your training data on UE5 APIs is stale"
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
+
+
+@pytest.fixture(autouse=True)
+def _shipped_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The counts below hold for the script as it ships, with repeated prompt text hoisted to constants."""
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
 
 
 def _compose() -> str:

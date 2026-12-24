@@ -349,7 +349,7 @@ def test_seeding_replaces_the_dev_checkout_session_start_row_with_the_installed_
     remaining = [r["name"] for r in tomllib.loads(user.read_text(encoding="utf-8"))["hooks"]]
     assert remaining == ["mine"]
     start = next(r for r in _plugin_rows(profile) if r["type"] == "session_start")
-    assert str(dest) in start["command"] and "DoE-claude" not in start["command"]
+    assert str(dest) in start["command"] and "coordinator-content-repo" not in start["command"]
     assert _installer.seed_vibe_receive_plugin(dest) == "present"
 
 
@@ -368,7 +368,7 @@ def test_seeding_adds_the_pre_agent_drain_row_from_the_installed_bin(receive_env
     _installer.seed_vibe_receive_plugin(dest)
     drain = next(r for r in _plugin_rows(profile) if r["name"] == "unimatrix-receive")
     assert drain["type"] == "pre_agent"
-    assert str(dest / _installer.VIBE_DRAIN) in drain["command"] and "DoE-claude" not in drain["command"]
+    assert str(dest / _installer.VIBE_DRAIN) in drain["command"] and "coordinator-content-repo" not in drain["command"]
 
 
 def test_seeding_creates_the_vibe_legs_spool_directory(receive_env) -> None:

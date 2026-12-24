@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.pickup_assemble as pa
+from coordinator_core.testing import git_setup
 import coordinator_core.pickup_brief as pb
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -36,7 +37,7 @@ _GIT_ENV = None
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -61,6 +62,8 @@ def _register_sender(settings_home: Path, sender_key: str, sender_root: Path) ->
     """Write a minimal machine-local registry mapping `repos.<sender_key>` ->
     `sender_root`, mirroring `_memo_resolver`'s own test fixture idiom
     (`coordinator_core/ops/fleet/tests/test_memo_resolver.py::_make_claude_home`)."""
+    # The resolver refuses a registered path that has no .git entry.
+    (sender_root / ".git").mkdir(parents=True, exist_ok=True)
     machine_local = settings_home / "machine-local"
     machine_local.mkdir(parents=True, exist_ok=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")

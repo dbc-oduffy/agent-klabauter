@@ -1,8 +1,9 @@
-"""research.rerun_emit: recomputes the dispatch.emit call from the run's recorded emit input, writes nothing."""
+"""research.rerun_emit: recomputes the dispatch.emit call from the run's own records, writes nothing."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -19,14 +20,23 @@ PARENT = "ask-20261220T071623-9ac7ac"
 _BAKED_PIPELINE_FORM = {"pipeline": "repo", "brief": "x/ask.md", "scratch_dir": "/old", "target_root": "/old"}
 
 
-def _emit_run(root: Path, run_id: str, sizing: str = SIZING, baked: dict | None = None) -> None:
+def _emit_run(
+    root: Path, run_id: str, sizing: str | None = SIZING, baked: dict | None = _BAKED_PIPELINE_FORM,
+    pipelines: tuple = ("repo",), **close_extra,
+) -> None:
     base = root / RUN_DIR_ROOT
     base.mkdir(parents=True, exist_ok=True)
-    close = {"sizing": sizing, "run_id": run_id, "rerun_emit": baked or _BAKED_PIPELINE_FORM}
-    (base / f"{run_id}.workflow.mjs").write_text(f"close({json.dumps(close)})", encoding="utf-8")
+    close = {"run_id": run_id, **close_extra}
+    if sizing:
+        close["sizing"] = sizing
+    if baked:
+        close["rerun_emit"] = baked
+    action = {"op": "research.close", "params": close}
+    literal = re.sub(r'"(\w+)": ', r"\1: ", json.dumps(action))  # emitted scripts leave object keys bare
+    (base / f"{run_id}.workflow.mjs").write_text(f"const NEXT_ACTION = {literal};\n", encoding="utf-8")
     receipt = {
         "brief": f"{RUN_DIR_ROOT}/{run_id}/ask.md",
-        "segments": [{"flags": {}, "lists": {}, "pipeline": "repo", "segment": "repo"}],
+        "segments": [{"flags": {}, "lists": {}, "pipeline": p, "segment": p} for p in pipelines],
     }
     (base / f"{run_id}.workflow.mjs.emitted.json").write_text(json.dumps(receipt), encoding="utf-8")
 
@@ -110,11 +120,54 @@ def test_two_fires_under_one_parent_recompute_the_older_childs_own_input(repo: P
     assert _call(repo, OTHER)["params"]["ask"] == "newer ask"
 
 
-def test_no_journal_naming_the_run_refuses_and_never_borrows_a_siblings_input(repo: Path) -> None:
+def test_no_journal_recomputes_from_the_runs_own_script_and_never_borrows_a_siblings_input(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    _emit_run(repo, RUN)
+    pipeline_run.mark_halted(repo, RUN, "repo.tool-gate")
+    _journal(repo / "fires", "new", OTHER, {"from_sizing": "other.yaml", "ask": "sibling ask"}, 2000)
+    params = _call(repo)["params"]
+    assert params["from_sizing"] == SIZING and "ask" not in params and "pipeline" not in params
+    assert params["scratch_dir"] == (repo / RUN_DIR_ROOT / RUN).as_posix()
+    assert params["target_root"] == repo.as_posix()
+
+
+def test_a_durable_halt_record_alone_is_eligible_and_the_baked_values_are_recomputed(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    baked = {"research": True, "ask": "own ask", "scratch_dir": "/old", "target_root": "/old"}
+    _emit_run(repo, RUN, sizing=None, baked=baked, pipelines=("repo", "web"))
+    rec = pipeline_run.state_run_dir(repo, RUN)
+    rec.mkdir(parents=True)
+    (rec / "halted.json").write_text("{}", encoding="utf-8")
+    assert _call(repo)["params"] == {
+        "ask": "own ask", "research": True, "target_root": repo.as_posix(),
+        "scratch_dir": (repo / RUN_DIR_ROOT / RUN).as_posix(),
+    }
+
+
+@pytest.mark.parametrize(
+    "emitted",
+    [
+        {"baked": None},
+        {"local_root": "/elsewhere"},
+        {"sizing": None, "baked": {"research": True}, "pipelines": ("repo", "web")},
+    ],
+)
+def test_no_journal_and_records_that_carry_too_little_refuse_in_one_line(repo: Path, emitted: dict) -> None:
+    _emit_run(repo, RUN, **emitted)
+    _hold(repo, RUN)
+    with pytest.raises(CallerFacingValidationError) as refused:
+        _call(repo)
+    assert "\n" not in str(refused.value)
+
+
+def test_a_script_naming_another_run_is_not_borrowed(repo: Path) -> None:
     _emit_run(repo, RUN)
     _hold(repo, RUN)
-    _journal(repo / "fires", "new", OTHER, {"from_sizing": SIZING, "chain_parent": PARENT}, 2000)
-    with pytest.raises(CallerFacingValidationError, match="no fire journal records"):
+    script = repo / RUN_DIR_ROOT / f"{RUN}.workflow.mjs"
+    script.write_text(script.read_text(encoding="utf-8").replace(RUN, OTHER), encoding="utf-8")
+    with pytest.raises(CallerFacingValidationError, match="no re-runnable one"):
         _call(repo)
 
 
@@ -153,3 +206,19 @@ def test_the_op_writes_nothing(repo: Path) -> None:
     before = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*"))
     _call(repo)
     assert sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*")) == before
+
+
+def test_a_halted_rerun_is_answered_from_the_run_it_reran(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    rerun = "pipeline-scouts-20261222T120000-a1b2c3"
+    _emit_run(repo, RUN)
+    script = repo / RUN_DIR_ROOT / f"{rerun}.workflow.mjs"
+    script.write_text("return {};\n", encoding="utf-8")
+    (script.parent / f"{script.name}.emitted.json").write_text(
+        json.dumps({"brief": f"{RUN_DIR_ROOT}/{RUN}/ask.md", "pipeline": "scouts"}), encoding="utf-8")
+    with pytest.raises(CallerFacingValidationError, match="neither halted nor held"):
+        _call(repo, rerun)
+    pipeline_run.mark_halted(repo, rerun, "scouts.x")
+    params = _call(repo, rerun)["params"]
+    assert params["from_sizing"] == SIZING and params["scratch_dir"].endswith(f"{RUN_DIR_ROOT}/{RUN}")

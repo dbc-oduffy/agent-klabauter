@@ -8,6 +8,7 @@ its two fixed graces are scaled with it, so the proportions are the production o
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -194,6 +195,13 @@ def _arrange_adopt(mp, root, stall, trigger):
 
 
 def _arrange_carry_inbox(mp, root, stall, trigger):
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
+
+    # A slice marker with no parent record on disk is ignored, and then nothing is filed to carry.
+    parent = root / c.parent_record_rel(PARENT_ID)
+    parent.parent.mkdir(parents=True, exist_ok=True)
+    record = c.ParentRecord(parent_id=PARENT_ID, runs=(c.SiblingRun(RESERVED_ID, "a"),))
+    parent.write_text(json.dumps(record.to_json()), encoding="utf-8")
     mp.setattr(mod, "_slice_deny", lambda r, m: None)
     mp.setattr(mod, "_slice_advisory", lambda r, m: "")
     mp.setattr(requirements_ledger, "carry_inbox", stall.block)
@@ -275,17 +283,25 @@ def _fail_open_mkdir(mp, root, stall):
     mp.setattr(Path, "mkdir", _during_overrun(Path.mkdir, stall, lambda path, *a, **k: Path(path) == state))
 
 
+def _unspoolable_refire(mp):
+    """An overrun refire is spooled and allowed; only one that cannot be spooled is denied and logged."""
+    mp.setattr(mod, "_refire_fallback_spool", lambda *a, **k: None)
+
+
 def _refusal_log_mkdir(mp, root, stall):
+    _unspoolable_refire(mp)
     log_dir = root / mod.REFUSAL_LOG_REL
     mp.setattr(Path, "mkdir", _during_overrun(Path.mkdir, stall, lambda path, *a, **k: Path(path) == log_dir.parent))
 
 
 def _refusal_log_append(mp, root, stall):
+    _unspoolable_refire(mp)
     name = Path(mod.REFUSAL_LOG_REL).name
     mp.setattr(Path, "open", _during_overrun(Path.open, stall, lambda path, *a, **k: Path(path).name == name))
 
 
 def _refusal_log_trim(mp, root, stall):
+    _unspoolable_refire(mp)
     from coordinator_core import atomic_replace
     from coordinator_core.ops.dispatch_emit import emit_failure
 
@@ -317,8 +333,6 @@ def test_stalled_caller_thread_leg_after_the_join_answers_inside_the_budget(leg,
 
 def test_stalled_reconcile_running_on_a_running_predecessor_answers_inside_the_budget(tmp_path, monkeypatch, stalls):
     """Control: `_status_of` reconciles a `running` predecessor on the worker; the join bounds it."""
-    import json
-
     from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
     from coordinator_core.ops.dispatch_emit import sibling_hold
 
@@ -349,13 +363,14 @@ def test_stalled_leg_cases_stay_under_the_process_time_bar(tmp_path, monkeypatch
     _assert_answered(envelope, elapsed, "process-time", names=_RESUME_NAMES)
 
 
-def test_overrun_refire_answers_a_named_refusal_with_every_caller_leg_healthy(tmp_path, monkeypatch, stalls):
+def test_overrun_refire_is_spooled_and_allowed_with_every_caller_leg_healthy(tmp_path, monkeypatch, stalls):
     root = _repo(tmp_path, monkeypatch)
     _overrun_by_recompose(monkeypatch, stalls)
     envelope, elapsed = _drive(root)
     hso = envelope["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "deny"
-    assert RUN_ID in hso["permissionDecisionReason"] and "outran the hook budget" in hso["permissionDecisionReason"]
+    assert hso["permissionDecision"] == "allow", hso.get("permissionDecisionReason")
+    assert hso["permissionDecisionReason"].startswith("SPOOLED (cold fire failed: ")
+    assert "SPOOLED as" in hso["permissionDecisionReason"]
     assert elapsed < mod._caller_budget_s()
 
 

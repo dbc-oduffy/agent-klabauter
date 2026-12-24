@@ -54,5 +54,24 @@ def test_record_round_trips_and_wins_over_journal(tmp_path: Path) -> None:
     assert run_stage_lookup.read({"session_id": SESSION, "agent_id": "a2"}, projects_root=tmp_path)["stage"] == "second"
 
 
+def test_sibling_transcripts_newest_first_on_disk_only_never_own(tmp_path: Path) -> None:
+    ids = ["a1", "a2", "a3", "a4", "me"]
+    wf = _wf(tmp_path, "wf_aaa", [_started(i, "x") for i in ids])
+    for agent_id in ("a1", "a2", "a4", "me"):
+        (wf / f"agent-{agent_id}.jsonl").write_text("{}\n", encoding="utf-8")
+    (wf / "agent-unstarted.jsonl").write_text("{}\n", encoding="utf-8")
+
+    def names(**kwargs):
+        return [p.name for p in run_stage_lookup.sibling_transcripts(wf, "me", **kwargs)]
+
+    assert names() == ["agent-a4.jsonl", "agent-a2.jsonl", "agent-a1.jsonl"]
+    assert names(limit=2) == ["agent-a4.jsonl", "agent-a2.jsonl"]
+    assert names(limit=0) == []
+
+
+def test_sibling_transcripts_missing_journal_is_empty(tmp_path: Path) -> None:
+    assert run_stage_lookup.sibling_transcripts(tmp_path / "absent", "a1") == []
+
+
 def test_record_to_missing_dir_does_not_raise(tmp_path: Path) -> None:
     run_stage_lookup.record(tmp_path / "absent", "a1", "wf_x", "s")

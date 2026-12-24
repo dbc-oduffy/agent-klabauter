@@ -4,6 +4,7 @@ The key is sha256 over the measured head sha, the sorted repo-relative POSIX tar
 of each overlay file the leg carries. Unknown is a miss: an unreadable store, an unreadable overlay, an
 unsafe run id or a head that cannot be read never yields a hit. Only a `pass` or `fail` verdict is stored;
 an error or infra result is re-measured, never replayed. The store lives in the run's record directory.
+Each entry also holds its targets and per-test outcomes beside the verdict, which `node_verdict` reads.
 """
 from __future__ import annotations
 
@@ -94,17 +95,21 @@ def key_for(root, run_id: Optional[str], targets: Sequence[str], *, head_sha: Op
         head = head_sha or git_state.head_sha(root)
         if not head:
             return None
-        if call_io_scope.scope_open():
-            overlay = overlay_blob_shas(root, run_id)
-        else:
-            # One scope for the key: the overlay split reads the co-tenant indexes once, not once per path.
-            with call_io_scope.call_io_scope():
-                overlay = overlay_blob_shas(root, run_id)
+        overlay = _scoped_overlay(root, run_id)
         if overlay is None:
             return None
         return reuse_key(head, normalize_targets(root, targets), overlay, extra)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _scoped_overlay(root: Path, run_id: str) -> Optional[dict[str, str]]:
+    """`overlay_blob_shas` inside one `call_io_scope`, so the overlay split reads the co-tenant indexes once,
+    not once per path."""
+    if call_io_scope.scope_open():
+        return overlay_blob_shas(root, run_id)
+    with call_io_scope.call_io_scope():
+        return overlay_blob_shas(root, run_id)
 
 
 def _store_path(root, run_id: str) -> Optional[Path]:
@@ -133,11 +138,12 @@ _UNCHECKED = object()
 
 
 def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECKED, node_only: bool = False) -> Optional[dict]:
-    """The stored verdict, or None. Match a given base SHA and remeasure node-only passes without evidence."""
+    """The stored verdict, or None. A `base_sha` given must equal the recorded one; an entry with no `nodes` map, and a
+    `node_only` pass without node evidence, is a miss, so it is measured again."""
     if not run_id or not key:
         return None
     entry = _read_store(_store_path(root, run_id)).get(key)
-    if not isinstance(entry, dict) or entry.get("key") != key:
+    if not isinstance(entry, dict) or entry.get("key") != key or not isinstance(entry.get("nodes"), dict):
         return None
     result = entry.get("result")
     if not isinstance(result, dict) or result.get("status") not in REUSABLE_STATUSES:
@@ -149,8 +155,71 @@ def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECK
     return result
 
 
-def record(root, run_id: Optional[str], key: Optional[str], result: Mapping, *, base_sha: Optional[str] = None) -> bool:
-    """Store `result` under `key`; True when written. A non-reusable status, a reused result or any write failure stores nothing."""
+#: Result keys by which a leg says that a peer's edit may have made it green.
+_PEER_KEYS = ("peer_edits_unread", "peer_edits_shared", "peer_edits_unclaimed_tests", "peer_edits_data_unchecked")
+
+
+def _pass_proves_nothing(result: Mapping, head_sha: str) -> bool:
+    """True when a pass in this leg may come from a peer's uncommitted edit or was not measured at `head_sha`."""
+    verdict = result.get("peer_edits_verdict")
+    return bool(
+        result.get("over_budget") or result.get("incomplete_evidence") or result.get("revision_check_skipped")
+        or result.get("head_sha") not in (None, head_sha)
+        or verdict not in (None, "pass") or (result.get("peer_edits") and verdict != "pass")
+        or any(result.get(k) for k in _PEER_KEYS)
+    )
+
+
+def node_verdict(root, run_id: Optional[str], node: str, *, head_sha: Optional[str]) -> tuple[str, int]:
+    """`(state, matched tests)` for `node` from the newest stored leg at `head_sha` and the current overlay;
+    state is passed, failed, skipped, not-run or unmeasured. A node that is not itself a test id (a
+    parametrized function, a class, a file) is failed by any leg that failed a matched test, is otherwise answered
+    only by a leg whose targets cover all of it, and is passed only when every matched test passed. A pass of a leg
+    that `_pass_proves_nothing` names is passed over; its failure still counts. Reads only;
+    any unreadable input is unmeasured."""
+    unmeasured = ("unmeasured", 0)
+    if not run_id or not node or not head_sha:
+        return unmeasured
+    try:
+        root = Path(root)
+        entries = _read_store(_store_path(root, run_id))
+        if not entries:
+            return unmeasured
+        overlay = _scoped_overlay(root, run_id)
+        if overlay is None:
+            return unmeasured
+        alone = normalize_targets(root, [node])
+        asked_alone = False
+        for key, entry in reversed(list(entries.items())):
+            if not isinstance(entry, dict) or entry.get("key") != key:
+                continue
+            result, nodes, targets = entry.get("result"), entry.get("nodes"), entry.get("targets")
+            if (not isinstance(result, dict) or result.get("status") not in REUSABLE_STATUSES
+                    or not isinstance(nodes, dict) or not isinstance(targets, list)
+                    or reuse_key(head_sha, targets, overlay, entry.get("extra") or ()) != key):
+                continue
+            void = _pass_proves_nothing(result, head_sha)
+            if node in nodes and not (void and nodes[node] == "passed"):
+                return nodes[node], 1
+            covered = (not any(t.startswith("-") for t in targets)
+                       and any(node == t or node.startswith((t + "::", t.rstrip("/") + "/")) for t in targets))
+            found = [v for i, v in nodes.items() if i.startswith((node + "[", node + "::"))]
+            # A partial leg cannot pass a group, but its failure is not outvoted by an older full pass.
+            if found and (covered or "failed" in found):
+                state = next((s for s in ("failed", "skipped", "not-run") if s in found), "passed")
+                if not (void and state == "passed"):
+                    return state, len(found)
+            asked_alone = asked_alone or (targets == alone and not void)
+        return ("not-run", 0) if asked_alone else unmeasured
+    except Exception:  # noqa: BLE001 -- unknown is unmeasured, never a credit
+        return unmeasured
+
+
+def record(root, run_id: Optional[str], key: Optional[str], result: Mapping, *, base_sha: Optional[str] = None,
+           targets: Sequence[str] = (), nodes: Optional[Mapping[str, str]] = None, extra: Sequence[str] = ()) -> bool:
+    """Store `result` under `key`, with the leg's `targets`, `nodes` outcomes and the key's `extra` tokens beside
+    it; True when written.
+    A non-reusable status, a reused result or any write failure stores nothing."""
     if not run_id or not key or result.get("status") not in REUSABLE_STATUSES or result.get("reused"):
         return False
     path = _store_path(root, run_id)
@@ -159,7 +228,8 @@ def record(root, run_id: Optional[str], key: Optional[str], result: Mapping, *, 
     try:
         entries = _read_store(path)
         entries.pop(key, None)
-        entries[key] = {"key": key, "base_sha": base_sha, "result": dict(result)}
+        entries[key] = {"key": key, "base_sha": base_sha, "result": dict(result),
+                        "targets": normalize_targets(root, targets), "nodes": dict(nodes or {}), "extra": sorted(extra)}
         while len(entries) > MAX_ENTRIES:
             entries.pop(next(iter(entries)))
         path.parent.mkdir(parents=True, exist_ok=True)

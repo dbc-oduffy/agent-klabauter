@@ -87,6 +87,7 @@ EXEMPT = {
     "block_clone_shaped_cruft": "tokenized via resolve_command_positions; fires on a repo-root clone shape with live path state",
     "refuse_unrecordable_detached_spawn": "classifies the detach shape through the spawn ledger's detach_shape, not a bare command word",
     "block_symlink_escape_bash_write": "matches write sinks from the shared parse-only iterator and tokenizes ln, not a bare command word",
+    "block_doctrine_guard_lowering": "tokenized via _tokenize_full_command and the segment resolver; denies a break-glass invocation or a level-key write, not a quoted mention",
     "roster": "guard registry; matches nothing",
     "p4_verb_fence": "already strips heredocs; fires only with a p4 fence configured",
     "commit_tripwires": "seven tripwires over staged state; the one command-reading check calls _awk_quote_aware_split",

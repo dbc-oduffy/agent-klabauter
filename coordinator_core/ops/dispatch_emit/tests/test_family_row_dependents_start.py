@@ -72,7 +72,7 @@ def test_dependent_of_a_done_family_row_dispatches():
 
 
 def test_dependent_of_a_family_result_object_row_dispatches():
-    out = _go({**_RECORD["attempts"][0], "verdict": "OK", "family": "codex"})
+    out = _go({**_RECORD["attempts"][0], "verdict": "OK", "family": "codex", "family_authored": True})
 
     assert out["dispatched"] == ["C2"]
 

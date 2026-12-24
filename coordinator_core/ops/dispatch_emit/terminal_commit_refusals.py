@@ -1096,11 +1096,14 @@ def _landing_integrity_gate(
     if hp_settled:
         # A non-live peer's hunk never refuses: the commit carries a blob of only this run's hunks.
         extra["supplied_blobs"] = {p: s["blob"] for p, s in hp_settled.items()}
+        from coordinator_core.ops.dispatch_emit.release_halted_path import release_call
+
+        calls = {p: release_call(worktree_root, s["owner"], p) for p, s in hp_settled.items()}
         extra.setdefault("provenance", []).extend(
             {
                 "path": p, "reason": "foreign-hunk-settled",
                 "detail": f"lines {s['lines']} belong to run {s['owner']} (not live): left dirty in the worktree, "
-                "not committed",
+                "not committed" + (f"; release with {calls[p]}" if calls[p] else ""),
             }
             for p, s in hp_settled.items()
         )
@@ -1497,8 +1500,10 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
         return {}
     from coordinator_core import dispatch_abandon
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import DELIVERY_NOTE_DIR, RECORD_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.halt_record_pathspec import run_record_pathspec
     from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+    from coordinator_core.ops.dispatch_emit.shipped_claims import SHIPPED_CLAIM_REFUSED
     from coordinator_core.warm.entry_seam import OpUnavailableError
 
     try:
@@ -1506,6 +1511,9 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
             return {}
         owed = run_record_set(worktree_root, run_id)
         paths = [*owed.untracked, *owed.dirty_tracked]
+        if reply.get("refused") == SHIPPED_CLAIM_REFUSED:
+            # trap: the note is what was refused; committing it would publish the unbacked claim.
+            paths = [p for p in paths if p != f"{DELIVERY_NOTE_DIR}/{run_id}.md"]
         if not paths:
             return {}
         supplied: dict = {}
@@ -1520,6 +1528,7 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
             "paths": paths,
             "message": f"warp run {run_id}: record of refused terminal ({reply.get('refused')})",
             "carry_stopped_runs": False,
+            hrc.ALLOW_SET_PARAM: run_record_pathspec(run_id, f"{RECORD_DIR_ROOT}/{run_id}", named=paths),
         }
         if supplied:
             commit_params["supplied_blobs"] = supplied

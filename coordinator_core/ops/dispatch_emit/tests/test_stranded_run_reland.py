@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 SIBLING_RUN = f"ask-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-bbbbbb"
 SIBLING_PATH = "docs/sibling.md"
 _PEER_SID = "99999999-8888-7777-6666-555555555555"
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_MET = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "the landed diff"}]}
 
 
 def _sibling_live(root) -> None:
@@ -73,6 +73,8 @@ def test_a_stranded_run_refires_and_lands_its_own_product_without_the_siblings_d
     _put(halted, RESIDUE, "b = 1\nforeign = 9\n")
     _git(halted, "commit", "-q", "-am", "foreign edit after the run base")
     _put(halted, RESIDUE, "b = 2\n")
+    # Emit writes every run's record run.json; the reland remedy reads the sizing from it.
+    _put(halted, f"state/warp/{RUN2}/run.json", json.dumps({"sizing_rel": SIZING}))
     _sibling_live(halted)
     monkeypatch.setattr(touch_record, "session_live", lambda sid, cwd=None: True)
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {RESIDUE: "reviewer"})

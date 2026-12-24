@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import core, scope, touch_record
+from coordinator_core.testing import git_setup
 
 # _git and the repo fixture run real git; needs a real process.
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
         cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

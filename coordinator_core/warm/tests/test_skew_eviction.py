@@ -12,6 +12,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core import lifecycle
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import client, skew
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -92,7 +93,7 @@ def test_client_token_ignores_a_missing_git_dir_when_the_tree_is_stamped(tmp_pat
 
 
 @pytest.mark.skipif(
-    subprocess.run(
+    git_setup.run(
         ["git", "--version"], capture_output=True, **no_console_creationflags()
     ).returncode
     != 0,
@@ -101,34 +102,34 @@ def test_client_token_ignores_a_missing_git_dir_when_the_tree_is_stamped(tmp_pat
 def test_client_token_raises_for_unstamped_clone_across_a_real_git_checkout(tmp_path):
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "clone", "--quiet", str(origin), str(work)], **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "--quiet", "--bare", str(origin)], **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "clone", "--quiet", str(origin), str(work)], **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs())
 
     env_args = [
         "-c", "user.email=test@example.com",
         "-c", "user.name=Test",
     ]
     (work / "f.txt").write_text("one\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work)] + env_args + ["add", "f.txt"], **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work)] + env_args + ["commit", "--quiet", "-m", "init"],
         **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work), "push", "--quiet", "origin", "HEAD:main"],
         **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work), "checkout", "--quiet", "-b", "candidate"],
         **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work), "push", "--quiet", "origin", "HEAD:candidate"],
         **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(work), "checkout", "--quiet", "-B", "main", "--track", "origin/main"],
         **_GIT_SUBPROCESS_KWARGS, **no_console_passthrough_kwargs(),
     )
@@ -137,7 +138,7 @@ def test_client_token_raises_for_unstamped_clone_across_a_real_git_checkout(tmp_
         skew.compute_client_token(work)
     time.sleep(0.01)
 
-    checkout = subprocess.run(
+    checkout = git_setup.run(
         ["git", "-C", str(work), "checkout", "-B", "candidate", "--track", "origin/candidate"],
         capture_output=True,
         text=True,

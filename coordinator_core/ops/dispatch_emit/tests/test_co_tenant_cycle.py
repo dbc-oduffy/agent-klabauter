@@ -12,6 +12,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import co_tenant_cycle, live_run_index, run_token, stage_wait
+from coordinator_core.testing import git_setup
 
 SHARED = "bin/agent-klabauter-doctor-probe.py"
 # trap: halts older than `halted_withheld_index.stale_after_days` are ignored, so a fixed date in a run id expires.
@@ -160,7 +161,7 @@ def test_walk_spawns_nothing(repo, monkeypatch) -> None:
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         input=data, capture_output=True, check=True,
     ).stdout.decode().strip()

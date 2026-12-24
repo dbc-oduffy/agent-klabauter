@@ -7,6 +7,7 @@ and parks."""
 from __future__ import annotations
 
 
+import subprocess
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
 import pytest
@@ -19,10 +20,10 @@ SEEDS = ("t/test_x.py::test_a",)
 def test_same_blob_content_reads_the_object_store_up_to_line_endings(tmp_path):
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     shas = []
     for body in (b"a\nb\n", b"a\r\nb\r\n", b"a\nc\n"):
-        out = subprocess.run(["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"], input=body, capture_output=True, check=True)
+        out = subprocess.run(["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"], input=body, capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         shas.append(out.stdout.decode().strip())
 
     assert cov._same_blob_content(tmp_path, shas[0], shas[1])

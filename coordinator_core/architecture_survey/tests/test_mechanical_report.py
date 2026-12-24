@@ -38,13 +38,15 @@ def _need(payload, covered: bool = True, reason=None):
 
 def _structure(rows, edges, *, rows_covered: bool = True, edges_covered: bool = True):
     return {
-        "index": {"commit": "unstated", "commits_behind": 0, "state": "behind", "dropped_paths": 0, "unindexed": []},
+        "index": {"commit": None, "commits_behind": None, "state": "unmeasured", "dropped_paths": None,
+                  "unindexed": None, "reason": "not measured in this fixture"},
         "systems": [],
         "needs": {
             "file-index": _need([{"path": p, "system": s} for p, s in rows], rows_covered, None if rows_covered else "no"),
             "edges": _need({"edges": [{"from_system": a, "to_system": b, "weight": w} for a, b, w in edges]},
                            edges_covered, None if edges_covered else "no"),
             "system-map": _need({"systems": []}, False, "not fetched"),
+            "last-touch": _need(None, False, "not fetched"),
         },
     }
 
@@ -123,6 +125,11 @@ def test_no_baseline_means_no_delta_not_everything_added(tmp_path: Path) -> None
     assert "no committed baseline" in report["legs"]["connectivity-matrix"]["detail"]
 
 
+def test_baseline_rows_accept_a_line_count_and_skip_unmapped_rows() -> None:
+    block = f"{render.BEGIN_MARKER}\n```\na.py -> x\nb.py -> y 12\nunmapped: c.py 3\n```\n{render.END_MARKER}\n"
+    assert mr._baseline_file_rows(block) == {("a.py", "x"), ("b.py", "y")}
+
+
 def test_ordered_prefix_baseline_counts_only_the_files_section() -> None:
     assert mr._baseline_file_rows(
         "## Directory → system rules\n\n## Files\n"
@@ -154,8 +161,11 @@ def test_dead_path_rows_keep_only_dead_kinds_and_extract_the_cited_path() -> Non
 def test_rag_unavailable_fallback_names_the_real_reason_and_default_opts_edges_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
+    currency = []
+
     def fake_fetch(root, run_dir, pages, *, costs):
         calls.append(costs["needs"]["edges"].get("fetch"))
+        currency.append(costs.get("index_currency", {}).get("fetch"))
         if costs["needs"]["edges"].get("fetch") is True:
             raise mr.structure_mod.StructureUnavailable("rag answered for another project")
         s = _structure([], [], edges_covered=False)
@@ -167,6 +177,16 @@ def test_rag_unavailable_fallback_names_the_real_reason_and_default_opts_edges_i
     assert calls == [True, False]
     assert "rag answered for another project" in structure["needs"]["edges"]["reason"]
     assert "door-over-bar" not in structure["needs"]["edges"]["reason"]
+    assert currency[1] is False
+    for name in ("system-map", "last-touch"):
+        assert structure["needs"][name]["reason"] == structure["needs"]["edges"]["reason"]
+
+
+def test_matrix_leg_names_the_edges_need_door(tmp_path: Path) -> None:
+    structure = _atlas(tmp_path, ROWS, EDGES)
+    structure["needs"]["edges"]["door"] = "project_structure_map"
+    report = mr.build_report(tmp_path, structure, [])
+    assert report["legs"]["connectivity-matrix"]["producer"] == "project_structure_map"
 
 
 def test_fetch_structure_keeps_covered_edges_when_rag_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

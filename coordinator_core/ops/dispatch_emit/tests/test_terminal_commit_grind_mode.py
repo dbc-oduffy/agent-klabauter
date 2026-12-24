@@ -88,13 +88,15 @@ def test_untracked_deletion_is_already_true_not_dropped_or_refused(repo):
 
 
 def test_ledger_root_path_is_dropped_and_stays_untracked(repo):
-    evidence = repo / EVIDENCE
-    evidence.parent.mkdir(parents=True)
-    evidence.write_text("done\n", encoding="utf-8")
-    out = _call(repo, [_row("r1", ["a.py", EVIDENCE])])
+    foreign = EVIDENCE.replace(RUN, "20260101T000000Z")
+    for rel in (foreign, EVIDENCE):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("done\n", encoding="utf-8")
+    out = _call(repo, [_row("r1", ["a.py", foreign, EVIDENCE])])
     assert out["committed"] is True
-    assert {"row_id": "r1", "path": EVIDENCE, "reason": "ledger-root"} in out["dropped"]
-    assert _status(repo)[EVIDENCE] == "??"
+    assert out["dropped"] == [{"row_id": "r1", "path": foreign, "reason": "ledger-root"}]
+    assert _status(repo)[foreign] == "??"
+    assert EVIDENCE in _head_files(repo)
 
 
 def test_tracked_deletion_lands_with_removal_phrase(repo):
@@ -156,20 +158,20 @@ def test_repeat_call_returns_the_landed_result_without_a_second_commit(repo):
     token = run_token.mint(repo, RUN, "run.mjs")
     first = _call(repo, [_row("r1", ["a.py"])], run_token=token)
     assert first["committed"] is True
-    head = _git(["rev-parse", "HEAD"], repo)
+    head = _git(["rev-parse", "HEAD"], repo).strip()
     ledger_dir = repo / "state" / "queue-grind" / PROFILE
     ledger_dir.mkdir(parents=True)
     (ledger_dir / "r1.jsonl").write_text("{}\n", encoding="utf-8")
+    # A row the spent receipt lacks lands in one follow-up commit that never re-lands r1.
     second = _call(repo, [_row("r1", ["a.py"]), _row("r2", ["b.py"])], run_token=token)
-    assert second["committed"] is True and second["already_landed"] is True
-    assert second["sha"] == first["sha"]
-    assert [r["row_id"] for r in second["rows"]] == ["r1"]
-    assert second["dropped"] == []
-    assert [u["row_id"] for u in second["unlanded"]] == ["r2"]
-    assert first["sha"] in second["unlanded"][0]["reason"]
+    assert second["committed"] is True and second["unlanded"] == [], second
+    assert second["rows"][0]["sha"] == first["sha"]
+    assert _git(["rev-list", "--count", f"{head}..HEAD"], repo).strip() == "1"
+    assert _head_files(repo) == {"b.py"}
+    head = _git(["rev-parse", "HEAD"], repo)
+    third = _call(repo, [_row("r1", ["a.py"]), _row("r2", ["b.py"])], run_token=token)
+    assert third["committed"] is True and third["already_landed"] is True, third
     assert _git(["rev-parse", "HEAD"], repo) == head
-    assert _status(repo)["b.py"] == " M"
-    assert (ledger_dir / "r1.jsonl").exists()
 
 
 def test_repeat_call_with_a_wrong_token_is_still_refused(repo):

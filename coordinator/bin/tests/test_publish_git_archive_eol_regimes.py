@@ -44,6 +44,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -57,7 +58,7 @@ _LF_BODY = b"line one\nline two\nline three\n"
 
 
 def _git(*args: str, cwd: Path, capture: bool = False):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
@@ -166,7 +167,7 @@ def test_extract_git_archive_matches_blob_bytes_text_auto_regime(tmp_path):
 
 
 def _archive_member_bytes(root: Path, sha: str, rel_path: str, git_c_args: list[str]) -> bytes:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(root), *git_c_args, "archive", "--format=tar", sha, "--", rel_path],
         capture_output=True,
         check=True,

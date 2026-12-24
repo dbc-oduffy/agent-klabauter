@@ -128,11 +128,11 @@ def test_write_sets_statement_while_unaccepted_and_mode_while_absent(repo: Path)
         repo,
         str(path),
         _decision("M"),
-        exit_criterion="Ship it",
+        exit_criterion="`coordinator-invoke sizing.assemble` ships it",
         interaction_mode="ceo",
     )
     doc = _load(path)
-    assert doc["exit_criterion"]["statement"] == "Ship it"
+    assert doc["exit_criterion"]["statement"] == "`coordinator-invoke sizing.assemble` ships it"
     assert doc["exit_criterion"]["accepted"]["source"] == "engine-size-rule"
     assert doc["interaction_mode"] == "ceo"
 

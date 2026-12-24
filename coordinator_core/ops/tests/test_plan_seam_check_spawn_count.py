@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops import plan_seam_check as op
 
@@ -20,7 +21,7 @@ ROW = "- id: R{j}\n  title: t\n  surface: s\n  change_kind: code-edit\n  writes:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -7,8 +7,10 @@ import jsonschema
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _MANIFEST_SCHEMA, compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD, StageManifest
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, ledger_halt_start
 import pytest
+
+pytestmark = pytest.mark.usefixtures("readable_bodies")
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
@@ -29,7 +31,7 @@ def _script(monkeypatch) -> str:
 
 
 def _halt(script: str) -> str:
-    start = script.index("halted: 'ledger-check'")
+    start = ledger_halt_start(script)
     return script[start : script.index("}; }", start)]
 
 
@@ -41,9 +43,10 @@ def test_the_rulable_set_reads_the_manifest_then_the_resume_verdict(monkeypatch:
 def test_revise_instruction_lists_only_blocking_ids_in_the_rulable_set(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
     assert "const _blkRulable = _blkIds.filter((id) => _rulable.includes(id));" in script
+    assert "const _blkRulableOk = _blkRulable.filter(" in script
     text = _halt(script)
-    assert "_blkRulable.length ?" in text
-    assert "out_of_scope: [' + _blkRulable.join(', ') + ']" in text
+    assert "_blkRulableOk.length ?" in text
+    assert "out_of_scope: [' + _blkRulableOk.join(', ') + ']" in text
     assert "out_of_scope: [row ids]" not in text
 
 
@@ -51,9 +54,9 @@ def test_non_register_ids_are_named_in_their_own_clause(monkeypatch: pytest.Monk
     script = _script(monkeypatch)
     assert "const _blkForeign = _blkIds.filter((id) => !_rulable.includes(id));" in script
     text = _halt(script)
-    assert "_blkForeign.length ?" in text
+    assert "(_blkForeign.length && !_emptyVerdict) ?" in text
     assert "are not open register rows (met, waived or ruled out at stage)" in text
-    assert text.index("_blkRulable.length ?") < text.index("_blkForeign.length ?")
+    assert text.index("_blkRulableOk.length ?") < text.index("(_blkForeign.length && !_emptyVerdict) ?")
 
 
 def test_halted_carries_the_plan_and_next_action_the_refire(monkeypatch: pytest.MonkeyPatch) -> None:

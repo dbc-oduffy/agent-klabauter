@@ -85,10 +85,15 @@ def _author(root: Path, rel: str, text: str) -> None:
     )
 
 
-def _record_dir(root: Path) -> list:
+def _record_dir(root: Path, *, cross_box: bool = False) -> list:
+    """Write a record dir and return the files a landing commits: only cross-box ones, none unless asked."""
     _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"run_id": RUN}))
     _write(root, f"{RECORD_DIR_ROOT}/{RUN}/ask.md", "ask\n")
-    return [f"{RECORD_DIR_ROOT}/{RUN}/run.json", f"{RECORD_DIR_ROOT}/{RUN}/ask.md"]
+    records = [f"{RECORD_DIR_ROOT}/{RUN}/{name}" for name in ("ask.md", "run.json")]
+    if cross_box:
+        _write(root, f"{RECORD_DIR_ROOT}/{RUN}/returns.json", "{}\n")
+        records.append(f"{RECORD_DIR_ROOT}/{RUN}/returns.json")
+    return records
 
 
 def _land(root: Path, **extra) -> dict:
@@ -107,6 +112,13 @@ def _message(root: Path, rev: str = "HEAD") -> str:
     return _git(["log", "-1", "--format=%B", rev], root)
 
 
+def _assert_only_record_commit(root: Path, head: str, out: dict) -> None:
+    record = out["record_commit"]
+    assert _git(["rev-parse", "HEAD~1"], root).strip() == head
+    assert _tree(root) == sorted(record["paths"])
+    assert all(p.startswith(f"{RECORD_DIR_ROOT}/{RUN}/") for p in record["paths"]), record
+
+
 def _dirty(root: Path) -> set:
     return {ln[3:] for ln in _git(["status", "--porcelain", "-uall"], root).splitlines()}
 
@@ -114,7 +126,7 @@ def _dirty(root: Path) -> set:
 def test_lands_a_declared_write_and_the_record_dir_in_one_commit(repo) -> None:
     _author(repo, "src/a.py", "a = 1\n")
     _declare(repo, "src/a.py")
-    record = _record_dir(repo)
+    record = _record_dir(repo, cross_box=True)
     head = _git(["rev-parse", "HEAD"], repo).strip()
 
     out = _land(repo)
@@ -124,7 +136,7 @@ def test_lands_a_declared_write_and_the_record_dir_in_one_commit(repo) -> None:
     assert _tree(repo) == sorted(["src/a.py", *record])
     assert "Lands-Chunks: C1" in _message(repo)
     assert "Inline-Review: applies rev-stem -- execute-review: 1 slices, 0 fixes" in _message(repo)
-    assert set(out) <= land_run_contract.REPLY_KEYS | {"nothing_to_commit"}, set(out) - land_run_contract.REPLY_KEYS
+    assert {"committed", "sha", "review_stamp", "plan_status", "sizing_shipped"} <= set(out) & land_run_contract.REPLY_KEYS
     assert out["review_stamp"] == "deferred" and out["plan_status"] == "deferred"
     assert out["sizing_shipped"] is None
 
@@ -132,7 +144,7 @@ def test_lands_a_declared_write_and_the_record_dir_in_one_commit(repo) -> None:
 def test_a_call_carrying_only_task_output_path_lands_like_inline_params(repo, tmp_path: Path) -> None:
     _author(repo, "src/a.py", "a = 1\n")
     _declare(repo, "src/a.py")
-    record = _record_dir(repo)
+    record = _record_dir(repo, cross_box=True)
     digest = {"result": {"next_action": {"params": {
         "script_path": SCRIPT, "incomplete_chunks": [], "inline_review": dict(REVIEWED),
     }}}}
@@ -185,7 +197,9 @@ def test_an_unmet_ledger_refuses_before_any_write_and_leaves_the_token_redeemabl
     out = _land(repo, run_token=token)
 
     assert out["refused"] == "ledger-unmet"
-    assert _git(["rev-parse", "HEAD"], repo).strip() == head
+    assert out["record_commit"]["paths"] == [f"{RECORD_DIR_ROOT}/{RUN}/manifest.json"]
+    assert _git(["rev-parse", "HEAD~1"], repo).strip() == head
+    assert _tree(repo) == [f"{RECORD_DIR_ROOT}/{RUN}/manifest.json"]
     assert not (repo / RECORD_DIR_ROOT / RUN / "usage.json").exists()
     assert run_token.admits(repo, RUN, token, SCRIPT)
 
@@ -201,8 +215,8 @@ def test_an_ask_run_stamps_usage_as_the_landed_marker_and_lands_its_plan(repo, m
     assert out["committed"] is True, out
     usage = json.loads((repo / RECORD_DIR_ROOT / RUN / "usage.json").read_text(encoding="utf-8"))
     assert usage["as_of"] == "terminal-commit"
-    assert f"{RECORD_DIR_ROOT}/{RUN}/usage.json" in _tree(repo)
-    assert PLAN in _tree(repo)
+    assert f"{RECORD_DIR_ROOT}/{RUN}/usage.json" not in _tree(repo, out["sha"])
+    assert PLAN in _tree(repo, out["sha"])
 
 
 def test_blob_drift_refuses_and_leaves_the_token_redeemable(repo) -> None:
@@ -241,7 +255,7 @@ def test_undeclared_dirt_is_never_staged_and_surfaces_in_neither_list(repo) -> N
     _author(repo, "src/a.py", "a = 1\n")
     _author(repo, "src/claimed_but_undeclared.py", "x = 1\n")
     _declare(repo, "src/a.py")
-    record = _record_dir(repo)
+    record = _record_dir(repo, cross_box=True)
 
     out = _land(repo)
 
@@ -257,11 +271,12 @@ def test_a_peer_held_declared_path_is_withheld_whole_not_a_run_wide_refusal(repo
     run_token.mint(repo, "run-b", "b.mjs", session_id=SELF)
     _author(repo, "src/a.py", "a = 1\n")
     _declare(repo, "src/a.py")
-    record = _record_dir(repo)
+    record = _record_dir(repo, cross_box=True)
 
     out = _land(repo)
 
-    assert out["committed"] is True, out
+    assert out["refused"] == land_run.NOT_LANDED_REFUSED, out
+    assert out["unlanded_paths"] == ["src/a.py"]
     assert _tree(repo) == sorted(record)
     assert "src/a.py" in _dirty(repo)
     assert out["stranded"] == {"C1": ["src/a.py"]}
@@ -369,7 +384,7 @@ def test_nothing_credited_landing_refuses_and_names_the_stranded_work(repo) -> N
     out = _land(repo, held=[{"chunk": "C1", "reason": "waiting"}])
 
     assert out["committed"] is False and out["refused"] == "no-credited-chunk-landed", out
-    assert _git(["rev-parse", "HEAD"], repo).strip() == head
+    _assert_only_record_commit(repo, head, out)
 
 
 def test_no_credited_landing_halt_names_credit_chunks_before_finish_or_land(repo) -> None:
@@ -489,7 +504,7 @@ def test_a_recovery_blocked_chunk_a_fixed_remnant_covers_is_credited_and_lands(r
 
     assert out.get("refused") != "no-credited-chunk-landed", out
     assert out["committed"] is True, out
-    assert {"src/a.py", "src/b.py"} <= set(_tree(repo))
+    assert {"src/a.py", "src/b.py"} <= set(_tree(repo, out["sha"]))
 
 
 def test_a_recovery_blocked_chunk_with_no_fixed_remnant_stays_stranded_and_refuses(repo, monkeypatch: pytest.MonkeyPatch) -> None:

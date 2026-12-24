@@ -161,10 +161,10 @@ def install_stamps(ns: dict, emit: Callable[[dict], None], *, evaluate: Optional
 
     def firing(orig: Callable) -> Callable:
         def make(inner: Callable) -> Callable:
-            def wrapped(root: Any, run_id: str) -> Any:
+            def wrapped(root: Any, run_id: str, **kw: Any) -> Any:
                 stamp("fire_start")
                 try:
-                    return (fire or inner)(root, run_id)
+                    return fire(root, run_id) if fire else inner(root, run_id, **kw)
                 finally:
                     stamp("fire_end")
             return wrapped

@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 from coordinator_core.hooks import auto_push
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
 
@@ -38,8 +39,8 @@ def hermetic_git_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 def _repo(tmp_path, url):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", url], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(root), "remote", "add", "origin", url], check=True, **no_console_passthrough_kwargs())
     return root
 
 
@@ -62,7 +63,7 @@ def test_credentialless_https_remote_writes_no_row(tmp_path: Path, hermetic_git_
 
 def test_credential_helper_keeps_the_row(tmp_path: Path, hermetic_git_env) -> None:
     root = _repo(tmp_path, "https://github.com/org/repo")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "config", "credential.helper", "store"], check=True, **no_console_passthrough_kwargs(),
     )
     _feed(root)

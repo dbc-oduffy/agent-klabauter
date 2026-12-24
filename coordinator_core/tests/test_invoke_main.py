@@ -122,7 +122,11 @@ def _make_env(**overrides: str) -> dict[str, str]:
 #:
 #: Deliberately a prefix ALLOWLIST, not a regex over the whole stream: an unrecognised
 #: line is still a failure, which is the property these assertions are for.
-_BENIGN_STDERR_PREFIXES = ("[warm-settings]",)
+_BENIGN_STDERR_PREFIXES = (
+    "[warm-settings]",
+    # The quarantine HOME seeds only the legacy settings-home name.
+    "coordinator: settings home is still the legacy ",
+)
 
 
 def _stderr_noise(result: subprocess.CompletedProcess) -> str:
@@ -277,7 +281,7 @@ def test_invalid_params_json_writes_to_stderr():
 
     # stderr must contain a JSON-RPC 2.0 error envelope.
     assert result.stderr.strip(), "stderr must be non-empty on _fatal_stderr path"
-    parsed_err = json.loads(result.stderr.strip())
+    parsed_err = json.loads(_stderr_noise(result))
     assert parsed_err.get("jsonrpc") == "2.0", (
         f"_fatal_stderr must emit a JSON-RPC 2.0 envelope; got {parsed_err.get('jsonrpc')!r}"
     )
@@ -303,7 +307,7 @@ def test_params_not_a_dict_writes_to_stderr():
     assert result.stdout.strip() == "", (
         f"stdout must be empty on _fatal_stderr path; got {result.stdout!r}"
     )
-    parsed_err = json.loads(result.stderr.strip())
+    parsed_err = json.loads(_stderr_noise(result))
     assert "error" in parsed_err, f"Expected error envelope on stderr; got {parsed_err}"
     assert parsed_err["error"]["code"] == -32603
 
@@ -802,7 +806,7 @@ def test_params_file_and_positional_params_json_are_mutually_exclusive(tmp_path)
         f"got {result.stdout!r}"
     )
     assert result.stderr.strip(), "stderr must be non-empty on the mutual-exclusivity path"
-    parsed_err = json.loads(result.stderr.strip())
+    parsed_err = json.loads(_stderr_noise(result))
     assert parsed_err.get("jsonrpc") == "2.0"
     assert "error" in parsed_err, f"Expected error envelope on stderr; got {parsed_err}"
     assert parsed_err["error"]["code"] == -32603

@@ -21,6 +21,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from coordinator_core.atomic_append import append_line
 from coordinator_core.session.machinery_paths import (
     safe_session_id,
     tombstone_path,
@@ -50,7 +51,7 @@ def record_swept(
 ) -> None:
     """Append one JSON line per swept path to the session's tombstone file.
 
-    Each line is a single `os.write` on an O_APPEND fd, so concurrent sweepers
+    Each line goes through `atomic_append.append_line`, so concurrent sweepers
     never interleave. Never raises.
     """
     try:
@@ -59,22 +60,18 @@ def record_swept(
         target = tombstone_path(repo_root, session_id)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         swept_at = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            for p in paths:
-                line = json.dumps(
-                    {
-                        "path": _rel_posix(repo_root, p),
-                        "sweeper": sweeper,
-                        "swept_at": swept_at,
-                        "reason": reason,
-                    },
-                    sort_keys=True,
-                ) + "\n"
-                os.write(fd, line.encode("utf-8"))
-        finally:
-            os.close(fd)
-    except (OSError, ValueError, TypeError):
+        for p in paths:
+            line = json.dumps(
+                {
+                    "path": _rel_posix(repo_root, p),
+                    "sweeper": sweeper,
+                    "swept_at": swept_at,
+                    "reason": reason,
+                },
+                sort_keys=True,
+            ) + "\n"
+            append_line(target, line.encode("utf-8"), wait_secs=None)
+    except (OSError, RuntimeError, ValueError, TypeError):
         return
 
 

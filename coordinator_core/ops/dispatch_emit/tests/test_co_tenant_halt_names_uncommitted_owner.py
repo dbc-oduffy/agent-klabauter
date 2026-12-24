@@ -13,6 +13,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_withheld_index
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 PEER = "coordinator_core/ops/dispatch_emit/pre_halt_ancestry.py"
@@ -25,7 +26,7 @@ PARKED_SIZING = "state/sizings/2026-11/park-dddddd.yaml"
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

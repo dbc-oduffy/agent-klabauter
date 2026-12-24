@@ -8,6 +8,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
 from coordinator_core.ops.dispatch_emit.ask_roadmap import ROADMAP_STAGE_FN, compose_roadmap_script
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_research_belts import _plugin
 from coordinator_core.ops.dispatch_emit.tests.test_queue_emit import _emit
 
 
@@ -44,13 +45,21 @@ def _roadmap() -> str:
     )
 
 
-def test_a_ue_repo_roadmap_script_composes_both_belt_gate_legs_around_the_stage(monkeypatch) -> None:
+def test_a_ue_repo_roadmap_script_composes_both_belt_legs_around_the_stage(tmp_path: Path, monkeypatch) -> None:
     _ue(monkeypatch, True)
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])
+    monkeypatch.setattr(research_belts, "trigger_fires", lambda *_a, **_k: True)
     script = _roadmap()
-    pre, end = script.index("_beltLeg('pre-planning', []"), script.index("_beltLeg('end-of-run', []")
-    assert script.index("const _gate = await") < pre < script.index("phase('roadmap-blitz')") < end
-    assert script.count("tshirt: _gate?.tshirt ?? null") == 2
+    pre, end = script.index("_beltLeg('pre-planning', "), script.index("_beltLeg('end-of-run', ")
+    assert script.index("const _gate = {") < pre < script.index("phase('roadmap-blitz')") < end
+    assert script.count('"owed": true') == 2, "each leg is kept at size M and above"
     assert "research_belt: _beltReport" in script
+
+
+def test_a_ue_roadmap_script_without_a_declared_provider_leaves_the_verdict_to_the_landing(monkeypatch) -> None:
+    """`land_run` judges the missing declaration; the script carries no leg for it."""
+    _ue(monkeypatch, True)
+    assert "_belt" not in _roadmap()
 
 
 def test_a_non_ue_roadmap_script_composes_no_belt(monkeypatch) -> None:

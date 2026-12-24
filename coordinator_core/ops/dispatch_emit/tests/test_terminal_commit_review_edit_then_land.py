@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_refuses_blob_
 )
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_revise_leg_not_drift import _agent
 from coordinator_core.session import touch_record
+from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -84,7 +85,7 @@ def test_a_foreign_write_after_the_review_pass_edit_still_refuses(repo, monkeypa
     out, _ = _fire(repo, monkeypatch, _WITH_BASE)
     assert out["committed"] is False
     assert out["refused"] == "blob-drift"
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert_no_product_landed(repo, head)
 
 
 def test_the_executors_bytes_after_a_later_review_edit_are_still_the_runs_own(repo, monkeypatch):

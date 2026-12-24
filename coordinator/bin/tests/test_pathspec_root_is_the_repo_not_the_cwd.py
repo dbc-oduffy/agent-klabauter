@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -52,7 +53,7 @@ def _repo(tmp_path):
         ["add", "-A"],
         ["commit", "-qm", "base"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), *args],
             check=True,
             capture_output=True,

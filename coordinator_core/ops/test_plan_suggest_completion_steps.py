@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ipc import get_op_handler
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_suggest_completion_steps import (
     _EXECUTION_AUTHORIZATION_ELEMENT,
     _REVIEW_TRAIL_ELEMENT,
@@ -32,7 +33,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, **no_console_creationflags())
 
 
 def _init_repo(repo: Path) -> None:

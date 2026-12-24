@@ -447,7 +447,7 @@ def _scan(command: str, cwd: str, depth: int, env: dict[str, str]) -> tuple[str,
 def _deny_reason(kind: str, detail: str) -> str:
     """One line: the refused call and its fix command; the command text is never echoed back."""
     return (
-        f"{TRIPWIRE}: {kind}: {detail[:_DETAIL_CAP]}. Lead the prompt with the WORKER ROLE preamble: "
+        f"{TRIPWIRE}: {kind}: {detail[:_DETAIL_CAP]}. Add the preamble: "
         "family_stage_prompt.py --family F --brief B --out P."
     )
 

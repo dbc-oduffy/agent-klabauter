@@ -1,11 +1,14 @@
 """The composed workflow script's byte size does not grow with the plan's size, at the real runner cap.
 
 Two entries compose a script over a plan: `ask_compose.compose_ask_script` (the engine-ask, which reads rows at run
-time) and `emit.emit_script` (the plan route, which inlines each row body through `excerpt_block`).
+time) and `emit.emit_script` (the plan route, whose row bodies are read at run time and whose repeated instructions
+are named once when the script would pass the cap).
 """
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -72,19 +75,53 @@ def test_engine_ask_script_bytes_do_not_grow_with_the_plan(tmp_path, monkeypatch
     _assert_independent(_ask_script, tmp_path, monkeypatch)
 
 
-def test_plan_route_script_bytes_do_not_grow_with_the_plan_bytes(tmp_path, monkeypatch):
+def test_plan_route_script_bytes_do_not_grow_with_the_plan_bytes(tmp_path, monkeypatch, _production_inputs):
     """Same row count, plan bytes 74 KB then 228 KB: the plan route's per-row prompt text stays row-count-proportional, so only the plan's bytes are varied."""
     rows = _LARGE["rows"]
     small = _script_bytes(_plan_route_script, tmp_path, monkeypatch, "small", rows=rows, plan_bytes=_SMALL["plan_bytes"])
     large = _script_bytes(_plan_route_script, tmp_path, monkeypatch, "large", rows=rows, plan_bytes=_LARGE["plan_bytes"])
     cap = emit._WORKFLOW_SCRIPT_BYTE_CAP
+    assert cap == 524288
     assert small < cap and large < cap, f"plan route scripts {small} / {large} bytes (cap {cap})"
     assert abs(large - small) < _DELTA_BUDGET, f"plan route script {small} bytes at 74 KB, {large} at 228 KB (budget {_DELTA_BUDGET})"
 
 
-def test_the_228kb_33_row_plan_route_script_is_under_the_cap(tmp_path, monkeypatch):
+def test_the_228kb_33_row_plan_route_script_is_under_the_cap(tmp_path, monkeypatch, _production_inputs):
     large = _script_bytes(_plan_route_script, tmp_path, monkeypatch, "large", **_LARGE)
     assert large < emit._WORKFLOW_SCRIPT_BYTE_CAP
+
+
+def test_an_over_cap_plan_script_shares_its_text_without_changing_any_prompt(tmp_path, monkeypatch, _production_inputs):
+    """Undoing the sharing gives back the script composed with no cap; the agent types stay readable in the text."""
+    from coordinator_core.ops.dispatch_emit import prompt_fragments
+
+    isolate_launch_dirs(monkeypatch, tmp_path)
+    repo_root, plan_rel, run_id = build_size_l_plan(tmp_path, **_LARGE)
+    cap = 300_000
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+    shared = _plan_route_script(repo_root, plan_rel, run_id)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    whole = _plan_route_script(repo_root, plan_rel, run_id)
+
+    assert len(whole.encode("utf-8")) > cap > len(shared.encode("utf-8"))
+    undone = prompt_fragments.resolve_fragment_refs(shared).replace(emit._SHARED_TEXT_MARKER + "\n", "")
+    assert undone == prompt_fragments.resolve_fragment_refs(whole)
+    types = [name for _, _, name in emit._code_agent_type_options(whole)]
+    assert types and [name for _, _, name in emit._code_agent_type_options(shared)] == types
+    assert shared.split(emit._SHARED_TEXT_MARKER)[0] == whole[: shared.index(emit._SHARED_TEXT_MARKER)]
+    # external-constraint: the native Workflow host refuses eval and new Function, and a nested workflow() returns no functions.
+    # Any function outside string text would be left over here as a non-literal operand.
+    decls = re.findall(r"^const _PFC?\d+ = .*$", shared, re.M)
+    literal = r"'(?:\\.|[^'\\])*'"
+    data = re.compile(rf"const _PFC?\d+ = (?:(?:{literal}|_PFC?\d+)(?: \+ (?:{literal}|_PFC?\d+))*|(?P<json>[\[{{].*));")
+    assert decls
+    for line in decls:
+        m = data.fullmatch(line)
+        assert m, line[:200]
+        if m["json"]:
+            json.loads(re.sub(r"\b_PFC?\d+\b", "null", m["json"]))
+    for token in ("eval(", "new Function", "workflow("):
+        assert shared.count(token) == whole.count(token)
 
 
 _NODE_HARNESS = """const _fs = require('fs');

@@ -23,7 +23,7 @@ _PROBE = textwrap.dedent(
 
 
 def _imported_guard_modules(command: str) -> set:
-    out = subprocess.run([sys.executable, "-c", _PROBE, command], capture_output=True, text=True, check=True, timeout=120)
+    out = subprocess.run([sys.executable, "-c", _PROBE, command], capture_output=True, text=True, check=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return set(json.loads(out.stdout.strip().splitlines()[-1]))
 
 
@@ -79,6 +79,7 @@ def _imported_with_identity(command: str, identity: dict) -> set:
     out = subprocess.run(
         [sys.executable, "-c", _IDENTITY_PROBE, command, json.dumps(identity)],
         capture_output=True, text=True, check=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return set(json.loads(out.stdout.strip().splitlines()[-1]))
 

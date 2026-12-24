@@ -19,9 +19,10 @@ from coordinator_core import run_scratch
 from coordinator_core.install.runtime_ignore_apply import apply_runtime_ignore
 from coordinator_core.ipc import get_op_handler
 from coordinator_core.ops import cruft_sweep, state_run_prune
-from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -32,7 +33,7 @@ STATES = ("open", "usage-limit", "parked", "unlanded", "object-only", "landed")
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -230,7 +231,7 @@ def _halted_pair(root: Path) -> str:
             committed.append(rel)
     harvest = _commit_harvest(root, [HELD, CONTROL], committed)
     # warp.consumed_cleanup ends a halted run only on its tracked outcome.
-    _write(root / outcome_rel(CONTROL), {"state": "landed"})
+    _write(root / outcome_locate(root, CONTROL), {"state": "landed"})
     _age(root)
     return harvest
 

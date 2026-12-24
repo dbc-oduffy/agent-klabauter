@@ -197,7 +197,7 @@ def test_codex_binary_via_resolve_codex(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(host_targets, "resolve_codex", lambda platform, env: [f"{fnm}/bin/node", codex_js])
     binary = plan("codex", tmp_path, _env(tmp_path)).binary
     assert binary == codex_js
-    assert not binary.endswith("/node")
+    assert not binary.replace("\\", "/").endswith("/node")
 
 
 def test_codex_single_element_argv_reports_that_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

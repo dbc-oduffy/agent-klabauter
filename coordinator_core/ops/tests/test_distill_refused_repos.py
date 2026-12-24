@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops import _distill_refused_repos as mod
 from coordinator_core.ops import distill_apply_disposal as disposal
 
@@ -96,3 +97,23 @@ def test_apply_disposal_refuses_before_any_gate(tmp_path: Path, monkeypatch, nes
     with pytest.raises(mod.RefusedRepoError):
         asyncio.run(disposal.apply_disposal_manifest(tmp_path, manifest, harvest_committed_sha="0" * 40))
     assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_a_linked_worktree_of_a_listed_repo_is_refused(tmp_path: Path, monkeypatch) -> None:
+    listed, linked = tmp_path / "repo", tmp_path / "linked"
+    admin = listed / ".git" / "worktrees" / "linked"
+    admin.mkdir(parents=True)
+    (listed / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (admin / "HEAD").write_text("ref: refs/heads/wt\n", encoding="utf-8")
+    (admin / "commondir").write_text("../..\n", encoding="utf-8")
+    (admin / "gitdir").write_text(f"{linked / '.git'}\n", encoding="utf-8")
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    monkeypatch.setattr(disposal, "load_disposal_manifest", lambda _p: {"run_id": "run-a", "rows": []})
+    _answers(monkeypatch, 0, f"{listed}\n")
+    monkeypatch.setattr(disposal, "verify_stamp_and_throttle", lambda _m: pytest.fail("reached a gate"))
+
+    with pytest.raises(ValueError, match="belongs to"):
+        asyncio.run(
+            disposal._handler({"run_id": "run-a", "harvest_committed_sha": "0" * 40}, repo_root=git_common_dir(linked))
+        )

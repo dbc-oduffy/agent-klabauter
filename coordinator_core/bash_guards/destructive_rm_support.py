@@ -3,18 +3,24 @@ batched-status attribution and touch-record helpers behind
 ``_dc_rm.check_destructive_rm`` and ``stale_write_guard.check_stale_write``.
 
 Also judges protected recursive-delete targets (roots, home, settings home,
-repository ancestors). Imports only ``_dc_shell_text`` from this package at module
-level; never the ``dispatch_checks`` facade or a guard module at import time.
+repository ancestors) and reads which quoted text a command line executes.
+Imports only ``_command_tokenizer`` and ``_dc_shell_text`` from this package at
+module level; never the ``dispatch_checks`` facade or a guard module at import time.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from coordinator_core.bash_guards._command_tokenizer import (
+    _extract_command_substitutions,
+)
+from coordinator_core.bash_guards._dc_shell_text import _RM_WRAPPER_WORDS
 from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported to the guard modules
     FROM_SESSION as _FROM_SESSION,
     StorageRoots,
@@ -143,6 +149,25 @@ def _is_within(path: str, root: str) -> bool:
     return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
+def _machine_root(key: str) -> Optional[str]:
+    """Realpath of the folder the machine-local registry names under `key`; None when unset, unreadable
+    or a filesystem root. In-process registry read, no spawn."""
+    try:
+        from coordinator_core import machine_resolver
+
+        raw = machine_resolver.registry_get(key)
+        if not raw:
+            return None
+        root = os.path.realpath(raw)
+    except Exception:  # noqa: BLE001 -- a guard that cannot resolve the root withholds the exemption
+        return None
+    return None if os.path.dirname(root) == root else root
+
+
+def _machine_scratch_root() -> Optional[str]:
+    return _machine_root("paths.scratch_root")
+
+
 def _resolves_under_machine_scratch_root(resolved: str) -> bool:
     """True when `resolved` lies strictly below the machine-local `paths.scratch_root`."""
     return _resolves_under_machine_root(resolved, "paths.scratch_root")
@@ -150,18 +175,10 @@ def _resolves_under_machine_scratch_root(resolved: str) -> bool:
 
 def _resolves_under_machine_root(resolved: str, key: str) -> bool:
     """True when `resolved` lies strictly below the folder the machine-local registry names under `key`.
-    In-process registry read, no spawn. An unset or unreadable key, or a root that is
-    a filesystem root, never matches; the root itself is not exempt."""
-    try:
-        from coordinator_core import machine_resolver
-
-        raw = machine_resolver.registry_get(key)
-        if not raw:
-            return False
-        root = os.path.realpath(raw)
-    except Exception:  # noqa: BLE001 -- a guard that cannot resolve the root withholds the exemption
-        return False
-    if os.path.dirname(root) == root:
+    An unset or unreadable key, or a root that is a filesystem root, never matches;
+    the root itself is not exempt."""
+    root = _machine_root(key)
+    if root is None:
         return False
     target = os.path.normcase(os.path.normpath(resolved.replace("/", os.sep)))
     base = os.path.normcase(os.path.normpath(root))
@@ -175,8 +192,9 @@ def _resolves_under_temp_or_scratch_dir(resolved: str) -> bool:
     """True when the realpath of `resolved` (symlinks followed, never the lexical path)
     lies strictly below the OS temp dir or below a whole path component named
     scratch/temp/tmp (case-insensitive), and no directory between the target and that
-    ancestor (the target included) holds a `.git` entry or is a `.git` component. The ancestor itself is never matched. Pure string work plus `.git`
-    stats, no spawn; a substring such as `tmpfile` never matches."""
+    ancestor (the target included) holds a `.git` entry or is a `.git` component. The ancestor itself is never matched,
+    nor is the machine-local `paths.scratch_root` or any directory containing it.
+    Pure string work, `.git` stats and an in-process registry read, no spawn; a substring such as `tmpfile` never matches."""
     import tempfile
 
     try:
@@ -184,6 +202,9 @@ def _resolves_under_temp_or_scratch_dir(resolved: str) -> bool:
     except (OSError, ValueError):
         return False
     path = os.path.normcase(os.path.normpath(resolved))
+    scratch_root = _machine_scratch_root()
+    if scratch_root is not None and _is_within(scratch_root, path):
+        return False
     parts = path.split(os.sep)
     anchors = [i + 1 for i, name in enumerate(parts[:-1]) if name in _SCRATCH_DIR_NAMES]
     try:
@@ -528,6 +549,136 @@ def _protected_rm_target(
         cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo),
         base, depth,
     )
+
+
+_SHELL_NAMES = frozenset(
+    {"bash", "sh", "zsh", "dash", "ksh", "ash", "csh", "tcsh", "fish", "busybox", "eval", "su", "ssh", "pwsh", "powershell", "cmd"}
+)
+_SEARCH_HEADS = frozenset({"grep", "egrep", "fgrep", "rg"})
+_GIT_INERT_OPTS = frozenset({"--no-pager", "--no-optional-locks", "-P"})
+#: Commands that never execute their input, so a search may share a line with them.
+_PASSIVE_HEADS = frozenset({"cd", "pwd", "echo", "true", "cat", "cut", "head", "tail", "nl", "sort", "tr", "uniq", "wc"})
+_CURLY_QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+_SHELL_PREFIX_WORDS = frozenset({"do", "then", "else", "!"})
+#: Longer text keeps the plain split; lexing costs about 3 ms per 1,000 characters.
+_MAX_LEXED = 8000
+
+
+def _lex_command_line(cmd: str) -> Tuple[List[Tuple[str, str, List[Tuple[int, int]], int]], bool]:
+    # invariant: yields (operator before, text, quoted spans within text, offset in cmd), doubt
+    out: List[Tuple[str, str, List[Tuple[int, int]], int]] = []
+    spans: List[Tuple[int, int]] = []
+    # PowerShell also ends a string at a curly quote.
+    op, quote, doubt = "", "", any(c in cmd for c in _CURLY_QUOTES)
+    start, opened, i, n = 0, 0, 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if quote != "'" and (c == "`" or cmd.startswith("$(", i)):
+            doubt = True
+        if c == "\\" and quote != "'":
+            doubt = doubt or cmd[i + 1 : i + 2] in ("'", '"', "\n", "\r")
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                spans.append((opened - start, i + 1 - start))
+                quote = ""
+        elif c in "'\"":
+            quote, opened = c, i
+            doubt = doubt or cmd[i - 1 : i] == "$"
+        elif (c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|(")) or c == "(" or cmd.startswith(("<<", "<#"), i):
+            doubt = True
+        elif c in ";&|\n":
+            j = i
+            while j < n and cmd[j] in ";&|\n":
+                j += 1
+            out.append((op, cmd[start:i], spans, start))
+            op, spans, start, i = cmd[i:j].strip("\n"), [], j, j
+            continue
+        i += 1
+    out.append((op, cmd[start:], spans, start))
+    return out, doubt or bool(quote)
+
+
+def _words(segment: str) -> List[str]:
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        return segment.split()
+
+
+def _runs_a_shell(segment: str) -> bool:
+    words = [w.lstrip("({") for w in _words(segment)]
+    words = [w for w in words if w and not re.match(r"[A-Za-z_]\w*=|\d*[<>]", w)]
+    while words and words[0] in _SHELL_PREFIX_WORDS:
+        words = words[1:]
+    names = [re.sub(r"\.exe$", "", w.replace("\\", "/").rsplit("/", 1)[-1].lower()) for w in words]
+    if not names:
+        return False
+    if words[0] in (".", "source") or words[0].startswith("$"):
+        return True
+    if names[0] in _RM_WRAPPER_WORDS or names[0] in ("xargs", "setsid", "doas"):
+        return any(name in _SHELL_NAMES for name in names)
+    return names[0] in _SHELL_NAMES
+
+
+def _is_inert_search(segment: str) -> bool:
+    raw, words = segment.split(), _words(segment)
+    while words and raw and re.match(r"(LC_[A-Z]+|LANG)=[\w.-]*$", raw[0]):
+        raw, words = raw[1:], words[1:]
+    if not words or raw[0] != words[0]:
+        return False
+    if words[0] == "git":
+        i = 1
+        while i < len(words) and (words[i] in _GIT_INERT_OPTS or words[i] == "-C"):
+            i += 2 if words[i] == "-C" else 1
+        if words[i : i + 1] != ["grep"]:
+            return False
+        return not any(re.match(r"--op|-[A-Za-z0-9]*O", w) for w in words[i + 1 :])
+    return words[0] in _SEARCH_HEADS and not any(w.startswith(("--pre", "--hostname-bin")) for w in words)
+
+
+def _rm_mask_search_patterns(cmd: str) -> str:
+    # invariant: any doubt, or any command not known to leave its input unexecuted, returns cmd unchanged
+    if len(cmd) > _MAX_LEXED:
+        return cmd
+    segments, doubt = _lex_command_line(cmd)
+    if doubt:
+        return cmd
+    previous = ""
+    for op, text, _, _ in segments:
+        # `2>&1` and `&>file` split at `&`; the tail is a redirection, not a command.
+        redirect = op == "&" and (previous.endswith((">", "<")) or text.startswith(">"))
+        previous = text
+        words = _words(text)
+        # `sort --compress-program` runs a program on its input.
+        passive = words[:1] and words[0] in _PASSIVE_HEADS and not any(w.startswith("--co") for w in words)
+        if not (redirect or not words or passive or _is_inert_search(text)):
+            return cmd
+    chars = list(cmd)
+    for _, text, spans, offset in segments:
+        if spans and _is_inert_search(text):
+            for a, b in spans:
+                for k in range(offset + a, offset + b):
+                    if chars[k] in ";&|\n":
+                        chars[k] = "_"
+    return "".join(chars)
+
+
+def _rm_executed_texts(cmd: str) -> List[str]:
+    # invariant: every returned text is shorter than cmd, so the caller's recursion ends
+    if len(cmd) > _MAX_LEXED:
+        return []
+    texts = list(_extract_command_substitutions(cmd)[1])
+    segments, _ = _lex_command_line(cmd)
+    for index, (op, text, _, _) in enumerate(segments):
+        if not _runs_a_shell(text):
+            continue
+        feeding = segments[:index] if op in ("|", "|&") else []
+        if "<<<" in text:
+            feeding = feeding + [segments[index]]
+        texts.extend(t[a + 1 : b - 1] for _, t, spans, _ in feeding for a, b in spans)
+    return [t for t in dict.fromkeys(texts) if len(t) < len(cmd)]
 
 
 def protected_find_start(cmd: str, session_cwd: str) -> Optional[str]:

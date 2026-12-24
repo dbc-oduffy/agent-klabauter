@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.review_partition_slices import MAX_SLICES, group_paths, partition_slices
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

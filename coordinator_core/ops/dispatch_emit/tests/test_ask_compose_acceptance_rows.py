@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit import ask_compose
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ACCEPTANCE_ROWS_CLAUSE,
     acceptance_rows_assemble_flags_js,
 )
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+
+
+@pytest.fixture(autouse=True)
+def _readable_ask_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 def _stub_wrap(text):
@@ -32,7 +40,7 @@ def test_scout_prompt_holds_the_clause() -> None:
 
 
 def test_assemble_command_holds_the_helper_expression() -> None:
-    expr = acceptance_rows_assemble_flags_js("_asmFields", "_q")
+    expr = acceptance_rows_assemble_flags_js("_asmFields", "_qf")
     assert expr in _compose()
     assert "--acceptance-rows-json" in expr
     assert "length > 0" in expr

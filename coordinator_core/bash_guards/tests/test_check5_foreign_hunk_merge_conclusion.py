@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards.tests.test_check5_foreign_hunk import (
     _claim,
     _init_repo,
@@ -27,7 +28,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: str, *args: str, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=check, capture_output=True,
         **no_console_creationflags(),
     )

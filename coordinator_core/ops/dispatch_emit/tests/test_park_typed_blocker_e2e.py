@@ -16,7 +16,8 @@ from coordinator_core.group_em import box_transport
 from coordinator_core.ops import baton_pm_turns as PT
 from coordinator_core.ops.dispatch_emit import ask_fanout, ask_fanout_contract as contract
 from coordinator_core.ops.dispatch_emit import (
-    ask_gate, halt_split_tree, pending_oracle, run_close_hand_landed, run_token, stage_wait, stranded_wait,
+    ask_gate, halt_split_tree, pending_oracle, run_close_hand_landed, run_token, stage_wait,
+    stranded_wait,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_DEPENDENTS_UNSTARTED, RESUME_RUN_ID_ARG, RUN_DIR_ROOT, record_dir,
@@ -54,7 +55,9 @@ def _git_repo(root: Path) -> Path:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda *_a, **_k: False)
-    return _git_repo(tmp_path / "repo")
+    root = _git_repo(tmp_path / "repo")
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({root.resolve()}))
+    return root
 
 
 @pytest.fixture
@@ -95,12 +98,51 @@ def _marker(root: Path, run_id: str, **fields: object) -> None:
 
 
 def _engine_resumed(root: Path, run_id: str) -> dict:
-    """The wait record reads engine-started at once; the status op reports `resumed` only once the refired run runs."""
+    """The wait record reads woken at once; the status op reports `resumed` only once the refired run runs."""
     record = stage_wait.read(root, run_id)
-    assert (record["started"], record["resumed_by"], record["action"], record["session"]) == (True, "engine", "refire", None)
+    assert (record["started"], record["action"], record["session"]) == (True, "refire", None)
+    assert "resumed_by" not in record and "resumed_at" not in record and record["woken_at"]
     assert _status(root, run_id)["status"] == "waiting"
     _marker(root, run_id, status="running")
     return _status(root, run_id)
+
+
+@pytest.mark.parametrize("minted", [False, True], ids=["parked-at-plan-review", "still-minted"])
+def test_a_woken_run_with_no_launch_stays_not_started_and_names_the_call_for_its_stage(repo: Path, minted: bool) -> None:
+    run_token.mint(repo, B, "b.mjs", session_id="b-sess", sizing_rel=SIZING_B)
+    _park(repo, [B])
+    if minted:
+        record_dir(repo, A).mkdir(parents=True, exist_ok=True)
+        (record_dir(repo, A) / "run-stage.json").write_text('{"stage": "minted"}', encoding="utf-8")
+    else:
+        (repo / "state" / "sizings").mkdir(parents=True)
+        put_gate_sizing(repo)
+        _marker(repo, A, status="halted", halted="parked", sizing_rel=SIZING_A)
+    run_token.consume(repo, B)
+
+    # A halted run whose resume nobody asked for yet starts by the submit that resumes it under its own id.
+    start = f"coordinator-invoke dispatch.minted_run '{{\"run_id\":\"{A}\",\"action\":\"start\"}}'"
+    resume = {"sizing": SIZING_A, "resume_run_id": A, "repo": str(repo.resolve())}
+    for _ in range(2):
+        reply = _status(repo, A)
+        assert (reply["status"], reply["note"], reply["resumed_by"]) == ("waiting", "wake spooled, not started", None)
+        if minted:
+            assert reply["start_call"] == start
+        else:
+            assert "coordinator:engine-ask" in reply["start_call"] and json.dumps(resume) in reply["start_call"], reply
+    assert "resumed_by" not in stage_wait.read(repo, A)
+
+
+def test_a_pm_resolved_wake_reads_resumed_by_pm_only_once_live(repo: Path) -> None:
+    run_token.mint(repo, B, "b.mjs", session_id="b-sess", sizing_rel=SIZING_B)
+    _park(repo, [B])
+    path = stage_wait._path(repo, A)
+    stage_wait._write(path, {**stage_wait.read(repo, A), "pm_resolved": True})
+    run_token.consume(repo, B)
+    assert _status(repo, A)["resumed_by"] is None
+    _marker(repo, A, status="running")
+    reply = _status(repo, A)
+    assert (reply["status"], reply["resumed_by"]) == ("resumed", "pm")
 
 
 def _park(root: Path, blockers: list, **kw: object) -> None:
@@ -118,7 +160,8 @@ def test_run_end_blocker_consumed_reports_an_engine_refire_the_gate_admits(repo:
     assert stranded_wait.on_idle_tick([repo]) is False
 
     record = stage_wait.read(repo, A)
-    assert (record["started"], record["resumed_by"], record["action"], record["session"]) == (True, "engine", "refire", None)
+    assert (record["started"], record["action"], record["session"]) == (True, "refire", None)
+    assert "resumed_by" not in record and record["woken_at"]
     assert _status(repo, A)["status"] == "waiting"
     (args,) = _spooled(repo)
     assert args[RESUME_RUN_ID_ARG] == A and args["sizing"] == SIZING_A

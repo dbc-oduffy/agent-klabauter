@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.external_workspace import vcs_guard_contract as c
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -19,7 +20,7 @@ _REFUSAL = "EXTERNAL-WS-REFUSED"
 
 
 def _git(args, cwd=None, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, creationflags=_NO_WINDOW
     )
 

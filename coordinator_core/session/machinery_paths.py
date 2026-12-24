@@ -271,8 +271,8 @@ def cache_dir(repo_root: str) -> str:
     return os.path.join(machinery_root(repo_root), "cache")
 
 
-#: Markers `coordinator/bin/lib/commit_clone.py` writes inside a commit clone's `.git`
-#: (`_MARKER`, `_LEGACY_MARKER`); pinned equal by `test_commit_clone_cache_anchor.py`.
+#: Markers inside the `.git` of a leftover per-sha commit clone. Nothing writes them now;
+#: they are still recognised while such directories remain on a box.
 COMMIT_CLONE_MARKERS = ("commit-clone-v2.json", "commit-clone.json")
 
 
@@ -294,8 +294,8 @@ def _enclosing_repo_of_scratch(source: str) -> str:
 def durable_cache_dir(repo_root: str) -> str:
     """`cache_dir` of the live repo a commit clone was built from, else of `repo_root`.
 
-    Trap: publish runs from a fresh clone per pinned sha, so a memo anchored at the
-    clone starts cold every round and re-parses the whole tree."""
+    Trap: a memo anchored at a throwaway per-sha clone starts cold in every new one
+    and re-parses the whole tree."""
     for name in COMMIT_CLONE_MARKERS:
         try:
             with open(os.path.join(repo_root, ".git", name), encoding="utf-8") as fh:

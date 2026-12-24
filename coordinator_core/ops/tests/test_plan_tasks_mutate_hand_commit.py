@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.spine_read import resolve_plan_edge
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.plan_row_coding import flip_rows_coded
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.ops.plan_tasks_render import load_rows
@@ -71,7 +72,7 @@ schema_version: '1.2.0'
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

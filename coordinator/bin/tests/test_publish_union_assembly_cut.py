@@ -29,10 +29,11 @@ publish = _load_publish_module()
 publish._bootstrap_engine()
 
 from coordinator_core.install import door_install  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         check=True,
         capture_output=True,

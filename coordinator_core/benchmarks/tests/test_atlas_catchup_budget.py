@@ -6,8 +6,8 @@ time, never wall clock). Each leg is measured against a residue driver that does
 (interpreter start, imports, and for the moved leg the `git add` + `git commit`) without calling
 `catch_up`; the difference is `catch_up` alone.
 
-Ceilings: steady state 0 spawns and < 50ms; moved HEAD one spawn (the single `git log`) and the
-500ms brightline (DR-344).
+Ceilings: steady state 0 spawns and < 50ms; moved HEAD two spawns (the `git log` and the recount's
+`git ls-tree`) and the 500ms brightline (DR-344).
 """
 
 from __future__ import annotations
@@ -42,7 +42,8 @@ STEADY_PROCESS_TIME_BAR_MS = 50.0
 MOVED_PROCESS_TIME_BAR_MS = 500.0
 """DR-344 brightline."""
 STEADY_SPAWN_CEILING = 0.0
-MOVED_SPAWN_CEILING = 1.0
+MOVED_SPAWN_CEILING = 2.0
+"""One `git log` and one `git ls-tree`."""
 SPAWN_COUNT_HEADROOM = 0.5
 """Spawn counts are near-deterministic; headroom covers measurement noise, never a spawn."""
 
@@ -82,7 +83,7 @@ def _write_driver(driver: Path, repo: Path, counter: Path, moved: bool, do_catch
     )
     if do_catchup:
         expect = (
-            "assert res.ran and res.spawns == 1, res\n"
+            "assert res.ran and res.spawns == 2, res\n"
             if moved
             else "assert not res.ran and res.spawns == 0, res\n"
         )
@@ -146,8 +147,9 @@ def measurements(tmp_path_factory):
 
     moved = _measure(tmp_path, repo, "moved", moved=True)
     pending = json.loads((repo / atlas_catchup.PENDING_RELPATH).read_text(encoding="utf-8"))
-    assert pending.get(_PAGE_RELPATH, 0) >= K_INVOCATIONS, (
-        f"each moved-HEAD run must queue a +1 for {_PAGE_RELPATH}; saw {pending!r} -- "
+    behind = len(list((repo / "coordinator_core/ops/ceremony").glob("*.py"))) - 1
+    assert pending.get(_PAGE_RELPATH) == behind, (
+        f"the queue must hold the {behind} files {_PAGE_RELPATH} is behind; saw {pending!r} -- "
         "a catch-up that queued nothing is not a measurement"
     )
     return {"steady": steady, "moved": moved}
@@ -170,10 +172,10 @@ def test_moved_head_stays_inside_the_brightline(measurements):
     )
 
 
-def test_moved_head_runs_one_spawn(measurements):
+def test_moved_head_runs_two_spawns(measurements):
     m = measurements["moved"]
     assert m["procs"] <= MOVED_SPAWN_CEILING + SPAWN_COUNT_HEADROOM, (
-        f"moved-HEAD catch_up exceeds one spawn: {m['detail']}"
+        f"moved-HEAD catch_up exceeds two spawns: {m['detail']}"
     )
 
 
@@ -191,7 +193,7 @@ def test_interface_shape():
     assert list(inspect.signature(atlas_catchup.read_pending).parameters) == ["repo"]
     assert list(inspect.signature(atlas_catchup.settle_commit).parameters) == [
         "repo",
-        "applied_pages",
+        "behind",
         "sha",
         "parent_sha",
     ]

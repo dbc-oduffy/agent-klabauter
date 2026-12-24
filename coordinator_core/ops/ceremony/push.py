@@ -1097,6 +1097,16 @@ def _restore_dirt_aside_after_merge(worktree_root: Path, record_id: str, branch:
     return ""
 
 
+def _rollback_target(worktree_root: Path, old_sha: str, new_sha: str) -> str:
+    """The commit index and files go back to when the branch ref refused the merge `new_sha` of `old_sha`: HEAD when
+    it already holds the merged upstream (a peer merged first, so `old_sha` would undo that merge on disk), else
+    `old_sha` (a peer's plain commit changes only its own paths, which the reverse read-tree leaves alone)."""
+    head = head_sha_local(worktree_root, fresh=True)
+    if head and head != old_sha and git_native.merge_base_is_ancestor(worktree_root, f"{new_sha}^2", head).ok:
+        return head
+    return old_sha
+
+
 def _rebase_onto_fetched_ref(
     worktree_root: Path, upstream_ref: str, branch: Optional[str] = None
 ) -> Tuple[int, str]:
@@ -1128,7 +1138,8 @@ def _rebase_onto_fetched_ref(
     successful read-tree with a failed ref move leaves the index describing
     `new` while HEAD still names `old`, which every reader of this tree --
     a peer's scoped commit included -- sees as a large staged diff it did not
-    make. The reverse read-tree restores the status quo ante; a rollback that
+    make. The reverse read-tree restores the status quo ante, or goes to HEAD
+    when a peer merged the same upstream in the gap (`_rollback_target`); a rollback that
     itself fails is reported in the returned reason, because at that point
     the tree needs a human.
 
@@ -1243,7 +1254,8 @@ def _rebase_onto_fetched_ref(
         )
         if not update_result.ok:
             reason = condense_git_diagnostic(update_result.stderr) or "update-ref refused"
-            rollback = git_native.read_tree_merge_update(worktree_root, new_sha, old_sha)
+            back_to = _rollback_target(worktree_root, old_sha, new_sha)
+            rollback = git_native.read_tree_merge_update(worktree_root, new_sha, back_to)
             if aside_record and rollback.ok:
                 _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
             if not rollback.ok:

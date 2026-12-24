@@ -2,9 +2,14 @@
 
 A row is identified by its file stem under `state/bug-backlog/`. An open `tf` row with the same title
 is reused in place: the run tag is appended to the row's block-list `tags`, the id and every other
-byte stay, and nothing is deleted; a reused row still loads through `load_family_records`. Every
-reuse is validated before any write, so a row the edit cannot handle aborts the mint with nothing
-written. No git spawn. Given a `run_dir`, every row written is recorded in the run's minted manifest.
+byte stay, and nothing is deleted; a reused row still loads through `load_family_records`. An open row
+whose file name is already archived is never reused or touched. A target whose only rows are archived
+(or are such copies) gets a new row, which names the archived one when an open copy shares its name, the
+archive index holds it, or an unindexed archived row whose file name matches carries the title; failing
+that it lists a few such rows whose title cannot be read, and counts the rest.
+Every reuse is validated before any write, so a row the edit cannot handle
+aborts the mint with nothing written. No git spawn. Given a `run_dir`, every row written is recorded in
+the run's minted manifest.
 Both lookups (open queue, archive) are bounded by the targets: they list names and read only the
 rows whose slug names a target, never the whole queue or archive.
 """
@@ -42,6 +47,7 @@ CRASH_TOKENS = (
 )
 
 _MESSAGE_CAP = 300
+_UNREAD_LISTED = 5
 
 
 def is_crash_shaped(message: str) -> bool:
@@ -62,13 +68,23 @@ def _title(test: FailingTest) -> str:
     return f"TF: {_nodeid(test)}"
 
 
-def _body(test: FailingTest) -> str:
+def _body(test: FailingTest, archived_id: str | None, unread_ids: list[str]) -> str:
     text = f"- {_nodeid(test)}"
     first = first_line(test.message)
     if first:
         text += f" :: {first}"
+    lines = ["Failing test and first message line:", text]
+    if archived_id is not None:
+        lines.append(f"The test still fails although an earlier row for it is archived: {archived_id}")
+    elif unread_ids:
+        rest = len(unread_ids) - _UNREAD_LISTED
+        more = f", and {rest} more" if rest > 0 else ""
+        lines.append(
+            "The test still fails; these archived rows match it by file name and may be earlier rows for it "
+            f"(titles unreadable): {', '.join(unread_ids[:_UNREAD_LISTED])}{more}"
+        )
     # The appender expands a literal backslash-n into a newline.
-    return "\n".join(["Failing test and first message line:", text]).replace("\\n", " ")
+    return "\n".join(lines).replace("\\n", " ")
 
 
 _DATE_PREFIX_LEN = len("YYYY-MM-DD-")
@@ -103,9 +119,10 @@ def _find_tf_rows(
     repo_root: Path,
     entries: Iterable[tuple[str, str]],
     wants: dict[str, Optional[str]],
-    accept: Callable[[dict], bool],
+    accept: Callable[[str, str, dict], bool],
 ) -> dict[str, tuple[str, dict]]:
-    """`title -> (repo-relative path, frontmatter)` of the first `tf` row per title in `entries` that `accept`s it.
+    """`title -> (repo-relative path, frontmatter)` of the first `tf` row per title in `entries` that
+    `accept(title, file name, frontmatter)` takes.
 
     `wants` maps each title to the `surface` its row must carry, or None for no surface check. A row file
     is `<date>-<slug of title>-<digest>.yaml`, so the listing alone narrows every title's candidates by
@@ -147,28 +164,44 @@ def _find_tf_rows(
                 and fm.get("title") == title
                 and (surface is None or fm.get("surface") == surface)
                 and TF_TAG in (fm.get("tags") or [])
-                and accept(fm)
+                and accept(title, name, fm)
             ):
                 found[title] = (f"{rel_dir}/{name}", fm)
     return found
 
 
-def _open_tf_rows_by_title(repo_root: Path, titles: Iterable[str]) -> dict[str, dict]:
-    """The open `tf` row per title among `titles`, as `{path, frontmatter}`."""
-    found = _find_tf_rows(
-        repo_root,
-        _listing(repo_root, QUEUE_DIR, nested=False),
-        dict.fromkeys(titles),
-        lambda fm: fm.get("status") == "open",
-    )
-    return {title: {"path": rel, "frontmatter": fm} for title, (rel, fm) in found.items()}
+def _open_tf_rows_by_title(repo_root: Path, titles: Iterable[str]) -> tuple[dict[str, dict], dict[str, str]]:
+    """`(reusable, stale)` over the open `tf` rows of `titles`: title to `{path, frontmatter}`, and title to
+    the row id of an open copy whose file name is already archived.
+
+    Staleness is decided by file name, as admission decides it: the archive index may lack the file.
+    """
+    months = _sorted_names(repo_root / ARCHIVE_DIR, dirs=True)
+    stale: dict[str, str] = {}
+
+    def reusable(title: str, name: str, fm: dict) -> bool:
+        if fm.get("status") != "open":
+            return False
+        if any((repo_root / ARCHIVE_DIR / month / name).is_file() for month in months):
+            stale[title] = _row_id(name)
+            return False
+        return True
+
+    found = _find_tf_rows(repo_root, _listing(repo_root, QUEUE_DIR, nested=False), dict.fromkeys(titles), reusable)
+    return {title: {"path": rel, "frontmatter": fm} for title, (rel, fm) in found.items()}, stale
 
 
-def _archived_tf_row_ids(repo_root: Path, wants: dict[str, str]) -> dict[str, str]:
-    """Read index-selected candidates only, and confirm their contents before reuse."""
+def _archived_tf_row_ids(
+    repo_root: Path, wants: dict[str, str], unindexed: list[tuple[str, str]] | None = None
+) -> dict[str, str]:
+    """`title -> archived row id`, latest-dated first; reads index-selected candidates only and confirms their contents.
+
+    `unindexed`, when given, collects `(repo-relative dir, file name)` of the rows skipped for want of a
+    current index entry.
+    """
     if not wants:
         return {}
-    missing = 0
+    skipped: list[tuple[str, str]] = []
     candidates = []
     for month in _sorted_names(repo_root / ARCHIVE_DIR, dirs=True):
         rel = f"{ARCHIVE_DIR}/{month}"
@@ -182,32 +215,57 @@ def _archived_tf_row_ids(repo_root: Path, wants: dict[str, str]) -> dict[str, st
         for item in entries:
             entry = indexed.get(item.name)
             if not isinstance(entry, list) or len(entry) != 3:
-                missing += 1
+                skipped.append((rel, item.name))
                 continue
             try:
                 stat = item.stat()
             except OSError:
-                missing += 1
+                skipped.append((rel, item.name))
                 continue
             if entry[:2] != [stat.st_mtime_ns, stat.st_size]:
-                missing += 1
+                skipped.append((rel, item.name))
                 continue
             identity = entry[2]
             if isinstance(identity, list) and len(identity) == 2 and isinstance(identity[0], str):
                 if wants.get(identity[0]) == identity[1]:
                     candidates.append((rel, item.name))
-    if missing:
+    if unindexed is not None:
+        unindexed.extend(skipped)
+    if skipped:
         logging.getLogger(__name__).info(
             "Skipped %s unindexed bug archive rows. Backfill with python -m "
             "coordinator_core.bug_blitz.archive_index --repo %s",
-            missing, repo_root,
+            len(skipped), repo_root,
         )
-    found = _find_tf_rows(repo_root, candidates, wants, lambda fm: True)
+    found = _find_tf_rows(repo_root, reversed(candidates), wants, lambda *_: True)
     return {title: rel.rpartition("/")[2][: -len(".yaml")] for title, (rel, _) in found.items()}
 
 
 def _row_id(path: str) -> str:
     return Path(path).stem
+
+
+def _match_unindexed(
+    repo_root: Path, title: str, entries: Iterable[tuple[str, str]]
+) -> tuple[str | None, list[str]]:
+    """`(id, unread)` over the `entries` whose file-name slug equals `title`'s, latest-dated first: the id of
+    the first `tf` row carrying `title`, else None and the ids of those whose title cannot be read.
+
+    Trap: the slug is capped, so titles sharing its prefix match too; only the row's own title identifies it.
+    """
+    slug = _slug_from_title(title)
+    named = [(rel, name) for rel, name in entries if name[_DATE_PREFIX_LEN:].rpartition("-")[0] == slug]
+    unread: list[str] = []
+    for rel, name in sorted(named, key=lambda entry: entry[1], reverse=True):
+        try:
+            fm = _load_tf_candidate((repo_root / rel / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            fm = None
+        if not isinstance(fm, dict) or not isinstance(fm.get("title"), str):
+            unread.append(_row_id(name))
+        elif fm["title"] == title and TF_TAG in (fm.get("tags") or []):
+            return _row_id(name), []
+    return None, unread
 
 
 def _append(repo_root: Path, **fields: object) -> str:
@@ -283,12 +341,14 @@ def mint_tf_rows(
 ) -> list[str]:
     """Mint or reuse one open `tf` row per failing target (node id); returns row ids in first-seen target order.
 
-    `surface` stays the test file; the node id lives in the title. A target with no open row but an
-    archived `tf` row mints nothing: the archived id is returned and no write or manifest entry is made.
+    `surface` stays the test file; the node id lives in the title. No returned id is an archived one: a
+    target with no reusable open row mints a new row, whose body names the archived `tf` row when an open copy
+    the archive index or an unindexed row's title identifies it, else a few unreadable rows matching it by
+    file name.
 
-    Reuse is keyed on the per-target title plus the `tf` tag among open rows, so a second call for the same run
-    returns the same ids and writes nothing. With `run_dir`, each row is recorded in its
-    `minted.jsonl` (`created: True` for a new row, False for a reused one): a reused row before its
+    Reuse is keyed on the per-target title plus the `tf` tag among open rows whose file name is not archived,
+    so a second call for the same run returns the same ids and writes nothing. With `run_dir`, each row is
+    recorded in its `minted.jsonl` (`created: True` for a new row, False for a reused one): a reused row before its
     tag edit, a new row as it is written, so a crash mid-mint never leaves a modified row off the
     manifest `minted_records.settle` lands or reaps.
 
@@ -314,7 +374,7 @@ def _mint_locked(
 ) -> list[str]:
     tag = run_tag(run_id)
     targets = distinct_targets(tuple(tests))
-    existing = _open_tf_rows_by_title(repo_root, [_title(t) for t in targets])
+    existing, stale = _open_tf_rows_by_title(repo_root, [_title(t) for t in targets])
     planned: dict[str, str | None] = {}
     errors: list[str] = []
     for test in targets:
@@ -328,18 +388,14 @@ def _mint_locked(
             errors.append(str(exc))
     if errors:
         raise ValueError("; ".join(errors))
+    unindexed: list[tuple[str, str]] = []
     archived_ids = _archived_tf_row_ids(
-        repo_root, {_title(t): t.file for t in targets if _title(t) not in existing}
+        repo_root, {_title(t): t.file for t in targets if _title(t) not in existing}, unindexed
     )
     ids: list[str] = []
     for test in targets:
         title = _title(test)
         rec = existing.get(title)
-        if rec is None:
-            archived = archived_ids.get(title)
-            if archived is not None:
-                ids.append(archived)
-                continue
         if rec is not None:
             updated = planned[title]
             _record(run_dir, rec["path"], created=False)
@@ -347,10 +403,14 @@ def _mint_locked(
                 _write_reuse(repo_root, rec["path"], updated)
             ids.append(_row_id(rec["path"]))
             continue
+        archived_id = archived_ids.get(title) or stale.get(title)
+        unread: list[str] = []
+        if archived_id is None:
+            archived_id, unread = _match_unindexed(repo_root, title, unindexed)
         row_path = _append(
             repo_root,
             title=title,
-            body=_body(test),
+            body=_body(test, archived_id, unread),
             status="open",
             surface=test.file,
             severity="P0" if is_crash_shaped(test.message) else "P1",

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -28,7 +29,7 @@ def _load_publish():
 
 
 def _git(repo: Path, *args: str) -> str:
-    cp = subprocess.run(
+    cp = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -40,7 +41,7 @@ def _git(repo: Path, *args: str) -> str:
 
 def _init_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "-b", "main", str(path)],
         check=True,
         **no_console_creationflags(),

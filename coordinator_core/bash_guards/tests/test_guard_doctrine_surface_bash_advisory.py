@@ -34,6 +34,8 @@ def _gate_default(monkeypatch: pytest.MonkeyPatch):
     from coordinator_core import machine_profile
 
     monkeypatch.delenv("MACHINE_LOCAL_COORDINATOR_FEATURE_DOCTRINE_EDIT_GATE", raising=False)
+    for _guard in ("EDITS", "BASH-WRITE"):  # the shipped default is warn; these rows test the operator's strict level
+        monkeypatch.setenv(f"MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-{_guard}", "strict")
     machine_profile.reset_cache()
     yield
     machine_profile.reset_cache()
@@ -169,3 +171,13 @@ def test_dispatched_caller_stays_denied_with_a_fresh_sentinel_and_is_not_told_of
     }
     reason = _denied(_enveloped(guard.check)(payload, SURFACES))
     assert SENTINEL_BASENAME not in reason
+
+
+@pytest.fixture(autouse=True)
+def _strict_doctrine_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctrine guards read only their own per-guard level (default warn); these tests assert the deny."""
+    from coordinator_core import machine_profile
+
+    for name in ("EDITS", "BASH-WRITE"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-" + name, "strict")
+    machine_profile.reset_cache()

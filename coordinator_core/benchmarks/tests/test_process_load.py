@@ -437,6 +437,112 @@ def test_the_meter_asks_the_sampler_for_the_flagged_kinds_and_prints_them(monkey
         {"group": "waiters", "kind": "sleep.exe", "chain": ["bash.exe"], "count": 1}]
 
 
+_SERVICES = ("Defender", "InventorySvc", "WMI", "System", "csrss")
+_COST = {"cpu_s": 0.05, "source": "probe"}
+
+
+def _service_rows(cpu_s=1.0, **over):
+    return {**{name: {"cpu_s": cpu_s} for name in _SERVICES}, **over}
+
+
+def test_reading_gives_service_cores_over_the_merged_window():
+    samples = [_sample(services=_service_rows(1.0)), _sample(services=_service_rows(3.0, System={"cpu_s": 0.0}))]
+    out = process_load.reading(samples, 0, None)
+    assert list(out["services"]) == list(_SERVICES)
+    assert out["services"]["Defender"] == {"cores": 1.0}
+    assert out["services"]["System"] == {"cores": 0.25}
+
+
+def test_one_unmeasured_sample_makes_that_service_unmeasured():
+    samples = [_sample(services=_service_rows()), _sample(services=_service_rows(WMI={"unmeasured": "gone"}))]
+    services = process_load.reading(samples, 0, None)["services"]
+    assert services["WMI"] == {"unmeasured": "gone"}
+    assert services["csrss"] == {"cores": 0.5}
+
+
+def test_samples_without_services_read_every_name_unmeasured():
+    services = process_load.reading([_sample(services=_service_rows()), _sample()], 0, None)["services"]
+    assert list(services) == list(_SERVICES)
+    assert all(set(row) == {"unmeasured"} and row["unmeasured"] for row in services.values())
+
+
+def test_the_estimate_adds_the_cost_of_each_short_lived_start(monkeypatch):
+    monkeypatch.setattr(process_load.box_load, "core_count", lambda: 8)
+    out = process_load.reading([_sample(), _sample()], 0, None, cost=_COST)
+    assert out["estimated_with_services_pct"] == 7.5
+    assert out["service_cost_per_start"] == _COST
+    assert "estimate_unmeasured" not in out
+
+
+@pytest.mark.parametrize("cost", [
+    None, {}, 0.05, {"cpu_s": 0.05}, {"source": "probe"}, {"cpu_s": 0.05, "source": ""},
+    {"cpu_s": 0.05, "source": 3}, {"cpu_s": True, "source": "probe"}, {"cpu_s": "0.05", "source": "probe"},
+    {"cpu_s": 0, "source": "probe"}, {"cpu_s": -1.0, "source": "probe"},
+    {"cpu_s": float("nan"), "source": "probe"}, {"cpu_s": float("inf"), "source": "probe"},
+])
+def test_a_missing_or_malformed_cost_gives_a_null_estimate_with_a_reason(cost):
+    out = process_load.reading([_sample()], 0, None, cost=cost)
+    assert out["estimated_with_services_pct"] is None and out["service_cost_per_start"] is None
+    assert out["estimate_unmeasured"]
+
+
+def _stub_box(monkeypatch, budget, asked=None, **over):
+    def sample(window_s, **kwargs):
+        if asked is not None:
+            asked.append(kwargs)
+        return _sample(window_s=window_s, services=_service_rows(), **over)
+
+    monkeypatch.setattr(process_load, "_IS_WINDOWS", True)
+    monkeypatch.setattr(process_load, "live_sessions", lambda: 1)
+    monkeypatch.setattr(process_load, "load_budget", lambda: budget)
+    monkeypatch.setattr(process_load.proc_storm, "sample", sample)
+
+
+def test_main_at_default_arguments_prints_services_estimate_and_own_cpu(monkeypatch, capsys):
+    asked = []
+    _stub_box(monkeypatch, {"windows": {"service_cost_per_start": _COST}}, asked)
+    monkeypatch.setattr(process_load.time, "process_time", lambda: 3.0)
+    monkeypatch.setattr(process_load.box_load, "core_count", lambda: 1)
+    assert process_load.main([]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert list(out["services"]) == list(_SERVICES)
+    assert out["estimated_with_services_pct"] > out["short_lived_pct"]
+    assert out["service_cost_per_start"] == _COST
+    assert (out["meter_cpu_s"], out["meter_cpu_s_per_min"]) == (3.0, 3.0)
+    assert asked[0]["services"] is True
+    assert asked[0]["cpu_budget_s"] == pytest.approx(6.0)
+
+
+@pytest.mark.parametrize("seconds,budget_s", [(1.0, 0.3), (3.0, 0.3), (30.0, 3.0)])
+def test_the_sampler_allowance_scales_with_the_window(monkeypatch, seconds, budget_s):
+    asked = []
+    _stub_box(monkeypatch, None, asked)
+    process_load._storm(seconds, None)
+    assert asked[0]["cpu_budget_s"] == pytest.approx(budget_s)
+
+
+def test_a_huge_cost_leaves_a_units_reading_green(monkeypatch):
+    budget = {"windows": {"units": {"shell": 3}, "service_cost_per_start": {"cpu_s": 1e9, "source": "probe"}}}
+    _stub_box(monkeypatch, budget)
+    monkeypatch.setattr(workload, "units", lambda: contextlib.nullcontext([_unit()]))
+    monkeypatch.setattr(process_load, "measure_units", lambda *_a, **_k: {"shell": {"processes": 3}})
+    out = process_load.meter(2.0, with_workload=False, with_units=True, extra_child=None)
+    assert out["verdict"] == "green" and out["estimated_with_services_pct"] > 100
+    assert "meter_cpu_s" in out and "meter_cpu_s_per_min" in out
+
+
+def test_the_workload_reading_prices_the_control_and_spreads_cpu_over_both_arms(monkeypatch):
+    _stub_box(monkeypatch, {"windows": {"service_cost_per_start": _COST}})
+    monkeypatch.setattr(workload, "units", lambda: contextlib.nullcontext([]))
+    monkeypatch.setattr(workload, "engine_is_warm", lambda: True)
+    monkeypatch.setattr(process_load, "measure_units", lambda *_a, **_k: {})
+    monkeypatch.setattr(process_load.time, "process_time", lambda: 2.0)
+    out = process_load.meter(20.0, with_workload=True, with_units=False, extra_child=None)
+    assert out["control"]["estimated_with_services_pct"] is not None
+    assert out["delta"]["estimated_with_services_pct"] == 0
+    assert out["meter_cpu_s_per_min"] == 3.0
+
+
 def test_the_register_flags_the_three_attributed_groups():
     entries = process_load.load_register()["entries"]
     assert [e["id"] for e in entries if e.get("attribute_parents") is True] == [

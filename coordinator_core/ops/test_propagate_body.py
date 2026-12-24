@@ -54,6 +54,7 @@ import pytest
 # Import guard — MUST precede any test so @register_op fires first.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.propagate_body  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.propagate_body import (
@@ -89,7 +90,7 @@ def _run(coro):
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args),
         cwd=str(repo),
         capture_output=True,

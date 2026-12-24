@@ -6,6 +6,7 @@ Discovery only: evidence is reported and never becomes a verified sender role.
 from __future__ import annotations
 
 import re
+import time
 
 from _unimatrix import protocol, sender_role
 
@@ -146,13 +147,32 @@ def _recorded(holder) -> dict:
             "evidence": "record"}
 
 
+def _unseen(holder, rows, now) -> dict:
+    """The recorded far holder with `reason`: why none of its rows on this box counts as live."""
+    sid = str(holder.get("session_id") or "")
+    stamps = [_seen(r) for r in rows or () if isinstance(r, dict)
+              and sid and sid in (r.get("sessionId"), r.get("session_id"), r.get("target"))]
+    newest = max(stamps, default=0.0)
+    ahead = newest - (time.time() if now is None else now)
+    if ahead > sender_role.FRESH_SECONDS:
+        reason = f"its last-seen stamp is {int(ahead)}s ahead of this box's clock; check both clocks"
+    elif newest:
+        reason = "not seen recently on this box"
+    else:
+        reason = "never seen on this box"
+    found = _recorded(holder)
+    return {**found, "address": str(holder.get("address") or found["address"]), "reason": reason}
+
+
 def resolve(rows, *, holder=None, now=None) -> dict:
     """{"state": live|ambiguous|vacant|unknown, "candidates": [{name, box, address, session_id, evidence}]}.
 
     `rows` are live session rows. `holder` is the engine's `fleet_holder()` result; None reads it
-    (False says "read, no holder"). A live record answers first; a remote record with no row, no
-    record and a faulted read fall to the roster. A read fault with no roster hit is "unknown",
-    never "vacant". Several roster candidates are all listed and none is chosen."""
+    (False says "read, no holder"). A live record answers first; a remote record with no live row, no
+    record and a faulted read fall to the roster. With no roster hit, a read fault is "unknown" with
+    no candidate, and a live remote record is "unknown" with that holder as its one candidate, its
+    `reason` saying why it is unseen; neither is "vacant". Several roster candidates are all listed
+    and none is chosen."""
     fault = False
     if holder is None:
         holder, fault = _read_holder()
@@ -162,7 +182,9 @@ def resolve(rows, *, holder=None, now=None) -> dict:
             return {"state": "live", "candidates": [hit]}
     found = _roster(rows, now)
     if not found:
-        if isinstance(holder, dict) and holder.get("live") is True and not holder.get("remote"):
+        if isinstance(holder, dict) and holder.get("live") is True:
+            if holder.get("remote"):
+                return {"state": "unknown", "candidates": [_unseen(holder, rows, now)]}
             return {"state": "live", "candidates": [_recorded(holder)]}
         return {"state": "unknown" if fault else "vacant", "candidates": []}
     return {"state": "live" if len(found) == 1 else "ambiguous", "candidates": found}

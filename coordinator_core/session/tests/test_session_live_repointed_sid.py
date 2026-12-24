@@ -12,6 +12,7 @@ import psutil
 import pytest
 
 from coordinator_core.session import claims, core, harness_registry as hr, liveness, scope, touch_record
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def _ticks(epoch: float) -> int:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Git repo, sandboxed registry dir, and the test process as the live holder."""
     for args in (["init", "-q"], ["config", "user.email", "t@e.com"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", *args], cwd=tmp_path, **no_console_passthrough_kwargs())
     registry = tmp_path / "registry"
     registry.mkdir()
     monkeypatch.setattr(hr, "registry_dir", lambda: registry)

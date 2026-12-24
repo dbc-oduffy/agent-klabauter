@@ -24,13 +24,14 @@ DIRTY = {"own.py": "X = 1\nA = 2\n", "peer.py": "Y = 1\nB = 3\n"}
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel, text in HEAD.items():
         (root / rel).write_bytes(text.encode())
-    subprocess.run(["git", "add", *HEAD], cwd=root, check=True)
+    subprocess.run(["git", "add", *HEAD], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"], cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     common = resolve_git_common_dir(root)
     baseline = {rel: git_objects.write_object(common, b"blob", HEAD[rel].encode()) for rel in HEAD}

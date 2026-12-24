@@ -1,16 +1,18 @@
 """Pure XS diff-budget verdict over `git diff --numstat` rows; no git, no I/O.
 
-Prices an XS-arm run's whole own diff against the XS lane budget constants so a caller can refuse
-to commit it unreviewed.
+Prices an XS-arm run's whole own diff against the engine's own XS limit so a caller can refuse
+to commit it unreviewed. The limit is separate from the EM's by-hand budget.
 """
 
 from __future__ import annotations
 
 from typing import Final, Iterable, Optional
 
-from coordinator_core.session.xs_lane_budget import BUDGET_FILES, BUDGET_LINES
-
 REFUSED_XS_OVER_BUDGET: Final[str] = "xs-over-budget"
+
+#: The largest engine XS run diff: files touched, and added plus deleted lines.
+XS_DIFF_FILES: Final[int] = 2
+XS_DIFF_LINES: Final[int] = 30
 
 
 def parse_numstat(text: str) -> list[tuple[int, int, str]]:
@@ -52,13 +54,13 @@ def verdict(rows: Iterable[tuple[int, int, str]]) -> Optional[dict]:
     for added, deleted, _path in rows:
         files += 1
         lines += added + deleted
-    if files <= BUDGET_FILES and lines <= BUDGET_LINES:
+    if files <= XS_DIFF_FILES and lines <= XS_DIFF_LINES:
         return None
     return {
         "files": files,
         "lines": lines,
-        "budget_files": BUDGET_FILES,
-        "budget_lines": BUDGET_LINES,
+        "budget_files": XS_DIFF_FILES,
+        "budget_lines": XS_DIFF_LINES,
     }
 
 

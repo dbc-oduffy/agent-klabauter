@@ -29,6 +29,7 @@ from coordinator_core.hooks.support import (
     touch_record,
     worktree_isolation_strip,
 )
+from coordinator_core.install import _shared
 from coordinator_core.session_hub_path import session_dir_for
 from pathlib import Path
 
@@ -147,6 +148,42 @@ class TestBinImplDrift:
         assert "machine-local" in banner
         assert installed.read_text(encoding="utf-8") == "NEW\n"
         assert stat.S_IMODE(installed.stat().st_mode) == mode_before
+
+    @pytest.mark.parametrize("plugin_ships_reader", [True, False])
+    def test_machine_local_reader_comes_from_the_engine_tree(
+        self, plugin_ships_reader: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plugin_root = tmp_path / "plugin"
+        templates_bin = plugin_root / "templates" / "bin"
+        templates_bin.mkdir(parents=True)
+        if plugin_ships_reader:
+            (templates_bin / "_machine_local.py").write_text("PLUGIN\n", encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
+        engine_text = bin_impl_drift._ENGINE_MACHINE_LOCAL_PY.read_text(encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        installed = bin_dir / "_machine_local.py"
+        installed.write_text(engine_text, encoding="utf-8")
+        assert bin_impl_drift.check_and_refresh(bin_dir, now=1000.0) is None
+        assert installed.read_text(encoding="utf-8") == engine_text
+
+        installed.write_text("OLD\n", encoding="utf-8")
+        assert bin_impl_drift.check_and_refresh(bin_dir, now=1e12) is not None
+        assert installed.read_text(encoding="utf-8") == engine_text
+
+    def test_engine_reader_is_refreshed_without_a_plugin_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert bin_impl_drift._ENGINE_MACHINE_LOCAL_PY == _shared.ENGINE_MACHINE_LOCAL_PY
+        monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        installed = bin_dir / "_machine_local.py"
+        installed.write_text("OLD\n", encoding="utf-8")
+
+        assert bin_impl_drift.check_and_refresh(bin_dir, now=1000.0) is not None
+        assert installed.read_bytes() == _shared.ENGINE_MACHINE_LOCAL_PY.read_bytes()
 
     def test_a_set_roll_hold_refreshes_nothing_and_leaves_the_check_due(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -47,7 +47,7 @@ THE PROBE -- settled by C1, not re-derived here. C1 ruled out two tempting short
 Instead this sampler dials the elected endpoint directly, at the same layer `warm.client` itself
 uses just before its spawn-on-miss branch: `election.pipe_name(engine_token())` on Windows (a pure
 string derivation -- two `stat()` calls, no subprocess, no side effect), opened with a bare
-`open(pipe, "r+b")`. A missing pipe raises `FileNotFoundError` immediately with no side effect --
+`warm.client._open_pipe`, which sends nothing to a pipe another account owns. A missing (or such a) pipe raises `FileNotFoundError` immediately with no side effect --
 nothing is created, nothing is spawned. It then writes+reads one trivial `scope=none` op
 (`cli.parse_flag`), bounded by `coordinator_core.warm.client.READ_DEADLINE_SECS` (2.0s) -- the same
 constant the engine's own client uses to decide "is the server alive". Three outcomes, recorded
@@ -220,10 +220,10 @@ def _classify_response(line: Any) -> tuple[str, Optional[str]]:
     return SUBJECT_UP, "answered"
 
 
-def _probe_windows(pipe: str, payload: bytes, read_deadline: float) -> tuple[str, Optional[str], float]:
+def _probe_windows(pipe: str, payload: bytes, read_deadline: float, open_pipe: Any) -> tuple[str, Optional[str], float]:
     started = time.perf_counter()
     try:
-        fh = open(pipe, "r+b")
+        fh = open_pipe(pipe)
     except FileNotFoundError:
         return SUBJECT_DOWN, "no_listener", (time.perf_counter() - started) * 1000
     except OSError as exc:
@@ -326,7 +326,9 @@ class Prober:
 
         if sys.platform == "win32":
             endpoint = self._election.pipe_name(token)
-            subject, mode, latency_ms = _probe_windows(endpoint, payload, self.read_deadline)
+            subject, mode, latency_ms = _probe_windows(
+                endpoint, payload, self.read_deadline, self._client._open_pipe
+            )
         else:
             endpoint = str(self._election.socket_path(token))
             subject, mode, latency_ms = _probe_posix(
@@ -532,7 +534,7 @@ def _engine_commits(engine_root: Path, since: datetime, until: datetime) -> list
         return []
     rows = []
     for line in (result.stdout or "").splitlines():
-        parts = line.split("")
+        parts = line.split("\x1f")
         if len(parts) != 3:
             continue
         try:

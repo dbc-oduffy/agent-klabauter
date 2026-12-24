@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "publish-allowlist-generate.py"
 
@@ -28,8 +29,8 @@ def _live_repo(root: Path) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True)
+    git_setup.run(["git", "add", "-A"], cwd=root, check=True)
 
 
 def _load_from(script_dir: Path):

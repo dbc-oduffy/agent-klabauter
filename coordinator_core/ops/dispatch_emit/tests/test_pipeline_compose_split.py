@@ -59,6 +59,16 @@ def test_over_cap_chain_splits_one_part_per_pipeline(monkeypatch):
     assert "next_action" in parts[1].script
 
 
+def test_a_chain_only_its_delivered_text_puts_over_the_cap_is_split(monkeypatch):
+    segments = [_segment("alpha"), _segment("beta")]
+    whole = len(compose_chain_script(segments, **KW).encode("utf-8"))
+    monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", whole)
+    monkeypatch.setattr(pipeline_compose, "deliver_script", lambda script: script)
+    assert len(compose_chain_parts(segments, **KW)) == 1
+    monkeypatch.setattr(pipeline_compose, "deliver_script", lambda script: script + "x")
+    assert [p.pipelines for p in compose_chain_parts(segments, **KW)] == [("alpha",), ("beta",)]
+
+
 def test_over_cap_split_groups_a_shared_leg_into_one_part(monkeypatch):
     segments = [_segment("pre"), _segment("nb"), _segment("web")]
     legs = {"pre": "nb"}

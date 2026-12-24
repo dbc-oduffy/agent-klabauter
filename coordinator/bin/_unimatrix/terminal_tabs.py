@@ -1,5 +1,6 @@
 """Read macOS Terminal tab metadata without starting Terminal or a subprocess."""
 
+from __future__ import annotations
 import ctypes as c
 import functools
 import math

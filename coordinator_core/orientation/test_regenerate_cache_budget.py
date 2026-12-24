@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.process_time import batched_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.op_census.timing import PROCESS_TIME_BAR_MS
 from coordinator_core.orientation import regenerate_cache as mod
@@ -40,7 +41,7 @@ _ENV = dict(
 
 
 def _run(args: list, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         args,
         cwd=str(cwd),
         check=True,

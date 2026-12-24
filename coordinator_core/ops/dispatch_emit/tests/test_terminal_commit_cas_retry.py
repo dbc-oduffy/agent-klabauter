@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+
 import pytest
 
 from coordinator_core.git import commit as git_commit
@@ -14,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import
     _write,
     repo,
 )
+from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -21,15 +25,19 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 def _call(repo, **extra) -> dict:
     params = {
         "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": _REVIEWED, "session_id": _SID,
-        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]}, **extra,
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}, **extra,
     }
     return terminal_commit._handler(params, repo_root=repo / ".git")
 
 
 def _peer_commit(repo, rel: str, text: str) -> str:
+    # A private index: commit_v2 holds the shared index.lock across the ref update.
     _write(repo, rel, text)
-    _git(repo, "add", "--", rel)
-    _git(repo, "commit", "-q", "-m", f"peer {rel}", "--", rel)
+    env = {**os.environ, "GIT_INDEX_FILE": str(repo / ".git" / "peer-index")}
+    for args in (["read-tree", "HEAD"], ["add", "--", rel], ["commit", "-q", "-m", f"peer {rel}"]):
+        subprocess.run(
+            ["git", *args], cwd=str(repo), env=env, check=True, capture_output=True, **no_console_creationflags()
+        )
     return _git(repo, "rev-parse", "HEAD").strip()
 
 

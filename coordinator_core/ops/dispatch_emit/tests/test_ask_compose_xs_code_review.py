@@ -13,7 +13,7 @@ _GATE = (
     "((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {"
 )
 _HALT = (
-    "if (!_fhDeferred && !_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && !_metBySkipped) "
+    "if (!_fhDeferred && !_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && " + ask_compose._PRIOR_VERDICT_COUNT_JS + " === 0 && !_metBySkipped) "
     "{ _halted = { halted: 'review_floor'"
 )
 _SIDECAR_CLAUSE = "typeof w.sidecar_path === 'string' && w.sidecar_path.trim()"

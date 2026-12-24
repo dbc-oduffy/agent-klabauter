@@ -25,6 +25,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import time
@@ -57,7 +58,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit import bug_close, external_original, review_floor, run_token
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
-from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stale_tests_refusal
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import _parse_aware, stale_tests_refusal
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.corpus_fallback import fallback_refusal
 from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, read_em_brief, read_em_context_paths
@@ -66,13 +68,20 @@ from coordinator_core.session.declared_writes import declare_write
 
 GENERATES = []
 
+_log = logging.getLogger(__name__)
+
 RUN_FILE = "run.json"
+#: run.json key naming the box that created the record; absent when unknown.
+BOX_FIELD = "box_id"
 INBOX_FILE = "revisions.jsonl"
 NOTES_FILE = "notes.jsonl"
 #: Per-run `{nodeid, owner_run_id, reason, at}` lines: failing tests another run owns; recorded only, no landing gate reads it yet.
 OWNED_RED_FILE = "owned_red.jsonl"
 #: run.json key naming the halted run a fresh fire resumed.
 RESUMED_FROM_FIELD = "resumed_from"
+#: run.json key, true on a run whose fresh emit carried the step that records a falsifier before the work. Absent on
+#: a run emitted by an engine without it, so its close owes no record. Read over the lineage.
+FALSIFIER_STEP_FIELD = "falsifier_step"
 #: run.json key naming the ask run a chained hop continues.
 CHAIN_PARENT_FIELD = "chain_parent"
 #: run.json key a chain parent records for the newest run that continues it, so a revise on the
@@ -359,14 +368,17 @@ def _emit_receipt_witness(root: Path, run_id: str) -> bool:
 
 def _halted_record_witness(root: Path, run_id: str) -> bool:
     """True when the run's own record directory holds an engine-written `halted.json` (an over-cap halt
-    leaves no token, spill or parent record)."""
+    leaves no token, spill or parent record). A post-land tripwire marker is no witness: `reopen_red` writes
+    it for any run id it is handed."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     try:
         marker = halted_run.read_strict(run_dir(root, run_id))
     except (LedgerRefused, ValueError):
         return False
-    return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED
+    return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED and (
+        marker.get("halted") != halted_run.HALT_POST_LAND_TRIPWIRE_RED
+    )
 
 
 def _blitz_run_paths(root: Path, run_id: str) -> tuple[Optional[Path], Optional[str]]:
@@ -519,16 +531,51 @@ def _write_run(dir_: Path, data: dict, *, was: Optional[str] = None) -> None:
         _replace_run(dir_, data, was=was)
 
 
+def _with_box(dir_: Path, data: dict) -> dict:
+    """`data` with `BOX_FIELD` settled against the record on disk. A folder that already holds a halt marker
+    or a manifest may have been made on another box, so it is never named."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    out = {key: value for key, value in data.items() if key != BOX_FIELD}
+    path = dir_ / RUN_FILE
+    if path.exists():
+        prior = read_run(dir_) or {}
+        if BOX_FIELD in prior:
+            out[BOX_FIELD] = prior[BOX_FIELD]
+    elif not any((dir_ / name).exists() for name in (halted_run.HALTED_FILE, "manifest.json")):
+        box = halted_run._writer_box()
+        if box is None:
+            _log.warning("no box identity; %s is written without %s", path, BOX_FIELD)
+        else:
+            out[BOX_FIELD] = box
+    return out
+
+
 def _replace_run(dir_: Path, data: dict, *, was: Optional[str] = None) -> None:
-    """Replace run.json while holding its write lock."""
+    """Replace run.json while holding its write lock. `BOX_FIELD` is set only when the record is created
+    and is carried from disk afterwards, whatever `data` holds."""
     from coordinator_core.atomic_replace import atomic_write_bytes
     from coordinator_core.ops.dispatch_emit import halted_run
 
     Path(dir_).mkdir(parents=True, exist_ok=True)
+    data = _with_box(Path(dir_), data)
     atomic_write_bytes(
         Path(dir_) / RUN_FILE, (json.dumps(data, sort_keys=True) + "\n").encode("utf-8"), preserve_mode=False
     )
     halted_run.track_run_binding(Path(dir_), data.get("sizing_rel"), was=was, earlier=data.get(EARLIER_SIZINGS_FIELD))
+    _index_sizing(Path(dir_), data.get("sizing_rel"))
+
+
+def _index_sizing(dir_: Path, sizing_rel: object) -> None:
+    """Record the run's sizing in the halted-run index; a layout that is not a record dir records nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index
+
+    root = halted_run._root_of(dir_)
+    sig = None if root is None else halted_withheld_index.sizing_sig(os.path.join(dir_, RUN_FILE))
+    if sig is not None:
+        halted_withheld_index.record_sizings(
+            root, [(dir_.name, sig, sizing_rel if isinstance(sizing_rel, str) else "")]
+        )
 
 
 def _inbox(dir_: Path) -> list[dict]:
@@ -1679,6 +1726,10 @@ def _sizing_path(root: Path, sizing_rel: str) -> Path:
                     "remove the duplicate under archive/sizings before writing"
                 )
             return contained
+        # A cite from before the month shard resolves to the live record, not the archive.
+        live = contained_path(archived, [Path(home_dir(str(root), "sizings"))])
+        if live is not None:
+            return live
     raise LedgerRefused(f"sizing {sizing_rel!r} {_SIZING_ABSENT_TAIL}")
 
 
@@ -2098,7 +2149,8 @@ def _append_rows(
     """Append one open row per `(text, anchor)`; a PM-word or ask row already on the register
     (same verbatim text) is not added twice, a revision always is, unless `reuse` is a dict: then a
     revision whose text equals a live (open, partial or met) revision row adds nothing and
-    `reuse["id"]` receives that row's id. `retract_row` (a row id) deletes that row in the same
+    `reuse["id"]` receives that row's id. A revision row re-anchored to `pm_verbatims` also sets
+    `reuse["at"]` to the time its old anchor held. `retract_row` (a row id) deletes that row in the same
     write, refusing unless it is an open, unclaimed revision row; with `garbage` it drops any row
     whose origin is not in `GARBAGE_PROTECTED_ORIGINS`, whatever its status or claim. `drop_turns` (`{turn: text}`)
     removes the open, unclaimed rows derived from those PM turns and lists them in
@@ -2195,7 +2247,9 @@ def _append_rows(
                 # `workflow.revise` origin pm: the PM's words already held become the PM-origin row
                 # (a revision row of the same text is re-anchored), and that row is the one reported.
                 held_row = next(r for r in rows if str(r.get(rr.ROW_TEXT) or "").strip() == t)
-                if _origin(held_row.get(rr.ROW_ANCHOR))[0] == ORIGIN_REVISION:
+                held_origin, held_at = _origin(held_row.get(rr.ROW_ANCHOR))
+                if held_origin == ORIGIN_REVISION:
+                    reuse["at"] = held_at
                     held_row[rr.ROW_ANCHOR] = ORIGIN_PM_VERBATIMS
                 reuse["id"] = str(held_row.get(rr.ROW_ID))
                 continue
@@ -3031,7 +3085,7 @@ def _record_successor(root: Path, parent: str, child: str) -> None:
 def start(
     repo_root: Path, run_id: str, *, all_of_pm_ask: bool = False, resumed_from: Optional[str] = None,
     session_id: Optional[str] = None, chain_parent: Optional[str] = None, supersedes: Optional[str] = None,
-    em_family: Optional[str] = None, verified_em_route: Optional[dict] = None,
+    em_family: Optional[str] = None, verified_em_route: Optional[dict] = None, falsifier_step: bool = False,
 ) -> Path:
     """Make the run ledger-bearing (emit time). Returns the run dir. `resumed_from` names the halted
     run this one resumes; omitted, a rebound run keeps the link its run.json already carries.
@@ -3072,6 +3126,8 @@ def start(
         data[SUPERSEDES_FIELD] = prior[SUPERSEDES_FIELD]
     if isinstance(prior.get(PREDECESSOR_FIELD), str):
         data[PREDECESSOR_FIELD] = prior[PREDECESSOR_FIELD]
+    if falsifier_step or prior.get(FALSIFIER_STEP_FIELD) is True:
+        data[FALSIFIER_STEP_FIELD] = True
     kept_family = _valid_family(prior.get(EM_FAMILY_FIELD)) or _valid_family(em_family)
     if kept_family is not None:
         data[EM_FAMILY_FIELD] = kept_family
@@ -4433,7 +4489,7 @@ def revise(
     if release_entries:
         from coordinator_core.ops.dispatch_emit import run_withhold
 
-        release_dirs = [run_dir(root, pid) for pid, _ in reversed(_predecessors(root, run_id, run))] + [dir_]
+        release_dirs = run_withhold.lineage_dirs(root, run_id)
         live = run_withhold.read(release_dirs)
         missing = [e["path"] for e in release_entries if e["path"] not in live]
         if missing:
@@ -4594,6 +4650,14 @@ def revise(
                 withhold=withhold, reuse=reused,
             )
             added = reused.get("id") or (str(rows[-1].get(rr.ROW_ID)) if rows else None)
+            # A `pm_verbatims` anchor holds no time, so the run folder keeps it.
+            arrived = reused.get("at") if reused.get("id") else (at if origin else None)
+            if added and arrived:
+                from coordinator_core.atomic_append import append_line
+
+                line = json.dumps({"id": added, "at": arrived}, ensure_ascii=False) + "\n"
+                append_line(dir_ / ROW_ARRIVALS_FILE, line.encode("utf-8"))
+                declare_write(dir_ / ROW_ARRIVALS_FILE)
             if claim_plan is not None and added:
                 _claim_ruling(root, run["sizing_rel"], claim_plan, run_id, added)
                 if outcome is not None:
@@ -5180,6 +5244,46 @@ def mended_still_withholding(mended: Collection[str], verdict: object) -> set:
     }
 
 
+def _qualified_note_names(
+    repo_root: Optional[Path], run_id: Optional[str], note_ids: Collection[str]
+) -> dict[str, str]:
+    """`{"<run> N<k>": canonical name}` for the run's live notes, own and carried: the bare `N<k>` when the
+    run holds the note itself, else the qualified name unchanged. Carried notes need `repo_root`."""
+    if not run_id:
+        return {}
+    names = {f"{run_id} {nid}": nid for nid in note_ids}
+    if repo_root is None:
+        return names
+    try:
+        own_dir = run_dir(repo_root, run_id)
+        carried = carried_notes(repo_root, run_id)
+    except LedgerRefused:
+        return names
+    own = {(e["note"], e["at"]): e["id"] for e in _note_entries(own_dir, run_id) if e["id"] in note_ids}
+    for e in carried:
+        bare = own.get((e["note"], e["at"]))
+        if e["retracted"] is not None or (e["run"] == run_id and bare is None):
+            continue
+        for holder, nid in ((e["run"], e["id"]), (e.get("origin_run"), e.get("origin_id"))):
+            if holder and nid and holder != run_id:
+                names[f"{holder} {nid}"] = bare or f"{holder} {nid}"
+    return names
+
+
+def _resolve_note_names(rows: list, names: Mapping[str, str]) -> list:
+    """`rows` with every `id` and `superseded_by` that names a live note rewritten to its canonical name."""
+
+    def resolve(value: object) -> object:
+        m = _NOTE_REF.match(value.strip()) if isinstance(value, str) else None
+        return names.get(f"{m.group(1)} {m.group(2)}", value) if m else value
+
+    return [
+        {**row, **{k: resolve(row[k]) for k in ("id", "superseded_by") if k in row}}
+        if isinstance(row, Mapping) else row
+        for row in rows
+    ]
+
+
 def judge(
     ledger: Ledger, verdict: object, routed: Optional[Mapping[str, str]] = None,
     gated: Optional[Iterable[str]] = None, operator: Optional[Mapping[str, str]] = None,
@@ -5189,6 +5293,8 @@ def judge(
     note_ids: Collection[str] = (), run_id: Optional[str] = None,
     measured_ids: Collection[str] = (), inline_review: Optional[Mapping] = None,
     reopen_closed_at: Optional[str] = None,
+    verdict_basis: Optional[tuple[datetime, Mapping[str, str]]] = None,
+    arrivals: Optional[Mapping[str, str]] = None,
 ) -> dict:
     """`{"pass": bool, "failures": [{"id", "reason"}], "open": [{"id", "reason"}]}` for a checker
     `verdict` (`{"items": [{"id", "status", "essential"?, "withheld_by"?, "superseded_by"?,
@@ -5225,11 +5331,16 @@ def judge(
     `deferred: True`; a design row never defers.
 
     A register row the verdict omits is judged as the `criterion` item when that item is `met` and
-    `plan_text` maps the row (spine `register_rows` or `register_claims.rows`); every other omitted row
-    fails `unjudged`. `reopen_closed_at` is the `verify-reopen-closed` marker's UTC stamp
-    (`reopen_closed_at_of`): an omitted row whose arrival `at` is strictly before it, or any omitted row when it
-    is None, fails `JUDGEABLE_REASON` with `judgeable: True` (the run can still reopen verify for it);
-    a row that arrived at or after it fails `UNJUDGED_REASON`.
+    `plan_text` maps the row (spine `register_rows` or `register_claims.rows`), and the row did not
+    arrive after the verdict; every other omitted row fails `unjudged`. `verdict_basis`
+    (`verdict_basis_of`) is the time of the verify read and `{id: text digest}` of the rows live then: a
+    row outside it, one whose text differs (a dropped row's id given to a new row), or one that arrived strictly later (a revision row's `at`, else its `arrivals` time,
+    `row_arrivals_of`, `{id: at}`), came after. With no readable basis every row came after, so the
+    criterion credits none. `reopen_closed_at` is the `verify-reopen-closed` marker's UTC stamp
+    (`reopen_closed_at_of`): an omitted row whose arrival (`at`, else its `arrivals` time) is
+    strictly before it, or any omitted row when it is None, fails `JUDGEABLE_REASON` with `judgeable: True` (the run can still reopen verify for it);
+    a row that arrived at or after it fails `UNJUDGED_REASON`, except that a mapped row under a met
+    criterion with no basis is `JUDGEABLE_REASON` whatever that stamp holds.
 
     A design-conformance row (anchor `design-registry:<id>`) is always essential: `essential: false`
     is ignored, `post_commit` fails, and `met` passes only when `design_conformance.evidence_refusal`
@@ -5249,7 +5360,8 @@ def judge(
     is a register row and fails `UNJUDGED_REASON` through the item loop); an `N<k>` id when the run
     stores no note is listed as `NOT_A_ROW_REASON`. A note never fails the verdict: an unmet note or an
     unstored `N<k>` id is an `advisory` entry flagged `NOTE_ADVISORY_KEY`, never a failure.
-    A `superseded` item may name a live note id as its `superseded_by`.
+    A `superseded` item may name a live note id as its `superseded_by`. A note may also be named `<run> N<k>`
+    (in `id` or `superseded_by`), this run's own or one carried from a linked run (`repo_root`).
     A `met` item's test freshness reads the run's own test-leg record (`run_id`, else `ledger.run_id`).
     Any other unregistered id is ignored and listed in the result's `advisory`
     (`[{id, reason}]`, present only when non-empty): it never fails the verdict."""
@@ -5261,6 +5373,9 @@ def judge(
             "pass": False, "failures": [{"id": None, "reason": "verdict carries no items list"}],
             "open": [],
         }
+    note_names = _qualified_note_names(repo_root, run_id or ledger.run_id, note_ids)
+    rows = _resolve_note_names(rows, note_names)
+    carried_names = set(note_names.values()) - set(note_ids)
     gated_ids = set(gated or ())
     operator = dict(operator or {})
     by_id: dict[str, Mapping] = {}
@@ -5313,10 +5428,16 @@ def judge(
                     entry["surface"] = "pm"
                 open_rows.append(entry)
                 continue
-        if row is None and criterion is not None and item.id in credited:
+        if (
+            row is None and criterion is not None and item.id in credited
+            and not _arrived_after_verdict(item, verdict_basis, arrivals)
+        ):
             row = {**criterion, "id": item.id}
         if row is None:
-            if reopen_closed_at is None or (item.at or "") < reopen_closed_at:
+            arrived = item.at or (arrivals or {}).get(item.id, "")
+            # No readable basis: the row is owed a judgment of its own, whenever the reopen closed.
+            owed = verdict_basis is None and criterion is not None and item.id in credited
+            if owed or reopen_closed_at is None or arrived < reopen_closed_at:
                 failures.append({"id": item.id, "reason": JUDGEABLE_REASON, "judgeable": True})
             else:
                 failures.append({"id": item.id, "reason": UNJUDGED_REASON})
@@ -5421,7 +5542,7 @@ def judge(
         elif status == "superseded":
             later = row.get("superseded_by")
             target = next((i for i in ledger.items if i.id == later), None)
-            if later in note_ids and later not in order:
+            if (later in note_ids or later in carried_names) and later not in order:
                 pass
             elif target is None or target.origin not in (ORIGIN_REVISION, ORIGIN_REQUIREMENT) or order[target.id] <= order[item.id]:
                 failures.append({"id": item.id, "reason": f"superseded_by {later!r} names no later revision"})
@@ -5587,10 +5708,9 @@ def _rerun_wired_commands(repo_root: Path, items: Iterable[Mapping]) -> dict[str
         remaining = deadline - time.perf_counter()
         if remaining <= 0:
             results[key] = {"passed": False, "reason": wired_check.NOT_RERUNNABLE, "output": ""}
-        elif key == evidence["command"]:
-            results[key] = wired_check.rerun_wired_check(repo_root, evidence["command"], remaining)
         else:
-            results[key] = wired_check.rerun_wired_check(repo_root, evidence["command"], remaining, requirement_text=text)
+            scoped = {} if key == evidence["command"] else {"requirement_text": text}
+            results[key] = wired_check.rerun_wired_check(repo_root, evidence["command"], remaining, **scoped)
     return results
 
 
@@ -6310,7 +6430,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     halted_run.supersede_emit_halt_by_live_stage(root, params["run_id"])  # a stale emit-failure halt over a run its stage shows executing
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
-    driver_live = _fire_driver_proven_live(root, params["run_id"])
+    # a `halted` marker outranks a live pid: only a fire started after a resume supersedes it (above)
+    marked_halted = (halted_run._read(dir_) or {}).get("status") == halted_run.STATUS_HALTED
+    driver_live = not marked_halted and _fire_driver_proven_live(root, params["run_id"])
     halted = halted_run.revised_halt(dir_) is not None and not resumed_live and not driver_live
     live = resumed_live or driver_live or _run_driven(root, params["run_id"], ledger.sizing_rel, halted, run_token)
     unproven = (
@@ -6468,6 +6590,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["note"] = "Revision recorded. Reconcile the original submit receipt and fire registry before continuing this mint."
     elif not live and _cancelled_note(dir_):
         out["note"] = _cancelled_note(dir_)
+    elif not live and not (refire_claims and refire_claims[0]) and (
+        replay := _owner_lost_replay(root, dir_, params["run_id"])
+    ):
+        out.update(replay)
     elif not live:
         out.update(_refire(
             ledger.sizing_rel, root, unclaimed=refire_claims, halted=halted,
@@ -6527,7 +6653,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["not_in_staged_ledger"] = [added]
         out["note"] = (
             f"{out.get('note', '')} Row {added} is on the register and in requirements.md but not in the staged "
-            "served by any staged manifest row: only the late-row leg or a refire carries it into work."
+            "manifest (no row's register_rows, nor its ledger_item_ids, serves it): only the late-row leg or a refire carries it into work."
         ).strip()
     if unclaimed and live and "next" not in out:
         out["next"] = _add_task_next(unclaimed_plan, unclaimed)
@@ -6808,6 +6934,8 @@ def _pause_ended_run(root: Path, run_id: str) -> bool:
 
 VERIFY_READ_MARKER = "verify-late-read"
 VERIFY_REOPEN_CLOSED_MARKER = "verify-reopen-closed"
+#: Per-run `{id, at}` lines: when a row whose anchor holds no time was added.
+ROW_ARRIVALS_FILE = "row-arrivals.jsonl"
 
 
 def verify_staged(dir_: Path) -> bool:
@@ -6821,6 +6949,64 @@ def reopen_closed(dir_: Path) -> bool:
     """True once the commit leg's final read has closed the verify reopen (`verify-reopen-closed` in the run
     dir, written by `close_reopen`): a row revised after that is judged by no leg of this run."""
     return (dir_ / VERIFY_REOPEN_CLOSED_MARKER).is_file()
+
+
+def _verdict_basis_bytes(root: Path, dir_: Path) -> bytes:
+    """The `verify-late-read` marker's content: `{at, rows: {id: text digest}}`, without `rows` when the ledger cannot be read."""
+    try:
+        ledger = read_ledger(root, dir_)
+    except (LedgerRefused, OSError):
+        ledger = None
+    ids = None if ledger is None else {item.id: _row_digest({rr.ROW_TEXT: item.text}) for item in ledger.items}
+    # Ids before the time, so no id listed can have arrived after it.
+    basis: dict = {"at": _now()}
+    if ids is not None:
+        basis["rows"] = ids
+    return (json.dumps(basis) + "\n").encode("utf-8")
+
+
+def verdict_basis_of(dir_: Path) -> Optional[tuple[datetime, dict[str, str]]]:
+    """The time of the run's first verify read and `{id: text digest}` of the rows live then, the value
+    `judge(verdict_basis=)` takes; None when the marker is absent or not that JSON shape."""
+    try:
+        data = json.loads((dir_ / VERIFY_READ_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), dict):
+        return None
+    at = _parse_aware(data.get("at"))
+    return None if at is None else (at, {str(k): str(v) for k, v in data["rows"].items()})
+
+
+def row_arrivals_of(dir_: Path) -> dict[str, str]:
+    """`{row id: arrival time}` from the run's `row-arrivals.jsonl`; the last line for an id wins, since a
+    dropped row's id can be given to a new row. A torn line is skipped."""
+    try:
+        lines = (dir_ / ROW_ARRIVALS_FILE).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            out[entry["id"]] = str(entry.get("at") or "")
+    return out
+
+
+def _arrived_after_verdict(
+    item: Item, basis: Optional[tuple[datetime, Mapping[str, str]]], arrivals: Optional[Mapping[str, str]],
+) -> bool:
+    """True when the verdict could not have seen this row (`judge` states the rule)."""
+    if basis is None:
+        return True
+    at, rows = basis
+    if rows.get(item.id) != _row_digest({rr.ROW_TEXT: item.text}):
+        return True
+    arrived = _parse_aware(item.at if item.origin == ORIGIN_REVISION else (arrivals or {}).get(item.id))
+    return arrived is not None and arrived > at
 
 
 def reopen_closed_at_of(dir_: Path) -> Optional[str]:
@@ -6888,7 +7074,9 @@ def _late_rows_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if params.get("verify_read") and dir_.is_dir():
             from coordinator_core.atomic_replace import atomic_write_bytes
 
-            atomic_write_bytes(dir_ / VERIFY_READ_MARKER, b"1\n", preserve_mode=False)
+            # The first basis stays: a newer one would let an earlier verdict cover a row it never saw.
+            if not (dir_ / VERIFY_READ_MARKER).exists():
+                atomic_write_bytes(dir_ / VERIFY_READ_MARKER, _verdict_basis_bytes(root, dir_), preserve_mode=False)
             # invariant: only this read pauses the run (the execute-time read precedes `_lateLeg` adopting
             # rows); a script carrying the late leg may still serve them, a script not yet written (None) cannot.
             if _script_has_late_leg(dir_) is not True:
@@ -7194,7 +7382,7 @@ def _spine_rows(plan_text: str) -> Optional[list]:
 
     memo = load_rows_memo(plan_text)
     if memo.status is LocateStatus.LOCATED and memo.rows:
-        return memo.rows
+        return _unglued_acceptance(memo.rows)
     if memo.status is LocateStatus.ABSENT:
         return None
     try:
@@ -7202,7 +7390,20 @@ def _spine_rows(plan_text: str) -> Optional[list]:
         rows = _yaml_safe_load(located.body) if located.status is LocateStatus.LOCATED else None
     except yaml.YAMLError:
         return None
-    return rows if isinstance(rows, list) else None
+    return _unglued_acceptance(rows) if isinstance(rows, list) else None
+
+
+def _unglued_acceptance(rows: list) -> list:
+    """`rows` with any glued prompt pointer off each `acceptance`: `rows` itself when none carries one,
+    else a new list whose changed rows are copies."""
+    out = [
+        {**row, "acceptance": strip_glued_pointers(row["acceptance"])}
+        if isinstance(row, Mapping) and isinstance(row.get("acceptance"), str)
+        and strip_glued_pointers(row["acceptance"]) != row["acceptance"]
+        else row
+        for row in rows
+    ]
+    return out if any(a is not b for a, b in zip(out, rows)) else rows
 
 
 def _add_task_next(plan_rel: str, rows: Sequence[str]) -> dict:
@@ -7239,9 +7440,10 @@ def _sizing_shipped(root: Path, sizing_rel: Optional[str]) -> bool:
 def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool, run_token) -> bool:
     """True when any Workflow drives the run: a fresh stage receipt, an unredeemed run token, a started
     run's non-terminal stage record under a live owner with fresh activity (no token needed; not when the
-    records prove no runner), or another run's unredeemed token for the run's sizing (a refire carries its own run id; never for a run no fire started). A halted
+    records prove no runner), or another run's unredeemed token for the run's sizing (a refire carries its own run id). A run
+    no fire started is driven only by a fire or by the launcher it was submitted under (`_launcher_working`), never by a token. A halted
     run is never driven: its receipt is its last fire's, nothing reads its token, and a sibling's
-    briefs are not its own. Token-dir reads only: no spawn."""
+    briefs are not its own. Record and transcript reads only: no spawn."""
     from coordinator_core.warm import live_runs
 
     if halted:
@@ -7258,7 +7460,7 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
         if not _token_not_a_runner(root, run_id) and live_runs.run_stage_live(root, run_id):
             return True
     else:
-        return False
+        return _launcher_working(root, run_id)
     if not sizing_rel:
         return False
     want = run_token.normalize_sizing_rel(root, sizing_rel)
@@ -7272,6 +7474,37 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
             for record in run_token.live_records(root)
         )
     except OSError:
+        return False
+
+
+def _launcher_working(root: Path, run_id: str) -> bool:
+    """True when the Workflow the run was submitted under was launched and has not ended: its
+    submission joins a launch record, or the submitting call's launch result, and the harness has
+    reported neither a terminal task nor an exited owner. A missing or unreadable submission,
+    launch or transcript answers False."""
+    try:
+        from coordinator_core import warp_live
+
+        submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
+        session_id, script = submission.get("session_id"), submission.get("script_path")
+        transcript = submission.get("transcript_path")
+        if not all(isinstance(value, str) and value for value in (session_id, script, transcript)):
+            return False
+        tail = warp_live._tail(transcript)
+        if not tail:
+            return False
+        tool_use_id = submission.get("tool_use_id")
+        submitted_at = float(submission.get("submitted_at") or 0)
+        dirs = warp_live._launch_dirs(None)
+        launched = bool(warp_live._own_launch_ids(session_id, script, dirs, tool_use_id, submitted_at))
+        # The capture leaves a launch `pending` until a later Workflow call; the transcript has it at once.
+        if not launched and isinstance(tool_use_id, str) and tool_use_id:
+            seen = tail if tool_use_id in tail else warp_live._earlier_lines(transcript, tool_use_id) + "\n" + tail
+            launched = warp_live._launch_task_id(seen, tool_use_id) is not None
+        return launched and warp_live._run_ended(
+            session_id, script, transcript, submitted_at, dirs, tool_use_id
+        ) is None
+    except Exception:  # noqa: BLE001 -- unproven is not working
         return False
 
 
@@ -7625,6 +7858,32 @@ def _unserved_revision_rows(
         if _origin(r.get("anchor"))[0] in (ORIGIN_REVISION, ORIGIN_REQUIREMENT) and str(r.get(rr.ROW_ID)) in live
     ]
     return edge, _unserved_revise_rows(revised, {}, unclaimed, SimpleNamespace(plan_rel=edge), root)
+
+
+def judge_call(dir_: Path, run_id: str, root: Path, sizing_rel: Optional[str]) -> str:
+    """The host's submit call that has run `run_id`'s unjudged rows judged: resume in place, else from
+    the sizing."""
+    from coordinator_core.ops.dispatch_emit.halt_refire import detect_host, host_native_call
+    from coordinator_core.warp_fire import fire_command
+
+    named = _named_refire_call(dir_, run_id, None, root, sizing_rel)
+    return host_native_call(named or fire_command(sizing_rel), detect_host())
+
+
+def _owner_lost_replay(root: Path, dir_: Path, run_id: str) -> Optional[dict]:
+    """`{next, note}` naming `dispatch.resume_paused` for a `staged_stall` halt whose headless owner died, else None:
+    that run's script replays, so no sizing refire is owed."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, staged_stall
+
+    marker = halted_run._read(dir_) or {}
+    if marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != staged_stall.HALT_STAGED_STALL:
+        return None
+    if halt_pauses._dead_owner_fire(root, run_id) is None:
+        return None
+    return {
+        "next": {"kind": "resume", "call": halt_pauses.resume_command_for(run_id)},
+        "note": "run halted, its headless owner died: next.call is a script replay of this run.",
+    }
 
 
 def _refire(

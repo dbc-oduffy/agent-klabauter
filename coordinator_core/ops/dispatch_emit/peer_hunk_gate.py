@@ -390,15 +390,18 @@ def _co_declared_peer_holds(
             halted_hold_release.prefetch_kept_blobs(
                 root, sibling_claims.halted_records(root, own_run_id, skip_irrelevant=True),
             )
+            indexed = _indexed_declared(root)
             try:
-                unlanded = sibling_claims._unlanded_run_ids(root, own_run_id, own_plan, minted_before)
+                unlanded = sibling_claims._unlanded_run_ids(
+                    root, own_run_id, own_plan, minted_before, landing=wanted,
+                    keep=lambda r: not indexed.get(r, frozenset()).isdisjoint(wanted),
+                )
             except sibling_claims.LiveIndexUnavailable:
                 return [(p, sibling_claims.LIVE_INDEX_UNAVAILABLE) for p in wanted if p in own]
             claims = dict(sibling_claims.sibling_run_claims(
                 root, own_run_id, wanted, own_plan=own_plan, minted_before=minted_before, own_declared=own,
                 unlanded=unlanded,
             ))
-            indexed = _indexed_declared(root)
             spine_runs = []
             for run_id in unlanded:
                 if run_id in indexed:
@@ -627,26 +630,33 @@ _ARM_FOREIGN_HUNKS = "foreign-hunks"
 LEDGER_CONFLICT_STEM = "ledger-conflict"
 
 
-def _carries_foreign_hunks(root: Path, run_id: str, path: str) -> bool:
+def _carries_foreign_hunks(root: Path, run_id: str, path: str, records: dict) -> bool:
     """True when the worktree `path` holds a hunk over HEAD that is not one of the run's own recorded
     hunks (`land_run._own_hunks`: the run's changes over its `write_baseline` blob, taken from the
     blob its `measured-rev.json` records for the path, else from the worktree). Peer dirt present at
     stage, or added after the measure, counts. False when the run records no baseline blob for the
     path, the path is untracked at HEAD, or a side is unreadable: nothing measured, nothing held.
-    Zero spawns; never raises."""
+    Zero spawns; never raises.
+
+    `records` is the caller's per-run memo: the manifest and measured record are each read into it
+    on first need, so a scan over many paths reads each file once."""
     try:
         from coordinator_core.git import git_objects
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, kept_work, landing_integrity, own_hunk_stage
         from coordinator_core.ops.dispatch_emit.land_run import _hunk_blocks, _own_hunks
 
-        base_blob = (halted_hunk_attribution._baseline(root, run_id) or {}).get(path)
+        if "manifest" not in records:
+            records["manifest"] = halted_hunk_attribution._manifest(root, run_id)
+        with halted_hunk_attribution.pinned_manifest(root, run_id, records["manifest"]):
+            base_blob = (halted_hunk_attribution._baseline(root, run_id) or {}).get(path)
         diff = own_hunk_stage.read_diff(root, [path]).get(path)
         if not base_blob or diff is None:
             return False
         content = (root / path).read_bytes()
-        record = landing_integrity._measured_record(root, run_id) or {}
-        blobs = record.get("blobs")
+        if "measured" not in records:
+            records["measured"] = landing_integrity._measured_record(root, run_id) or {}
+        blobs = records["measured"].get("blobs")
         measured = blobs.get(path) if isinstance(blobs, dict) else None
         recorded = content
         if isinstance(measured, str):
@@ -1111,6 +1121,7 @@ def _scan_holds(
         names = [p.rpartition("/")[2] for p in paths]
         holds = set()
         foreign: dict = {}
+        records: dict = {}
         edited: dict[str, bool] = {}
         final_tree: Optional[tuple[set[str], set[str]]] = None
         for stem in (s for s in stems if isinstance(s, str) and s):
@@ -1137,7 +1148,7 @@ def _scan_holds(
                                 continue
                     if arm == _ARM_FOREIGN_HUNKS:
                         if path not in foreign:
-                            foreign[path] = _carries_foreign_hunks(root, run_id, path)
+                            foreign[path] = _carries_foreign_hunks(root, run_id, path, records)
                         if not foreign[path]:
                             continue
                     holds.add((path, stem, label, arm))

@@ -26,32 +26,11 @@ with no `python3` present. See the carve-out in coordinator-content-repo's
 coordinator/docs/wiki/bash-on-windows-gotchas.md § Carve-out (cross-repo —
 this wiki lives in the coordinator-content-repo repo, not here).
 
-NO INSTALLED `.cmd` TWIN, ON EITHER PLATFORM. This paragraph used to claim
-one won bare-name resolution via PATHEXT on Windows. Two later rulings
-retired that: `91771f631d` deleted the installed-`.cmd` writer under ONE
-ENTRYPOINT PER PLATFORM, and the 2026-08-29 PM ruling gives NO launcher at
-all to a name the published engine cannot serve
-(`door_install.launcher_is_installable`). This name is in that second set
-for the RENAME reason `door_install.engine_carries_entrypoint_script`
-records by name: `setup/percolate-hooks/percolate-store.yaml`'s
-`substitute` section rewrites it, so the engine carries
-`check-agent-klabauter-doctor-sentinel.py` and no agent-klabauter-spelled sibling.
-A door image dispatches on its own argv[0] basename and the server's
-`_resolve_entrypoint_script` hardcodes `<engine root>/coordinator/bin/
-<name>.py`, so the agent-klabauter spelling has no working leg there — refusing it a
-launcher is correct, not a gap.
-
-So: on a agent-klabauter-front box this is a repo-side tool, run as `python
-coordinator/bin/check-agent-klabauter-doctor-sentinel.sh`. The FLEET surface is the
-published spelling, which a klabauter-front box installs and which does get
-a door image. Do not read the absent launcher as a missing capability.
-Restoring a `.cmd` is already refused by
-`test_no_interpreter_starting_forwarder_is_emitted.py` (DR-365); widening
-`launcher_is_installable` to be rename-aware is the tempting non-fix
-nothing pins — its narrowing is what keeps the extensionless twelve
-(`chunk-commits`, `static-check`, `with-suite-mutex`, the precommit checks)
-out of the refused set, and the version that could not tell them apart
-"queued all 26 for removal, hook CLIs included".
+INSTALLED LAUNCHER. Publish renames this script, so no native door image is
+cut for the source spelling (the door dials `<name>.py`, which the published
+engine does not carry). On macOS and Linux the installer writes a Python
+forwarder that runs the published script; on Windows this spelling gets no
+launcher and the published spelling is the one to run.
 
 Always exits 0 — advisory only, never gating (matches check-plugin-drift.py /
 scan-addon-health.py convention of "probe never fails the ceremony"). This
@@ -111,6 +90,9 @@ def _import_run_op_main():
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    if (sys.argv[1:] if argv is None else argv)[:1] in (["--help"], ["-h"]):
+        print("usage: check-agent-klabauter-doctor-sentinel.sh [-h]\nprint the agent-klabauter-doctor health sentinel verdict; always exits 0")
+        return 0
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:

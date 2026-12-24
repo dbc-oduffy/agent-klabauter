@@ -5,6 +5,7 @@ import time
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workday_start import runtime_ignore_set as mod
 from coordinator_core.workday_start.runtime_ignore_set import (
     UNTRACK_EXEMPT_PREFIXES,
@@ -28,7 +29,7 @@ RULES = (".coordinator-local/", "state/live.json", "/.approved", "state/**/fire-
 
 
 def _git(root, *args):
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=root, capture_output=True, text=True, **no_console_creationflags(),
     )

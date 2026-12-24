@@ -1168,29 +1168,29 @@ def test_dead_workflow_agent_pids_contribute_zero_cores(tmp_path: Path) -> None:
     assert host.reserved_cores(adm, **dict(_LEGACY_KW, alive_fn=lambda p: False)) == 0
 
 
-def test_cpu_axis_holds_when_declared_plus_reserved_exceeds_budget(tmp_path: Path) -> None:
+def test_cpu_axis_advises_and_admits_when_declared_plus_reserved_exceeds_budget(tmp_path: Path) -> None:
     adm = _cpu_ledger(tmp_path, 3)  # budget 4, reserved 3
     verdict, _ = host.admit_and_register(adm, "k", 99, 1.0, _ROOMY, cores=2, cpu_budget=4, **_CPU_KW)
-    assert not verdict.admit and verdict.avail_ok and verdict.commit_ok and not verdict.cpu_ok
-    assert verdict.hold_reason.startswith("HOLD") and "cpu:" in verdict.hold_reason
-    assert "memory" not in verdict.hold_reason
+    assert verdict.admit and verdict.hold_reason == "" and not verdict.cpu_ok
+    assert verdict.cpu_advisory_text == "cpu advisory: declared 2 + reserved 3 cores > budget 4"
     assert (verdict.declared_cores, verdict.reserved_cores, verdict.cpu_budget) == (2, 3, 4)
-    assert len(adm.read_text(encoding="utf-8").splitlines()) == 1  # a HOLD writes no reservation
+    assert len(adm.read_text(encoding="utf-8").splitlines()) == 2  # an advised admit still reserves
 
 
 def test_cpu_axis_admits_exactly_at_budget_and_default_leg_is_one_core(tmp_path: Path) -> None:
     adm = _cpu_ledger(tmp_path, 3)
     verdict, _ = host.admit_and_register(adm, "k", 99, 1.0, _ROOMY, cpu_budget=4, **_CPU_KW)
     assert verdict.admit and verdict.hold_reason == "" and verdict.declared_cores == 1
+    assert verdict.cpu_advisory_text == ""
     over, _ = host.admit_and_register(adm, "k2", 98, 1.0, _ROOMY, cpu_budget=4, **_CPU_KW)
-    assert not over.admit and "cpu:" in over.hold_reason
+    assert over.admit and over.cpu_advisory_text
 
 
 def test_admitted_leg_records_its_cores_for_the_next_admit(tmp_path: Path) -> None:
     adm = tmp_path / "admission.jsonl"
     first, _ = host.admit_and_register(adm, "a", 1, 1.0, _ROOMY, cores=3, cpu_budget=4, **_CPU_KW)
     second, _ = host.admit_and_register(adm, "b", 2, 1.0, _ROOMY, cores=2, cpu_budget=4, **_CPU_KW)
-    assert first.admit and not second.admit and second.reserved_cores == 3
+    assert first.cpu_ok and second.admit and not second.cpu_ok and second.reserved_cores == 3
 
 
 def test_lone_leg_wider_than_budget_still_admits(tmp_path: Path) -> None:
@@ -1214,7 +1214,7 @@ def test_stage_of_an_admitted_driver_admits_under_the_drivers_reservation_when_b
     stage, _ = host.admit_and_register(adm, "codex-workflow-stage", 50, 1.0, _ROOMY, cpu_budget=4, **_CPU_KW)
     assert stage.admit and stage.cpu_ok
     stranger, _ = host.admit_and_register(adm, "other", 77, 1.0, _ROOMY, cpu_budget=3, **_CPU_KW)
-    assert not stranger.admit and "cpu:" in stranger.hold_reason
+    assert stranger.admit and stranger.cpu_advisory_text
 
 
 def test_parallel_stages_of_one_driver_pid_count_one_core(tmp_path: Path) -> None:
@@ -1224,21 +1224,22 @@ def test_parallel_stages_of_one_driver_pid_count_one_core(tmp_path: Path) -> Non
     assert host.reserved_cores(adm, **{k: v for k, v in _CPU_KW.items() if k != "rss_fn"}) == 1
 
 
-def test_memory_hold_and_cpu_hold_both_named(tmp_path: Path) -> None:
+def test_memory_hold_stands_and_cpu_stays_advisory(tmp_path: Path) -> None:
     adm = _cpu_ledger(tmp_path, 3)
     tight = host.MemoryStatus(1 * GIB, 128 * GIB, 0, 200 * GIB)
     verdict, _ = host.admit_and_register(adm, "k", 99, 4.0, tight, cores=2, cpu_budget=4, **_CPU_KW)
-    assert not verdict.admit and "memory:" in verdict.hold_reason and "cpu:" in verdict.hold_reason
+    assert not verdict.admit and "memory:" in verdict.hold_reason and "cpu" not in verdict.hold_reason
+    assert verdict.cpu_advisory_text
 
 
-def test_selected_reservation_holds_on_cpu_axis_and_excludes_own_row(tmp_path: Path) -> None:
+def test_selected_reservation_advises_on_cpu_axis_and_excludes_own_row(tmp_path: Path) -> None:
     adm = _cpu_ledger(tmp_path, 3)
     sel = lambda: {"kind": "own-grant", "session_id": "g", "run": "r",  # noqa: E731
                    "grant": {"grantee_session_id": "g", "run": "r", "issuer_session_id": "i", "declared_peak_mb": 1024}}
     verdict, _, _ = host.admit_selected_reservation(adm, 1.0, _ROOMY, sel, cores=2, cpu_budget=4, **_CPU_KW)
-    assert not verdict.admit and "cpu:" in verdict.hold_reason
+    assert verdict.admit and verdict.cpu_advisory_text
     ok, _, _ = host.admit_selected_reservation(adm, 1.0, _ROOMY, sel, cores=1, cpu_budget=4, **_CPU_KW)
-    assert ok.admit
+    assert ok.admit and ok.cpu_advisory_text == ""
 
 
 def test_default_cpu_budget_is_physical_minus_reserve_floor_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1519,3 +1520,71 @@ def test_run_prefix_and_run_set_grants_are_covered_by_a_matching_start(tmp_path:
     with adm.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"phase": "END", "session_id": "g", "run": "leg-a", "pids": []}) + "\n")
     assert _grant_reserved(adm) == 0
+
+
+def _ancestor_ledger(tmp_path: Path) -> tuple[Path, dict]:
+    ledger = tmp_path / "admission.jsonl"
+    host.register_command(ledger, "k", 67952, 22.0, create_time=990.0)
+    host.register_command(
+        ledger, "cmd", 67953, 1.0, create_time=990.0, reservation_session_id="s", reservation_run="named")
+    seams = dict(rss_fn=lambda p: 2048.0, alive_fn=lambda p: True, image_fn=lambda p: None,
+                 create_time_fn=lambda p: 990.0)
+    return ledger, seams
+
+
+def test_ancestor_credit_charges_a_matching_ancestor_once_and_is_capped(tmp_path: Path) -> None:
+    ledger, seams = _ancestor_ledger(tmp_path)
+    chain = {100: 67952, 67952: 67953}.get
+    credit, info = host.ancestor_credit(ledger, "k", 100, 23 * GIB, parent_fn=chain, **seams)
+    assert (credit, info["credited_pids"], info["ancestors"]) == (2 * GIB, [67952], [67952, 67953])
+    assert host.ancestor_credit(ledger, "k", 100, GIB, parent_fn=chain, **seams)[0] == GIB
+    assert host.ancestor_credit(ledger, "cmd", 100, 23 * GIB, parent_fn=chain, **seams)[1]["credited_pids"] == [67953]
+
+
+@pytest.mark.parametrize("key,chain", [("other", {100: 67952}), ("k", {100: 4242}), ("k", {})])
+def test_ancestor_credit_leaves_foreign_and_non_ancestor_rows_charged(tmp_path: Path, key, chain) -> None:
+    ledger, seams = _ancestor_ledger(tmp_path)
+    credit, info = host.ancestor_credit(ledger, key, 100, 23 * GIB, parent_fn=chain.get, **seams)
+    assert (credit, info["credited_pids"]) == (0, [])
+
+
+def test_ancestor_pids_stops_at_a_reused_parent_pid() -> None:
+    born = {100: 500.0, 7: 400.0, 8: 900.0}
+    assert host.ancestor_pids(100, {100: 7, 7: 8}.get, born.get) == [7]
+
+
+def test_reserved_cores_exclude_pids_drops_only_those_holders(tmp_path: Path) -> None:
+    ledger, seams = _ancestor_ledger(tmp_path)
+    seams.pop("rss_fn")
+    assert host.reserved_cores(ledger, **seams) == 2
+    assert host.reserved_cores(ledger, exclude_pids=[67952], **seams) == 1
+
+
+def _holding_row(run, pid, gib, ts=1000.0, **extra) -> dict:
+    return {"session_id": "s", "run": run, "pid": pid, "bytes": gib * GIB, "ts": ts, **extra}
+
+
+def test_build_readback_credits_ancestor_rows_matched_by_pid_suffixed_run_or_command_key() -> None:
+    rows = [_holding_row("k:7", 7, 3), _holding_row("other", 7, 2, command_key="k")]
+    out = host.build_readback(
+        rows, 1000.0, pid=100, run="k", command_key="k", ancestors=[7], credited_pids=[7],
+        own_rows=[], need_bytes=30 * GIB, status=_status(20 * GIB), credited_bytes=9 * GIB)
+    assert [c["class"] for c in out["contributors"]] == ["credited-ancestor", "credited-ancestor"]
+    assert out["charged_gib"] == 0.0
+
+
+def test_build_readback_classes_own_credited_ancestor_and_foreign_rows() -> None:
+    row = _holding_row
+    grant = row("k", None, 4, issued_at=1000.0)
+    rows = [grant, row("k", 7, 3), row("other", 7, 2), row("k", 8, 1), row("stale", 9, 16, ts=1.0)]
+    out = host.build_readback(
+        rows, 1000.0, pid=100, run="k", command_key="k", ancestors=[7], credited_pids=[7],
+        own_rows=[grant], need_bytes=30 * GIB, status=_status(20 * GIB), credited_bytes=7 * GIB)
+    assert out["caller"] == {"pid": 100, "run": "k", "command_key": "k", "ancestry": [7]}
+    assert [(c["class"], c["gib"]) for c in out["contributors"]] == [
+        ("own", 4.0), ("credited-ancestor", 3.0), ("foreign", 2.0), ("foreign", 1.0)]
+    assert out["charged_gib"] == 3.0 and out["need_gib"] == 30.0 and out["free_gib"] == 20.0
+
+
+def test_admit_verdict_readback_text_is_empty_without_a_readback() -> None:
+    assert host.admit(GIB, _status(20 * GIB)).readback_text == ""

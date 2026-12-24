@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ _mod = _load_module()
 
 
 def _git(args, cwd):
-    subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, check=True, **_NO_WINDOW)
+    git_setup.run(args, cwd=str(cwd), capture_output=True, text=True, check=True, **_NO_WINDOW)
 
 
 def _dest_with(files: dict, tmp_path: Path) -> Path:

@@ -20,7 +20,9 @@ Params: ``scratch_dir`` (absolute), ``tier`` (scouts|corpus|unblock; legacy ``de
 record; it must exist on disk, else the close is refused before any copy or commit, and it
 lands in the same commit as the trail record; the close removes its ``research`` block first
 (``_research_sizing.drop_research_block``) so the sizing reads as a build sizing, and the reply
-carries ``research_block_dropped``; the drop also happens while register rows are open (the reply
+carries ``research_block_dropped``; a single-run, non-spike close first stamps met the open rows the
+sizing says its research answers (``research_build_split.research_answered_row_ids``), in the same
+commit; the drop also happens while register rows are open (the reply
 is then ``criterion_not_met`` and its ``next_action.fire`` starts the build, never the closed research;
 no held sibling build is released, the fire is its one start); an inconclusive spike keeps the block; a refused commit restores the pre-drop bytes; ``met_by`` (optional ``{row id: sha}``, needs ``sizing``) closes those register rows against a landed commit that delivers them, such as a hand-promoted corpus page, before the open-row check: each sha must be HEAD or an ancestor (else refused, nothing written), the row is stamped met, wired and ``<run_id>@<sha>``), ``outputs`` (optional list of
 scratch-relative file paths; default is every regular file directly in scratch_dir and
@@ -67,9 +69,12 @@ third-party tree that commits credentials); a hit refuses the close naming file,
 pattern, never the value. Before any copy, untracked files under ``docs/research/`` written
 since the run began and outside the run dir are partitioned by ``claim_index.commit_set`` (the
 caller's ``session_id`` param, else the ambient session): those this session solely claims, and that
-sit outside any run's ``<topic>/<date>-<slug>`` dir, refuse the
-close (``deliverable: false``, ``strays`` listed, nothing written; move each into scratch and
-re-close); every other one is listed as ``peer_files`` on the success reply and never touched.
+sit outside any run's ``<topic>/<date>-<slug>`` dir, are listed as ``strays`` on the success reply;
+every other one is listed as ``peer_files``. Neither refuses the close, and neither is committed,
+moved or deleted.
+
+A re-run whose ``scratch_dir`` is gone or not passed, for a run whose trail is on disk and whose
+close commit is at HEAD, replies ``reclosed: true`` with that sha and writes nothing.
 
 Idempotency: a re-run whose destination dir already holds byte-equal copies of every
 output and the identical trail record returns the sha of the commit that landed them (found
@@ -401,6 +406,24 @@ def _resolve_outputs(
     return resolved, None
 
 
+def _identical_segment_reports(sources: list[Path], scratch: Path, segment_dirs: list[str]) -> Optional[str]:
+    """A refusal when two segment reports (`synthesis.md` at the root or in a segment dir) hold identical bytes."""
+    reports = [
+        p for p in sources
+        if p.name == "synthesis.md"
+        and p.parent in (scratch, *(scratch / d for d in segment_dirs))
+    ]
+    seen: dict[bytes, Path] = {}
+    for p in reports:
+        data = p.read_bytes()
+        first = seen.setdefault(data, p)
+        if first is not p:
+            names = " and ".join(q.relative_to(scratch).as_posix() for q in (first, p))
+            return (f"two segment reports hold identical bytes ({names}): one segment overwrote the "
+                    "other; give each segment its own report and re-run research.close")
+    return None
+
+
 def _secret_hits(sources: list[Path], scratch: Path) -> list[str]:
     hits: list[str] = []
     for src in sources:
@@ -523,7 +546,7 @@ def _rewrite_archive_links(
             parts = _link_path(target)
             if parts is not None:
                 resolved = _link_resolved(dst_rel, parts[0])
-                if resolved not in archived and not (dest_dir / resolved).exists():
+                if resolved not in archived and not Path(os.path.normpath(dest_dir / resolved)).exists():
                     broken.append({"file": dst_rel, "link": parts[0]})
             return target
 
@@ -709,8 +732,8 @@ def _landed_sha(worktree: Path, subject: str) -> Optional[str]:
 def _own_strays(worktree: Path, strays: list[str], session_id: Optional[str]) -> list[str]:
     """The `strays` this session holds the sole write claim on (DR-258 ``commit_set``).
 
-    Without a session id nothing is attributable, so nothing is own: the close never refuses
-    on a file it cannot show is the caller's. A stray under another run's ``<topic>/<date>-<slug>``
+    Without a session id nothing is attributable, so nothing is own: the close never reports a
+    file as the caller's without a claim showing it. A stray under another run's ``<topic>/<date>-<slug>``
     directory is that run's deliverable, never own (one session runs several research runs).
     """
     if not strays or not session_id:
@@ -763,35 +786,55 @@ def _settle_met_by(worktree: Path, sizing_rel: str, met_by: dict, run_id: str) -
     """Closes the register rows `met_by` names (`{row id: landed commit}`) against their commit: each row is stamped met,
     wired with the ancestry fact as evidence, and `<run_id>@<sha>` in its own `met_by`. Returns `(settled ids, refusal)`;
     a refusal (unknown row, commit not at or behind HEAD) writes nothing. A row already settled is left as is."""
-    from coordinator_core.ops import requirement_register as rr
-    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
-
     full: dict[str, str] = {}
     for row_id, ref in met_by.items():
         sha = _resolve_landed(worktree, ref)
         if sha is None:
             return [], f"met_by {row_id}: {ref!r} is not a commit at or behind HEAD"
         full[row_id] = sha
+    stamps = {
+        row_id: (
+            f"{run_id}@{sha}",
+            f"git merge-base --is-ancestor {sha} HEAD",
+            f"{sha} is HEAD or an ancestor of HEAD",
+        )
+        for row_id, sha in full.items()
+    }
+    return _stamp_met(worktree, sizing_rel, stamps)
+
+
+def _settle_answered(worktree: Path, sizing_rel: str, row_ids: list[str], run_id: str, trail_rel: str) -> Optional[str]:
+    """Stamps the rows this research answers met, citing the run and the trail record its close commit carries.
+    Returns a refusal, else None. `met_by` holds the bare run id: the close commit has no sha yet."""
+    evidence = (run_id, f"git cat-file -e HEAD:{trail_rel}", f"{trail_rel} is the trail record of run {run_id}")
+    return _stamp_met(worktree, sizing_rel, {row_id: evidence for row_id in row_ids})[1]
+
+
+def _stamp_met(worktree: Path, sizing_rel: str, stamps: dict) -> tuple[list[str], Optional[str]]:
+    """Stamps each `{row id: (met_by ref, evidence command, evidence output)}` row met and wired.
+    Returns `(settled ids, refusal)`; deferred and waived rows are left as they are."""
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
     settled: list[str] = []
     stamp = ledger._now()
 
     def edit(rows: list[dict]) -> list[dict]:
         settled.clear()
         by_id = {str(r.get(rr.ROW_ID)): r for r in rows}
-        missing = [i for i in full if i not in by_id]
+        missing = [i for i in stamps if i not in by_id]
         if missing:
-            raise MutateAbort(f"met_by names rows the register lacks: {', '.join(missing)}")
-        for row_id, sha in full.items():
+            raise MutateAbort(f"register lacks rows to stamp met: {', '.join(missing)}")
+        for row_id, (ref, command, output) in stamps.items():
             row = by_id[row_id]
             if row.get(rr.ROW_STATUS) in (rr.STATUS_DEFERRED, rr.STATUS_WAIVED):
                 continue
-            ref = f"{run_id}@{sha}"
             held = [m for m in row.get(rr.ROW_MET_BY) or [] if isinstance(m, str)]
             row[rr.ROW_STATUS] = rr.STATUS_MET
             row[rr.ROW_WIRED] = True
             row[rr.ROW_WIRED_EVIDENCE] = {
-                rr.EVIDENCE_COMMAND: f"git merge-base --is-ancestor {sha} HEAD",
-                rr.EVIDENCE_OUTPUT: f"{sha} is HEAD or an ancestor of HEAD",
+                rr.EVIDENCE_COMMAND: command,
+                rr.EVIDENCE_OUTPUT: output,
             }
             row[rr.ROW_MET_BY] = held + ([ref] if ref not in held else [])
             row[rr.ROW_LAST_PROGRESS_AT] = stamp
@@ -842,7 +885,7 @@ def _close_committed(
     except LockTimeout:
         result = _evidence_refusal("credit_busy")
     except ResearchEvidenceRefused as exc:
-        result = _evidence_refusal(str(exc))
+        result = _evidence_refusal(str(exc), detail=exc.detail)
     except Exception as exc:
         if "landed_sha" not in meta:
             raise
@@ -992,6 +1035,9 @@ def _close_archived(
     sources, problem = _resolve_outputs(scratch, outputs, segment_dirs, halted)
     if problem:
         return _err(problem)
+    problem = _identical_segment_reports(sources, scratch, segment_dirs)
+    if problem:
+        return _err(problem, deliverable=False)
     hits = _secret_hits(sources, scratch)
     if hits:
         return _err(
@@ -1030,19 +1076,12 @@ def _close_archived(
             return _err(f"research roots refused: {exc}", key=exc.key)
     if contained_path(dest_dir, [archive_root]) is None:
         return _err(f"destination escapes {str(archive_root)!r}: {str(dest_dir)!r}")
+    own_strays: list[str] = []
     peer_files: list[str] = []
     if not local:
         strays = _strays(worktree, dest_dir, since)
-        own = _own_strays(worktree, strays, meta.get("session_id"))
-        if own:
-            return _err(
-                f"run is not deliverable: {len(own)} untracked docs/research file(s) this session "
-                f"wrote during this run sit outside {run_dir_rel}; move each into the run's "
-                "scratch dir and re-close",
-                deliverable=False,
-                strays=own,
-            )
-        peer_files = strays
+        own_strays = _own_strays(worktree, strays, meta.get("session_id"))
+        peer_files = [s for s in strays if s not in own_strays]
 
     kept: dict = {}
     for src in sources:
@@ -1156,7 +1195,8 @@ def _close_archived(
     open_rows: list = []
     met_settled = False
     if split is None and meta.get("sizing_rel") and not group_runs:
-        from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
+        from coordinator_core.ops.dispatch_emit.research_build_split import research_answered_row_ids
+        from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused, load_sizing_effective
         from coordinator_core.ops.requirement_register import open_register_rows
 
         if meta.get("met_by"):
@@ -1164,8 +1204,12 @@ def _close_archived(
             if refusal:
                 return _err(refusal)
             met_settled = bool(settled)
+        answered: frozenset = frozenset()
         try:
             open_rows = open_register_rows(worktree, meta["sizing_rel"])
+            if open_rows and meta.get("spike_verdict") is None:
+                # Read before the drop below, which removes the questions and mapping.
+                answered = research_answered_row_ids(load_sizing_effective(worktree, meta["sizing_rel"]))
         except SizingFireRefused as exc:
             return _err(f"sizing register not read: {exc}")
         if meta.get("spike_verdict") != INCONCLUSIVE:
@@ -1173,6 +1217,14 @@ def _close_archived(
                 pre_drop = drop_research_block(worktree, meta["sizing_rel"])
             except ResearchSizingRefused as exc:
                 return _err(f"sizing research block not dropped: {exc}")
+        owned = [r["id"] for r in open_rows if r["id"] in answered]
+        if owned:
+            refusal = _settle_answered(worktree, meta["sizing_rel"], owned, run_id, trail_rel)
+            if refusal:
+                if pre_drop is not None:
+                    (worktree / meta["sizing_rel"]).write_bytes(pre_drop)
+                return _err(refusal)
+            open_rows = open_register_rows(worktree, meta["sizing_rel"])
 
     # Trap: a retry after the extended trail was written but the commit refused finds equal bytes
     # and resolves the earlier close commit (same subject), leaving the extension uncommitted.
@@ -1259,6 +1311,8 @@ def _close_archived(
         "workdir": f"{run_dir_rel}/workdir",
         "deliverable": True,
     }
+    if own_strays:
+        shared["strays"] = own_strays
     if peer_files:
         shared["peer_files"] = peer_files
     if deferral_flags:
@@ -1276,7 +1330,7 @@ def _close_archived(
                 worktree, split, sha, trail_rel, producer=run_id, allow_inherited=False,
             ))
         except ResearchEvidenceRefused as exc:
-            shared.update(_evidence_refusal(str(exc), committed=True))
+            shared.update(_evidence_refusal(str(exc), committed=True, detail=exc.detail))
             shared["halted"] = "criterion_not_met"
         except OSError:
             shared.update(_evidence_refusal("state_unreadable", committed=True))
@@ -1337,7 +1391,14 @@ def _close_archived(
 
 
 class ResearchEvidenceRefused(ValueError):
-    """Typed failure to verify or apply a reserved research child's evidence."""
+    """Typed failure to verify or apply a reserved research child's evidence.
+
+    ``str(exc)`` is the ``evidence_reason`` code; ``detail``, when given, is added to the reply's error only.
+    """
+
+    def __init__(self, reason: str, detail: Optional[str] = None) -> None:
+        super().__init__(reason)
+        self.detail = detail
 
 
 _LINK_REFERENCE = re.compile(
@@ -1405,9 +1466,9 @@ def _answer_lines(parser, body: str) -> Iterable[Optional[str]]:
         yield from lines[cursor:]
 
 
-def _evidence_refusal(reason: str, *, committed: bool = False) -> dict:
-    return _err(f"research evidence: {reason}", evidence_reason=reason,
-                deliverable=False, committed=committed)
+def _evidence_refusal(reason: str, *, committed: bool = False, detail: Optional[str] = None) -> dict:
+    error = f"research evidence: {reason}" + (f": {detail}" if detail else "")
+    return _err(error, evidence_reason=reason, deliverable=False, committed=committed)
 
 
 def _yaml_mapping(data) -> dict:
@@ -1462,6 +1523,23 @@ def _check_direct_split_sizing(worktree: Path, run_id: str, sizing_rel: str) -> 
         for run in parent.runs
     ):
         raise ResearchEvidenceRefused("wrong_family")
+
+
+def _uncited(citation: str, cited_paths: set[str]) -> list[str]:
+    """The paths on one ``Evidence:`` value that are not archived outputs; empty when the value is sound.
+
+    Paths are separated by ``;`` or ``,``. The whole value, then each ``;`` part, is tried as one path
+    first, so a name containing a separator still resolves.
+    """
+    def known(path: str) -> bool:
+        return path in cited_paths or layout.child_for(path) in cited_paths
+
+    if known(citation):
+        return []
+    parts = [p.strip() for p in citation.split(";") if p.strip()] or [""]
+    return [
+        path for part in parts if not known(part) for path in (p.strip() for p in part.split(",")) if not known(path)
+    ]
 
 
 def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) -> None:
@@ -1528,21 +1606,20 @@ def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) 
             raise ResearchEvidenceRefused("missing_answer")
         visible = _LINK_REFERENCE.sub("", "\n".join(by_heading[heading]))
         lines = [line for line in visible.splitlines() if not indented.match(line)]
-        citations = [
-            part.strip()
-            for line in lines
-            if line.startswith("Evidence:")
-            for part in (
-                [p for p in line.removeprefix("Evidence:").split(";") if p.strip()] or [""]
-                if ";" in line
-                else [line.removeprefix("Evidence:")]
-            )
-        ]
+        evidence_lines = [line for line in lines if line.startswith("Evidence:")]
         answer = [line if not line.startswith(("#", ">", "Evidence:")) else "" for line in lines]
         if heading not in block_answers and not _answer_has_text(parser, answer):
             raise ResearchEvidenceRefused("missing_output")
-        if not citations or not all(c in cited_paths or layout.child_for(c) in cited_paths for c in citations):
-            raise ResearchEvidenceRefused("missing_citation")
+        if not evidence_lines:
+            raise ResearchEvidenceRefused("missing_citation", f"section `## {heading}` has no `Evidence:` line")
+        for line in evidence_lines:
+            bad = _uncited(line.removeprefix("Evidence:").strip(), cited_paths)
+            if bad:
+                named = ", ".join(repr(path) if path else "an empty entry" for path in bad)
+                raise ResearchEvidenceRefused(
+                    "missing_citation",
+                    f"section `## {heading}`, line `{line}`: not an archived output of this run: {named}",
+                )
 
 
 def _research_contract(sizing: dict, value_class: Optional[str]) -> dict:
@@ -1779,7 +1856,7 @@ def _recover_research(worktree: Path, params: dict) -> dict:
     except LockTimeout:
         return _evidence_refusal("credit_busy")
     except ResearchEvidenceRefused as exc:
-        return _evidence_refusal(str(exc))
+        return _evidence_refusal(str(exc), detail=exc.detail)
     except OSError:
         return _evidence_refusal("state_unreadable")
 
@@ -1957,6 +2034,42 @@ def _route_sizing_to_shape(worktree: Path, sizing_rel: str) -> Optional[bytes]:
     return out.get("before")
 
 
+def _reclose_without_scratch(worktree: Path, run_id: str, topic_slug: str, params: dict) -> Optional[dict]:
+    """The reply for a run whose trail is on disk and whose close commit is at HEAD, else None.
+
+    Writes and commits nothing; only a trail that requested promotion is promoted again.
+    """
+    if not (run_id and safe_id(run_id) and topic_slug and safe_id(topic_slug)):
+        return None
+    trail_rel = _research_trail.locate_trail(worktree, run_id)
+    if trail_rel is None:
+        return None
+    sha = _landed_sha(worktree, f"research({topic_slug}): close {run_id}")
+    if sha is None:
+        return None
+    run_dir_rel = posixpath.dirname(trail_rel)
+    reply = {
+        "ok": True, "exit_code": 0, "committed": True, "deliverable": True, "reclosed": True,
+        "sha": sha, "trail": trail_rel, "run_dir": run_dir_rel, "workdir": f"{run_dir_rel}/workdir",
+    }
+    if params.get("halted_segments") is not None:
+        reply["halted_segments"] = params["halted_segments"]
+    if _landed_promote_requested(worktree / trail_rel):
+        from coordinator_core.ops import research_promote_out
+
+        session_id = str(params.get("session_id") or "") or resolve_current_session_id(worktree) or ""
+        promoted = research_promote_out.promote_landed(worktree, run_id, "research.close", session_id)
+        if promoted.get("exit_code") != 0:
+            reply.update(
+                ok=False, exit_code=1, deliverable=False, committed_close=sha,
+                error=f"research.close landed the run but promotion failed: {promoted.get('error')}",
+                promote_error=promoted.get("error"),
+            )
+        else:
+            reply["promoted"] = {k: promoted.get(k) for k in ("sha", "target", "source_sha")}
+    return reply
+
+
 def _close_sync(worktree: Path, params: dict) -> dict:
     tier = str(params.get("tier") or "")
     tier = rc.LEGACY_TIER_ALIASES.get(tier, tier)
@@ -1982,10 +2095,13 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         return _err(f"value_class must be one of {list(rc.VALUE_CLASSES)}: {value_class!r}")
     if sizing is not None and not isinstance(sizing, str):
         return _err(f"sizing must be a repo-relative path string: {sizing!r}")
-    if not scratch_raw:
-        return _err("missing required param: scratch_dir")
     scratch = Path(scratch_raw)
-    if not scratch.is_dir():
+    if not (scratch_raw and scratch.is_dir()):
+        reclosed = _reclose_without_scratch(worktree, run_id, topic_slug, params)
+        if reclosed is not None:
+            return reclosed
+        if not scratch_raw:
+            return _err("missing required param: scratch_dir")
         return _err(f"scratch_dir is not a directory: {scratch_raw!r}")
     for name, value in (("run_id", run_id), ("topic_slug", topic_slug)):
         if not value or not safe_id(value):
@@ -2132,7 +2248,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     }
     rag_verdict = _rag_gate(
         worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw,
-        web_only=_web_only_research(scratch, sized))
+        web_only=_web_only_research(scratch, sized), code_lookup=str(params.get("code_lookup") or ""))
     halted_by = rag_verdict.get("halted_by") if rag_verdict else None
     cadence_gap = None
     from coordinator_core.ops.dispatch_emit import rag_use
@@ -2217,14 +2333,18 @@ def _halt_next_action(
 def _rag_gate(
     worktree: Path, run_id: str, session_id: str,
     halted_segments: Optional[list] = None, segment_dirs: Optional[list] = None, scratch_dir: str = "",
-    web_only: bool = False,
+    web_only: bool = False, code_lookup: str = "",
 ) -> Optional[dict]:
-    """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none, or ``web_only`` research).
+    """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none, ``web_only``
+    research, or an ``engine_corpus_only`` run, whose workers were told not to call example-retrieval-repo).
 
     An unreadable transcript is ``transcript_unreadable`` without ``halted_by``: unknown never halts.
     """
     from coordinator_core.ops.dispatch_emit import rag_use, stage_rag_gate_op
+    from coordinator_core.ops.dispatch_emit.code_lookup import ENGINE_CORPUS_ONLY
 
+    if code_lookup == ENGINE_CORPUS_ONLY:
+        return None
     try:
         verdict = stage_rag_gate_op._handler(
             {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research",
@@ -2262,8 +2382,11 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     ``open`` (count of ``## Open questions`` grounding lines, passed not graded) when non-zero;
     local-only adds ``local_only``, ``destination``, ``claims_out``. Returns (exit_code 1):
     ``{committed: false, error}``; a ``require_claims``, ``require_outputs`` or ``require_grounding``
-    refusal adds ``deliverable: false``, as does a ``strays`` refusal (own strays only, listed in ``strays``); a success with
-    other sessions' untracked files adds ``peer_files``; a grounding-verdict refusal also adds ``grounding`` (the
+    refusal adds ``deliverable: false``. A success adds ``strays`` (this session's untracked research files
+    outside every run dir, not committed) and ``peer_files`` (other untracked ones, another run dir's
+    included) when there are any. A ``missing_citation`` error names the question section and quotes the
+    offending ``Evidence:`` line; one line may list several archived outputs separated by commas or semicolons. A
+    grounding-verdict refusal also adds ``grounding`` (the
     five verdict counts); when a ``digest-*.md`` is newer than ``grounding.md`` that refusal also
     adds ``next_action: {op: "research.reground", params: {run_id, scratch_dir}}`` (absolute
     ``scratch_dir``).

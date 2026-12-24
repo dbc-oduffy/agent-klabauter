@@ -8,9 +8,12 @@ import pytest
 from coordinator_core.cartography.atlas_record import (
     ATLAS_UNREADABLE,
     RecordedAtlas,
+    count_recorded_mapping,
     expand_recorded_mapping,
     is_source_candidate,
     load_recorded_atlas,
+    mapped_path_prefixes,
+    parse_recorded_atlas,
     recorded_system_for_path,
 )
 
@@ -136,6 +139,33 @@ def test_rule4_wins_over_rule9_emit_engine(real_atlas: RecordedAtlas) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "relpath,system",
+    [
+        ("coordinator_core/ops/dispatch_emit/x.py", "dispatch-emit"),
+        ("coordinator_core/ops/dispatch_emit/sub/x.py", "dispatch-emit"),
+        ("coordinator_core/ops/dispatch_emit_other.py", "ops-flat"),
+        ("coordinator_core/ops/docgen/x.py", "docgen"),
+        ("coordinator_core/ops/memo/x.py", "ops-flat"),
+    ],
+)
+def test_dispatch_emit_has_its_own_system(real_atlas: RecordedAtlas, relpath: str, system: str) -> None:
+    assert recorded_system_for_path(relpath, real_atlas) == system
+
+
+def test_mapped_path_prefixes_cover_every_rule_without_nesting(real_atlas: RecordedAtlas) -> None:
+    assert mapped_path_prefixes(real_atlas) == (
+        ".github/scripts", "bin", "coordinator", "coordinator_core", "drive_root_write_guard.py", "scripts",
+    )
+
+
+def test_parse_recorded_atlas_reads_crlf_text_like_the_working_copy(real_atlas: RecordedAtlas) -> None:
+    page = "---\r\nsystem: cartography\r\nfiles: 4\r\n---\r\n"
+    atlas = parse_recorded_atlas(_FIXTURE_FILE_INDEX.replace("\n", "\r\n"), [page, "no frontmatter"])
+    assert (atlas.error, atlas.rules, atlas.package_systems) == (None, real_atlas.rules, real_atlas.package_systems)
+    assert atlas.system_files == {"cartography": 4}
+
+
 def test_rule9_ops_flat_fallback(real_atlas: RecordedAtlas) -> None:
     assert (
         recorded_system_for_path("coordinator_core/ops/some_flat_op.py", real_atlas)
@@ -226,6 +256,28 @@ def test_expand_recorded_mapping_small_list(real_atlas: RecordedAtlas) -> None:
     for paths in expansion.by_system.values():
         assert "archive/should_be_excluded.py" not in paths
     assert expansion.considered_count == 2
+
+
+def test_count_recorded_mapping_equals_the_expansion(real_atlas: RecordedAtlas) -> None:
+    directories = [
+        "", "coordinator", "bin", "scripts", ".github/scripts", "coordinator_core",
+        "coordinator_core/ops", "coordinator_core/ops/dispatch_emit", "coordinator_core/p4",
+        "coordinator_core/group_em/deep", "coordinator_core/x_assemble", "coordinator_core/unmapped",
+        "coordinator_core/ops/tests", "archive", "docs/plans", "setup/dist", "state/x", "tests",
+    ]
+    names = [
+        "a.py", "b.py", "a.js", "test_a.py", "a_test.py", "conftest.py", "a.test.js",
+        "scratch_a.py", "drive_root_write_guard.py", "a.md", "tests",
+    ]
+    tracked = [f"{d}/{n}" if d else n for d in directories for n in names]
+    tracked += ["coordinator_core\\p4\\win.py", "/scripts/lead.py"]
+
+    expansion = expand_recorded_mapping(tracked, real_atlas)
+
+    counts = count_recorded_mapping(tracked, real_atlas)
+
+    assert counts == {system: len(paths) for system, paths in expansion.by_system.items()}
+    assert counts["dispatch-emit"] == 4
 
 
 def test_rule13_github_scripts_contract_schemas(real_atlas: RecordedAtlas) -> None:

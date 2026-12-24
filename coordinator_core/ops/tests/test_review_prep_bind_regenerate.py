@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep_bind as rpb
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -193,17 +194,17 @@ def test_stale_record_bound_through_review_prep_matches_frozen_blobs(tmp_path):
         ["config", "user.name", "T"],
         ["config", "core.longpaths", "true"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(tmp_path), *args], capture_output=True, text=True, check=True, **flags,
         )
     plan = tmp_path / "docs" / "plans" / "p.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("---\nplan_id: pln-test-1\n---\n\n# p\n", encoding="utf-8")
     (tmp_path / "seed.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(tmp_path), "add", "-A"], capture_output=True, text=True, check=True, **flags,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"],
         capture_output=True, text=True, check=True, **flags,
     )

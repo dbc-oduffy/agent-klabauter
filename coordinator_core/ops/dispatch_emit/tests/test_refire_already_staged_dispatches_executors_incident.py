@@ -23,7 +23,7 @@ from coordinator_core.ops.dispatch_emit.halted_run import record_resume_stage, w
 from coordinator_core.ops.dispatch_emit.reply_sidecar import read_reply, write_reply
 from coordinator_core.ops.dispatch_emit.review_floor import HALT_REVIEW_FLOOR, no_delta_code_paths
 from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
-from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests._node_support import fill_gate, payload_file, slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (
     WORKFLOW_FAKE_JS,
@@ -135,11 +135,13 @@ def _run_composed(
     assert gate.get("halt") is None and gate.get("resume_rows") == resume_rows, gate
     staged = _already_staged_reply(root, recorded)
     script_path = f"scratch/warp/{RUN}.workflow.mjs"
+    slot_gate(monkeypatch)
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=REL, run_id=RUN, session_id=None,
         wrap_stage=lambda _t: (_blitz_fn(), ["Size", "Plan"]), plan_blitz_text="stub",
         script_path=script_path, in_run_commit=True, **REVIEW_KW,
     )
+    script = fill_gate(script, {**gate, **(gate_extra or {})}, RUN, REL)
     if mutate_script is not None:
         script = mutate_script(script)
     gate_reply = {**agent_gate_reply(root, gate), **(gate_extra or {})}
@@ -166,8 +168,15 @@ def _labels(out: dict) -> list[str]:
 
 
 def _dispatched(out: dict) -> set[str]:
-    """Row ids from standalone and wave executor labels."""
-    return {re.sub(r"^work:(g\d+-)?", "", lab) for lab in _labels(out) if lab and lab.startswith("work:")}
+    """Row ids from executor legs: a grouped leg names its rows as assignments, a standalone one in its label."""
+    found: set[str] = set()
+    for call in out["calls"]:
+        label = call["label"] or ""
+        if not label.startswith("work:"):
+            continue
+        rows = re.findall(r"^=== Assignment (\S+) ===$", call.get("prompt") or "", re.M)
+        found |= set(rows) if rows else {re.sub(r"^work:(g\d+-)?", "", label)}
+    return found
 
 
 def test_the_gate_derives_the_resume_rows_with_no_ledger_so_the_ledger_derivation_cause_is_ruled_out(repo, monkeypatch):  # noqa: F811

@@ -6,6 +6,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -25,9 +26,9 @@ def _load_module(name: str, filename: str):
 
 @pytest.fixture()
 def git_repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 

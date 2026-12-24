@@ -25,6 +25,7 @@ from coordinator_core.execute_plan_assemble.tests.test_close_out_goal_refusal im
     _prime_exit_criterion_block,
     _status_override_block,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import canonical_body_sha
 from coordinator_core.ops import plan_status_transition as pst
 from coordinator_core.win_portability import no_console_creationflags
@@ -38,7 +39,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

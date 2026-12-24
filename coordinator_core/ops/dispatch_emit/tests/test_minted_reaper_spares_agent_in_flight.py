@@ -1,5 +1,5 @@
-"""A planning run (Workflow started) whose agent is still writing its session workflow journal is not
-abandoned at `minted`: the plan-author agent writes no run-dir file for tens of minutes."""
+"""A planning run (Workflow started) is not abandoned at `minted`, whether or not its session workflow
+journal is still being written: only the wall timeout bounds it."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import os
 import time
 from pathlib import Path
 
-from coordinator_core.ops import warp_run_deliverable as wrd
 from coordinator_core.ops.dispatch_emit.tests.test_minted_reaper_live_run_timelines import (  # noqa: F401
     ASK, MIN, PEER, SIZING, _halted_kind, _live, _make_run, repo,
 )
@@ -42,9 +41,9 @@ def test_planning_run_with_a_live_agent_journal_is_spared(repo, tmp_path, monkey
     assert _halted_kind(ask) is None
 
 
-def test_planning_run_with_a_quiet_journal_is_still_abandoned(repo, tmp_path, monkeypatch):
+def test_planning_run_with_a_quiet_journal_is_not_abandoned_at_minted(repo, tmp_path, monkeypatch):
     ask = _planning_run(repo)
     monkeypatch.setattr(run_locate, "session_dir_for", lambda sid, root=None: _session_dir(tmp_path, 40 * MIN))
-    assert not _live(repo, ASK)
-    assert _halted_kind(ask) == wrd.ABANDONED_AT_MINTED
+    assert _live(repo, ASK)
+    assert _halted_kind(ask) is None
 

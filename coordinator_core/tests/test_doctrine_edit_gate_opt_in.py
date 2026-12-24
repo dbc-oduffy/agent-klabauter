@@ -60,9 +60,14 @@ def _bash_write_payload():
     return {"tool_name": "Bash", "tool_input": {"command": "cat x > CLAUDE.md"}}
 
 
-def _is_deny(result):
+def _fires(result):
+    """The gate spoke: the default doctrine level advises an EM rather than denying."""
     result = envelope_of(result, "em")
-    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
+    if not result:
+        return False
+    out = result["hookSpecificOutput"]
+    text = out.get("additionalContext", "") + out.get("permissionDecisionReason", "")
+    return "doctrine" in text.lower()
 
 
 @pytest.mark.parametrize("profile", ["author", "consumer"])
@@ -70,7 +75,7 @@ def test_defaults_on_with_no_config(author_box, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_MACHINE_PROFILE", profile)
     mp.reset_cache()
     assert mp.feature_enabled("doctrine_edit_gate") is True
-    assert _is_deny(guard_doctrine_surface_edits.check(_edit_payload(author_box)))
+    assert _fires(guard_doctrine_surface_edits.check(_edit_payload(author_box)))
 
 
 def test_defaults_on_an_author_profile(author_box) -> None:
@@ -90,14 +95,14 @@ def test_explicit_on_enables_and_off_disables(author_box, monkeypatch: pytest.Mo
 def test_every_enforcement_point_is_quiet_when_off(author_box, monkeypatch: pytest.MonkeyPatch) -> None:
     _set_gate(monkeypatch, "off")
     assert guard_doctrine_surface_edits.check(_edit_payload(author_box)) is None
-    assert not _is_deny(
+    assert not _fires(
         guard_doctrine_surface_bash_write.check(_bash_write_payload(), ["CLAUDE.md"])
     )
 
 
 def test_enforcement_points_when_on(author_box, monkeypatch: pytest.MonkeyPatch) -> None:
     _set_gate(monkeypatch, "on")
-    assert _is_deny(guard_doctrine_surface_edits.check(_edit_payload(author_box)))
+    assert _fires(guard_doctrine_surface_edits.check(_edit_payload(author_box)))
     (author_box / "CLAUDE.md").write_text("x\n", encoding="utf-8")
     payload = {**_bash_write_payload(), "cwd": str(author_box)}
-    assert _is_deny(guard_doctrine_surface_bash_write.check(payload, ["CLAUDE.md"]))
+    assert _fires(guard_doctrine_surface_bash_write.check(payload, ["CLAUDE.md"]))

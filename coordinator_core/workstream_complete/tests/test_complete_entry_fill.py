@@ -9,6 +9,7 @@ from types import ModuleType
 import pytest
 
 from coordinator_core.ops import coordinator_complete_entry as cce
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import apply as ws_apply
 from pathlib import Path
 
@@ -20,7 +21,7 @@ _PROSE = "Shipped the thing. It matters because of reasons."
 
 
 def _scaffold(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     entry = tmp_path / "entry.md"
     cce._write_entry(str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-08", "")
     assert "PLACEHOLDER" in entry.read_text(encoding="utf-8")

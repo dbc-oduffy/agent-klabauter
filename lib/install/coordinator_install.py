@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -132,6 +133,16 @@ STATUS_LINE_CMD = f"~/{SETTINGS_DIR_NAME}/bin/{STATUS_LINE_SLOT}"
 
 
 _LEGACY_FALLBACK_WARNED: set[str] = set()
+
+
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    lib_dir = str(plugin_root() / "bin" / "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
 
 
 def default_settings_home(base: Path) -> Path:
@@ -1094,7 +1105,7 @@ def _step_host_runtime(ctx: Ctx, key: str, label: str) -> StepResult:
         return _fail("artifact", why)
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--host", host, "--enroll-runtime"],
+            [_python(), str(script), "--host", host, "--enroll-runtime"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=60, creationflags=_no_console())
@@ -1132,7 +1143,7 @@ def step_unimatrix_device(ctx: Ctx) -> StepResult:
         return _fail("artifact", f"unimatrix-install.py not found under engine root {root or '(unresolved)'}")
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--enroll-device", *_skip_hosts_args(ctx.answers)],
+            [_python(), str(script), "--enroll-device", *_skip_hosts_args(ctx.answers)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=180, creationflags=_no_console())
@@ -1169,22 +1180,39 @@ def _write_json(path: Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def _machine_local_set(key: str, value: str) -> StepResult:
-    """Set `key` through the machine-local forwarder: the installer's interpreter cannot import coordinator_core.
+def _ml_helper():
+    """`machine_local_impl_resolve` from this script's own clone: `plugin_root()` can name a copy without it."""
+    helper = Path(__file__).resolve().parents[2] / "bin" / "lib" / "machine_local_impl_resolve.py"
+    spec = importlib.util.spec_from_file_location("_installer_machine_local_resolve", helper)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    The forwarder resolves the engine itself, so the write does not need the engine on sys.path.
-    A registry-file value already equal to `value` is INHERITED with no write.
+
+def _recorded_value(key: str) -> str | None:
+    """This box's registry value for `key`, read in process; None when unset, unreadable or the helper cannot load."""
+    try:
+        rc, current, _error = _ml_helper().read_key(key, home=str(settings_home()))
+    except Exception:  # noqa: BLE001 - an unanswered read-back falls through to the write
+        return None
+    return current if rc == 0 else None
+
+
+def _machine_local_set(key: str, value: str) -> StepResult:
+    """Set `key` in the machine-local registry in process: the installer's interpreter cannot import coordinator_core.
+
+    A registry value already equal to `value` is INHERITED with no write. The substrate step's forwarder must be
+    present. A refused or impossible write is a retryable failure carrying the reader's reason.
     """
-    fwd = forwarder("machine-local")
-    if not fwd:
+    if not forwarder("machine-local"):
         return _fail("artifact", "machine-local forwarder absent (run the substrate step first)")
-    current = _registry_flat().get(key)
-    if current is not None and str(current).strip() == value:
+    if _recorded_value(key) == value:
         return StepResult(INHERITED, f"{key} already {value}")
-    rc, out = run([fwd, "set", key, value], timeout=60)
-    if isinstance(rc, SpawnFailure):
-        return _fail_run("load", rc, f"machine-local set {key} could not launch or outlived its ceiling: {out}")
-    return StepResult(RAN, f"{key}={value}") if rc == 0 else _fail_run("load", rc, out)
+    try:
+        rc, error = _ml_helper().write_key(key, value, home=str(settings_home()))
+    except Exception as exc:  # noqa: BLE001 - a helper that cannot load is a failed write
+        rc, error = 2, f"{type(exc).__name__}: {exc}"
+    return StepResult(RAN, f"{key}={value}") if rc == 0 else _fail_run("load", rc, error)
 
 
 def step_forwarder_route(ctx: Ctx) -> StepResult:
@@ -2386,7 +2414,7 @@ def _find_claude() -> str | None:
     found = shutil.which("claude")
     if found:
         return found
-    return next((str(c) for c in _claude_candidates() if c.is_file() and os.access(c, os.X_OK)), None)
+    return next((str(c) for c in _claude_candidates() if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), None)
 
 
 def _refresh_marketplace(market: str) -> str:

@@ -1,4 +1,5 @@
-"""A declared path the run never rewrote is untouched, not a peer's: neither split nor unsettled, kept in the overlay."""
+"""A declared path the run never rewrote is untouched, not a peer's: neither split nor unsettled, kept in the overlay.
+A hunk is split out only when another writer is proven; without that evidence the path stays whole."""
 
 from __future__ import annotations
 
@@ -56,13 +57,20 @@ def world(tmp_path, monkeypatch, state):
     return tmp_path
 
 
+def _foreign_at_baseline(root, monkeypatch) -> None:
+    """Record PRE_RUN as dirt another writer left before the run started."""
+    blob = _git(root, "hash-object", "-w", "--stdin", data=PRE_RUN)
+    monkeypatch.setattr(hp.RunInvariants, "foreign_at_baseline", lambda self: {PATH: blob})
+
+
 def test_declared_path_equal_to_its_baseline_is_untouched_never_a_peer(world):
     (world / PATH).write_bytes(PRE_RUN)
     assert hp.untouched_declared(world, RUN, [PATH]) == [PATH]
     assert hp.peer_split(world, RUN, [PATH]) == ({}, {})
 
 
-def test_an_undeclared_path_equal_to_its_baseline_keeps_the_peer_split(world, state):
+def test_an_undeclared_path_equal_to_its_baseline_keeps_the_peer_split(world, state, monkeypatch):
+    _foreign_at_baseline(world, monkeypatch)
     state["declared"] = False
     (world / PATH).write_bytes(PRE_RUN)
     assert hp.untouched_declared(world, RUN, [PATH]) == []
@@ -70,7 +78,8 @@ def test_an_undeclared_path_equal_to_its_baseline_keeps_the_peer_split(world, st
     assert split == {PATH: {"blob": "d" * 40, "owner": hp.UNKNOWN_OWNER, "lines": "1,1"}} and unsettled == {}
 
 
-def test_a_declared_path_the_run_rewrote_keeps_todays_split(world):
+def test_a_declared_path_the_run_rewrote_keeps_todays_split(world, monkeypatch):
+    _foreign_at_baseline(world, monkeypatch)
     (world / PATH).write_bytes(REWRITTEN)
     assert hp.untouched_declared(world, RUN, [PATH]) == []
     split, _ = hp.peer_split(world, RUN, [PATH])
@@ -136,8 +145,18 @@ def test_measured_rev_records_the_untouched_path_and_the_overlay_keeps_its_bytes
     assert json.loads(measured_rev_record_path(world, RUN).read_text())["untouched_declared"] == [PATH]
 
 
-def test_measured_rev_names_no_untouched_path_when_the_run_rewrote_it(world):
+def test_measured_rev_names_no_untouched_path_when_the_run_rewrote_it(world, monkeypatch):
+    _foreign_at_baseline(world, monkeypatch)
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.co_declared_settle.settled_blob", lambda *a, **k: _git(
+        world, "rev-parse", "HEAD:" + PATH))
     (world / PATH).write_bytes(REWRITTEN)
     out = mr.measured_rev(RUN, [PATH], repo_root=world)
     assert "untouched_declared" not in out
     assert out["peer_hunks"][PATH]["split"] is True
+
+
+def test_a_rewritten_path_with_no_other_writer_evidence_is_not_split(world):
+    (world / PATH).write_bytes(REWRITTEN)
+    assert hp.peer_split(world, RUN, [PATH]) == ({}, {})
+    out = mr.measured_rev(RUN, [PATH], repo_root=world)
+    assert "untouched_declared" not in out and "peer_hunks" not in out

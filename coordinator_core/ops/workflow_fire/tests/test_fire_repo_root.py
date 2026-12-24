@@ -9,17 +9,18 @@ from pathlib import Path
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.testing import git_setup
 
 
 def _git_init(repo_dir) -> None:
     cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, creationflags=cnw)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(repo_dir)], check=True, creationflags=cnw)
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"],
         check=True,
         creationflags=cnw,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.name", "test"],
         check=True,
         creationflags=cnw,

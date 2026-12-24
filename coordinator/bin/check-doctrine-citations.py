@@ -131,6 +131,17 @@ from dataclasses import dataclass, field
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _ensure_engine_on_path() -> None:
+    """Put the resolved engine root on sys.path; a miss leaves the following `coordinator_core` import to raise."""
+    bin_dir = os.path.dirname(os.path.abspath(__file__))
+    if bin_dir not in sys.path:  # `python -I` and a runpy load leave the script's own directory off the path
+        sys.path.insert(0, bin_dir)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
+
+
 # Citation shapes measured live by the spike's probe 3 regex, reproduced
 # here verbatim as the recognized prefix set. Each entry maps the LITERAL
 # leading text of a citation to the single tree name it disambiguates to.
@@ -196,8 +207,7 @@ class Finding:
 
 
 def _default_tree_roots() -> tuple[dict[str, str], list[tuple[str, str]]]:
-    if _REPO_ROOT not in sys.path:
-        sys.path.insert(0, _REPO_ROOT)
+    _ensure_engine_on_path()
     from coordinator_core.content_root import CONTENT_ROOT_KEY, read_content_root
 
     roots = {"agent-klabauter": _REPO_ROOT}
@@ -257,9 +267,7 @@ def _load_run_git() -> Callable[..., object]:
     try:
         from coordinator_core.git.run import run_git
     except ImportError:
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        if root not in sys.path:
-            sys.path.insert(0, root)
+        _ensure_engine_on_path()
         from coordinator_core.git.run import run_git
     return run_git
 

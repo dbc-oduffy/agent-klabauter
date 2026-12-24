@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import abandoned_runs as ar
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -24,7 +25,7 @@ AGE = ar.TOKENLESS_QUIET_SECONDS + 600
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

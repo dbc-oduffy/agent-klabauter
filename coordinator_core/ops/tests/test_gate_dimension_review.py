@@ -22,6 +22,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 import coordinator_core.ops.gate_dimension_review as gate_dimension_review
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.gate_validate_invocable as gate_validate_invocable
 from coordinator_core.ops.gate_validate_invocable import (
     DIMENSION_NAMES,
@@ -349,7 +350,7 @@ def test_review_handles_commit_with_empty_diff(monkeypatch) -> None:
 
 
 def _git(args: "List[str]", cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

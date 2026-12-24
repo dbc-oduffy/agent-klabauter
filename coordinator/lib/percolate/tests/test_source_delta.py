@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.git.git_state import format_publish_trailers  # noqa: E402
+from coordinator_core.testing import git_setup
 from percolate.publish_delta import ColdReason  # noqa: E402
 from percolate.source_delta import SourceDelta, source_delta  # noqa: E402
 
@@ -19,7 +20,7 @@ SIG = "a" * 64
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, **_NC
     ).stdout.strip()
 

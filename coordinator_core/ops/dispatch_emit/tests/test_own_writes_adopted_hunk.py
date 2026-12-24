@@ -117,4 +117,5 @@ def test_the_test_leg_subprocess_passes_a_test_that_needs_an_adopted_hunk(repo, 
     data = json.loads(out.read_text(encoding="utf-8"))
 
     assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-    assert ADOPTED in data["own_tree"]["overlaid"]
+    # The leg runs in the live worktree: nothing is overlaid, the pass above is the adopted hunk reaching it.
+    assert data["own_tree"]["overlaid"] == []

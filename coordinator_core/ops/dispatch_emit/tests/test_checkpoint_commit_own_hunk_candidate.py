@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import stranded_sibling, terminal_commit_checkpoints as tcc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -23,7 +24,7 @@ LINES = 200
 
 
 def _git(args, cwd: Path, **kw):
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, check=True,
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, check=True,
                           **kw, **no_console_creationflags()).stdout
 
 

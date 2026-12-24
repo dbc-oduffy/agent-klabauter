@@ -17,6 +17,18 @@ import types
 from pathlib import Path
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _boot() -> "types.ModuleType":
     """`_unimatrix.adapters.grok` with this script's directory on sys.path."""
     bin_dir = os.path.dirname(os.path.abspath(__file__))
@@ -90,7 +102,7 @@ def _grok_image(argv) -> bool:
 def watch_command(session_id: str) -> str:
     """Shell command line that runs the mail watcher for `session_id`."""
     script = Path(__file__).resolve().with_name("unimatrix-grok-listen.py")
-    parts = [sys.executable, str(script), "--watch", "--session-id", session_id]
+    parts = [_python(), str(script), "--watch", "--session-id", session_id]
     if os.name == "nt":
         import subprocess
 

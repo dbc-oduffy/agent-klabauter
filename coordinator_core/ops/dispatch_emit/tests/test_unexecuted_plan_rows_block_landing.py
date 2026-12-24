@@ -1,4 +1,5 @@
-"""A staged plan row that never executed blocks both landing paths from carrying the executed rows' code."""
+"""A staged plan row that never executed blocks the normal land from carrying the executed rows' code; the halt
+commit carries no product code either way and names the unexecuted rows."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import row_returns, run_artifacts, set_aside_reports, terminal_commit
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_CODE
 from coordinator_core.ops.dispatch_emit.land_run import restore_unlaunched_reports, unexecuted_withholds
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -18,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     StageManifest,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
@@ -102,8 +105,8 @@ def _stage_normal(root: Path, executed: tuple[str, ...]) -> str:
     chunks = []
     for cid in ("C1", "C2", "C4", "C5"):
         if cid in executed:
-            (root / PRODUCT[cid]).write_text(f"{cid} = 1\n", encoding="utf-8")
-            (root / "reports" / f"{cid}.md").write_text(f"DONE: {cid}\n", encoding="utf-8")
+            journaled_write(root, "run1", PRODUCT[cid], f"{cid} = 1\n")
+            journaled_write(root, "run1", f"reports/{cid}.md", f"DONE: {cid}\n")
         chunks.append(ChunkCommit(id=cid, title=cid, paths=(PRODUCT[cid],), report=f"reports/{cid}.md"))
     request = CommitRequest(chunks=tuple(chunks))
     (run_dir / "commit-request.txt").write_text(render_marker(request) + "\n", encoding="utf-8")
@@ -165,7 +168,7 @@ def _stage_halted(root: Path, executed: tuple[str, ...]) -> None:
     (rec / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
     reports = {}
     for cid in executed:
-        (root / PRODUCT[cid]).write_text(f"{cid} = 1\n", encoding="utf-8")
+        journaled_write(root, RUN, PRODUCT[cid], f"{cid} = 1\n")
         reports[cid] = f"DONE: {cid}\n"
     _marker_script(root, [(cid, [PRODUCT[cid]]) for cid in ("C1", "C2", "C4", "C5")], reports)
 
@@ -175,7 +178,7 @@ def test_halt_commit_withholds_executed_rows_code_and_names_the_unexecuted_rows(
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    assert out["halt_commit"]["committed"] is True and out["committed"] is False, out
     names = _landed(repo, out, "--name-only")
     assert run_artifacts.outcome_rel(RUN) in names
     assert "c1.py" not in names and "c2.py" not in names
@@ -184,14 +187,17 @@ def test_halt_commit_withholds_executed_rows_code_and_names_the_unexecuted_rows(
 
 
 def test_halt_commit_with_every_row_executed_lands_the_code(repo) -> None:
+    # The halt commit carries run records only; the code is left for the landing commit.
     _stage_halted(repo, EXECUTED + GUARDS)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    names = _landed(repo, out, "--name-only")
-    assert {"c1.py", "c2.py", "c4.py", "c5.py"} <= set(names)
-    assert not any("unexecuted plan rows" in str(v) for v in out.get("withheld", {}).values())
+    assert out["halt_commit"]["committed"] is True and out["committed"] is False, out
+    assert _landed(repo, out, "--name-only") == [run_artifacts.outcome_rel(RUN)]
+    for path in PRODUCT.values():
+        assert out["withheld"][path].startswith(HALT_PRODUCT_CODE), out["withheld"]
+        assert (repo / path).is_file()
+    assert out["missing_code_writes"] == sorted(PRODUCT.values()), out
 
 
 def _set_aside(root: Path, row_id: str) -> None:

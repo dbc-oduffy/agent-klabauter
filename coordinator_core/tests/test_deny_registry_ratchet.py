@@ -202,10 +202,19 @@ def test_cross_repo_is_a_guard_only_class_and_the_foreign_repo_bumps_are_registe
     assert dr.guard_deny_class("bump-outside-repo-write") is None
 
 
+def test_restricted_source_is_a_guard_only_class_held_by_the_engine_corpus_guard() -> None:
+    assert dr.RESTRICTED_SOURCE in dr.GUARD_CLASSES
+    assert dr.RESTRICTED_SOURCE not in dr.IRREVERSIBLE_CLASSES
+    assert dr.registry_problems(op_classes={"m:XRefused": dr.RESTRICTED_SOURCE})
+    assert dr.guard_deny_class("guard-engine-corpus-only") == dr.RESTRICTED_SOURCE
+    assert "guard-engine-corpus-only" not in dr.ADVISORY_BY_RULING
+
+
 @pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write"])
-def test_em_hand_product_write_guards_are_advisory_by_ruling_and_no_longer_a_deny_class(guard: str) -> None:
-    assert dr.guard_deny_class(guard) is None
+def test_em_hand_product_write_guards_are_advisory_by_ruling_and_no_deny_class(guard: str) -> None:
     assert guard in dr.ADVISORY_BY_RULING
+    assert guard not in dr.GUARD_DENY_CLASS
+    assert dr.guard_deny_class(guard) is None
     assert guard not in dr.PM_RULED_EXCEPTIONS
     assert mp.resolved_level(guard) == "log"
     assert mp.resolved_level(guard, subagent=True) == "log"

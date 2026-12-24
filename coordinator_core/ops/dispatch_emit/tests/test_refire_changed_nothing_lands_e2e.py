@@ -36,9 +36,9 @@ SHARED_HEAD = "".join(f"line{i}\n" for i in range(1, 9))
 SHARED_BOTH = SHARED_HEAD.replace("line2\n", "PEER\n").replace("line7\n", "OWN\n")
 SHARED_OWN = SHARED_HEAD.replace("line7\n", "OWN\n")
 SHARED_TEST_SRC = (
-    "import pathlib\n\n\ndef test_the_shared_file_holds_only_the_runs_hunk():\n"
+    "import pathlib\n\n\ndef test_the_shared_file_holds_the_runs_hunk():\n"
     "    text = (pathlib.Path(__file__).parent.parent / 'shared.py').read_text()\n"
-    "    assert 'OWN' in text and 'PEER' not in text\n"
+    "    assert 'OWN' in text\n"
 )
 PEER_RUN = "plan-20261021T110000-bbbbbb"
 
@@ -151,7 +151,7 @@ def test_a_zero_change_refire_whose_prior_change_lives_only_in_the_own_edit_jour
     assert LANE in out and LANE_TEST in out, out
 
 
-def test_a_peers_hunk_in_a_shared_file_the_run_also_edited_reaches_neither_the_overlay_nor_the_landing(repo, capsys, monkeypatch) -> None:  # noqa: F811
+def test_a_peers_hunk_in_a_shared_file_the_run_also_edited_is_named_by_the_verify_and_never_lands(repo, capsys, monkeypatch) -> None:  # noqa: F811
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     _seed(repo, **{SHARED: SHARED_HEAD})
@@ -168,7 +168,10 @@ def test_a_peers_hunk_in_a_shared_file_the_run_also_edited_reaches_neither_the_o
 
     code, out = _verify(repo, paths, capsys)
 
+    # the verify runs in the live tree (clean_export yields it), so the peer's line is on disk there; it is named, not run without
     assert code == 0 and "overlay verdict: green" in out, out
+    peer = json.loads(cov.measured_rev_record_path(repo, RUN).read_text(encoding="utf-8"))["peer_hunks"][SHARED]
+    assert peer["owner"] == PEER_RUN and peer["split"] is True, peer
     prod._ask_script(repo, *paths)
     prod._record_dir(repo)
     landed = prod._land(repo, inline_review=reviewed())

@@ -84,3 +84,9 @@ def peak(job_type: str, home: Optional[Path] = None) -> Optional[dict]:
     """The recorded peak for ``job_type``, or None when never measured; never raises."""
     entry = _load(_path(home)).get(job_type) if isinstance(job_type, str) else None
     return dict(entry) if isinstance(entry, dict) else None
+
+
+def largest_ram_mb(prefix: str, home: Optional[Path] = None) -> float:
+    """The largest recorded ``ram_mb`` of the job types starting with ``prefix``, 0.0 when none; never raises."""
+    entries = [v for k, v in _load(_path(home)).items() if k.startswith(prefix) and isinstance(v, dict)]
+    return float(max((_measure(v.get("ram_mb")) or 0 for v in entries), default=0))

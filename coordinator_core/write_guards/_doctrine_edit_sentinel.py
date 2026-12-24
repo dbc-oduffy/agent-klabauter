@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 
 from coordinator_core.content_root import read_content_root
+from coordinator_core.write_guards._case_fold_path import casefold_path
 from coordinator_core.write_guards._doctrine_surface_paths import rules_roots
 
 SENTINEL_BASENAME = ".coordinator-doctrine-edit-approved"
@@ -20,8 +21,8 @@ FRESH_SECONDS = 1800
 DOCTRINE_BASENAMES = ("CLAUDE.md", "AGENTS.md")
 
 DENY_REASON = (
-    "[doctrine-surface guard] EM writes to CLAUDE.md, AGENTS.md and rules files are denied. "
-    "Alternative: a PM-approved .coordinator-doctrine-edit-approved in the git dir admits for 30 minutes, "
+    "[doctrine-surface guard] CLAUDE.md/AGENTS.md/rules: EM write denied. "
+    "Instead: PM-approved `.coordinator-doctrine-edit-approved` (git dir), 30 minutes, "
     "then removes itself. Nothing to clean up."
 )
 
@@ -120,9 +121,9 @@ def admit_advisory(cwd: str, targets: Iterable[str] = ()) -> str:
 
 
 def _under(target: str, root: str) -> bool:
-    t = os.path.normcase(os.path.realpath(os.path.abspath(target)))
-    r = os.path.normcase(os.path.realpath(os.path.abspath(root)))
-    return t == r or t.startswith(r.rstrip(os.sep) + os.sep)
+    t = casefold_path(os.path.realpath(os.path.abspath(target)))
+    r = casefold_path(os.path.realpath(os.path.abspath(root)))
+    return t == r or t.startswith(r.rstrip("/") + "/")
 
 
 def is_rules_path(target: str) -> bool:

@@ -103,11 +103,11 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "PLUGIN_ROOT", plugin)
     monkeypatch.setattr(ui, "_content_root_pointer", lambda: ("", []))
     _install_agy_in_user_bin(tmp_path, monkeypatch)
-    monkeypatch.setattr(ui, "host_session_capability", lambda root: (True, "ready"))
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
     monkeypatch.setattr(ui, "_host_install_agy", lambda root=None: agy)
     monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: [])
     monkeypatch.setattr(ui, "render_peer_doctrine",
-                        lambda *a: f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
+                        lambda *a, **_kw: f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
     monkeypatch.setattr(ui, "_resolve_agy_plugin_root", lambda explicit=None: Path(explicit) if explicit else plugin)
 
     def stage(args, out, dest=None):
@@ -141,7 +141,7 @@ def _cli_absent(box, monkeypatch):
 
 
 def _lifecycle(box, monkeypatch):
-    monkeypatch.setattr(ui, "host_session_capability", lambda root: (False, "missing registration"))
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (False, "missing registration"))
 
 
 def _mcp_check_state(box, monkeypatch):
@@ -228,7 +228,7 @@ def _engine_tree(tmp_path: Path) -> Path:
     (engine / "coordinator_core" / "host_hooks").mkdir()
     (engine / "coordinator_core" / "codex_status").mkdir()
     (engine / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
-    for rel in ("session/host_session_registry.py", "host_hooks/session_context.py",
+    for rel in ("session/external_registry.py", "host_hooks/session_context.py",
                 "host_hooks/codex_lifecycle.py", "codex_status/hook.py"):
         (engine / "coordinator_core" / rel).write_text("", encoding="utf-8")
     return engine

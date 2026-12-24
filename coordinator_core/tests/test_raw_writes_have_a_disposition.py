@@ -185,6 +185,7 @@ import zlib
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -323,25 +324,19 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
-    'coordinator_core/ops/ceremony/dirt_aside.py': ('git-internal', 'dirt-aside record json (tmp + os.replace) under <git-common-dir>/coordinator/dirt-aside, never state/: _write_record'),
-    'coordinator_core/ops/dispatch_emit/hand_edit_record.py': ('in-repo-non-state', 'hand_edits.jsonl lines appended in the run record dir, per-run bookkeeping not a state ledger: record'),
-    'coordinator_core/ops/dispatch_emit/inherited_done_verify.py': ('in-repo-non-state', 'inherited-done verify record json (tmp + replace) rewritten in the run record dir, per-run bookkeeping not a state ledger: prune'),
     'coordinator_core/ops/dispatch_emit/ask_contract.py': ('in-repo-non-state', 'O_CREAT advisory lock under the gitignored .coordinator-local/run-stage-locks, or the sibling .run-stage-locks directory for standalone records: _run_stage_lock_path, run_stage_section'),
-    'coordinator_core/ops/dispatch_emit/run_pointers.py': ('in-repo-non-state', 'held-run pointer json (atomic_write_bytes) and a dirty marker beside the token records in the run record dir, per-run bookkeeping not a state ledger: _write_file, _mark_dirty'),
-    'coordinator_core/ops/dispatch_emit/scout_carry.py': ('claims-explicitly', 'scout-carry.json under the run record dir via tmp + os.replace, declared through declare_write: write'),
-    'coordinator_core/ops/dispatch_emit/set_aside_reports.py': ('claims-explicitly', 'set-aside.json under its lock and a restored row report created whole (tmp + os.link), each declared through declare_write: _locked, _create'),
-    'coordinator_core/ops/dispatch_emit/superseded_draft.py': ('in-repo-non-state', 'superseded draft synced into the tree through a pid-named tmp + os.replace, a landing sync not a state ledger: _write_atomic'),
-    'coordinator_core/session/worker_pointers.py': ('outside-repo', 'worker pointer file (tmp + os.replace) under the headless fires root in the local session hub, never the repo: write_pointer'),
-    'coordinator_core/subagent_sandbox/dispatch_attestation.py': ('git-internal', 'reviewer attestation sidecar written exclusively (open x) into the subagent-share dir under .coordinator-local, never state/: attest_dispatch'),
     'coordinator_core/hooks/em_engine_nag.py': ('ignored-target', 'turn state json (tmp + os.replace) and the once-per-session bark marker in the session dir of the gitignored .coordinator-local session hub, never state/: _open_turn, _evaluate'),
     'coordinator_core/hooks/em_presubmit_advisory.py': ('ignored-target', 'turn state json, submitted marker and probe lines in the session dir of the gitignored .coordinator-local session hub, plus a per-user hub index under the system temp dir, never state/: _mark_submitted, _record_probe, _remember_hub'),
     'coordinator_core/hooks/guard_corpus_first.py': ('ignored-target', 'one line appended to the gitignored .coordinator-local/hook-friction.jsonl, never state/: _record_friction'),
     'coordinator_core/hooks/guard_git_merge_dirty_tree.py': ('in-repo-non-state', 'no write: the raw-write vocabulary matches only a local variable, mode = "abort"'),
     'coordinator_core/hooks/postuse_rag_abort_banner.py': ('outside-repo', 'rag timeout state json under the Claude home, and the rag-call and corpus-first ledgers (O_APPEND, rolled to .old) under <settings-home>/state, never the repo: _is_repeat_timeout, _append_row'),
-    'coordinator_core/hooks/stop_producers.py': ('ignored-target', 'stamp json (tmp + os.replace), its exclusive .claim file and fired.jsonl under the machinery root freshness-autofire dir, and the disk-budget stamp under its state dir outside the repo: _write_json, _claim, _record'),
-    'coordinator_core/hooks/support/friction_log.py': ('ignored-target', 'one line appended to the gitignored .coordinator-local/hook-friction.jsonl, never state/: record_friction'),
     'coordinator_core/ops/untrack_restore.py': ('in-repo-non-state', 'an untracked file a merge deleted is put back exclusively (open xb) at its own path, a tree sync not a state ledger'),
+    'coordinator_core/ops/dispatch_emit/set_aside_reports.py': ('claims-explicitly', 'set-aside.json under its lock and a restored row report created whole (tmp + os.link), each declared through declare_write: _locked, _create'),
+    'coordinator_core/ops/dispatch_emit/ask_compose.py': ('in-repo-non-state', 'puts the pre-assembled sizing file back byte for byte when the native XS pre-assembly is not used, an undo not a state ledger write: undo_native_xs'),
+    'coordinator_core/ops/dispatch_emit/engine_falsifier.py': ('in-repo-non-state', 'falsifier.json exclusive-create (open x) in the run record dir, write-once per-run bookkeeping not a state ledger: _handler'),
+    'coordinator_core/ops/dispatch_emit/superseded_draft.py': ('in-repo-non-state', 'superseded draft synced into the tree through a pid-named tmp + os.replace, a landing sync not a state ledger: _write_atomic'),
     'coordinator_core/ops/dispatch_emit/run_test_targets.py': ('claims-explicitly', 'test_targets.jsonl lines appended through append_line in the run record dir, claimed by declare_write: record'),
+    'coordinator_core/ops/dispatch_emit/scout_carry.py': ('claims-explicitly', 'scout-carry.json under the run record dir via tmp + os.replace, declared through declare_write: write'),
     'coordinator_core/percolate/parity_tree.py': ('outside-repo', 'parity tree files and manifest written under the caller-supplied dest and slot dirs: write, keep'),
     'coordinator_core/ue_automation/headless_leg.py': ('in-repo-non-state', 'leg record json (tmp + os.replace) and child stdout/stderr logs in the caller-supplied run dir, per-run output not a state ledger: _finish, run_headless_leg'),
     'coordinator_core/canvas_harvest/lift.py': ('outside-repo', "inline artifact frames staged (O_CREAT 0o600 tmp + os.replace) under the system temp dir's claude/canvas-harvest-inline tree, never the repo; the export reads are O_RDONLY: _stage_inline, _exported_file"),
@@ -389,7 +384,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/group_em/roll_call_package.py': ('outside-repo', 'roll-call package export written to an out directory beside the settings-home roll-call record, never state/: _write_bytes'),
     'coordinator_core/group_em/slot_grant.py': ('outside-repo', 'slot grant receipts and grant records under the settings-home group directory (exclusive create plus atomic_write_bytes), never the repo: _write_receipt'),
     'coordinator_core/host_hooks/shim.py': ('outside-repo', 'door-fail-open.log row appended under <settings-home>/state via atomic_append, never the repo: _log_fail_open'),
-    'coordinator_core/ops/apm_consult.py': ('ignored-target', 'consult request and answer json (tmp + os.replace) in the per-session consult directory under the gitignored local root, never state/: _submit, _write_answer'),
+    'coordinator_core/ops/apm_consult.py': ('claims-explicitly', 'question packet under state/run-evidence/<YYYY-MM>/ declared through declare_write (_write_packet); the ruling memo under state/apm-rulings/ from the detached worker, which has no claim collection (_write_ruling); request and answer json under paths.scratch_root (_submit, _write_answer)'),
     'coordinator_core/ops/dispatch_emit/artifact_delivery.py': ('in-repo-non-state', 'typed artifact outputs copied tmp + os.replace to the destination the row names after PM-authority validation; deliverables, not a state ledger: _copy_atomic'),
     'coordinator_core/ops/dispatch_emit/ask_route_witness.py': ('in-repo-non-state', 'ask-route witness json written into the run directory record, a per-run artifact, not a state ledger: write_witness'),
     'coordinator_core/ops/dispatch_emit/emit_failure.py': ('ignored-target', 'engine-ask refusal log appended and tail-trimmed at .coordinator-local/engine-ask-refusals.jsonl, gitignored local, never state/: record_refusal'),
@@ -410,6 +405,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/warm/fail_open_friction.py': ('ignored-target', 'friction mirror log appended at .coordinator-local/engine-friction.jsonl and tmp + os.replace counter, gitignored local, never state/: append_row'),
     'coordinator_core/warm/handover.py': ('outside-repo', 'restart marker created in the service directory under <settings-home>, never the repo: _write_restart_marker'),
     'coordinator_core/baton_index.py': ('ignored-target', 'baton index json (tmp + os.replace) at .coordinator-local/baton-index.json, gitignored local cache, never state/: _write'),
+    'coordinator_core/register_stall_index.py': ('ignored-target', 'stall index json (tmp + os.replace) at .coordinator-local/register-stall-index.json, gitignored local cache, never state/: _write'),
     'coordinator_core/engine_failure.py': ('outside-repo', 'engine-unreachable log appended and tail-trimmed under <settings-home>/state, never the repo: write_log, _trim'),
     'coordinator_core/host_hooks/mistral_adapter.py': ('outside-repo', 'advisory .txt files under <settings-home>/unimatrix/vibe-advisories/<session>, never the repo: stash_advisory'),
     'coordinator_core/ops/dispatch_emit/live_measure_stage.py': ('ignored-target', 'live-measure log under the gitignored scratch root, live-measure/<run_id>/<row_id>.log, never state/: _scratch_log'),
@@ -478,6 +474,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/backlog_grind_assemble/grind_fix_paths.py': ('in-repo-non-state', 'per-row fix-paths json via tmp + os.replace under the caller-supplied <run_dir>/fix-paths, a run-artifact dir, never state/: write'),
     'coordinator_core/cartography/atlas_catchup.py': ('ignored-target', 'watermark and pending json via tmp + os.replace under the gitignored .coordinator-local/freshness/: _write_json'),
     'coordinator_core/cartography/atlas_freshness.py': ('in-repo-non-state', 'files: frontmatter line rewrite of docs/architecture/systems pages (write_bytes) and acted-fact JSON lines appended to the gitignored .coordinator-local/freshness/atlas-acted.jsonl, never state/: apply_repair, record_acted'),
+    'coordinator_core/architecture_survey/file_index_regen.py': ('in-repo-non-state', 'count rewrite of docs/architecture/file-index.md and docs/architecture/systems pages (write_bytes) by an operator-run command, never state/: _regenerate'),
     'coordinator_core/hooks/project_orientation.py': ('ignored-target', 'empty once-per-hour claim stamp .coordinator-local/scratch-hygiene-trigger.stamp (gitignored) before launching fleet.scratch_hygiene: _claim_scratch_trigger'),
     'coordinator_core/hooks/commit_resolution.py': ('git-internal', 'staged-set cache json via tmp + os.replace beside the index inside the git dir, never the worktree: _save'),
     'coordinator_core/ops/rag_freshness.py': ('outside-repo', 'refresh-queue marker json under <settings-home>/rag-freshness-queue, never the repo: queue_refresh'),
@@ -543,6 +540,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/workflow_fire/worker_mcp_config.py': ('ignored-target', 'worker mcp.json (0600, O_TRUNC) in the per-agent artifact_dir inside the gitignored .coordinator-local/coordinator-sessions/workflow-fires, never state/: write_worker_mcp_config'),
     'coordinator_core/usage/session_cost.py': ('outside-repo', 'per-session cost cache tmp + os.replace under <settings-home>/state/session-cost: _write_cache'),
     'coordinator_core/git/sshsig.py': ('outside-repo', 'request frames written to the ssh-agent socket, never a file: _agent_requests'),
+    'coordinator_core/hooks/guard_brief_prescribed_method.py': ('in-repo-non-state', 'engine-friction row appended to .coordinator-local/engine-friction.jsonl, never state/: _record_friction'),
     'coordinator_core/hooks/submit_engine_ask.py': ('in-repo-non-state', 'engine-friction row appended to .coordinator-local/engine-friction.jsonl, never state/: _record_skipped_overlap_check; the refusal log line is appended under .coordinator-local likewise'),
     'coordinator_core/install/rag_fleet_registration.py': ('outside-repo', 'runner lock json (exclusive create, tmp + os.replace) in the runner work dir under <settings-home>/rag-fleet-registration, never the repo: acquire_runner_lock'),
     'coordinator_core/group_em/box_registry.py': ('outside-repo', 'box identity json, its second copy (mkstemp + os.link) and the mint log under the settings home, never the repo: _write, _claim_copy, _log_identity'),
@@ -649,7 +647,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/hooks/guard_manufactured_blocker.py': ('git-internal', 'per-session has-fired marker inside the session dir under .coordinator-local/coordinator-sessions: _mark_fired_this_session'),
     'coordinator_core/ops/handoff_discharge_landed.py': ('git-internal', 'O_EXCL batch lock under the git common dir: _acquire_lock; the handoff stamp write itself goes through claimed_write.replace_text'),
     'coordinator_core/telemetry/traffic_manifest.py': ('in-repo-non-state', 'operator-named --out file for a generated traffic manifest; no state/ target'),
-    'coordinator_core/hooks/stop_dispatch.py': ('outside-repo', 'drive-root baseline tmp-then-replace under settings_home()/state/drive-root-baseline.json, outside every repo: _drive_baseline_path; the "rb" open is a transcript tail read'),
+    'coordinator_core/hooks/drive_root_strays.py': ('outside-repo', 'drive-root baseline and strays list json (tmp + os.replace) under settings_home()/state or beside $COORDINATOR_DRIVE_ROOT_BASELINE: _save'),
     'coordinator_core/hooks/preuse_sendmessage_dispatch.py': ('outside-repo', 'once-per-agent advised marker beside the harness transcript under <transcript>/subagents/workflows/<run>: _claim_once'),
     'coordinator_core/ops/migrate_completion_log_legacy.py': ('outside-repo', 'git --pathspec-from-file list under tempfile.mkstemp(), removed after the commit: _commit_moved'),
     'coordinator_core/hooks/flag_em_poll_in_flight.py':('outside-repo', 'per-session poll counter under tempfile.gettempdir(): _save_poll_state'),
@@ -679,6 +677,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/remote_engine/fallback.py': ('outside-repo', 'best-effort telemetry.jsonl append under <settings-home>/state/remote-engine, never the repo: _record'),
     'coordinator_core/warm/paused_runs.py': ('ignored-target', 'paused-run records (tmp + os.replace) under the gitignored .coordinator-local/paused-runs, never state/: _atomic_write'),
     'coordinator_core/warm/hang_restart.py': ('outside-repo', 'hang-restart log appended under the warm runtime dir: maybe_restart'),
+    'coordinator_core/warm/idle_tick_cpu.py': ('outside-repo', 'idle-tick-cpu.jsonl row appended under the warm runtime dir (telemetry.svc_dir) at the path the server passes to end_tick, never the repo: end_tick'),
     'coordinator_core/warm/idle.py': ('outside-repo', 'ladder-gone tombstone inside the ladder engine copy root: make_ladder_gone'),
     'coordinator_core/warm/io_probe.py': ('outside-repo', 'append-only io-probe.log beside stall-dumps/ under the warm runtime dir (svc_dir), outside every repo; probe files are created and unlinked under <repo>/scratch (gitignored) and a second drive: run_loop, probe_once'),
     'coordinator_core/async_hook_status.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: record_failure'),
@@ -739,6 +738,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/goals/reassess_krs.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: _write_goal_file_atomic'),
     'coordinator_core/group_em/atomic_record.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: holder_lock, write_json_atomic'),
     'coordinator_core/group_em/baseline.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: _write_atomic'),
+    'coordinator_core/group_em/box_registry.py': ('outside-repo', 'box identity record, its second copy and the mint log under the settings home, never the repo: _write, _claim_copy, _log_identity'),
     'coordinator_core/group_em/box_transport.py': ('outside-repo', 'exclusive O_CREAT per-box lock record under <settings-home>/group-em/box-locks (box_registry.lock_dir), outside every repo: _acquire'),
     'coordinator_core/group_em/nomination.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: _write_json_atomic'),
     'coordinator_core/group_em/obligations.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: record'),
@@ -763,6 +763,8 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/hooks/track_dispatched_agents.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _process_dispatched_sync, _write_backpointer_sync'),
     'coordinator_core/hooks/ue_knowledge_distrust.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _run_bootstrap'),
     'coordinator_core/hooks/watchdog_undischarged_next_move.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _write_records'),
+    'coordinator_core/hooks/stop_producers.py': ('in-repo-non-state', 'throttle stamps (tmp + os.replace) and fired.jsonl under the repo .coordinator-local/freshness-autofire, plus the disk-budget stamp in the budget state dir, per-box bookkeeping not a state ledger: _write_json, _record'),
+    'coordinator_core/hooks/support/friction_log.py': ('in-repo-non-state', 'one line appended to .coordinator-local/hook-friction.jsonl, a telemetry log not a state ledger: record_friction'),
     'coordinator_core/housekeeping/archive_index.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: save_index'),
     'coordinator_core/learn_lessons_pipeline/run_stamp.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: stamp_run_complete -- target is <claude_home>/tasks/learn-lessons-<date>/COMPLETE via ops/learn_lessons_cutoff.resolve_runs_dir, outside every repo'),
     'coordinator_core/install/_shared.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: settings_hook_identity_inverse_strip'),
@@ -787,7 +789,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/bootstrap_orchestrate.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _coordinator_currency_write'),
     'coordinator_core/ops/cartography_chunk_table.py': ('outside-repo', "raw-write site(s) near tempdir/home/settings-home construct: write_chunk_table [static-only: flagged by census row 2, not exercised in C2's one run — gap stays visible, per C3 body]"),
     'coordinator_core/ops/cartography_symbols.py': ('outside-repo', 'raw-write site(s) near tempdir/home/settings-home construct: write_symbols_artifact'),
-    'coordinator_core/ops/cartography_tree.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: <module-level>'),
     'coordinator_core/ops/ceremony/detached_spawn.py': ('to-fix', 'raw-write site(s): _append_to_failures_archive, _log_spawn_failure, advance_failures_cursor, clear_failures_log, record_child_failure; runtime observed=yes (n=158), sample=/tmp/pytest-of-root/pytest-705/test_exhausts_retries_and_logs0/state/housekeeping-failures.log'),
     'coordinator_core/ops/ceremony/git_native.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _apply_trailers, _write_pathspec_file'),
     'coordinator_core/ops/ceremony/housekeeping_liveness.py': ('to-fix', 'raw-write site(s): stamp_liveness; runtime observed=yes (n=24), sample=/tmp/pytest-of-root/pytest-705/test_stamp_liveness_writes_par0/state/housekeeping-liveness.json'),
@@ -1028,6 +1029,17 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/engine_children.py': ('outside-repo', 'per-owner child-process and handback ledgers under <settings-home>/engine-children, never the repo: _append_line, _write_entries'),
     'coordinator_core/ops/workflow_fire/run_mcp_isolation.py': ('ignored-target', 'per-spawn mcp.json (os.open + json.dump) and mcp-isolation.json receipt written in the workflow stage agent scratch directory, never state/: claude_argv, write_receipt'),
     'coordinator_core/write_guards/record_run_own_edit.py': ('in-repo-non-state', 'own-edit-misses.jsonl lines appended in the run record directory, a per-run journal not a state ledger: _log_miss'),
+    'coordinator_core/ops/ceremony/dirt_aside.py': ('git-internal', 'record.json (tmp + os.replace) under <git common dir>/coordinator/dirt-aside: _write_record'),
+    'coordinator_core/workweek_complete/apply.py': ('git-internal', 'exclude rules appended to <git common dir>/info/exclude: _exclude_engine_files'),
+    'coordinator_core/ops/dispatch_emit/hand_edit_record.py': ('in-repo-non-state', 'hand-edits.jsonl line appended in the run record directory, a per-run journal not a state ledger'),
+    'coordinator_core/ops/dispatch_emit/inherited_done_verify.py': ('in-repo-non-state', 'returns.json rewrite (tmp + replace) in the run record directory, per-run records not a state ledger: drop_returns'),
+    'coordinator_core/ops/dispatch_emit/run_pointers.py': ('outside-repo', 'run pointer and dirty-mark files beside the token records under <settings-home>/machine-local/engine-records: _write_file, _mark_dirty'),
+    'coordinator_core/ops/dispatch_emit/scout_carry.py': ('claims-explicitly', 'scout-carry.json (tmp + os.replace) then declare_write'),
+    'coordinator_core/ops/dispatch_emit/set_aside_reports.py': ('claims-explicitly', 'set-aside.json (atomic_write_bytes) and report copies (tmp + os.link, open x fallback) in the run record dir, each then declare_write: _locked, _create'),
+    'coordinator_core/ops/dispatch_emit/superseded_draft.py': ('in-repo-non-state', 'copies a stale draft into the run record dir and puts the worktree path back to the landed HEAD blob, which leaves nothing uncommitted to claim: _write_atomic'),
+    'coordinator_core/session/worker_pointers.py': ('ignored-target', 'worker pointer file (tmp + os.replace) under the headless fires root in the gitignored .coordinator-local session hub: write_pointer'),
+    'coordinator_core/subagent_sandbox/dispatch_attestation.py': ('ignored-target', 'reviewer sidecar created (open x) under <repo>/.coordinator-local/subagent-share/<sid>: attest_dispatch'),
+    'coordinator_core/warm/idle_tick_cpu.py': ('outside-repo', 'idle-tick-cpu.jsonl row appended in the per-user warm runtime dir (svc_dir), never the repo: TickCpu'),
     'coordinator_core/write_guards/guard_abs_path_literal_on_write.py': ('in-repo-non-state', 'one line appended to .coordinator-local/hook-friction.jsonl, a telemetry log not a state ledger: _record'),
 }
 
@@ -1329,7 +1341,7 @@ def _head_state(root: pathlib.Path) -> Optional[Tuple[FrozenSet[str], FrozenSet[
 
     def _git(*args: str) -> Optional[List[str]]:
         try:
-            r = subprocess.run(
+            r = git_setup.run(
                 ["git", "-C", str(root), "--no-optional-locks", *args],
                 capture_output=True, text=True, timeout=30,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

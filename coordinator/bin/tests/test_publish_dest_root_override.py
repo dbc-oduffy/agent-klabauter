@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -39,7 +40,7 @@ publish = _load_publish_module()
 
 
 def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, check=True, creationflags=_NO_WINDOW
     )
 

@@ -99,7 +99,7 @@ def _make_repo(root: Path, runs: tuple, files: dict) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW, stdout=subprocess.DEVNULL)
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(text.encode("utf-8"))
@@ -457,9 +457,16 @@ def _run(work: Path) -> int:
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="sibling-own-edit-drill-", ignore_cleanup_errors=True) as work:
+    from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory(
+        prefix="sibling-own-edit-drill-", dir=managed_tempdir(), ignore_cleanup_errors=True
+    ) as work:
         return _run(Path(work))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: sibling-own-edit-drill.py [-h]\nrun the sibling-run edit-attribution drill in a temp repo; exits 1 on failure")
+        sys.exit(0)
     sys.exit(main())

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -735,7 +736,7 @@ def test_promote_candidate_takes_only_confirm_as_a_keyword():
 def test_predicate_4_imports_the_engine_without_a_preset_pythonpath(tmp_path):
     repo = tmp_path / "dest"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True)
     code = (
         "import importlib.util, sys\n"
         f"s = importlib.util.spec_from_file_location('kp', {str(_BIN_DIR / 'klabauter-promote.py')!r})\n"

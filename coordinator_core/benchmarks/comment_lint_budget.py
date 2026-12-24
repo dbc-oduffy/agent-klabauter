@@ -74,7 +74,9 @@ def _measure(fn, runs: int) -> tuple:
 
 
 def _seed_executor(repo: Path) -> None:
-    hub = repo / ".coordinator-local" / "coordinator-sessions"
+    from coordinator_core.session_hub_path import hub_for_common
+
+    hub = hub_for_common(repo / ".git")
     (hub / ".agents" / AGENT).mkdir(parents=True)
     (hub / ".agents" / AGENT / "em-session-id.txt").write_text(EM_SESSION + "\n", encoding="utf-8")
     (hub / EM_SESSION).mkdir(parents=True, exist_ok=True)

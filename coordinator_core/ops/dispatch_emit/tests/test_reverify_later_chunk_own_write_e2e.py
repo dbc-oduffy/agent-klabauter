@@ -136,7 +136,8 @@ def test_the_same_run_with_a_co_tenant_also_holding_the_shared_module_passes_rev
     receipt = _reverify(run_repo, tmp_path / "o.json")
 
     _assert_mirror_verdict_is_the_runs_own(receipt)
-    assert MOD in receipt["own_tree"]["overlaid"] and NEWMOD in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["own_tree"]["overlaid"] == [], receipt
+    assert "def f()" in (run_repo / MOD).read_text(encoding="utf-8") and (run_repo / NEWMOD).is_file()
 
 
 def test_a_path_only_the_co_tenant_declared_stays_out_of_the_mirror(run_repo, tmp_path):

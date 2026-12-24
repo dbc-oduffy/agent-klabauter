@@ -66,6 +66,8 @@ def repo(tmp_path: Path) -> Path:
     edit = {"path": "archive/specs/small.md", "kind": "write", "old": "", "new": "spec\n"}
     _write(root, "state/warp/warp-shard/own-edits.jsonl", json.dumps(edit) + "\n")
     _git(root, "init", "-q")
+    edit = {"path": "archive/specs/small.md", "kind": "write", "old": "", "new": "spec\n"}
+    _write(root, "state/warp/warp-shard/own-edits.jsonl", json.dumps(edit) + "\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
     return root

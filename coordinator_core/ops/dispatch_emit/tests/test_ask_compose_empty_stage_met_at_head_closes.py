@@ -38,7 +38,7 @@ _BRANCH_MARK = "{ _emptyStageResume = true; _allLanded = true; _xsTail = true; }
 _HALT_PREFIX = "  else if (!_parked && (_manifest.error || (!(_manifest.rows ?? []).length && !_allLanded && !_resumeLedger))) {"
 _HARNESS = """
 let _halted = null, _allLanded = false, _xsTail = false, _resumeLedger = false, _parked = null, _planRel = 'p.md', _sizingRel = 's.yaml', _runId = 'r';
-let _emptyStageResume = false, _incompleteChunks = [];
+let _emptyStageResume = false, _incompleteChunks = [], _stageBeltOpen = false;
 let _gate = {arm: 's'}, _manifest = %s;
 const _refireCmd = () => 'refire';
 %s

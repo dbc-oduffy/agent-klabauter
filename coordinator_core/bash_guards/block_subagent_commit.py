@@ -1716,6 +1716,7 @@ _GIT_COMMIT_ENTRY_POINTS = frozenset(
         "checkin_sizes",
         "checkin_form",
         "checkin_blob_sha",
+        "diagnose_checkin_blob",
         "hash_worktree_blobs_via_spawn",
     }
 )

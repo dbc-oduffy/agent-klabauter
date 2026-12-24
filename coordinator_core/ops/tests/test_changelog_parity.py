@@ -41,6 +41,7 @@ import pytest
 # (that wiring is C3's job). Import it here explicitly to trigger @register_op.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY from existing ops
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.changelog_ops  # noqa: F401 — registers changelog.{append_day,backfill_gaps,inject_anchor}
 
 from coordinator_core.ipc import _REGISTRY
@@ -157,7 +158,7 @@ def _git(repo: Path, *args: str, extra_env: Optional[dict] = None) -> subprocess
     env.update(_GIT_ENV_BASE)
     if extra_env:
         env.update(extra_env)
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -192,7 +193,7 @@ def _make_git_repo(
     env = os.environ.copy()
     env.update(_GIT_ENV_BASE)
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", str(repo)],
         capture_output=True,
         text=True,

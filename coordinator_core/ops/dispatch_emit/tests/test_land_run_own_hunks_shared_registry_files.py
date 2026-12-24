@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -29,14 +31,16 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 SELF = "5e1f0000-0000-4000-8000-0000000000e3"
-RUN = "ask-20261102T100000-eeeeee"
+_STAMP = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+_EARLIER = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() - 3600))
+RUN = f"ask-{_STAMP}-eeeeee"
 SIZING = "state/sizings/20260101-a.yaml"
 DLV = "dlv-alpha-eeeeee"
 PLAN = "docs/plans/p.md"
 REPORT = "reports/X1.md"
 TARGETS = tuple(f"pkg/registry_{i}.py" for i in range(6))
 SEED = "".join(f"line{i}\n" for i in range(1, 13))
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 PEER = SEED.replace("line1\n", "peer1\n")
 BOTH = PEER + "own_registration = 1\n"
 
@@ -141,6 +145,7 @@ def _stage(root: Path, *, baseline=None, eol: str = "\n") -> str:
     base = wb.capture(root, TARGETS) if baseline is None else baseline(root)
     _write(root, REPORT, "PARTIAL: X1\nNot done: nothing edited, files written by the run\n")
     for t in TARGETS:
+        journaled_write(root, RUN, t, BOTH)
         _author(root, t, BOTH, eol)
     return _declare(root, base)
 
@@ -168,8 +173,8 @@ def test_a_repeat_fire_lands_the_same_set(repo) -> None:
         assert _git(repo, "show", f"HEAD:{t}") == SEED + "own_registration = 1\n"
 
 
-PRED = "warp-20260101-a-20261101T100000-ffffff"
-OTHER_SIZING_PRED = "warp-20260202-b-20261101T100000-ffffff"
+PRED = f"warp-20260101-a-{_EARLIER}-ffffff"
+OTHER_SIZING_PRED = f"warp-20260202-b-{_EARLIER}-ffffff"
 
 
 def _predecessor(root: Path, run: str, sizing: str, kept: dict) -> None:
@@ -214,7 +219,10 @@ def test_a_baseline_held_hunk_no_run_of_the_sizing_kept_stays_unattributed(repo)
     found, (_split, unsettled) = _provenance(repo)
 
     assert [f.path for f in found] == [TARGETS[0]], found
-    assert set(_split) | set(unsettled) == {TARGETS[0]}
+    assert (_split, unsettled) == ({}, {}), "no peer record names the path, so no owner is named for it"
+
+
+OWN_ONLY = SEED + "own_registration = 1\n"
 
 
 def _lost(root: Path) -> dict:
@@ -231,7 +239,7 @@ def _record_measured(root: Path, blobs: dict) -> None:
     )
 
 
-def test_a_baseline_blob_lost_from_the_store_lands_the_measured_files(repo) -> None:
+def test_a_baseline_blob_lost_from_the_store_lands_only_the_recorded_lines(repo) -> None:
     token = _stage(repo, baseline=_lost)
     _record_measured(repo, {t: checkin_blob_sha(repo, t) for t in TARGETS})
 
@@ -239,24 +247,26 @@ def test_a_baseline_blob_lost_from_the_store_lands_the_measured_files(repo) -> N
 
     assert out.get("committed") is True, out
     for t in TARGETS:
-        assert _git(repo, "show", f"HEAD:{t}") == BOTH
+        assert _git(repo, "show", f"HEAD:{t}") == OWN_ONLY
 
 
-def test_a_lost_baseline_blob_with_no_measured_record_still_refuses_each_fire(repo) -> None:
-    head = _git(repo, "rev-parse", "HEAD").strip()
+def test_a_lost_baseline_blob_with_no_measured_record_lands_only_the_recorded_lines(repo) -> None:
     token = _stage(repo, baseline=_lost)
 
-    first, second = _land(repo, token), _land(repo, token)
+    out = _land(repo, token)
 
-    assert first.get("refused") == "own-hunk-stage-refused" and "unreadable" in first.get("error", ""), first
-    assert second.get("refused") == "own-hunk-stage-refused", second
-    assert _git(repo, "rev-parse", "HEAD").strip() == head
+    assert out.get("committed") is True, out
+    for t in TARGETS:
+        assert _git(repo, "show", f"HEAD:{t}") == OWN_ONLY
+        assert (repo / t).read_text(encoding="utf-8") == BOTH
 
 
-def test_a_lost_baseline_blob_whose_file_drifted_from_the_measured_blob_still_refuses(repo) -> None:
+def test_a_lost_baseline_blob_whose_file_drifted_from_the_measured_blob_lands_only_the_recorded_lines(repo) -> None:
     token = _stage(repo, baseline=_lost)
     _record_measured(repo, {t: "1" * 40 for t in TARGETS})
 
     out = _land(repo, token)
 
-    assert out.get("refused") == "own-hunk-stage-refused" and "unreadable" in out.get("error", ""), out
+    assert out.get("committed") is True, out
+    for t in TARGETS:
+        assert _git(repo, "show", f"HEAD:{t}") == OWN_ONLY

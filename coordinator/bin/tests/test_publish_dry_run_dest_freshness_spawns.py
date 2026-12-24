@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
 from percolate.dest_refresh import RefreshResult, dry_run_refusal, fetch_dest_upstream  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -19,7 +20,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(root: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, **_NO_CONSOLE
     )
     return proc.stdout.strip()

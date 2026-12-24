@@ -353,7 +353,7 @@ def test_a_stalled_halted_lookup_defers_instead_of_refusing_or_composing_inline(
     env = mod.evaluate(_payload(root), emit=emit)
     hso = _hso(env)
     assert hso["permissionDecision"] == "allow"
-    assert "deferred emit" in hso["permissionDecisionReason"]
+    assert hso["permissionDecisionReason"].startswith("SPOOLED (cold fire failed: halted-run lookup outran its budget)")
     assert Path(hso["updatedInput"]["scriptPath"]).is_file()
     assert emitted == [] and spawned == []
 

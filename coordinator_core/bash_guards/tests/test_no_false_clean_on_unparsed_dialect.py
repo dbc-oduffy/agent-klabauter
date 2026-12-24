@@ -236,6 +236,12 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "guard_piped_pytest_exit": lambda mod: "python -m pytest x | tail -3",
     # Moving "." moves the directory the payload cwd is inside: advisory.
     "guard_move_from_inside_cwd": lambda mod: "Move-Item . ../elsewhere",
+    "block_clone_shaped_cruft": lambda mod: "git clone . dialect-probe-copy",
+    "block_symlink_escape_bash_write": lambda mod: "New-Item -ItemType SymbolicLink -Path x -Target /etc/hosts",
+    "block_doctrine_guard_lowering": lambda mod: "doctrine-guard-break-glass",
+    "block_kill_by_port_or_tree": lambda mod: "Stop-Process -Name UnrealEditor",
+    "deny_subagent_engine_fire": lambda mod: "coordinator-invoke dispatch.emit",
+    "refuse_unrecordable_detached_spawn": lambda mod: "Start-Process $tool",
 }
 
 
@@ -269,6 +275,7 @@ _PAYLOAD_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "rewrite_repo_root_search": {"cwd": str(Path(__file__).resolve().parents[3])},
     "guard_recursive_grep_repo_root": {"cwd": str(Path(__file__).resolve().parents[3])},
     "guard_self_clone_into_repo": {"cwd": str(Path(__file__).resolve().parents[3])},
+    "block_clone_shaped_cruft": {"cwd": str(Path(__file__).resolve().parents[3])},
     "block_reviewer_bash_outside_allowlist": {
         "agent_id": "deadbeef0123",
         "agent_type": "coordinator:code-reviewer",

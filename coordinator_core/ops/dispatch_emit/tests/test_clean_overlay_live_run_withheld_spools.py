@@ -1,14 +1,16 @@
-"""A co-tenant file held by a run that was resumed under its own id (marker `resumed`, fresh token) parks the export behind it."""
+"""The export runs in the working tree, so it reads a co-tenant's file and parks nothing; a run resumed under its own id (marker `resumed`, fresh token) still owns that file for co-tenant attribution."""
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, stage_wait
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -29,7 +31,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -78,19 +80,23 @@ def _export(root):
     ])
 
 
-def _typed(capsys):
-    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("co_tenant_dependency: ")]
-    assert len(lines) == 1
-    return json.loads(lines[0].split(": ", 1)[1])
+def _refusals(capsys) -> list:
+    return [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("co_tenant_dependency: ")]
+
+
+_NEEDS_PEER_SYMBOL = SimpleNamespace(
+    importer="pkg/mine.py", peer=PEER, symbol="peer_only", module="pkg.peer", missing="symbol"
+)
 
 
 def test_a_resumed_run_with_a_live_token_holding_the_file_parks_the_export(tmp_path, capsys):
     root = _repo(tmp_path)
     _owner(root, "resumed")
 
-    assert _export(root) == 2
+    assert _export(root) == 0
+    assert _refusals(capsys) == [] and stage_wait.read(root, WAITER) is None
 
-    line = _typed(capsys)
+    line = co_tenant_owner.resolve(root, WAITER, _NEEDS_PEER_SYMBOL)
     assert line["parked"] == "co-tenant-wait" and line["owner"] == OWNER and "cause" not in line
     assert stage_wait.read(root, WAITER)["blockers"] == [OWNER]
 
@@ -99,9 +105,10 @@ def test_a_resumed_run_whose_token_is_gone_still_yields_the_typed_cause(tmp_path
     root = _repo(tmp_path)
     _owner(root, "resumed", token=False)
 
-    assert _export(root) == 2
+    assert _export(root) == 0
+    assert _refusals(capsys) == []
 
-    line = _typed(capsys)
+    line = co_tenant_owner.resolve(root, WAITER, _NEEDS_PEER_SYMBOL)
     assert line["cause"] == "co_tenant_dependency" and line["owner"] is None
     assert stage_wait.read(root, WAITER) is None
 

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import archive_stamp
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture
@@ -86,7 +87,7 @@ def test_ship_handoff_without_sha_uses_deliverable_id_commit(monkeypatch, tmp_pa
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*a):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp_path,
             capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

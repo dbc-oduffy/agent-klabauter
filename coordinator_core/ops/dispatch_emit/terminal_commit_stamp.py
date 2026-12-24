@@ -434,7 +434,9 @@ def _stamp_plan_implemented(
         return {"plan_status": "not-stamped", "plan_status_reason": "completion gate: " + "; ".join(blockers)}
     source = criterion.get("sidecar") or "the run's criterion leg"
     falsifier = criterion["falsifier"]
-    if str(falsifier.get("verdict") or "").strip() != "pass":
+    engine = falsifier.get("engine_run")
+    none_possible = isinstance(engine, dict) and engine.get("status") == "not_possible"
+    if not none_possible and str(falsifier.get("verdict") or "").strip() != "pass":
         return {"plan_status": "not-stamped", "plan_status_reason": "falsifier verdict is not pass"}
     err = io.StringIO()
     recorded = isinstance(fm, dict) and fm.get("exit_criterion_met") is not None

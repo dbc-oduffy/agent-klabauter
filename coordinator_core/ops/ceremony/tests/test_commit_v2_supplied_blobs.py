@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ _SID = "m\n\nSession-Id: 11111111-1111-4111-8111-111111111111"
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         input=stdin, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -140,7 +141,7 @@ def test_union_of_dirty_staged_and_clean_paths_commits_supplied_blobs(tmp_path, 
     assert _git(repo, "show", "HEAD:d.py") == "W-d\n"
     assert (repo / "shared.py").read_bytes() == b"W-shared\n"
     assert (repo / "b.py").read_bytes() == b"W-b2\n"
-    assert (repo / "c.py").read_bytes() == b"base\n"
+    assert (repo / "c.py").read_bytes() == b"S-c\n"  # a clean path follows HEAD
     # The index follows HEAD for a committed path; it never holds the worktree bytes.
     for path, sha in supplied.items():
         assert _index_entry(repo, path).split()[1] == sha
@@ -153,7 +154,7 @@ def test_supplied_blob_for_clean_path_lands(tmp_path, monkeypatch):
     reply = _call(repo, paths=["shared.py"], supplied_blobs={"shared.py": mine})
     assert reply["committed"] is True
     assert _git(repo, "rev-parse", "HEAD:shared.py").strip() == mine
-    assert (repo / "shared.py").read_bytes() == b"base\n"
+    assert (repo / "shared.py").read_bytes() == b"base\nmine\n"
     assert _index_entry(repo, "shared.py").split()[1] == mine
 
 

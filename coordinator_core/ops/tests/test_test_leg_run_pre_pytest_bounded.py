@@ -61,16 +61,18 @@ def test_a_stage_inside_its_share_returns_and_reraises_its_own_error():
     assert not tlr._BOUNDED_PHASES
 
 
-def test_stalled_export_in_prepare_live_names_the_phase(monkeypatch, tmp_path):
+def test_stalled_foreign_scan_in_prepare_live_names_the_phase(monkeypatch, tmp_path):
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
     release = threading.Event()
-    monkeypatch.setattr(tlr, "_dirty_closure", lambda *a, **k: [])
-    monkeypatch.setattr(cov, "_prepare", lambda *a, **k: release.wait(30))
+    monkeypatch.setattr(tlr, "_dirty_closure", lambda *a, **k: ["b.py"])
+    monkeypatch.setattr(co_tenant_owner, "foreign_untracked", lambda *a, **k: release.wait(30))
     tlr._PRE_PYTEST_DEADLINE[:] = [time.monotonic() + 0.3]
     try:
-        with pytest.raises(cov.ExportError, match="pre-pytest export stage timed out"):
-            tlr._prepare_live(tmp_path, tmp_path / "m", "a" * 40, [], None)
+        tlr._prepare_live(tmp_path, tmp_path / "m", "a" * 40, [], None, run_id="run-1")
     finally:
         release.set()
+    assert tlr._BOUNDED_PHASES == ["foreign_untracked"]
 
 
 def test_stalled_closure_in_prepare_live_names_the_phase(monkeypatch, tmp_path):

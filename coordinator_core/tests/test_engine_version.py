@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.engine_version import (
     MIN_KNOWN_GOOD_SHA,
@@ -135,7 +136,7 @@ def test_min_known_good_sha_is_a_real_commit_in_this_repo():
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     )

@@ -14,7 +14,9 @@ import sys
 import uuid
 from pathlib import Path
 
+import psutil
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -77,7 +79,7 @@ def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
     # A real repo root is the behaviour under test: the ops resolve it from --repo.
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(path)],
         check=True,
         capture_output=True,
@@ -99,12 +101,21 @@ def _submit_params(repo: Path, session_id: str) -> dict:
 
 def test_engine_ask_submit_returns_a_run_for_a_codex_identity(repo, tmp_path):
     sid = str(uuid.uuid4())
+    settings = tmp_path / "settings"
+    rows = settings / "host-sessions" / "codex"
+    rows.mkdir(parents=True)
+    # A cold codex identity binds only through a registered, live codex EM row.
+    (rows / f"{sid}.json").write_text(json.dumps({
+        "schema_version": 1, "provider": "codex", "session_id": sid, "role": "em", "cwd": str(repo),
+        "pid": os.getpid(), "start_epoch": psutil.Process().create_time(),
+    }), encoding="utf-8")
     response = _invoke(
         "engine_ask.submit",
         _submit_params(repo, sid),
         repo,
         tmp_path,
         CODEX_THREAD_ID=sid,
+        COORDINATOR_SETTINGS_HOME=str(settings),
     )
     _assert_registered(response)
     result = response["result"]
@@ -119,7 +130,7 @@ def test_engine_ask_submit_without_any_identity_is_refused_not_unregistered(repo
     )
     _assert_registered(response)
     result = response["result"]
-    assert result["refused"] == "gate-refused"
+    assert result["refused"] == "bad-request" and result["routing_status"] == "routing-unresolved", result
     assert "run_id" not in result
 
 
@@ -132,7 +143,7 @@ def test_engine_ask_submit_refuses_a_session_id_that_is_not_the_caller(repo, tmp
         CODEX_THREAD_ID=str(uuid.uuid4()),
     )
     _assert_registered(response)
-    assert response["result"]["refused"] == "gate-refused"
+    assert response["result"]["refused"] == "bad-request"
 
 
 def test_workflow_fire_status_resolves_without_an_envelope(repo, tmp_path):

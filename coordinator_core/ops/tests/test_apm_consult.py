@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ipc import CallerFacingValidationError
 from coordinator_core.ops import apm_consult
@@ -36,7 +37,7 @@ def env(tmp_path, monkeypatch):
         argvs.append(list(argv))
         stdout.write(json.dumps(envelope).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -67,7 +68,7 @@ def _result(consult_id):
 
 def test_submit_returns_consult_id_and_spawns_one_worker(env):
     out = _submit(env, context_paths=["a.md"])
-    assert set(out) == {"consult_id"}
+    assert set(out) == {"consult_id", "packet_ref"}
     consult_id = out["consult_id"]
     request = env["scratch"] / "apm-consult" / f"{consult_id}.request.json"
     assert request.is_file()
@@ -79,6 +80,10 @@ def test_submit_returns_consult_id_and_spawns_one_worker(env):
 def _month_memo(consult_id):
     month = datetime.now(timezone.utc).strftime("%Y-%m")
     return write_rel("state/apm-rulings", f"{consult_id}.md", month)
+
+
+def _month_packet(consult_id):
+    return write_rel("state/run-evidence", f"{consult_id}.md", datetime.now(timezone.utc).date())
 
 
 def test_result_is_pending_until_the_worker_runs_then_done(env):
@@ -197,9 +202,73 @@ def test_no_warp_run_or_handoff_is_minted(env):
     consult_id = _submit(env)["consult_id"]
     apm_consult.run_worker(env["scratch"] / "apm-consult" / f"{consult_id}.request.json")
     assert {p.relative_to(env["repo"]).as_posix() for p in env["repo"].rglob("*") if p.is_file()} == {
-        _month_memo(consult_id)}
+        _month_memo(consult_id), _month_packet(consult_id)}
     assert not list(env["repo"].rglob("warp*"))
     assert {p.name for p in env["scratch"].iterdir()} == {"apm-consult"}
+
+
+def test_the_packet_holds_the_question_before_the_answer_and_after_a_failure(env, tmp_path):
+    contexts = [
+        "docs/a.md",
+        str(env["repo"] / "docs" / "b.md"),
+        str(env["scratch"] / "run" / "c.md"),
+        str(tmp_path / "elsewhere" / "d.md"),
+        "Z:\\someone\\e.md",
+    ]
+    out = _submit(env, context_paths=contexts)
+    consult_id = out["consult_id"]
+    assert out["packet_ref"] == _month_packet(consult_id)
+    packet = env["repo"] / out["packet_ref"]
+    text = packet.read_text(encoding="utf-8")
+    for needle in (
+        "ship it?",
+        "- `docs/a.md`",
+        "- `docs/b.md`",
+        "- `paths.scratch_root/run/c.md`",
+        "- `d.md (outside the repo)`",
+        "- `e.md (outside the repo)`",
+        _month_memo(consult_id),
+    ):
+        assert needle in text
+    assert str(tmp_path) not in text and "someone" not in text and "sid-1" not in text
+    assert "Verdict" not in text
+    assert not (env["repo"] / "state" / "apm-rulings").exists()
+    request = env["scratch"] / "apm-consult" / f"{consult_id}.request.json"
+    assert f"- {contexts[1]}" in json.loads(request.read_text(encoding="utf-8"))["prompt"]
+
+    env["envelope"].clear()
+    env["envelope"].update({"is_error": True, "result": "boom"})
+    assert apm_consult.run_worker(request) == 1
+    assert packet.read_text(encoding="utf-8") == text
+
+
+def test_the_ruling_memo_names_the_packet(env):
+    consult_id = _submit(env)["consult_id"]
+    apm_consult.run_worker(env["scratch"] / "apm-consult" / f"{consult_id}.request.json")
+    ruling = (env["repo"] / _result(consult_id)["ruling_ref"]).read_text(encoding="utf-8")
+    assert f"- Packet: `{_month_packet(consult_id)}`" in ruling
+
+
+def test_a_consult_ruled_after_the_month_turned_keeps_both_links(env, monkeypatch):
+    monkeypatch.setattr(apm_consult, "_utc_today", lambda: "2026-11-30")
+    out = _submit(env)
+    consult_id = out["consult_id"]
+    monkeypatch.setattr(apm_consult, "_utc_today", lambda: "2026-12-01")
+    apm_consult.run_worker(env["scratch"] / "apm-consult" / f"{consult_id}.request.json")
+
+    ruling_ref = _result(consult_id)["ruling_ref"]
+    packet = (env["repo"] / out["packet_ref"]).read_text(encoding="utf-8")
+    ruling = (env["repo"] / ruling_ref).read_text(encoding="utf-8")
+    assert ruling_ref == f"state/apm-rulings/2026-11/{consult_id}.md"
+    assert f"- Ruling, once given: `{ruling_ref}`" in packet
+    assert f"- Packet: `{out['packet_ref']}`" in ruling and "- Ruled on: 2026-12-01" in ruling
+
+
+def test_submit_claims_the_packet_it_writes(env, monkeypatch):
+    claimed = []
+    monkeypatch.setattr(apm_consult, "declare_write", claimed.append)
+    out = _submit(env)
+    assert claimed == [str(env["repo"] / out["packet_ref"])]
 
 
 def test_unknown_consult_id_and_bad_verb_are_refused(env):
@@ -230,7 +299,7 @@ def test_warm_dispatch_resolves_the_caller_worktree_for_the_ruling(env, monkeypa
     repo = env["repo"]
     engine_cwd = repo.parent / "warm-engine"
     engine_cwd.mkdir()
-    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+    git_setup.run(["git", "init", "--quiet", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     monkeypatch.chdir(engine_cwd)
 
     def call(params):
@@ -255,6 +324,18 @@ def test_a_failed_worker_spawn_leaves_no_request_file(env, monkeypatch):
     with pytest.raises(RuntimeError, match="worker spawn failed"):
         _submit(env)
     assert list((env["scratch"] / "apm-consult").glob("*.request.json")) == []
+    assert list(env["repo"].rglob("*.md")) == []
+
+
+def test_a_failed_packet_write_leaves_no_request_file(env, monkeypatch):
+    def _boom(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(apm_consult, "_write_packet", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        _submit(env)
+    assert list((env["scratch"] / "apm-consult").glob("*.request.json")) == []
+    assert env["spawned"] == []
 
 
 def test_real_dispatch_scopes_the_op_to_the_caller_checkout_not_the_engine_cwd(env, monkeypatch, tmp_path):
@@ -266,7 +347,7 @@ def test_real_dispatch_scopes_the_op_to_the_caller_checkout_not_the_engine_cwd(e
     assert _OP_KEY_SCOPE["apm.consult"] == "show_top"
     caller = tmp_path / "caller"
     caller.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=caller, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=caller, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     engine_cwd = tmp_path / "engine"
     engine_cwd.mkdir()
     monkeypatch.chdir(engine_cwd)

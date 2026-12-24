@@ -21,10 +21,10 @@ def _verdict(rd):
     return outcome["inline_review"]["criterion"]
 
 
-def test_mark_closed_records_the_not_met_verdict_and_the_audit_reads_it(tmp_path):
+def test_mark_closed_records_that_no_judge_ran_and_the_audit_reads_it(tmp_path):
     rd = _halt(tmp_path, "ask-20261027T000000-cccccc")
     assert hr.mark_closed(rd, "nothing withheld", "2026-10-27T16:00:00Z") is True
-    assert _verdict(rd)["status"] == "not_met"
+    assert _verdict(rd)["status"] == "engine_judge_missing"
 
     script = Path(__file__).resolve().parents[4] / "coordinator" / "bin" / "run-outcome-audit.py"
     proc = subprocess.run(
@@ -32,4 +32,4 @@ def test_mark_closed_records_the_not_met_verdict_and_the_audit_reads_it(tmp_path
         capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     row = next(line for line in proc.stdout.splitlines() if "ask-20261027T000000-cccccc" in line)
-    assert "judge=not_met" in row
+    assert "judge=engine_judge_missing" in row

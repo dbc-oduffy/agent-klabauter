@@ -55,6 +55,8 @@ def _ids(name: str):
 @pytest.fixture(autouse=True)
 def _gate_default(monkeypatch):
     monkeypatch.delenv("MACHINE_LOCAL_COORDINATOR_FEATURE_DOCTRINE_EDIT_GATE", raising=False)
+    for _guard in ("EDITS", "BASH-WRITE"):  # the shipped default is warn; these rows test the operator's strict level
+        monkeypatch.setenv(f"MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-{_guard}", "strict")
     machine_profile.reset_cache()
     yield
     machine_profile.reset_cache()
@@ -146,3 +148,13 @@ def test_sizing_store_and_governed_manifest_verdicts_are_unchanged():
     assert g.is_denied_bash_write("rm CLAUDE.md", ids) is False
     assert g._sizing_write_denied("rm state/sizings/x.yaml") is False
     assert g._sizing_write_denied("ln -sf a state/sizings/x.yaml") is False
+
+
+@pytest.fixture(autouse=True)
+def _strict_doctrine_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctrine guards read only their own per-guard level (default warn); these tests assert the deny."""
+    from coordinator_core import machine_profile
+
+    for name in ("EDITS", "BASH-WRITE"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-" + name, "strict")
+    machine_profile.reset_cache()

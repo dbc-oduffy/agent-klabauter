@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: the `inverse-drift` tests below spawn real `git`
 # processes because the property under test is real commit-log/rev-parse
@@ -734,13 +735,13 @@ def test_scan_secrets_json_missing_files_emits_no_payload(tmp_path, capsys):
 def _init_dest_repo(tmp_path: Path) -> Path:
     dest = tmp_path / "dest"
     dest.mkdir()
-    subprocess.run(["git", "init", str(dest)], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "init", str(dest)], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(dest), "config", "user.email", "test@example.com"],
         check=True,
         capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(dest), "config", "user.name", "Test"],
         check=True,
         capture_output=True,
@@ -752,8 +753,8 @@ def test_inverse_drift_marker_mode_detects_commit(tmp_path):
     dest = _init_dest_repo(tmp_path)
     tracked = dest / "file.md"
     tracked.write_text("v1\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(dest), "commit", "-m", "initial"], check=True, capture_output=True
     )
     marker_sha = subprocess.run(
@@ -761,8 +762,8 @@ def test_inverse_drift_marker_mode_detects_commit(tmp_path):
     ).stdout.strip()
 
     tracked.write_text("v2 hand-fixed\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(dest), "commit", "-m", "dest-side hand fix"],
         check=True,
         capture_output=True,
@@ -798,8 +799,8 @@ def test_inverse_drift_marker_stale_falls_back(tmp_path):
     dest = _init_dest_repo(tmp_path)
     tracked = dest / "file.md"
     tracked.write_text("v1\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(dest), "add", "file.md"], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(dest), "commit", "-m", "initial"], check=True, capture_output=True
     )
 
@@ -1006,7 +1007,7 @@ def _run_cli_capturing_stderr(args: list[str]):
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
 @pytest.fixture()
@@ -1230,9 +1231,9 @@ def test_branch0_gate_and_list_targets_read_rows_at_source_ref(tmp_path):
     percolate_root, source_dir = _make_percolate_root(tmp_path, "agent-x")
     portable = percolate_root / "setup" / "publish-targets.portable"
     git = ["git", "-C", str(percolate_root), "-c", "user.name=t", "-c", "user.email=t@t.test"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", "setup/publish-targets.portable"], check=True)
-    subprocess.run([*git, "commit", "-q", "-m", "rows"], check=True)
+    git_setup.run([*git, "init", "-q"], check=True)
+    git_setup.run([*git, "add", "setup/publish-targets.portable"], check=True)
+    git_setup.run([*git, "commit", "-q", "-m", "rows"], check=True)
     portable.write_text(portable.read_text(encoding="utf-8").replace("agent-x|", "claude-x|"), encoding="utf-8")
 
     rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root)])

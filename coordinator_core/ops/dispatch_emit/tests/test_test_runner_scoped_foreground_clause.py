@@ -21,7 +21,7 @@ def test_the_halt_reverify_prompt_carries_the_rule():
     js = ask_compose._review_recover_js(
         head="H", anchor="A", session_tail="", record_dir="state/warp/r1", run_id="r1", repo_root="REPO"
     )
-    assert emit._test_runner_clause("REPO") in js
+    assert emit._js_string_literal(emit._test_runner_clause("REPO"))[1:-1] in js
 
 
 def test_the_verify_tests_step_no_longer_backgrounds_the_run():
@@ -30,7 +30,8 @@ def test_the_verify_tests_step_no_longer_backgrounds_the_run():
         schema={}, run_id="r1",
     )
     assert "(1) TESTS. Run the scoped tests first, in the foreground" in call
-    assert "background" not in call
+    # The sidecar reply contract names a background-isolation refusal, which backgrounds nothing.
+    assert "background" not in call.replace("background-isolation refusal", "")
 
 
 def test_the_composed_judged_script_never_backgrounds_the_tests():

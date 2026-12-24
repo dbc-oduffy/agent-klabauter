@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import schema_drift_watch
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.schema_drift_watch import (
     DEGRADE_REASON_RESOLVER_RAISED,
     DEGRADE_REASON_SOURCE_DIR_ABSENT,
@@ -68,7 +69,7 @@ _SCHEMA_B = "improvement-queue.schema.json"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.session import safe_commit_offer
+from coordinator_core.testing import git_setup
 from coordinator_core.session import core, scope
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -19,7 +20,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout

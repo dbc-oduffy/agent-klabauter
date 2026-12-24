@@ -65,9 +65,9 @@
         "value": 0.2
       },
       "spawn_count_budget": {
-        "census_python_target_tracking": 1
+        "census_python_target_tracking": 0
       },
-      "_rationale": "The COMPUTE_ONLY default (70ms) is wrong for this op, not generous. The bar runs the engine's own spine reader over the plan and `read_spine`'s YAML parse is the cost: measured over this repo's real docs/plans/ corpus (422 plans, process time, warm interpreter) one plan costs 1.4ms at the median and 171-182ms on the heaviest -- under the 500ms brightline and over the tier default. Target set from the measured worst case. The cost lives in a module this op consumes and does not own, so there is no local fix; the brightline itself is asserted by coordinator_core/roadmap/tests/test_prep_gate.py::test_every_real_plan_holds_the_brightline. plan.stamp_prepped carries its own override only for the spawn budget -- the same read plus one locked write, measured at ~175ms against the MUTATING default of 300ms. Census python targets are resolved by ONE batched `git ls-files` (census.py::tracked_targets via git/run.py::run_git), so the count does not grow with the number of census entries. Counted by coordinator_core/ops/tests/test_plan_prep_spawn_count.py with exact equality."
+      "_rationale": "The COMPUTE_ONLY default (70ms) is wrong for this op, not generous. The bar runs the engine's own spine reader over the plan and `read_spine`'s YAML parse is the cost: measured over this repo's real docs/plans/ corpus (422 plans, process time, warm interpreter) one plan costs 1.4ms at the median and 171-182ms on the heaviest -- under the 500ms brightline and over the tier default. Target set from the measured worst case. The cost lives in a module this op consumes and does not own, so there is no local fix; the brightline itself is asserted by coordinator_core/roadmap/tests/test_prep_gate.py::test_every_real_plan_holds_the_brightline. plan.stamp_prepped carries its own override only for the spawn budget -- the same read plus one locked write, measured at ~175ms against the MUTATING default of 300ms. Census python targets are resolved in process from the git index (census.py::tracked_targets), so the check spawns nothing; only an unreadable index falls back to ONE batched `git ls-files`. Counted by coordinator_core/ops/tests/test_plan_prep_spawn_count.py with exact equality."
     },
     "plan.readiness_verdict": {
       "target_ms": 200,
@@ -127,11 +127,11 @@
         "value": 0.2
       },
       "spawn_count_budget": {
-        "census_python_target_tracking": 1,
+        "census_python_target_tracking": 0,
         "plan_head_probe": 1,
         "untracked_plan_commit": 1
       },
-      "_rationale": "Copies the MUTATING tier default verbatim; the override exists to carry the spawn budget. The stamp runs the same gate as plan.prep_gate, so a plan's python census targets cost the same ONE batched `git ls-files` (census.py::tracked_targets via git/run.py::run_git). Counted by coordinator_core/ops/tests/test_plan_prep_spawn_count.py with exact equality."
+      "_rationale": "Copies the MUTATING tier default verbatim; the override exists to carry the spawn budget. The stamp runs the same gate as plan.prep_gate, so a plan's python census targets are read from the index in process and spawn nothing (census.py::tracked_targets). Counted by coordinator_core/ops/tests/test_plan_prep_spawn_count.py with exact equality."
     },
     "plan.mise_prep_probe": {
       "target_ms": 250,
@@ -161,14 +161,6 @@
         "kind": "relative",
         "value": 0.2
       }
-    },
-    "cartography.tree": {
-      "target_ms": 105,
-      "tolerance": {
-        "kind": "relative",
-        "value": 0.2
-      },
-      "_rationale": "AC8 justified override: whole-repo git ls-files walk + per-tracked-file read for loc count (~600+ tracked files in this repo) legitimately exceeds the 70ms COMPUTE_ONLY default; target set from measured min (~105ms, 2026-07-12 gate run). See PHASE-0-MEASUREMENTS.md 'AC8 cartography overrides' addendum."
     },
     "freshness.commit_delta": {
       "target_ms": 70,
@@ -208,21 +200,6 @@
         "value": 0.2
       }
     },
-    "cartography.edges": {
-      "target_ms": 89,
-      "tolerance": {
-        "kind": "relative",
-        "value": 0.2
-      },
-      "_rationale": "AC8 justified override: AST-heavy member (per-file ast.parse import/call-graph extraction across a multi-file `files` param) legitimately exceeds the 70ms COMPUTE_ONLY default, per this op's plan-anticipated 'AST-heavy members (symbols, edges) that legitimately exceed the manifest default' carve-out. target set from measured min (~89ms over a 40-file sample, 2026-07-12 gate run). See PHASE-0-MEASUREMENTS.md 'AC8 cartography overrides' addendum."
-    },
-    "cartography.stack": {
-      "target_ms": 70,
-      "tolerance": {
-        "kind": "relative",
-        "value": 0.2
-      }
-    },
     "warp_live.live_run_for_session_repeat": {
       "target_ms": 50,
       "tolerance": {
@@ -231,14 +208,6 @@
       },
       "_rationale": "Repeat per-hook liveness check on a 64MiB transcript with a live run, measured by coordinator_core/benchmarks/warp_live_earlier_lines_budget.py (measured repeat 0.0ms, cold 62.5ms; target_ms is the cold-scan ceiling); target x (1 + tolerance) stays under the 200ms one-process bar."
     },
-    "cartography.count_references": {
-      "target_ms": 106,
-      "tolerance": {
-        "kind": "relative",
-        "value": 0.2
-      },
-      "_rationale": "AC8 justified override: builds a full cartography.edges import/call-graph over a 40-file sample and then scans every edge for module_name matches — legitimately exceeds the 70ms COMPUTE_ONLY default (84ms band); target set from measured min (~106ms over two 8-sample runs, min=105.70/134.13ms, 2026-08-06 gate run) via coordinator_core.benchmarks.timer.time_invocation against this repo's coordinator_core/ tree."
-    },
     "cartography.chunk_table": {
       "target_ms": 74,
       "tolerance": {
@@ -246,14 +215,6 @@
         "value": 0.2
       },
       "_rationale": "AC8 justified override: whole-repo git ls-files walk + per-file language/artifact filter + prefix-match bucketing, compute-only call (emit=false) — legitimately exceeds the 70ms COMPUTE_ONLY default; target set from measured min (~73.5ms over an 8-sample run, 2026-08-06, single system boundary over coordinator_core/) via coordinator_core.benchmarks.timer.time_invocation against this repo."
-    },
-    "cartography.op_edges": {
-      "target_ms": 89,
-      "tolerance": {
-        "kind": "relative",
-        "value": 0.2
-      },
-      "_rationale": "AC8 justified override: same AST-heavy member class as cartography.edges (per-file ast.parse walk across a multi-file `files` param, three call-site scans per file instead of two) — legitimately exceeds the 70ms COMPUTE_ONLY default; target set to match cartography.edges' own measured min (~89ms over a 40-file sample, 2026-07-12 gate run) pending this op's own dedicated gate run."
     },
     "memo.triage": {
       "target_ms": 70,
@@ -382,11 +343,11 @@
       },
       "spawn_count_budget": {
         "green_path": 0,
-        "head_spine_unreadable_refused": 1,
+        "head_spine_unreadable_refused": 0,
         "receiver_signing_enabled": 1,
-        "receiver_index_unspliceable": 1
+        "receiver_index_unspliceable": 0
       },
-      "_rationale": "Measured 2026-09-24 against the rebuilt op (docs/plans/2026-09-12-memo-send-enrolled-in-the-composition-gate.md, C1). green_path=0: an ordinary delivery through coordinator_core/ops/fleet/tests/test_memo_send_whole_op_spawn_count.py::test_green_path_spawn_count_matches_budget_and_is_attributed spawns nothing -- the receiver index entry is written in process by memo_send.py::_record_delivery_in_receiver_index (index_write.splice_index), which replaced the hookless update-index spawn; commit.gpgsign is false in both fixture repos so write_signed_commit_object never fires on this path. receiver_index_unspliceable=1: the receiver's index at v4 (a NATURAL fixture precondition), which splice_index refuses, so the index entry falls back to one hookless coordinator_core/ops/ceremony/git_native.py::_git._invoke update-index; pinned by ::test_receiver_index_fallback_spawn_count_matches_budget_and_reaches_git_invoke. head_spine_unreadable_refused=1: git_native.read_tree_spine AND git_state.read_tree_spine both monkeypatched to return None (head_blobs resolves its own read_tree_spine binding against git_state's own module globals, unaffected by patching git_native's imported copy alone -- patching only the first measured zero spawns, not the claimed one), one coordinator_core/git/run.py::run_git ls-tree spawn via commit_authored_new_file's _head_entry_for -> git_state.head_blobs fallback, then refused loud by _commit_via_head_spine rather than falling to a spawning ladder; pinned by ::test_unreadable_head_spine_refusal_spawn_count_matches_budget_and_reaches_run_git. receiver_signing_enabled=2: the receiver repo's own commit.gpgsign set true (a NATURAL fixture precondition, no production monkeypatch) -- a third reachable site the plan's own census (HEAD 27f3041975) did not carry, found by this row's fire-time re-ask (step 0) -- spawns one coordinator_core/git/commit_signing.py::write_signed_commit_object (git commit-tree -S, which fails with no secret key on this box and falls through, still counted -- the spawn is the signing ATTEMPT, not its success), the only spawn on that path; pinned by ::test_receiver_signing_enabled_spawn_count_matches_budget_and_reaches_write_signed_commit_object. target_ms/tolerance satisfy budget.py._validated_budget's required override shape only; spawn_count_budget is the enforced invariant."
+      "_rationale": "Measured 2026-09-24 against the rebuilt op (docs/plans/2026-09-12-memo-send-enrolled-in-the-composition-gate.md, C1). green_path=0: an ordinary delivery through coordinator_core/ops/fleet/tests/test_memo_send_whole_op_spawn_count.py::test_green_path_spawn_count_matches_budget_and_is_attributed spawns nothing: the delivery never writes the receiver's index; commit.gpgsign is false in both fixture repos so write_signed_commit_object never fires on this path. receiver_index_unspliceable=0: a receiver index at v4 (a NATURAL fixture precondition) is left byte-identical; pinned by ::test_unspliceable_receiver_index_costs_no_spawn_and_is_left_byte_identical. head_spine_unreadable_refused=0: with git_native.read_tree_spine and git_state.read_tree_spine both patched to return None, the delivery is refused in process, without an ls-tree fallback; pinned by ::test_unreadable_base_tree_refusal_costs_no_spawn. receiver_signing_enabled=1: the receiver repo's own commit.gpgsign set true (a NATURAL fixture precondition, no production monkeypatch) -- a third reachable site the plan's own census (HEAD 27f3041975) did not carry, found by this row's fire-time re-ask (step 0) -- spawns one coordinator_core/git/commit_signing.py::write_signed_commit_object (git commit-tree -S, which fails with no secret key on this box and falls through, still counted -- the spawn is the signing ATTEMPT, not its success), the only spawn on that path; pinned by ::test_receiver_signing_enabled_spawn_count_matches_budget_and_reaches_write_signed_commit_object. target_ms/tolerance satisfy budget.py._validated_budget's required override shape only; spawn_count_budget is the enforced invariant."
     },
     "memo.transition": {
       "target_ms": 300,
@@ -604,10 +565,10 @@
         "value": 0.2
       },
       "spawn_count_budget": {
-        "plan_route_gitignore_filter": 1,
+        "plan_route_gitignore_filter": 0,
         "review_only_terminal_pin": 2
       },
-      "_rationale": "One `git check-ignore -z --stdin` over the whole run's declared-write union (dispatch_emit/emit.py::_gitignored_paths via git/run.py::run_git), batched so the count does not grow with rows or waves; a gitignored write path can never be committed and would otherwise halt the run at preflight. The host commit-trailer read (commit_trailers.read_host_commit_trailers) parses the git config files and starts no process. The review-only route adds exactly two run_git spawns (`rev-parse`, `merge-base`) to pin the terminal commit and its ancestry, on top of the check-ignore count. Counted by coordinator_core/ops/dispatch_emit/tests/test_emit_spawn_count.py with exact equality."
+      "_rationale": "The ignore check over the whole run's declared-write union is answered in process (dispatch_emit/emit.py::_gitignored_paths_in_process), so the plan route starts no process; a directory, an odd path form or a rule shape the matcher does not reproduce falls back to one batched `git check-ignore -z --stdin`. A gitignored write path can never be committed and would otherwise halt the run at preflight. The host commit-trailer read (commit_trailers.read_host_commit_trailers) parses the git config files and starts no process. The review-only route adds exactly two run_git spawns (`rev-parse`, `merge-base`) to pin the terminal commit and its ancestry, and nothing else. Counted by coordinator_core/ops/dispatch_emit/tests/test_emit_spawn_count.py with exact equality."
     },
     "hooks.submit_bug_blitz": {
       "_tier": "HOOK_PORT: deliberately shadowed -- the hook runs the real dispatch.emit queue route, so the 15ms warm-hook band is unreachable and this op is held to its own 500ms target and spawn_count_budget instead",

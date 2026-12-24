@@ -31,6 +31,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from coordinator_core.ops.workday_complete_step2_5_dirty_tree import classify_dirty_tree
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.workday_complete_step2_5_dirty_tree import main as port_main
 from coordinator_core.session import claim_index
 from coordinator_core.session import core as session_core
@@ -55,13 +56,13 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def _make_repo(tmp_path, name="repo"):
     repo = tmp_path / name
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / ".gitkeep").write_text("")
-    subprocess.run(["git", "add", "--", ".gitkeep"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", ".gitkeep"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return repo
 
 
@@ -98,10 +99,10 @@ def test_empty_repo_ok(tmp_path, capsys):
 def test_eol_phantom_skipped(tmp_path, capsys):
     repo = _make_repo(tmp_path)
     (repo / "eol-test.txt").write_text("hello\n")
-    subprocess.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "eol-test.txt").write_text("hello world\n")
-    subprocess.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     rc, out, _err = _run_port(repo, [], capsys)
     assert rc == 0
     assert "EOL-phantom skipped: 1" in out
@@ -148,8 +149,8 @@ def test_auto_gitignore_tracked_log_rm_cached(tmp_path, capsys):
     repo = _make_repo(tmp_path)
     (repo / "logs").mkdir()
     (repo / "logs" / "foo.log").write_text("tracked log content\n")
-    subprocess.run(["git", "add", "--", "logs/foo.log"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "accidentally track"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "logs/foo.log"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "accidentally track"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     with open(repo / "logs" / "foo.log", "a", encoding="utf-8") as fh:
         fh.write("more log content\n")
     before = _rev_count(repo)
@@ -181,8 +182,8 @@ def test_auto_gitignore_mixed_tracked_and_untracked_batch(tmp_path, capsys):
     (repo / "logs").mkdir()
     (repo / "logs" / "a.log").write_text("tracked a\n")
     (repo / "logs" / "b.log").write_text("tracked b\n")
-    subprocess.run(["git", "add", "--", "logs/a.log", "logs/b.log"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "accidentally track two"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "logs/a.log", "logs/b.log"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "accidentally track two"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     with open(repo / "logs" / "a.log", "a", encoding="utf-8") as fh:
         fh.write("more a\n")
     with open(repo / "logs" / "b.log", "a", encoding="utf-8") as fh:
@@ -210,8 +211,8 @@ def test_source_tree_needs_pm(tmp_path, capsys):
     repo = _make_repo(tmp_path)
     (repo / "bin").mkdir()
     (repo / "bin" / "foo.sh").write_text("#!/usr/bin/env bash\necho hello\n")
-    subprocess.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "bin" / "foo.sh").write_text("#!/usr/bin/env bash\necho goodbye\n")
     rc, out, err = _run_port(repo, [], capsys)
     assert rc == 2
@@ -309,8 +310,8 @@ def test_rename_fold_bug1_no_abort(tmp_path, capsys):
     (repo / "cross-repo" / "inbox").mkdir(parents=True)
     (repo / "cross-repo" / "archive").mkdir(parents=True)
     (repo / "cross-repo" / "inbox" / "memo.md").write_text("memo content\n")
-    subprocess.run(["git", "add", "--", "cross-repo/inbox/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add memo"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "cross-repo/inbox/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add memo"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     subprocess.run(
         ["git", "mv", "cross-repo/inbox/memo.md", "cross-repo/archive/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
@@ -330,8 +331,8 @@ def test_rename_fold_pure_source_dest_source_tree(tmp_path, capsys):
     (repo / "cross-repo" / "inbox").mkdir(parents=True)
     (repo / "bin").mkdir()
     (repo / "cross-repo" / "inbox" / "x.md").write_text("x content\n")
-    subprocess.run(["git", "add", "--", "cross-repo/inbox/x.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add x"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "cross-repo/inbox/x.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add x"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     subprocess.run(["git", "mv", "cross-repo/inbox/x.md", "bin/x.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     rc, out, _err = _run_port(repo, [], capsys)
     assert rc == 2
@@ -355,8 +356,8 @@ def test_rename_fold_rd_status_degrades_to_deletion(tmp_path, capsys):
     (repo / "cross-repo" / "inbox").mkdir(parents=True)
     (repo / "cross-repo" / "archive").mkdir(parents=True)
     (repo / "cross-repo" / "inbox" / "memo.md").write_text("memo content\n")
-    subprocess.run(["git", "add", "--", "cross-repo/inbox/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add memo"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "cross-repo/inbox/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add memo"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     subprocess.run(
         ["git", "mv", "cross-repo/inbox/memo.md", "cross-repo/archive/memo.md"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
@@ -662,8 +663,8 @@ def test_claimed_source_tree_path_still_classifies_source_tree_never_commits(
 
     (repo / "bin").mkdir()
     (repo / "bin" / "foo.sh").write_text("#!/usr/bin/env bash\necho hello\n")
-    subprocess.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "bin" / "foo.sh").write_text("#!/usr/bin/env bash\necho goodbye\n")
     session_scope.touch("mine", "bin/foo.sh", cwd=str(repo))
 
@@ -798,10 +799,10 @@ def test_golden_fixture_parity(tmp_path, capsys, scenario):
             return
         if scenario == "eol_phantom":
             (repo / "eol-test.txt").write_text("hello\n")
-            subprocess.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-            subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+            git_setup.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+            git_setup.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
             (repo / "eol-test.txt").write_text("hello world\n")
-            subprocess.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+            git_setup.run(["git", "add", "--", "eol-test.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
         elif scenario == "auto_commit":
             (repo / "state" / "review-trail").mkdir(parents=True)
             (repo / "state" / "review-trail" / "r.json").write_text('{"status":"done"}\n')
@@ -811,8 +812,8 @@ def test_golden_fixture_parity(tmp_path, capsys, scenario):
         elif scenario == "source_tree":
             (repo / "bin").mkdir()
             (repo / "bin" / "foo.sh").write_text("echo hi\n")
-            subprocess.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-            subprocess.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+            git_setup.run(["git", "add", "--", "bin/foo.sh"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+            git_setup.run(["git", "commit", "-q", "-m", "add"], cwd=repo, check=True, **no_console_passthrough_kwargs())
             (repo / "bin" / "foo.sh").write_text("echo bye\n")
         elif scenario == "orphan_tmp":
             (repo / "foo.tmp.111.222").write_text("x\n")

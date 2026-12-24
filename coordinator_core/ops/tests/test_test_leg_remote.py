@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.group_em import run_delta
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import test_leg_remote as tlr
 from coordinator_core.ops import test_leg_run
 
@@ -218,11 +219,11 @@ def far(tmp_path, monkeypatch):
     repo = tmp_path / "far-repo"
     repo.mkdir()
     ident = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    git_setup.run(["git", "-C", str(repo), "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (repo / "f.txt").write_text("1", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(repo), *ident, "commit", "-q", "-m", "c"], check=True)
-    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-C", str(repo), *ident, "commit", "-q", "-m", "c"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     return type("Far", (), {"scratch": scratch, "repo": repo, "head": head})
 
 

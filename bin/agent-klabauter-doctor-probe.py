@@ -52,6 +52,8 @@ prerequisites before any selection is applied — see `_ensure_core_importable`)
                          processes whose controller has died (DEGRADED on any found with
                          no live controller; PASS when none found or all found are under
                          a live controller — a healthy in-flight run, never flagged).
+  agent-klabauter.registry.shallow_checkout  OPTIONAL — names a shallow engine or source checkout
+                         and its `git fetch --unshallow` command; never fetches.
 
 Run modes:
 
@@ -85,6 +87,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3563,6 +3567,111 @@ def _run_probe_publish_mirror_clean(agent_klabauter_root: Path | None) -> _Probe
         )
 
 
+_SHALLOW_CHECKOUT_PROBE = "agent-klabauter.registry.shallow_checkout"
+
+
+def _shell_arg(value: str) -> str:
+    """`value` as one argument of a pasted command: bare when safe, else quoted."""
+    if re.fullmatch(r"[A-Za-z0-9_./:~+-]+", value):
+        return value
+    if not any(ch in value for ch in '"$`'):
+        return f'"{value}"'
+    return shlex.quote(value)
+
+
+def _run_probe_shallow_checkout(agent_klabauter_root: Path | None) -> _ProbeResult:
+    """Probe agent-klabauter.registry.shallow_checkout -- is the engine or source checkout shallow?
+
+    The engine checkout is `agent_klabauter_root`; the source checkout is `engine_source_root()`,
+    else `repos.agent_klabauter`. One checkout under both names is reported once.
+    DEGRADED names each shallow path and its repair command; PASS covers only the
+    checkouts read; INFO/skipped when none could be read.
+
+    Negative-spec: report-only -- never fetches, never starts a process.
+    """
+    try:
+        try:
+            from coordinator_core.git.git_dir import checkout_is_shallow, resolve_git_common_dir
+        except ImportError as exc:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_INFO,
+                detail=_skipped_probe_detail(exc, "the shallow checkout check"),
+                remediation="Publish or update the engine, then re-run the doctor.",
+                required=False,
+                skipped=True,
+            )
+        from coordinator_core.engine_root import engine_source_root
+        from coordinator_core.machine_resolver import registry_get
+
+        source = engine_source_root() or registry_get("repos.agent_klabauter")
+        read: dict[str, dict[str, Any]] = {}
+        unread: list[str] = []
+        for name, raw in (("engine", agent_klabauter_root), ("source", source)):
+            if not raw:
+                unread.append(f"{name} checkout not checked: no root is resolved or registered.")
+                continue
+            root = Path(raw).expanduser()
+            try:
+                shallow = checkout_is_shallow(root)
+                if shallow is None:
+                    unread.append(f"{name} checkout not checked: {root.as_posix()} has no readable git dir.")
+                    continue
+                key = os.path.normcase(os.path.realpath(resolve_git_common_dir(root)))
+            except OSError as exc:
+                unread.append(f"{name} checkout not checked: {root.as_posix()}: {type(exc).__name__}: {exc}")
+                continue
+            if key in read:
+                read[key]["names"].append(name)
+            else:
+                read[key] = {"names": [name], "path": root.as_posix(), "shallow": shallow}
+
+        data = {"checkouts": list(read.values()), "not_checked": unread}
+        lines = [
+            f"{' and '.join(c['names'])} checkout {c['path']} is shallow; repair: "
+            f"git -C {_shell_arg(c['path'])} fetch --unshallow"
+            for c in read.values()
+            if c["shallow"]
+        ]
+        if lines:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_DEGRADED,
+                detail="\n".join(lines + unread),
+                remediation="Run each fetch command named in the detail, then re-run the doctor.",
+                required=False,
+                data=data,
+            )
+        if not read:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_INFO,
+                detail="\n".join(unread),
+                remediation="Register repos.agent_klabauter, then re-run the doctor.",
+                required=False,
+                skipped=True,
+                data=data,
+            )
+        clean = [f"{' and '.join(c['names'])} checkout {c['path']} is not shallow." for c in read.values()]
+        return _ProbeResult(
+            probe=_SHALLOW_CHECKOUT_PROBE,
+            status=_PASS,
+            detail="\n".join(clean + unread),
+            remediation="—",
+            required=False,
+            data=data,
+        )
+    except Exception as exc:
+        return _ProbeResult(
+            probe=_SHALLOW_CHECKOUT_PROBE,
+            status=_INFO,
+            detail=f"Unexpected error in shallow checkout probe: {type(exc).__name__}: {exc}",
+            remediation="Re-run the probe after investigating the error.",
+            required=False,
+            skipped=True,
+        )
+
+
 _ROOT_POINTER_PROBE = "agent-klabauter.root.pointer"
 
 
@@ -4436,12 +4545,11 @@ _WARM_SERVER_CMDLINE_SIGNATURE = "coordinator_core/warm/server.py"
 def _warm_check_pipe_reachable(pipe_name: str) -> tuple[bool | None, bool]:
     """Connect-and-close reachability primitive for a warm server's named pipe.
 
-    Returns (reachable, primitive_skipped). Hand-rolled because there is no
-    connect-only helper to reuse: `coordinator_core.warm.client._open_pipe`
-    is a plain `open(pipe, "r+b")`, and `try_warm_dispatch`'s liveness path
-    is a full dispatch send, not a bare probe. Mirrors client.py's own
-    anti-storm exception table (module docstring):
-      - FileNotFoundError -> no server -> unreachable.
+    Returns (reachable, primitive_skipped). Opens through
+    `coordinator_core.warm.client._open_pipe`, which refuses a pipe another
+    account owns. Mirrors client.py's own anti-storm exception table (module
+    docstring):
+      - FileNotFoundError -> no server, or another account's pipe -> unreachable.
       - OSError winerror == 231 (ERROR_PIPE_BUSY) -> server up, busy -> REACHABLE.
         Treating 231 as failure would report every healthy busy server as
         unreachable.
@@ -4463,7 +4571,9 @@ def _warm_check_pipe_reachable(pipe_name: str) -> tuple[bool | None, bool]:
     if sys.platform != "win32":
         return None, True
     try:
-        fh = open(pipe_name, "r+b")
+        from coordinator_core.warm import client as warm_client
+
+        fh = warm_client._open_pipe(pipe_name)
     except FileNotFoundError:
         return False, False
     except PermissionError:
@@ -6087,6 +6197,7 @@ def run_probes(
     _add(_ROOT_CHANNELS_PROBE, _run_probe_root_channels_reconciled, agent_klabauter_root)
     _add(_CONTENT_ROOT_STALE_PROBE, _run_probe_content_root_stale, agent_klabauter_root)
     _add(_PUBLISH_MIRROR_CLEAN_PROBE, _run_probe_publish_mirror_clean, agent_klabauter_root)
+    _add(_SHALLOW_CHECKOUT_PROBE, _run_probe_shallow_checkout, agent_klabauter_root)
     _add(_PUBLISH_PROVENANCE_PROBE, _run_probe_publish_provenance, agent_klabauter_root)
     _add(_DOOR_PROVENANCE_PROBE, _run_probe_door_provenance, agent_klabauter_root)
     _add(_ENGINE_TARGET_ROLLOUT_PROBE, _run_probe_engine_target_rollout)

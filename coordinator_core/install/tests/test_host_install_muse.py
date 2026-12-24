@@ -1,6 +1,7 @@
 """host_install_muse: named keys merged into settings.json, other keys kept, idempotent, lock-gated, verified."""
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 import sys
@@ -231,9 +232,11 @@ def test_the_installed_hook_command_runs_and_calls_host_session_registry_for_mus
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(cmd), input='{"session_id": "x"}', capture_output=True, text=True,
-                         env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
-    assert out.returncode == 0 and out.stdout.strip() == "{}"
-    assert out.stderr.startswith("host-session:")
+                         env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (out.returncode, out.stdout.strip(), out.stderr) == (0, "{}", "")  # muse sees no error text at its start
+    ended = subprocess.run(shlex.split(him.hook_command("SessionEnd")), input="[]", capture_output=True, text=True,
+                           env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert ended.returncode == 0 and ended.stderr.startswith("host-session:")  # the registry module did run
 
 
 def _groups(tmp_path: Path, event: str) -> list[dict]:
@@ -347,7 +350,7 @@ def test_the_workflow_hook_command_names_this_checkouts_script_and_runs_clean_on
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(cmd), input='{"session_id": "x", "tool_name": "bash"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout.strip() == ""
 
 
@@ -393,7 +396,7 @@ def test_the_saved_workflow_is_valid_javascript_for_the_muse_module_shape(tmp_pa
         pytest.skip("no node to parse the module")
     path = tmp_path / "wf.mjs"
     path.write_text(him.workflow_script(), encoding="utf-8")
-    out = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
 
 
@@ -416,7 +419,7 @@ def test_the_saved_workflow_runs_to_the_terminal_outcome_in_a_stubbed_workflow_r
         f"const mod = await import({json.dumps(path.as_uri())});\n"
         "const out = await mod.default(host);\n"
         "console.log(JSON.stringify({ out, commands }));\n", encoding="utf-8")
-    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr
     seen = json.loads(run.stdout)
     assert seen["out"] == {"engine_run_id": "run-1", "stages": ["minted", "staged", "landed"],
@@ -439,7 +442,7 @@ def test_a_follower_that_returns_nothing_ends_the_workflow_without_claiming_comp
         "const host = { agent: async () => ({ data: null }) };\n"
         f"const mod = await import({json.dumps(path.as_uri())});\n"
         "console.log(JSON.stringify(await mod.default(host)));\n", encoding="utf-8")
-    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {"engine_run_id": "unknown", "stages": [], "terminal_outcome": None,
                                       "followed_to_end": False, "refusal": "follower returned no stage"}
@@ -495,7 +498,7 @@ def test_the_installed_row_hook_command_runs_clean_on_an_unusable_payload(tmp_pa
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(him.row_hook_command()), input='{"session_id": "bad id"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout == ""
 
 
@@ -663,7 +666,7 @@ def test_the_win32_hook_command_is_one_line_and_its_code_still_runs(tmp_path: Pa
     code = re.search(r"-c (.*)$", cmd).group(1)
     code = code[1:-1].replace('\\"', '"') if code.startswith('"') else code
     out = subprocess.run([sys.executable, "-c", code], input='{"session_id": "x"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout.strip() == "{}"
 
 
@@ -722,7 +725,7 @@ def test_the_installed_registry_hook_resolves_the_engine_from_the_registry_at_ru
     command, env = _installed_registry_hook(tmp_path)
     engine = Path(him.__file__).resolve().parents[2]
     (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{engine.as_posix()}"\n')
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert "HookRootsError" not in done.stderr and "No module named" not in done.stderr, done.stderr
 
 
@@ -730,10 +733,10 @@ def test_the_installed_registry_hook_names_the_key_and_path_when_the_engine_is_m
     import subprocess
 
     command, env = _installed_registry_hook(tmp_path)
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0 and "repos.agent_klabauter" in done.stderr
     (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{(tmp_path / "gone").as_posix()}"\n')
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0 and "gone" in done.stderr and "not a directory" in done.stderr
 
 

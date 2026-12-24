@@ -1272,8 +1272,13 @@ def _segment_halts(record: dict, envelope: Optional[dict]) -> tuple:
     return [], None
 
 
-def _returned_halt_entries(result: dict) -> list:
-    """Halt entries for a return value with no ``segment_halts``: its ``halted_by`` when that names a ``leg`` or a ``halted`` kind, else a refused ``closed`` record as the ``research-close`` leg; ``[]`` for free schema data."""
+def _returned_halt_entries(result: dict, run_id: Optional[str] = None) -> list:
+    """Halt entries for a return value with no ``segment_halts``: its ``halted_by`` when that names a ``leg`` or a ``halted`` kind, else a research run's top-level stage halt, else a refused ``closed`` record as the ``research-close`` leg; ``[]`` for free schema data."""
+    from coordinator_core.ops.dispatch_emit.returned_halt import research_stage_halt
+
+    if stage_halt := research_stage_halt(result, run_id):
+        stage = stage_halt["stage"]
+        return [{"segment": stage, "leg": stage, "halted": stage}]
     halted_by = result.get("halted_by")
     if isinstance(halted_by, dict) and (halted_by.get("leg") or halted_by.get("halted")):
         leg = halted_by.get("leg") or "?"
@@ -1285,14 +1290,19 @@ def _returned_halt_entries(result: dict) -> list:
 
 
 def classify_returned_segment_halts(record: dict, result: object) -> Optional[tuple]:
-    """``(outcome, basis, halts)`` for a headless workflow return value whose ``segment_halts``, top-level ``halted_by`` or refused ``closed`` record landed nothing, else ``None``.
+    """``(outcome, basis, halts)`` for a headless workflow return value whose ``segment_halts``, top-level ``halted_by``, research stage halt or refused ``closed`` record landed nothing, else ``None``.
 
     The headless journal return reaches the same halted/parked basis `_classify_outcome` gives a log envelope; the caller
     keeps the halt a flag and records the nonzero exit with the driver's own in ``driver_exit_code``."""
+    from coordinator_core.ops.dispatch_emit.returned_halt import research_close_delivered, research_run_id
+
     view = {**record, **(record.get("emitted_root") or {})}
+    research = research_run_id(view.get("run_id"), view.get("script_path"))
+    if research and research_close_delivered(result):
+        return None
     halts, halt_next = _segment_halts(view, {"result": result if isinstance(result, dict) else {}})
     if not halts and isinstance(result, dict):
-        halts = _returned_halt_entries(result)
+        halts = _returned_halt_entries(result, research)
     if not halts:
         return None
     landed_basis = _not_landed_basis(view)
@@ -1666,6 +1676,12 @@ def _classify_outcome(record: dict) -> tuple:
                 return stop[0], stop[1], session_id, None
         landed_basis = _not_landed_basis(record)
         halts, halt_next = _segment_halts(record, envelope)
+        if not halts:
+            from coordinator_core.ops.dispatch_emit.returned_halt import research_run_id, research_stage_halt
+
+            research = research_run_id(record.get("run_id"), record.get("script_path"))
+            if research_stage_halt(result, research):
+                halts = _returned_halt_entries(result, research)
         gate_halt = _tool_gate_halt(record, envelope)
         if gate_halt is not None:
             halts = [gate_halt, *halts]
@@ -2026,7 +2042,7 @@ def reserve_fire(
 from coordinator_core.ops.dispatch_emit.failed_fire_halt import FIRE_INTAKE_FILE  # noqa: E402
 
 _INTAKE_BRIEF_BYTES = 400
-_SIZING_PATH_RE = re.compile(re.escape(record_homes.home_rel("sizings")) + r"/[A-Za-z0-9_./-]+\.ya?ml")
+_YAML_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.ya?ml")
 
 
 def _norm_sizing(root: Path, text: str) -> Optional[str]:
@@ -2035,7 +2051,7 @@ def _norm_sizing(root: Path, text: str) -> Optional[str]:
     root_posix = str(root).replace("\\", "/").rstrip("/") + "/"
     if posix.startswith(root_posix):
         posix = posix[len(root_posix):]
-    return posix if _SIZING_PATH_RE.fullmatch(posix) else None
+    return posix if record_homes.is_sizing_path(posix) else None
 
 
 def intake_sizing(root: Path, run_id: str, script: Path) -> tuple[Optional[str], Optional[str]]:
@@ -2060,9 +2076,10 @@ def intake_sizing(root: Path, run_id: str, script: Path) -> tuple[Optional[str],
                     head = handle.read(_INTAKE_BRIEF_BYTES)
             except OSError:
                 continue
-            found = _SIZING_PATH_RE.search(head.replace("\\", "/"))
-            if found:
-                return found.group(0), None
+            for token in _YAML_TOKEN_RE.findall(head.replace("\\", "/")):
+                cited = token[max(token.find(record_homes.home_rel("sizings")), 0):]
+                if record_homes.is_sizing_path(cited):
+                    return cited, None
         tried.append("the emitted receipt names no sizing")
     try:
         from coordinator_core.ops.dispatch_emit import run_token
@@ -2459,6 +2476,11 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
     ``log_size_bytes`` (see ``_log_size_bytes``) remains a cheap red flag
     at ``0`` ("nothing was ever captured"), and NOT proof of success at any
     non-zero value -- a fully-refused run still prints its JSON summary.
+
+    ``stage`` is the run's lifecycle stage, except that a ``minted`` or
+    ``staged`` run with a recorded step reports that step (a ``RUN_PHASES``
+    value). The run is the fire's ``emitted_root`` run when that has a stage.
+    ``halting`` overrides it while the driver of a halted own ``run_id`` lives.
     """
     registry_dir = _registry_dir(cwd)
     path = _record_path(registry_dir, fire_id)
@@ -2471,7 +2493,7 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
     refreshed = _settle_peer_delivery(path, refreshed)
     view = _observe_run(refreshed, cwd, registry_dir)
     if view is not None and "stage" not in refreshed:
-        refreshed["stage"] = view["stage"]
+        refreshed["stage"] = _reported_stage(view)
     _mark_halt_pending(refreshed, cwd)
     _refresh_codex_title(view, refreshed, cwd)
     refreshed.setdefault("backend_family", refreshed.get("backend") or "claude")
@@ -2535,16 +2557,28 @@ def _mark_halt_pending(record: dict, cwd: Optional[str]) -> None:
         return
 
 
+def _reported_stage(view: dict) -> Optional[str]:
+    """The `run_view` stage, replaced by its step while the run is `minted` or `staged`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_PHASES
+
+    stage, step = view.get("stage"), view.get("phase")
+    return step if stage in ("minted", "staged") and step in RUN_PHASES else stage
+
+
 def _observe_run(record: dict, cwd: Optional[str], registry_dir: Path) -> Optional[dict]:
     """The run's `run_view`, its null stage replaced by the fire's journal phase while the fire runs; None without a run, never raises."""
     try:
         root = record.get("repo_root") or cwd
-        if not root or not record.get("run_id"):
+        own = record.get("run_id")
+        run_id = (record.get("emitted_root") or {}).get("run_id") or own
+        if not root or not run_id:
             return None
         from coordinator_core.ops.workflow_fire.run_feed import run_view
         from coordinator_core.ops.workflow_fire.session_runs import _journal_phase
 
-        view = dict(run_view(Path(root), record))
+        view = dict(run_view(Path(root), {**record, "run_id": run_id}))
+        if view.get("stage") is None and own and own != run_id:
+            view = dict(run_view(Path(root), record))
         if view.get("stage") is None and record.get("state") == "running" and record.get("fire_id"):
             view["stage"] = _journal_phase(registry_dir, str(record["fire_id"]))
         return view

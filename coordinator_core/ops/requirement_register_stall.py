@@ -19,7 +19,8 @@ from coordinator_core.ops.requirement_register import (
 def _stall_report_op(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC ``requirement_register.stall_report``: the stall lines and the ceremony
     judgment point (``None`` when nothing stalled). Params: ``today`` (YYYY-MM-DD, optional),
-    ``jp_id`` (the calling ceremony's judgment-point id, default ``STALL_JP_ID``)."""
+    ``jp_id`` (the calling ceremony's judgment-point id, default ``STALL_JP_ID``).
+    Covers flat and month-folder sizings; writes only the gitignored stall index cache."""
     if repo_root is None:
         raise ValueError("requirement_register.stall_report requires a repo root")
     raw = params.get("today")

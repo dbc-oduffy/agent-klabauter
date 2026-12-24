@@ -373,7 +373,9 @@ def measure(
             ipc.allow_unstamped_dispatch()
             root = scratch / "repo"
             root.mkdir()
-            subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW)
+            subprocess.run(
+                ["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW, stdout=subprocess.DEVNULL
+            )
             sleepers = _spawn_sleepers(live)
             time.sleep(0.3)
             fx = build_fixture(

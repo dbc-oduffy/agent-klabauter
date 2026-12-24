@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import read_object, write_object
 from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
 from coordinator_core.ops.dispatch_emit import grind_landing_select as sel
@@ -23,7 +24,7 @@ REL = "m.py"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

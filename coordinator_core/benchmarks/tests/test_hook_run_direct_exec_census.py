@@ -133,7 +133,7 @@ def test_per_request_files_collapse_into_one_family() -> None:
 
 
 def _row(op: str, event: str, matcher: str, **kw) -> dict:
-    base = {"op": op, "event": event, "form": "exec", "bash_tree": 0.0, "conhost_tree": 0.0,
+    base = {"op": op, "event": event, "matcher": matcher, "form": "exec", "bash_tree": 0.0, "conhost_tree": 0.0,
             "python_tree": 1.0, "hook-run_tree": 0.0, "total_tree": 1.0, "rc_set": [0]}
     return {**base, **kw}
 

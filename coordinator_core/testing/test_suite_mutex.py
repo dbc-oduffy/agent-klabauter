@@ -19,6 +19,7 @@ Negative-spec:
 
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -437,7 +438,7 @@ def test_held_tracking_a_live_child_keeps_the_lock_fresh(monkeypatch: pytest.Mon
     import time
 
     _fast_heartbeat(monkeypatch)
-    child = subprocess.Popen([sys.executable, "-c", _SLEEPER])
+    child = subprocess.Popen([sys.executable, "-c", _SLEEPER], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         with suite_mutex.held("wrapper", "pytest", track_pid=child.pid) as acquired:
             assert acquired is True
@@ -455,7 +456,7 @@ def test_peer_acquires_after_the_tracked_child_dies_under_a_live_wrapper(
     import sys
 
     _fast_heartbeat(monkeypatch)
-    child = subprocess.Popen([sys.executable, "-c", _SLEEPER])
+    child = subprocess.Popen([sys.executable, "-c", _SLEEPER], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         with suite_mutex.held("wrapper", "pytest", track_pid=child.pid) as acquired:
             assert acquired is True
@@ -475,7 +476,7 @@ def test_peer_acquires_after_the_real_test_dies_under_a_live_launcher(
     import sys
 
     _fast_heartbeat(monkeypatch)
-    launcher = subprocess.Popen([sys.executable, "-c", _LAUNCHER], stdout=subprocess.PIPE, text=True)
+    launcher = subprocess.Popen([sys.executable, "-c", _LAUNCHER], stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         import psutil
 
@@ -507,7 +508,7 @@ def test_busy_root_that_dropped_its_last_child_keeps_the_lock(monkeypatch: pytes
     import time
 
     _fast_heartbeat(monkeypatch)
-    root = subprocess.Popen([sys.executable, "-c", _BUSY_ROOT], stdout=subprocess.PIPE, text=True)
+    root = subprocess.Popen([sys.executable, "-c", _BUSY_ROOT], stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         assert root.stdout.readline().strip() == "spawned"
         with suite_mutex.held("wrapper", "pytest", track_pid=root.pid) as acquired:

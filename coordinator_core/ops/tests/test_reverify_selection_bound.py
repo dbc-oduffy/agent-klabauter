@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.git.index_write import _build_entry
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.reverify_scope import _SUITE_BOUND, TRIPWIRE_BOUND, select_for_paths, select_tests
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
@@ -21,7 +22,7 @@ BOUND = _SUITE_BOUND + TRIPWIRE_BOUND
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

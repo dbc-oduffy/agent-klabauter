@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -129,6 +130,27 @@ def test_an_endpoint_no_entry_carries_logs_the_entry_step(tmp_path, monkeypatch)
     inbox.log = io.StringIO()
     assert inbox.mux_add_frame("muse-a", 1119390, "/tmp/cc-socks/other.sock") is None
     assert "unreadable at entry" in inbox.log.getvalue()
+
+
+@pytest.mark.parametrize("has_stdout", [True, False])
+def test_windows_reexec_hands_the_child_both_streams_and_exits_with_its_code(monkeypatch, tmp_path, has_stdout):
+    script = tmp_path / "mux.py"
+    script.write_text("", encoding="utf-8")
+    stdout = SimpleNamespace(fileno=lambda: 11) if has_stdout else None
+    stderr = SimpleNamespace(fileno=lambda: 12)
+    monkeypatch.setattr(inbox, "sys", SimpleNamespace(executable="py", argv=["x"], stdout=stdout, stderr=stderr))
+    monkeypatch.setattr(inbox, "IS_WIN", True)
+    monkeypatch.setattr(inbox, "_python", lambda: "py")
+    seen, exits = [], []
+    monkeypatch.setattr(inbox.subprocess, "call", lambda argv, **kw: seen.append((argv, kw)) or 7)
+    monkeypatch.setattr(inbox.os, "_exit", exits.append)
+    monkeypatch.setattr(inbox.os, "execv", lambda *a: None)
+    inbox.reexec_on_script_change(str(script), baseline=0, argv=["mux"])
+    assert exits == [7]
+    [(argv, kw)] = seen
+    assert argv == ["py", str(script), "mux"]
+    assert kw["stdout"] == (11 if has_stdout else subprocess.DEVNULL)
+    assert kw["stderr"] == 12
 
 
 def test_mux_poll_interval_bounds_the_residual_window():

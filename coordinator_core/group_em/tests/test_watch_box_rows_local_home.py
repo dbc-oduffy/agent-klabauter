@@ -14,7 +14,7 @@ def _boxes(monkeypatch, tmp_path, rows):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: rows)
     monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "box-931c698e")
-    monkeypatch.setattr("platform.node", lambda: "Machine-a")
+    monkeypatch.setattr("coordinator_core.host_facts.node", lambda: "Machine-a")
 
 
 def test_this_box_under_its_hostname_is_not_listed(monkeypatch, tmp_path):

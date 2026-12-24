@@ -192,11 +192,16 @@ def _tally_path(payload: dict) -> str | None:
     op) does not write fired-state into a live repo's session bookkeeping,
     and so successive demo/test runs do not inherit each other's fired
     state — each gets its own directory instead of sharing the real one.
+
+    Without the override, a payload with no session id has no sentinel (None),
+    so the advisory repeats on each such turn.
     """
     override_dir = os.environ.get("COORDINATOR_EM_REPORT_ALTITUDE_TALLY_DIR")
+    session_key, has_true_sid = _session_key(payload)
     if override_dir:
-        session_key, _has_true_sid = _session_key(payload)
-        return os.path.join(override_dir, session_key, _TALLY_FILENAME)
+        return os.path.join(override_dir, session_key or "no-session", _TALLY_FILENAME)
+    if not has_true_sid:
+        return None
 
     probe = _repo_root(payload)
     if probe is None:
@@ -204,7 +209,6 @@ def _tally_path(payload: dict) -> str | None:
     git_dir = _resolve_git_dir(os.path.join(probe, ".git"))
     if not git_dir:
         return None
-    session_key, _has_true_sid = _session_key(payload)
     return os.path.join(str(hub_for_common(Path(git_dir))), session_key, _TALLY_FILENAME)
 
 

@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from coordinator_core.hooks import context_pressure_precompact as cpp  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import postuse_advisory_dispatch as pad  # noqa: E402
 from coordinator_core.hooks import sessionstart_dispatch as sd  # noqa: E402
 from coordinator_core.session_hub_path import session_dir_for  # noqa: E402
@@ -35,7 +36,7 @@ FORBIDDEN = ("FAKE-SKILL-BODY-TEXT", "fake skill body marker", "name: fake-skill
 
 
 def _git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True,
+    return git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True,
                           **no_console_creationflags())
 
 

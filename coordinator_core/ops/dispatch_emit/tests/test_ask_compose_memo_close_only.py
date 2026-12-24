@@ -14,13 +14,14 @@ from coordinator_core.ops.dispatch_emit.tests.conftest import shared_decls
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _MEMO_PREFIX = "  if (!_manifest.error && !(_manifest.rows ?? []).length && !(_manifest.owed ?? []).length"
 _HALT_PREFIX = "  else if (!_parked && (_manifest.error || (!(_manifest.rows ?? []).length && !_allLanded && !_resumeLedger))) {"
 _CLAUSE = "MEMO-CLOSE: no executor ran"
 
 _HARNESS = """
+let _stageBeltOpen = false;
 let _halted = null, _allLanded = false, _memoCloseOnly = false, _xsTail = false, _resumeLedger = false, _parked = null, _planRel = 'p.md', _sizingRel = 's.yaml', _runId = 'r';
 let _gate = {arm: 's'}, _manifest = %s;
 const _refireCmd = () => 'refire';

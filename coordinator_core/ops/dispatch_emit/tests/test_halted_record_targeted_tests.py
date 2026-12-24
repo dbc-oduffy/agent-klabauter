@@ -7,6 +7,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import run_artifacts
 
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
+    _records_only,
     LEDGER,
     RUN,
     _call,
@@ -42,13 +43,13 @@ def test_caused_failure_in_chunk_test_file_is_reported_as_an_advisory(repo):
 
     out = _call(repo, LEDGER, **_verdict(baseline={"caused": caused, "pre_existing": [], "unverified": []}))
 
-    assert out["committed"] is True, out
+    _records_only(out, "c1.py", TESTS, "good.py")
     assert set(out["withheld"].values()) == {"halt-record-only"}
     assert "landed_chunks" not in out
     assert out["targeted_tests"]["check"] == "failed"
     assert out["targeted_tests"]["findings"][0]["path"] == TESTS
     assert [(a["path"], a["reason"]) for a in out["advisory"]] == [(TESTS, "targeted-tests-failed")]
-    names = _landed(repo, out, "--name-only")
+    names = _landed(repo, {"sha": out["halt_commit"]["sha"]}, "--name-only")
     assert not {"good.py", "c1.py", TESTS} & set(names)
 
 
@@ -57,11 +58,11 @@ def test_unattributed_failure_is_reported_as_an_advisory(repo):
 
     out = _call(repo, LEDGER, **_verdict(baseline=None))
 
-    assert out["committed"] is True, out
+    _records_only(out, "c1.py", TESTS, "good.py")
     assert set(out["withheld"].values()) == {"halt-record-only"}
     assert "landed_chunks" not in out
     assert {a["reason"] for a in out["advisory"]} == {"targeted-tests-failed"}
-    names = _landed(repo, out, "--name-only")
+    names = _landed(repo, {"sha": out["halt_commit"]["sha"]}, "--name-only")
     assert "good.py" not in names and "c1.py" not in names
 
 
@@ -126,12 +127,12 @@ def test_no_verdict_withholds_chunks_as_record_only_and_says_so(repo):
 
     out = _call(repo, LEDGER)
 
-    assert out["committed"] is True, out
+    _records_only(out, "c1.py", TESTS, "good.py")
     assert set(out["withheld"]) == {"c1.py", TESTS, "good.py"}
     assert set(out["withheld"].values()) == {"halt-record-only"}
     assert "landed_chunks" not in out
     assert out["targeted_tests"] == {"check": "no-verdict", "findings": []}
-    names = _landed(repo, out, "--name-only")
+    names = _landed(repo, {"sha": out["halt_commit"]["sha"]}, "--name-only")
     assert run_artifacts.outcome_rel(RUN) in names
     assert "good.py" not in names and "c1.py" not in names
 
@@ -141,7 +142,7 @@ def test_not_run_verdict_is_record_only_and_never_targeted_tests_failed(repo):
 
     out = _call(repo, LEDGER, targeted_tests={"status": "error", "tests_run": 0, "tests_failed": 0, "baseline": None})
 
-    assert out["committed"] is True, out
+    _records_only(out, "c1.py", TESTS, "good.py")
     assert set(out["withheld"]) == {"c1.py", TESTS, "good.py"}
     assert set(out["withheld"].values()) == {"halt-record-only"}
     assert "landed_chunks" not in out
@@ -181,7 +182,7 @@ def test_reply_names_run_deleted_targets_and_keeps_the_check(repo, verdict, chec
 
     out = _call(repo, LEDGER, **params)
 
-    assert out["committed"] is True, out
+    _records_only(out, "c1.py", TESTS, "good.py")
     assert out["targeted_tests"]["check"] == check
     assert out["targeted_tests"]["findings"] == []
     assert "test_gone.py" in out["targeted_tests"]["note"]

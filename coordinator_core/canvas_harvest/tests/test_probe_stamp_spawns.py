@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.canvas_harvest import model
+from coordinator_core.testing import git_setup
 from coordinator_core.canvas_harvest.tests.test_probe_stamp import (  # noqa: F401
     _config_dir,
     _record,
@@ -19,7 +20,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
         capture_output=True,
         check=True,

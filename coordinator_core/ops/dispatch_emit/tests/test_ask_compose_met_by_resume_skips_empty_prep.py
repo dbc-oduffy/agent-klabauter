@@ -26,6 +26,15 @@ _SHA_B = "9ac01de7b2"
 _EMPTY_PREP = {"verdict": "single-reviewer-ok", "product_files": 0, "slices": [], "basis": "abc"}
 
 
+@pytest.fixture(autouse=True)
+def _readable_composed_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assertions read the composed script's formatted text, which the composer minifies past its byte ceiling."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
+
 def _script() -> str:
     return compose_ask_script(
         repo_root="REPO",

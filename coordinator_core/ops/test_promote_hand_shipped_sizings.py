@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import promote_hand_shipped_sizings as subject
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
@@ -25,7 +26,7 @@ WRITES = ("src/a.py", "src/b.py")
 
 
 def _git(repo, *args, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         env={**os.environ, **(env or {})}, **no_console_creationflags(),
     ).stdout.strip()

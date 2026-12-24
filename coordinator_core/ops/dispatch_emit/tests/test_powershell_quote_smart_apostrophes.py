@@ -82,11 +82,15 @@ def test_verifier_arg_js_posix_branch_is_unchanged(monkeypatch) -> None:
 
 
 def _declaration(name: str, following: str) -> str:
-    """One `const <name> = ...;` declaration of the composed script, whether or not the composer minified it."""
+    """One `const <name> = ...;` declaration of the composed script, minified or not, after the idiom aliases it reads."""
     script = _compose()
     start = re.search(rf"const {name} ?=", script).start()
     end = re.compile(rf";\s*const {following} ?=").search(script, start).start() + 1
-    return script[start:end]
+    declaration = script[start:end]
+    aliases = [
+        re.search(rf"const {alias} ?=[^;]+;", script).group(0) for alias in sorted(set(re.findall(r"\b_Z[A-Z]\b", declaration)))
+    ]
+    return "".join(aliases) + declaration
 
 
 def test_composed_qps_matches_powershell_quote_under_node() -> None:

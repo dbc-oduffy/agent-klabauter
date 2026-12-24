@@ -93,35 +93,33 @@ def _settings_home() -> Path:
 
 
 def _resolve_registry_key(key: str) -> tuple[str | None, str | None]:
-    """Resolve `key` via `<settings-home>/bin/_machine_local.py get <key>`.
+    """Resolve `key` in process through `<settings-home>/bin/_machine_local.py`.
 
     Returns (value, None) on success, (None, reason) on any failure -- a missing
-    reader, a missing/unset key, or a non-zero exit are all reported the same way:
+    reader, a missing/unset key, or a non-zero rc are all reported the same way:
     a reason string this script's caller turns into a `skipped -- <reason>` line.
-    Never raises; never shells through the bare `machine-local` wrapper.
+    Never raises; never spawns a process.
     """
-    reader = _settings_home() / "bin" / "_machine_local.py"
+    home = _settings_home()
+    reader = home / "bin" / "_machine_local.py"
     if not reader.is_file():
         return None, f"machine-local reader not found at {reader}"
-    bin_lib = str(_THIS.parent / "lib")
-    if bin_lib not in sys.path:
-        sys.path.insert(0, bin_lib)
-    from machine_local_impl_resolve import read_registry_key
-
     try:
-        rc, out, err = read_registry_key(
-            key, reader, _console_python, 2.0, subprocess.run, check=False, **no_console_creationflags()
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        bin_lib = str(_THIS.parent / "lib")
+        if bin_lib not in sys.path:
+            sys.path.insert(0, bin_lib)
+        from machine_local_impl_resolve import read_key
+
+        rc, value, error = read_key(key, home=str(home))
+    except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
         return None, f"machine-local reader invocation failed: {exc}"
-    value = out.strip()
     if rc != 0 or not value:
-        return None, f"registry key {key!r} unresolved ({err.strip() or 'no value'})"
+        return None, f"registry key {key!r} unresolved ({error or ('not found in registry' if rc == 1 else 'no value')})"
     return value, None
 
 
 def _installed_cli() -> Path | None:
-    """The installed `example-retrieval-repo-cli`: PATH first, then the Scripts dirs of the running
+    """The installed `project-rag-cli`: PATH first, then the Scripts dirs of the running
     interpreter, the console interpreter and the user scheme. None when none holds it."""
     found = shutil.which("project-rag-cli")
     if found:

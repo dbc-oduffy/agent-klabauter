@@ -39,6 +39,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ops.session.record_pickup import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -48,7 +49,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     # popup-intentional-last-resort — test-only real-git spawn, mirrors this
     # directory's sibling real-git fixtures; no console window risk on the
     # CI/dev platforms this suite runs on.
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

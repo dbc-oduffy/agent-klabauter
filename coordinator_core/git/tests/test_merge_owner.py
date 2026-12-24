@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import merge_owner
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check,
         **no_console_creationflags(),
     )

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import block_discharge as bd
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 
@@ -177,7 +178,7 @@ class TestWriterNeverStages:
         import subprocess
 
         def git(*args):
-            return subprocess.run(
+            return git_setup.run(
                 ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, **no_console_creationflags()
             ).stdout
 

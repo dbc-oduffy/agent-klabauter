@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
@@ -184,14 +184,14 @@ def read_ws_port(port_file) -> int | None:
         return None
 
 
-def package_record_file(port_file) -> Path:
+def package_record_file(port_file: str | os.PathLike[str]) -> Path:
     """The record beside `port_file` of the Codex packages the config named when its daemon started."""
     target = Path(os.fspath(port_file))
     # trap: the name must not match the `ws-port*` glob, which would reap it as a dead port file
     return target.with_name(f"codex-packages.{target.name}")
 
 
-def _reusable(port_file, port, packages) -> bool:
+def _reusable(port_file: str | os.PathLike[str], port: int, packages: frozenset[str]) -> bool:
     """True when the daemon on `port` may serve a config naming `packages`: it names none, or the daemon started under the same ones."""
     if not packages:
         return True
@@ -202,7 +202,7 @@ def _reusable(port_file, port, packages) -> bool:
     return recorded[:1] == [str(port)] and frozenset(recorded[1:]) == packages
 
 
-def _record_packages(port_file, port, packages) -> None:
+def _record_packages(port_file: str | os.PathLike[str], port: int, packages: frozenset[str]) -> None:
     record = package_record_file(port_file)
     try:
         if packages:
@@ -213,7 +213,7 @@ def _record_packages(port_file, port, packages) -> None:
         print(f"unimatrix-codex-launch: daemon package record not written ({exc})", file=sys.stderr)
 
 
-def reap_dead_port_files(port_dir, keep, live=ws_live) -> None:
+def reap_dead_port_files(port_dir: Path, keep: Path, live: Callable[[int], bool] = ws_live) -> None:
     """Remove every `ws-port*` record in `port_dir` (the retired shared `ws-port` included) except `keep` whose recorded daemon is not live."""
     for f in port_dir.glob("ws-port*"):
         if f == keep or f.name.endswith(".lock"):
@@ -238,9 +238,12 @@ def _take_lock(lock, stale_seconds) -> bool:
         return False
 
 
-def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sleep=time.sleep,
-                     ready_seconds=READY_SECONDS, concurrency=None,
-                     alloc=free_loopback_port, env=None, cwd=None, packages=frozenset()) -> tuple[int, bool]:
+def ensure_ws_daemon(codex: str, port_file: str | os.PathLike[str], popen: Callable[..., object] = subprocess.Popen,
+                     live: Callable[[int], bool] = ws_live, sleep: Callable[[float], object] = time.sleep,
+                     ready_seconds: float = READY_SECONDS, concurrency: str | None = None,
+                     alloc: Callable[[], int] = free_loopback_port, env: Mapping[str, str] | None = None,
+                     cwd: str | os.PathLike[str] | None = None,
+                     packages: frozenset[str] = frozenset()) -> tuple[int, bool]:
     """(port, started): reuse the daemon recorded in `port_file` when it is live, else start one on a fresh port.
 
     A live daemon is reused only if it started while the config named `packages`, the Codex packages it names now
@@ -351,7 +354,7 @@ def em_effort_options(args: list[str]) -> list[str]:
     return ["-c", 'model_reasoning_effort="medium"']
 
 
-def _option_value(args, index, short, long):
+def _option_value(args: list[str], index: int, short: str, long: str) -> tuple[str, int]:
     option = args[index]
     if option in (short, long):
         return args[index + 1] if index + 1 < len(args) else "", 2
@@ -362,7 +365,7 @@ def _option_value(args, index, short, long):
     return "", 0
 
 
-def _effort_profile_source(source, effort):
+def _effort_profile_source(source: str, effort: str) -> str:
     assignment = f'{EFFORT_KEY} = "{effort}"\n'
     parsed = tomllib.loads(source)
     if EFFORT_KEY not in parsed:
@@ -444,7 +447,7 @@ def _resume_without_effort(args, why) -> list[str]:
 
 
 @contextmanager
-def _interactive_effort_profile(args) -> "Iterator[list[str]]":
+def _interactive_effort_profile(args: list[str]) -> Iterator[list[str]]:
     """Yield runtime-client args with a private effort profile, cleaned up after the client exits.
 
     A resume gets a profile only for an explicit effort, and it then names the model to keep."""
@@ -629,7 +632,7 @@ def _config_packages() -> frozenset[str]:
         return frozenset()
 
 
-def _windows_launch(codex, args, session_server) -> int:
+def _windows_launch(codex: str, args: list[str], session_server: ModuleType) -> int:
     from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
 
     served_args, requested_cap = split_concurrency(args)
@@ -637,7 +640,7 @@ def _windows_launch(codex, args, session_server) -> int:
     env = place_installed_pwsh(dict(os.environ), os.environ, windows=True)
     options = args[:args.index("--")] if "--" in args else args
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
-        return subprocess.call([codex, *args], env=env, **redirected_streams())
+        return subprocess.call([codex, *args], env=env, creationflags=0, **redirected_streams())  # popup-intentional-last-resort: codex shares the invoking console
     cmd = [codex, "-c", cap, *served_args]
     reason = embedded_reason(args)
     if reason is None and interactive_terminal():
@@ -655,10 +658,10 @@ def _windows_launch(codex, args, session_server) -> int:
             reason = f"{exc}"
     if reason:
         print(f"unimatrix-codex-launch: {reason}; starting codex without --remote", file=sys.stderr)
-    return subprocess.call(cmd, env=env, **redirected_streams())
+    return subprocess.call(cmd, env=env, creationflags=0, **redirected_streams())  # popup-intentional-last-resort: codex shares the invoking console
 
 
-def main(argv=None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     session_server = _session_server()
     for name in (session_server.SOCK_ENV, session_server.HOST_PID_ENV):
         os.environ.pop(name, None)

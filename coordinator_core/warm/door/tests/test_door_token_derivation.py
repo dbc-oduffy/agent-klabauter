@@ -52,6 +52,7 @@ def door_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
         [_CC, "-O2", "-std=c11", "-DPYTHON_BIN=\"python3\"", "-o", str(out),
          str(_DOOR_DIR / "door_posix.c"), str(_DOOR_DIR / "door_core.c")],
         check=True, capture_output=True, timeout=240,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return out
 
@@ -113,7 +114,7 @@ def _run(door: Path, root: Path, base: Path, home: Path) -> subprocess.Completed
         COORDINATOR_SETTINGS_HOME=str(home),
     )
     exe = door.parent / "door"
-    return subprocess.run([str(exe), "ping"], capture_output=True, text=True, env=env, timeout=60, cwd=str(root))
+    return subprocess.run([str(exe), "ping"], capture_output=True, text=True, env=env, timeout=60, cwd=str(root), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @_POSIX
@@ -205,8 +206,9 @@ def test_core_classifies_minus_32011_as_provably_undispatched_token_skew(tmp_pat
     subprocess.run(
         [_CC, "-std=c11", f"-I{_DOOR_DIR}", "-o", str(exe), str(harness), str(_DOOR_DIR / "door_core.c")],
         check=True, capture_output=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    lines = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30).stdout.splitlines()
+    lines = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.splitlines()
     assert lines == ["1", "0", "-32011", "token-skew", "error", "token-skew: " + skew.TOKEN_SKEW_REMEDY]
 
 

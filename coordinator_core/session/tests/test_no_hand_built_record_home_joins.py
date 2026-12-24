@@ -114,6 +114,8 @@ _KNOWN_LITERAL_SITES = frozenset({
     "hooks/nudge_initiative_goals_ladder.py",
     "hooks/nudge_unauthorized_handoff.py",
     "hooks/pickup_autofire.py",
+    # A table of path patterns, not a join.
+    "hooks/production_leg_ledger.py",
     "hooks/support/stop_family_runner_contract.py",
     "housekeeping/cycle.py",
     "install/scaffold_structure.py",
@@ -127,6 +129,8 @@ _KNOWN_LITERAL_SITES = frozenset({
     "ops/cascade_backstop_sweep.py",
     "ops/cascade_divergence_report.py",
     "ops/cascade_retract.py",
+    # Hands a repo-relative baton name to `pickup_brief.resolve_artifact`; joins no root.
+    "ops/ceremony/commit_v2.py",
     "ops/ceremony/renderers.py",
     "ops/ceremony/tail_ops.py",
     "ops/changelog_ops.py",

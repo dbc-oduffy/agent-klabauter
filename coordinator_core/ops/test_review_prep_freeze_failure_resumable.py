@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.review_freeze_diff import FreezeGitError
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -17,7 +18,7 @@ PLAN = "docs/plans/p.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout

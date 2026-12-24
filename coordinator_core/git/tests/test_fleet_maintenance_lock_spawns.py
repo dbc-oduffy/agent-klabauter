@@ -63,6 +63,7 @@ def _spawn(script: str, *args: str, cwd: Path, stdin: int = subprocess.DEVNULL) 
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

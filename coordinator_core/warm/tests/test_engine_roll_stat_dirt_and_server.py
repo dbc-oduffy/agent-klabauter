@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.warm import breadcrumb, engine_roll, handover
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.spawns_process
 
@@ -17,7 +18,7 @@ _REPO_LIB = Path(__file__).resolve().parents[3] / "coordinator" / "lib"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

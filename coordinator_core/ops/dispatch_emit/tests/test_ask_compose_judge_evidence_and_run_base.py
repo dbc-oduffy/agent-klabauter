@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW
@@ -38,13 +40,14 @@ def test_the_verify_prompt_names_the_plans_evidence_sidecar(monkeypatch: pytest.
     assert "PLAN_PATH_SLOT_X" not in script
     # One script serves a fresh and a resume_ledger gate: both bind _planRel before the one verify call.
     assert script.index("_planRel = _gate.resume_ledger.plan") < verify
-    # One judge brief names the sidecar: the ledger-remaining leg that carries the folded ledger charter.
-    # The verify and remnant re-verify prompts rule through the shared `_verdictText()` and carry none.
+    # The sidecar is named once, in the shared verdict text the verify leg rules through.
     assert script.count("row_evidence: ") == 1
-    at = script.index("row_evidence: ")
-    assert _EVIDENCE_JS in script[at : at + 200]
-    assert script.startswith("label: 'ledger-remaining'", script.index("label:", at))
-    assert script.count("_verdictText()") == 2
+    defined = re.search(r"const _verdictText ?= ?\(\) ?=> ?", script)
+    assert defined
+    verdict = _balanced(script, defined.end(), "()")
+    assert _EVIDENCE_JS in verdict[verdict.index("row_evidence: ") :][:200]
+    call = script[:verify]
+    assert "_verdictText()" in call[call.rindex("agent(") :]
 
 
 def test_without_a_caller_base_the_base_is_head(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,7 +65,8 @@ def test_the_executed_run_base_is_the_staged_manifests_head_sha_and_no_agent_rea
 def test_a_caller_run_base_is_the_only_base(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch, run_base_sha="a" * 40)
     assert "a" * 40 in script
-    assert "h" * 40 not in script
+    # The judged-work identity records the checkout's HEAD beside the base; that field is not a base.
+    assert "h" * 40 not in re.sub(r'"head":\s*"h{40}"', "", script)
 
 
 def test_the_worker_reply_receipt_reaches_every_dispatch_and_the_terminal_result(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,11 +92,11 @@ def test_the_worker_reply_receipt_reaches_every_dispatch_and_the_terminal_result
     assert "Worker-reply evidence: no executor row ran." in script
 
 
-def _fn_slice(script: str, start: int) -> str:
-    """The function declaration at ``start``, brace-balanced; quotes are honoured."""
+def _balanced(script: str, start: int, pair: str) -> str:
+    """``script`` from ``start`` through the close of the first ``pair`` opened at or after it; quotes are honoured."""
+    opener, closer = pair
     depth = 0
-    i = script.index("{", start)
-    j = i
+    j = script.index(opener, start)
     in_str: str | None = None
     while True:
         c = script[j]
@@ -104,9 +108,9 @@ def _fn_slice(script: str, start: int) -> str:
                 in_str = None
         elif c in "'\"":
             in_str = c
-        elif c == "{":
+        elif c == opener:
             depth += 1
-        elif c == "}":
+        elif c == closer:
             depth -= 1
             if depth == 0:
                 return script[start : j + 1]
@@ -127,7 +131,7 @@ def test_capture_and_reask_bind_run_in_node(monkeypatch: pytest.MonkeyPatch) -> 
     script = _script(monkeypatch)
     cap_at = script.index("function _captureWork(id, v) {")
     bind_at = script.index("function _bindWorkStatus(id, result, reask) {")
-    cap_fn, bind_fn = _fn_slice(script, cap_at), _fn_slice(script, bind_at)
+    cap_fn, bind_fn = _balanced(script, cap_at, "{}"), _balanced(script, bind_at, "{}")
     prog = (
         "const _attemptN = {};\n"
         "const _workOriginal = {};\n"

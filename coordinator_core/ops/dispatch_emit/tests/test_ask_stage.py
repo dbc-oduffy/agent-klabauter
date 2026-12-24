@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import emit, reply_sidecar
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler, stage
@@ -101,7 +102,7 @@ def test_static_brief_git_command_locates_workspace_from_other_cwd(repo):
     workspace.mkdir()
     (repo / "docs").rename(workspace / "docs")
     write_run_scripts(workspace, "anchor")
-    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    git_setup.run(["git", "init", "-q", str(workspace)], check=True)
     manifest = stage(workspace, run_id="anchor", plan_rel=PLAN_REL)
     brief = (workspace / manifest.rows[0].brief_path).read_text(encoding="utf-8")
     command = re.search(r"confirm with `(git -C [^`]+)`", brief).group(1)
@@ -397,7 +398,7 @@ def _kept_world(repo, kept_run, own_paths):
     from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
     def git(*a):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
+        git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     if not (repo / ".git").exists():

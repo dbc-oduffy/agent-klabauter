@@ -114,6 +114,14 @@ def test_a_red_with_a_node_or_a_real_count_or_no_run_is_not_reclassified(verdict
 
 
 def test_other_evidence_kinds_keep_their_step_with_no_nodes():
+    finding = ltt.Finding("", ltt.LEG_TIMED_OUT, "d")
+
+    step = ltt.retest_step([finding], {})
+
+    assert step["kind"] == ltt.LEG_TIMED_OUT and step["nodes"] == [] and step["exhausted"] is False
+
+
+def test_a_zero_fail_finding_with_no_derivable_target_halts_as_no_targeted_tests():
     step = ltt.retest_step([ltt.zero_fail_finding("d")], {})
 
-    assert step["kind"] == ltt.ZERO_FAIL_UNATTRIBUTED and step["nodes"] == [] and step["exhausted"] is False
+    assert step["kind"] == "no_targeted_tests" and step["nodes"] == []

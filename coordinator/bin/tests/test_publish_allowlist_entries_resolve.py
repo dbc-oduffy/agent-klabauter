@@ -42,6 +42,7 @@ that no longer contains it, the same reasoning
 for a pathspec that matches nothing.
 """
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -114,20 +115,54 @@ _WITHHELD_ENGINE_NAMES = {
 }
 
 
+def _tracked_engine_names(repo_root: Path) -> "set[str]":
+    """Top-level `coordinator_core` modules and packages git tracks; an untracked file cannot publish."""
+    out = subprocess.run(
+        ["git", "ls-files", "--", "coordinator_core"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    names = set()
+    for rel in out.splitlines():
+        parts = rel.split("/")
+        if len(parts) == 2 and parts[1].endswith(".py"):
+            names.add(parts[1])
+        elif len(parts) == 3 and parts[2] == "__init__.py":
+            names.add(parts[1])
+    return names
+
+
+def test_engine_names_come_from_tracked_files_only(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=str(tmp_path),
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    for rel in ("coordinator_core/tracked.py", "coordinator_core/pkg/__init__.py", "coordinator_core/untracked.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("", encoding="utf-8")
+    git("init", "-q")
+    git("add", "coordinator_core/tracked.py", "coordinator_core/pkg/__init__.py")
+    assert _tracked_engine_names(tmp_path) == {"tracked.py", "pkg"}
+
+
+@pytest.mark.skipif(not (_REPO_ROOT / ".git").exists(), reason="not a git checkout")
 def test_every_top_level_engine_module_is_published_or_named_as_withheld():
     """A new module missing from the row publishes importers that raise ImportError at the call."""
-    engine = _REPO_ROOT / "coordinator_core"
     (entries,) = [
         row.split("|")[_FIELD_ALLOWLIST].split(",")
         for row in _TARGETS_FILE.read_text(encoding="utf-8").splitlines()
         if row.startswith("agent-klabauter|")
     ]
     admitted = {entry.split("/")[0] for entry in entries if not entry.startswith("!")}
-    on_disk = {
-        path.name
-        for path in engine.iterdir()
-        if path.suffix == ".py" or (path.is_dir() and (path / "__init__.py").is_file())
-    }
     assert "quiet_window.py" in admitted
-    assert sorted(on_disk - admitted - _WITHHELD_ENGINE_NAMES) == []
+    assert sorted(_tracked_engine_names(_REPO_ROOT) - admitted - _WITHHELD_ENGINE_NAMES) == []
     assert sorted(_WITHHELD_ENGINE_NAMES & admitted) == []

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards.dispatch_checks import check_destructive_rm
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(*args: str, cwd: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,
@@ -151,8 +152,8 @@ def test_name_that_merely_contains_tmp_is_not_exempt(tmp_path):
 def test_scratch_component_ancestor_itself_is_not_exempt(tmp_path):
     from coordinator_core.bash_guards.destructive_rm_support import _resolves_under_temp_or_scratch_dir
 
-    top = tmp_path / "plain" / "tmp"
-    top.mkdir(parents=True)
+    # Never created, and outside tmp_path: every tmp_path already lies below a temp ancestor.
+    top = Path(tmp_path.anchor) / "rmx-absent-root" / "plain" / "tmp"
     assert _resolves_under_temp_or_scratch_dir(str(top)) is False
     assert _resolves_under_temp_or_scratch_dir(str(top / "x")) is True
 
@@ -209,18 +210,23 @@ def _subagent_check(cmd: str, cwd: str):
 def test_subagent_rm_rf_of_own_scratch_variable_is_admitted(repo, cmd):
     import tempfile
 
-    cmd = cmd.replace("{tmp}", tempfile.gettempdir())
+    # Bash reads an unquoted backslash as an escape, so the temp dir is spelled with `/`.
+    cmd = cmd.replace("{tmp}", Path(tempfile.gettempdir()).as_posix())
     assert _subagent_check(cmd, str(repo)) is None
 
 
 def test_subagent_rm_rf_of_machine_scratch_root_is_admitted(repo, monkeypatch):
     from coordinator_core import machine_resolver
 
-    root = repo.parent / "machine-scratch-root"
-    root.mkdir()
+    # Never created, and outside the temp dir, so only the registry key can admit it.
+    root = Path(repo.anchor) / "rmx-absent-root" / "machine-scratch-root"
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: str(root) if key == "paths.scratch_root" else None)
-    assert _subagent_check(f"rm -rf {root}/x", str(repo)) is None
-    assert _subagent_check(f'R={root}; rm -rf "$R/x"', str(repo)) is None
+    spelled = root.as_posix()
+    assert _subagent_check(f"rm -rf {spelled}/x", str(repo)) is None
+    assert _subagent_check(f'R={spelled}; rm -rf "$R/x"', str(repo)) is None
+    assert _subagent_check(f"rm -rf {spelled}", str(repo)) is not None
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: None)
+    assert _subagent_check(f"rm -rf {spelled}/x", str(repo)) is not None
 
 
 @pytest.mark.parametrize(
@@ -238,7 +244,8 @@ def test_subagent_rm_rf_of_machine_scratch_root_is_admitted(repo, monkeypatch):
         'T=$(mktemp -d); T+=/../../etc; rm -rf "$T"',
         'T=$(mktemp -d -p /etc); rm -rf "$T"',
         'T=$(mktemp -d foo.XXXX); rm -rf "$T"',
-        'T=$(mktemp -d); rm -rf "$T/../.."',
+        # Enough `..` to leave the temp dir however deeply a session nests it.
+        'T=$(mktemp -d); rm -rf "$T/' + "../" * 32 + 'etc"',
         'T=$(mktemp -d); rm -rf "$T" "$U"',
         'T=$(mktemp -d); cd /; rm -rf "$T"',
         'T=$(mktemp -d); rm -rf "$TMPDIR_OTHER"',

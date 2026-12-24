@@ -223,3 +223,32 @@ def test_codex_home_env_is_honoured(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     repo.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(_home(tmp_path, UNELEVATED)))
     assert sp.check_workspace_write(repo).startswith("advisory:")
+
+
+ELEVATED = '[windows]\nsandbox = "elevated"\n'
+
+
+def test_forced_probe_carries_the_override_and_records_under_an_elevated_config(tmp_path: Path, monkeypatch) -> None:
+    calls = _spawner(monkeypatch, _Probe())
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    home = _home(tmp_path, ELEVATED)
+    assert sp.check_workspace_write(repo, codex_argv=["codex"], codex_home=home) is None
+    assert not calls and not sp.root_proven(repo, repo)
+    assert sp.check_workspace_write(repo, codex_argv=["codex"], codex_home=home, force_unelevated=True) is None
+    cmd = calls[0][0]
+    assert cmd[cmd.index(sp.UNELEVATED_OVERRIDE) - 1] == "-c" and cmd.index(sp.UNELEVATED_OVERRIDE) < cmd.index("--")
+    assert sp.root_proven(repo, repo)
+
+
+@pytest.mark.parametrize("rc, expected", [(0, 0), (1, 1)])
+def test_prove_exits_zero_only_when_the_root_becomes_proven(tmp_path: Path, monkeypatch, rc, expected) -> None:
+    from coordinator_core.codex_runner import resolve
+
+    monkeypatch.setattr(resolve, "resolve_codex", lambda **kw: ["codex"])
+    monkeypatch.setenv("CODEX_HOME", str(_home(tmp_path, ELEVATED)))
+    _spawner(monkeypatch, _Probe(rc=rc))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert sp.main(["prove", str(repo)]) == expected
+    assert sp.root_proven(repo, repo) is (expected == 0)

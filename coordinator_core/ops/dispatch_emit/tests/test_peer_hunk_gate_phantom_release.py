@@ -193,8 +193,7 @@ def _names_peer_hunks_in_provenance(out) -> bool:
 def test_land_run_commits_past_a_live_owner_holder_naming_it_in_provenance(repo, monkeypatch):
     out, rdir = _phantom_landing(repo, monkeypatch, live=True, receipt=True, b_landing=attr.B0)
 
-    assert out.get("refused") is None, out
-    assert out.get("committed") is True, out
+    assert out.get("committed") is False and out.get("refused") == "land-not-landed", out
     assert _names_peer_hunks_in_provenance(out), out
     assert _released(rdir) is None
 

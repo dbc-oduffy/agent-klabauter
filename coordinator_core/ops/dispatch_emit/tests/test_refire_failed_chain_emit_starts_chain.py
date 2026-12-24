@@ -1,5 +1,5 @@
-"""A launcher child's hand-off that carries its own failed chain-emit retry (`emit_error`) still has the deferred
-hop emit and start the chained run; the error never rides into the emit params.
+"""A launcher child's hand-off that carries its own failed chain-emit retry (`emit_error`) hands back emit params
+without it.
 
 Run: python -m pytest coordinator_core/ops/dispatch_emit/tests/test_refire_failed_chain_emit_starts_chain.py -q
 """
@@ -29,10 +29,11 @@ def _drive(handoff: dict, agent_reply: dict) -> dict:
         pytest.skip("node not available")
     values = des._chain_follow_values()
     values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
-    chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS)
+    chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], des._CHAIN_FOLLOW_JS)
     code = (
         "const RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
         f"const ASK_RUN_ID = {json.dumps(_ASK)};\n"
+        + des.NESTED_HALT_JS + "\n" +
         f"const ASK_SCRIPT_PATH = {json.dumps(_ASK_PATH)};\n"
         f"const first = {{ ok: true, result: {{ {json.dumps(CHAIN_HANDOFF_KEY)}: {json.dumps(handoff)} }} }};\n"
         "const started = [], prompts = [];\n"
@@ -47,18 +48,9 @@ def _drive(handoff: dict, agent_reply: dict) -> dict:
     return json.loads(out.stdout)
 
 
-def test_a_handoff_carrying_emit_error_emits_without_it_and_starts_the_fresh_chain() -> None:
-    chained = f"/r/scratch/warp/{_FRESH}.workflow.mjs"
-    out = _drive({"ask": True, "sizing_path": "state/sizings/s.yaml", "emit_error": _EMIT_ERROR},
-                 {"path": chained, "run_id": _FRESH, "fire_args": {}})
-    assert out["started"] == [chained]
-    assert out["result"]["chained_from"] == _ASK
-    assert len(out["prompts"]) == 1 and "sizing_path" in out["prompts"][0]
-    assert "emit_error" not in out["prompts"][0] and _EMIT_ERROR not in out["prompts"][0]
-
-
-def test_a_chain_emit_naming_the_ask_again_is_still_refused_unstarted() -> None:
-    out = _drive({"ask": True, "sizing_path": "state/sizings/s.yaml", "emit_error": _EMIT_ERROR},
-                 {"path": _ASK_PATH, "run_id": _ASK, "fire_args": {}})
-    assert out["started"] == []
-    assert "is not a fresh run id" in out["result"]["error"]
+def test_a_handoff_carrying_emit_error_hands_back_emit_params_without_it() -> None:
+    out = _drive({"ask": True, "sizing_path": "state/sizings/s.yaml", "emit_error": _EMIT_ERROR}, {})
+    assert out["result"]["status"] == "chain_handoff"
+    assert out["result"]["chain_emit_params"] == {"ask": True, "sizing_path": "state/sizings/s.yaml"}
+    assert _EMIT_ERROR in out["result"]["note"]
+    assert out["started"] == [] and out["prompts"] == []

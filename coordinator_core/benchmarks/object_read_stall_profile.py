@@ -730,4 +730,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if "--refire-walk-child" not in sys.argv:  # a self-spawned child inherits the declaration
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

@@ -13,6 +13,7 @@ from typing import Any, Optional
 from coordinator_core.claude_md_budget import is_claude_md_class
 from coordinator_core.ops.dispatch_emit.ask_contract import LEG_DISPATCH, LEG_REFUSE, LEG_SKIP
 from coordinator_core.ops.dispatch_emit.pre_halt_credit import note_rerules, sha_tokens
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 from coordinator_core.session import record_homes
 
 _STRIP_EDGES = "`'\"()[]<>{}"
@@ -65,7 +66,7 @@ Spelling = Callable[[Sequence[str]], Mapping[str, Optional[str]]]
 def _cleaned(texts: Iterable[str]) -> list[str]:
     out: list[str] = []
     for text in texts:
-        for tok in str(text).split():
+        for tok in strip_glued_pointers(str(text)).split():
             rel = _clean(tok)
             if rel and rel not in out:
                 out.append(rel)

@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 import coordinator_core.sizing_assemble as sa
+from coordinator_core.testing import git_setup
 from coordinator_core.roadmap.wiring_clause import wiring_clause_refusal
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -39,7 +40,7 @@ def _sizing_cli(root: Path, *argv: str) -> subprocess.CompletedProcess:
 
 def _git_root(tmp_path: Path) -> Path:
     (tmp_path / "state" / "sizings").mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)], check=True, env=_env(),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -64,6 +65,7 @@ def test_cli_flags_an_unwired_write_and_the_printed_call_clears_it(tmp_path: Pat
     assert proc.stdout.strip().startswith("Workflow(")
     assert "UNWIRED" in proc.stderr and _SIZING in proc.stderr
     assert sa.UNWIRED_MARKER in _criterion(root)["statement"]
+    assert yaml.safe_load((root / _SIZING).read_text(encoding="utf-8"))["ask_class"] == "code"
 
     params = json.loads(_HEREDOC.search(proc.stderr).group(1))
     assert params["sizing"] == _SIZING

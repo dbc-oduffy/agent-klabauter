@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import clean_clone_proof
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.clean_clone_proof_contract import verdict_path
 from coordinator_core.ops.dispatch_emit import run_close
 
@@ -20,9 +21,10 @@ TEST_SRC = "import mod\n\n\ndef test_value():\n    assert mod.VALUE == 2\n"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 

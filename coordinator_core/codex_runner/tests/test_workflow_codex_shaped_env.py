@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import functools
 import os
 
@@ -165,7 +166,7 @@ def dispatch(rig, tmp_path, monkeypatch):
 
     def spawn(argv, prompt, *, env, artifact_dir, **_kw):
         (artifact_dir / "last.txt").write_text("done", encoding="utf-8")
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -217,7 +218,7 @@ def _spawning_stub(monkeypatch, pids, stall_first=0):
             stalls["left"] -= 1
             raise agents.StageStalled("silent")
         (artifact_dir / "last.txt").write_text("done", encoding="utf-8")
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

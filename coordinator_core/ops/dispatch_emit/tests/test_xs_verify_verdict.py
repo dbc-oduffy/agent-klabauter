@@ -111,9 +111,22 @@ def test_verify_not_met_ladder(over, why) -> None:
     item = reply["verify"]["items"][0]
     assert item["status"] == "not_met" and item["wired"] is False
     assert item["observed"] == why and item["evidence"] == why
+    assert item["remaining"] == [why]
     judge = reply["verify"]["judge"]
     assert judge["status"] == "not_met" and judge["reason"] == why and judge["differs_from_baseline"] is None
     assert "test" not in reply["verify"]
+
+
+def test_verify_pass_with_skips_is_met() -> None:
+    tests = {"status": "pass-with-skips", "tests_run": 137, "tests_failed": 0, "summary": "137 passed 1 skipped"}
+    item = _verify(tests=tests)["verify"]["items"][0]
+    assert item["status"] == "met" and "remaining" not in item
+
+
+def test_verify_pass_with_skips_with_zero_run_is_not_met() -> None:
+    tests = {"status": "pass-with-skips", "tests_run": 0}
+    item = _verify(tests=tests)["verify"]["items"][0]
+    assert item["status"] == "not_met" and item["remaining"] == ["scoped tests ran zero tests"]
 
 
 def test_verify_not_met_default_command() -> None:

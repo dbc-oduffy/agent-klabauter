@@ -3,23 +3,23 @@
 coordinator-precommit-abs-path-check — pre-commit gate for any repo: refuse a
 commit whose STAGED blobs add a concrete machine path (drive letter, POSIX
 home, UNC) that the shared detector flags and no carve-out or
-`abs-path-ok: <reason>` marker covers.
+abs-path-ok: <reason> marker covers.
 
 On a merge (MERGE_HEAD present) the merged-in parents' blobs join HEAD as the
 baseline, so a citation already landed on any parent is never re-flagged.
 
 Detect-only. Reads the HEAD and index blobs of every added/copied/modified
 file and reports only the citations the commit INTRODUCES
-(`new_violations`), so a pre-existing citation in an untouched line never
-blocks an unrelated edit. Two git spawns total: one `diff --cached`, one
-`cat-file --batch` for every HEAD and index blob.
+(new_violations), so a pre-existing citation in an untouched line never
+blocks an unrelated edit. Two git spawns total: one diff --cached, one
+cat-file --batch for every HEAD and index blob.
 
 Runs from the repo root (git runs pre-commit hooks there); carve-outs load
-from `<cwd>/.abs-path-carve-outs.toml`. Not scoped to the meta-repo.
+from <cwd>/.abs-path-carve-outs.toml. Not scoped to the meta-repo.
 
 Exit contract:
   0 — clean, nothing staged, or engine unimportable (fail-open, never blocks git).
-  1 — at least one new violation; `file:line rule matched` lines on stderr.
+  1 — at least one new violation; file:line rule matched lines on stderr.
 
 Invoked via an explicit interpreter, never shebang-exec.
 """
@@ -36,7 +36,7 @@ _MAX_BLOB_BYTES = 2 * 1024 * 1024
 _CHEAP_MARKERS = ("/Users/", "/home/", ":\\", ":/", "\\\\", "claude/machine-local", "claude/plugins")
 
 
-def _flags() -> dict:
+def _no_console_flags() -> dict:
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
 
@@ -46,7 +46,7 @@ def _staged_paths(cwd: str) -> list:
         ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
         cwd=cwd,
         capture_output=True,
-        **_flags(),
+        **_no_console_flags(),
     )
     if proc.returncode != 0:
         return []
@@ -62,7 +62,7 @@ def _read_blobs(cwd: str, specs: list) -> dict:
         cwd=cwd,
         input=stdin,
         capture_output=True,
-        **_flags(),
+        **_no_console_flags(),
     )
     out = proc.stdout
     result: dict = {}

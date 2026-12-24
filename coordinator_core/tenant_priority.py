@@ -77,18 +77,27 @@ def _lower_child() -> None:
         pass
 
 
-def popen_kwargs(argv=None) -> dict:
+def popen_kwargs(argv=None, *, then=None) -> dict:
     """Popen kwargs that lower a batch leg to nice 15 on a prime box, whatever the parent's nice; {} off-prime, on win32, or for a serve-lineage argv.
 
     A spawner whose own sys.argv names a serve marker (the serve's descendants) is never lowered.
-    A caller with its own preexec_fn chains it: call the returned one first, then its own.
+    A caller with its own child setup passes it as `then`: it runs after the lowering, and alone where no lowering applies.
     """
     try:
-        if sys.platform == "win32" or _names_serve(argv) or _names_serve(sys.argv) or not is_prime_tenant():
-            return {}
-        return {"preexec_fn": _lower_child}
+        lower = None
+        if not (sys.platform == "win32" or _names_serve(argv) or _names_serve(sys.argv) or not is_prime_tenant()):
+            lower = _lower_child
     except Exception:
-        return {}
+        lower = None
+    if lower is None or then is None:
+        fn = lower or then
+        return {} if fn is None else {"preexec_fn": fn}
+
+    def both() -> None:
+        lower()
+        then()
+
+    return {"preexec_fn": both}
 
 
 def lowering_failure() -> "dict | None":

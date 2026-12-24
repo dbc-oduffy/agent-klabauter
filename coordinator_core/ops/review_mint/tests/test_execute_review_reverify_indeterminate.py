@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from coordinator_core.ops.dispatch_emit import wake_digest
 from coordinator_core.ops.dispatch_emit.ask_compose import _review_test_infra_halt_js
 from coordinator_core.ops.dispatch_emit.landing_integrity import REVERIFY_INDETERMINATE
@@ -42,6 +43,7 @@ def test_windows_reverify_commands_carry_the_snapshot_identity(monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(er, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(er.invoke_form, "host_shell", lambda *a: er.invoke_form.POWERSHELL)
     session = "01a1f576-c271-7602-b740-b7a76c816332"
     for prefixes in ([], ["g1", "g2"]):
         block = _phase(
@@ -194,6 +196,7 @@ def test_doe_reverify_inventory_command_runs_verbatim_in_powershell(monkeypatch)
         capture_output=True,
         text=True,
         timeout=5,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert result.returncode == 0, result.stderr
     op, payload, flag, root = json.loads(result.stdout)
@@ -208,6 +211,7 @@ def test_doe_reverify_inventory_command_runs_verbatim_in_powershell(monkeypatch)
 
 def test_reverify_test_leg_runs_pinned_module_from_product_cwd(monkeypatch, tmp_path):
     import json
+    import os
     import shutil
     import subprocess
     from pathlib import Path
@@ -237,6 +241,8 @@ def test_reverify_test_leg_runs_pinned_module_from_product_cwd(monkeypatch, tmp_
     run = subprocess.run(
         [pwsh, "-NoProfile", "-NonInteractive", "-Command", command.replace("<the pytest targets>", "tests/test_sample.py")],
         cwd=product, capture_output=True, text=True, timeout=5,
+        env={**os.environ, "PYTHONPATH": str(engine)},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert run.returncode == 0, run.stderr
     origin, cwd, argv = json.loads(run.stdout)
@@ -263,14 +269,14 @@ def test_emitted_reverify_consumes_host_verdict_and_preserves_legacy_route():
     script = (
         "async function run(engineOp, worker = {}) { let workerCalls = 0;"
         " const _runId = 'test'; let _halted = null;"
-        " const phase = () => {}; const _verifyOnly = false;"
+        " const phase = () => {}; const _verifyOnly = false; const log = () => {};"
         " const _reviewWave = []; const _reviewPrep = null;"
         " const agent = () => (++workerCalls, Promise.resolve({"
         " edited: [], tests_run: 0, status_before: 'not_run', reverted: [], ...worker }));"
         + block
         + _review_test_infra_halt_js(None)
         + " return [_reviewReverify, workerCalls, _halted]; }"
-        " const host = { edited: ['a.py','b.py'], tests_run: 1, status_before: 'pass', reverted: [] };"
+        " const host ={ edited: ['a.py','b.py'], tests_run: 1, status_before: 'pass', reverted: [] };"
         " const pass = await run(async (op, params) => {"
         " if (op !== 'review.reverify.host_test_leg' || params.slice_prefixes[0] !== 'prep') throw Error(op);"
         " return host; });"
@@ -283,6 +289,7 @@ def test_emitted_reverify_consumes_host_verdict_and_preserves_legacy_route():
     )
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert proc.returncode == 0, proc.stderr
     passed, red, closed, legacy, host_empty, worker_empty = json.loads(proc.stdout)
@@ -325,7 +332,7 @@ def _record_replay(engine_throw: str | None, worker_throw: str | None) -> dict:
         " return Promise.resolve({ edited: [], failing: [], reverted: [], status_before: 'pass' }); });"
         " console.log(JSON.stringify({ r, recorded }));"
     )
-    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
@@ -388,7 +395,7 @@ def test_worker_failing_and_failing_detail_win_over_host_reverify():
         " const rejected = await run(host, null, true);"
         " console.log(JSON.stringify([partial, cleared, rejected]));"
     )
-    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     partial, cleared, rejected = json.loads(proc.stdout)
     assert partial["status_before"] == "fail" and partial["status_after"] == "fail"

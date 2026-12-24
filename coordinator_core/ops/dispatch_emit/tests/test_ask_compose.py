@@ -9,6 +9,7 @@ from unittest import mock
 import pytest
 
 from coordinator_core.ops._workflow_contract import Severity, run_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments, stage_family
 from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, compose_ask_script
 from coordinator_core.ops.dispatch_emit.rag_use import (
@@ -612,8 +613,8 @@ def test_a_sized_in_run_non_xs_scout_authors_the_falsifier_behind_the_adopted_sp
     scout = _scout_prompt(script)
     assert "baseline falsifier" in scout and "never your premise evidence" in scout
     assert "falsifier" in ask_compose.ASK_SCOUT_SCHEMA["properties"]
-    assert "authored_by: 'sizing-scout'" in script
-    assert "_falsifierSpec = _scoutFalsifier ?? _planFalsifier;" in script
+    assert "_asLegFalsifier(_scouted.falsifier, 'sizing-scout')" in script
+    assert "_falsifierSpec = _scoutFalsifier ?? _legFalsifier;" in script
     assert script.index("_scoutClean") < script.index("_scoutFalsifier")
     assert "_falsifierSpec.authored_by" in script
 
@@ -622,18 +623,20 @@ def test_a_roster_without_a_judge_folds_no_falsifier_act():
     assert "baseline falsifier" not in _scout_prompt(_compose())
 
 
-def test_a_presized_script_has_the_plan_author_author_the_falsifier(monkeypatch):
+def test_a_presized_script_has_a_falsifier_leg_author_the_falsifier(monkeypatch):
     script = _presized(monkeypatch, arm="s", **_JUDGE_KW)
     assert "_scoutFalsifier" not in script and "baseline falsifier" not in _gate_prompt(script)
-    assert "_falsifierSpec = _planFalsifier;" in script
-    assert "authored_by: 'plan-author'" in script
-    plan = _agent_prompt(script, "plan")
-    assert "author the baseline falsifier" in plan and "Return it as `falsifier`" in plan
+    assert "_falsifierSpec = _legFalsifier;" in script
+    assert ", 'exit-criterion-falsifier'); } catch" in script
+    leg = _agent_prompt(script, "falsifier")
+    assert "coordinator:exit-criterion-falsifier" in script and "dispatch.record_falsifier" in leg
+    assert "author the baseline falsifier" not in _agent_prompt(script, "plan")
 
 
-def test_the_raw_path_plan_author_authors_the_falsifier_only_when_the_scout_returned_none():
-    plan = _agent_prompt(_compose(**_JUDGE_KW), "plan")
-    assert "(_scoutFalsifier ? '' :" in plan and "author the baseline falsifier" in plan
+def test_the_raw_path_falsifier_leg_runs_only_when_the_scout_returned_none():
+    script = _compose(**_JUDGE_KW)
+    assert "&& !(_scoutFalsifier ?? _legFalsifier)) {" in script
+    assert "author the baseline falsifier" not in _agent_prompt(script, "plan")
 
 
 def _agent_prompt(script, label):
@@ -644,18 +647,21 @@ def _agent_prompt(script, label):
 
 @pytest.mark.parametrize("presized", [False, True])
 @pytest.mark.parametrize("arm", ["xs", "s", "m_plus"])
-def test_no_composed_script_runs_a_standalone_falsifier_agent(monkeypatch, arm, presized):
+def test_the_falsifier_leg_is_composed_once_and_guarded_to_the_arms_above_xs(monkeypatch, arm, presized):
     script = _presized(monkeypatch, arm=arm, **_JUDGE_KW) if presized else _compose(**_JUDGE_KW)
-    assert "exit-criterion-falsifier" not in script
-    assert "label: 'falsifier'" not in script
+    if presized and arm == "xs" and "label: 'falsifier'" not in script:
+        return  # the minimal XS script; a presized XS owing a footprint leg composes the guarded full one
+    assert script.count("label: 'falsifier'") == 1
+    assert "(_gate.arm === 's' || _gate.arm === 'm_plus')" in script
+    assert script.index("label: 'falsifier'") < script.index("phase('plan');", script.index("label: 'falsifier'"))
 
 
-def test_the_m_plus_spine_review_carries_the_falsifier_clause_on_both_paths(monkeypatch):
+def test_the_m_plus_spine_review_copies_the_recorded_falsifier_on_both_paths(monkeypatch):
     scripts = [s for s in (_compose(**_JUDGE_KW), _presized(monkeypatch, arm="m_plus", **_JUDGE_KW)) if "label: 'plan-review'" in s]
-    assert scripts, "no composed script carries a plan-review leg; the spine-review falsifier clause is unguarded"
+    assert scripts, "no composed script carries a plan-review leg; the spine-review falsifier copy is unguarded"
     for script in scripts:
-        assert "author the baseline falsifier" in _agent_prompt(script, "plan-review")
-        assert "_planFalsifier = _asPlanFalsifier(_spineReview?.falsifier);" in script
+        review = _agent_prompt(script, "plan-review")
+        assert "author the baseline falsifier" not in review and "three values verbatim" in review
 
 
 def test_every_readiness_running_leg_reads_the_reply_whole(monkeypatch):
@@ -1234,7 +1240,7 @@ def _refire_world(tmp_path, *, marked):
     import subprocess
 
     def git(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout.strip()
@@ -1279,7 +1285,7 @@ def test_preblitz_scan_with_no_run_marker_does_not_count_uncommitted_dirt_as_lan
     (tmp_path / "a.py").write_text("other\n", encoding="utf-8")
     import subprocess
 
-    commit = subprocess.run(
+    commit = git_setup.run(
         ["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "drop"],
         capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import pool_leg_io_stall_canary as canary
+from coordinator_core.testing import git_setup
 from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
 from coordinator_core.warm import server, skew
 
@@ -145,7 +146,7 @@ def _build_with_delay_hook(work: Path, marker: Path) -> Path:
     # trap: `canary._build` writes only `_engine_stamp`; with no source-head record the client reads the root as unstamped and goes cold.
     skew.replace_engine_source_head_bytes(dest, b"sha:single-delay\n")
     for args in (["add", "-A"], ["-c", "user.name=c", "-c", "user.email=c@c", "commit", "-q", "-m", "single-delay"]):
-        subprocess.run(["git", "-c", "core.longpaths=true", "-C", str(dest), *args], check=True, capture_output=True, creationflags=canary.NO_WINDOW)
+        git_setup.run(["git", "-c", "core.longpaths=true", "-C", str(dest), *args], check=True, capture_output=True, creationflags=canary.NO_WINDOW)
     return dest
 
 

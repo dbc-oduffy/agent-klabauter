@@ -24,6 +24,9 @@ _MSG = {"jsonrpc": "2.0", "id": 1, "method": _OP, "params": {}}
 def journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(breadcrumb, "svc_dir", lambda engine_root=None: tmp_path)
     monkeypatch.setattr("coordinator_core.warm.engine_root.current_engine_clone", lambda: tmp_path)
+    (tmp_path / "coordinator_core").mkdir(exist_ok=True)
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (tmp_path / "coordinator_core" / name).write_text("test-engine-stamp\n", encoding="utf-8")
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: "faketoken")
     monkeypatch.setattr(client.election, "pipe_name", lambda token: r"\\.\pipe\fake")

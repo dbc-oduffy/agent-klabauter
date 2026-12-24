@@ -77,7 +77,6 @@ Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.m
 
 from __future__ import annotations
 
-import bisect
 import functools
 import hashlib
 import inspect
@@ -105,6 +104,7 @@ from coordinator_core.distill import warp_record as _warp_record
 from coordinator_core.distill._common import is_sidecar_filename, parse_distillation_log
 from coordinator_core.frontmatter import primitives as _fm_primitives
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+from coordinator_core.group_em import box_registry
 from coordinator_core.ipc import register_op
 from coordinator_core import run_watermark as _run_watermark
 from coordinator_core.testing.suite_run_record import read_head_sha as _head_sha  # file read, no git spawn (spawn audit)
@@ -427,8 +427,8 @@ RUN_DIR_REL = "state/scratch/artifact-distillation"
 SCAN_BATCH_BYTE_BUDGET: int = 400_000
 
 #: Bytes of per-file entry (path, plus digest path when digested) one batch may carry: a
-#: batch file is relayed whole and must stay under distill_workflow_input.SLUG_SHARD_MAX_BYTES
-#: (12,000), leaving headroom for its envelope, formatHints and relevantGuides.
+#: batch's shard file must stay under distill_workflow_input.SLUG_SHARD_MAX_BYTES (12,000),
+#: leaving headroom for its envelope, formatHints and relevantGuides.
 SCAN_BATCH_ENTRY_BUDGET: int = 9_000
 
 #: Hard upper file count per batch; the byte budget is the normal limiter.
@@ -492,19 +492,17 @@ class ScopeResult:
     #: Batches the budget fit packs the admitted candidates into; the handler lets a tier split grow
     #: the batch count up to it.
     fitted_batches: int = 0
+    #: ``{run, reason, box}`` of every warp run left out on its box, sorted by run.
+    warp_runs_left_out: list[dict[str, str | None]] = field(default_factory=list)
 
 
-def run_fixed_cost(wiki_slugs: dict[str, str]) -> _run_budget.UnitCost:
-    """Cost of a run before any topic synthesis: the manifest relay agent, one per slug shard, and the
-    one harvest relay that walks the whole slice."""
-    # Deferred: distill_workflow_input imports this module.
-    from coordinator_core.ops.distill_workflow_input import SLUG_SHARD_MAX_BYTES, _slug_shards
-
-    shards = len(_slug_shards(wiki_slugs))
+def run_fixed_cost() -> _run_budget.UnitCost:
+    """Cost of a run that does not grow with its batches or topics: the fixed synthesis terms. The run
+    input arrives in the Workflow args, so loading it starts no agent."""
     return _run_budget.UnitCost(
-        agents=_schema.LOAD_RELAY_AGENTS + shards + _schema.SYNTHESIS_FIXED_AGENTS,
-        tokens=_schema.LOAD_RELAY_TOKENS + shards * (SLUG_SHARD_MAX_BYTES // 4) + _schema.SYNTHESIS_FIXED_TOKENS,
-        minutes=_schema.LOAD_RELAY_MINUTES + _schema.SYNTHESIS_FIXED_MINUTES,
+        agents=_schema.SYNTHESIS_FIXED_AGENTS,
+        tokens=_schema.SYNTHESIS_FIXED_TOKENS,
+        minutes=_schema.SYNTHESIS_FIXED_MINUTES,
     )
 
 
@@ -531,24 +529,51 @@ def scan_bytes_bound(file_bytes: int, batches: int) -> int:
     return file_bytes + batches * _schema.GUIDE_BYTE_BUDGET
 
 
+def is_lifted_run_record(rel_path: str) -> bool:
+    """Whether the worktree-relative POSIX path is a ``state/warp/<run>/`` record the lift step
+    settles without a model; decided from the path alone."""
+    home, _, name = rel_path.rpartition("/")
+    return name in _schema.RUN_RECORD_FILE_NAMES and home.rpartition("/")[0] == record_homes.home_rel("warp")
+
+
+def record_synthesis_cost(records: int) -> _run_budget.UnitCost:
+    """Synthesis cost of the passages ``records`` lifted run records leave, at the measured
+    ``RUN_RECORD_CORPUS_*`` rates rounded up; each passage is priced as one topic."""
+    calls = -(-records * _schema.RUN_RECORD_CORPUS_CALLS // _schema.RUN_RECORD_CORPUS_FILES)
+    passages = -(-records * _schema.RUN_RECORD_CORPUS_PASSAGES // _schema.RUN_RECORD_CORPUS_FILES)
+    return _run_budget.UnitCost(
+        agents=calls,
+        tokens=passages * _schema.SYNTHESIS_PER_TOPIC_TOKENS,
+        minutes=calls * _schema.SYNTHESIS_PER_CALL_MINUTES,
+    )
+
+
 def projected_cost(
-    fixed: _run_budget.UnitCost, *, topics: int, batches: int, scan_bytes: int
+    fixed: _run_budget.UnitCost, *, topics: int, batches: int, scan_bytes: int, records: int = 0
 ) -> _run_budget.UnitCost:
     """The one run projection (``run_cost.project_run_cost`` and the fit both call it): ``fixed`` plus
-    per batch its relay shard (at the relay cap) and ``SCAN_BATCH_AGENTS``/``SCAN_BATCH_MINUTES``, plus
-    ``scan_bytes`` as tokens, plus ``topics`` topics' synthesis."""
-    # Deferred: distill_workflow_input imports this module.
-    from coordinator_core.ops.distill_workflow_input import SLUG_SHARD_MAX_BYTES
-
+    per batch ``SCAN_BATCH_AGENTS``/``SCAN_BATCH_MINUTES``, plus ``scan_bytes`` as tokens, plus
+    ``topics`` topics' synthesis, plus ``record_synthesis_cost(records)``. ``topics``, ``batches``
+    and ``scan_bytes`` cover only the files a scan agent reads (see ``scan_shape``)."""
     synth = synthesis_cost(topics)
+    lifted = record_synthesis_cost(records)
     return _run_budget.UnitCost(
-        agents=fixed.agents + batches * _schema.SCAN_BATCH_AGENTS + synth.agents,
-        tokens=fixed.tokens
-        + batches * (SLUG_SHARD_MAX_BYTES // 4)
-        + _prompt_tier.estimate_tokens(scan_bytes)
-        + synth.tokens,
-        minutes=fixed.minutes + batches * _schema.SCAN_BATCH_MINUTES + synth.minutes,
+        agents=fixed.agents + batches * _schema.SCAN_BATCH_AGENTS + synth.agents + lifted.agents,
+        tokens=fixed.tokens + _prompt_tier.estimate_tokens(scan_bytes) + synth.tokens + lifted.tokens,
+        minutes=fixed.minutes + batches * _schema.SCAN_BATCH_MINUTES + synth.minutes + lifted.minutes,
     )
+
+
+def scan_shape(batches: Sequence[Sequence[str]], size_of: Callable[[str], int]) -> tuple[int, int, int]:
+    """(lifted run records, batches a scan agent reads, bytes it reads) of packed ``batches``;
+    a batch holding only run records needs no scan agent."""
+    records = scan_batches = file_bytes = 0
+    for batch in batches:
+        scanned = [rel for rel in batch if not is_lifted_run_record(rel)]
+        records += len(batch) - len(scanned)
+        scan_batches += bool(scanned)
+        file_bytes += sum(size_of(rel) for rel in scanned)
+    return records, scan_batches, file_bytes
 
 
 def _within(budget: _run_budget.RunBudget, cost: _run_budget.UnitCost) -> bool:
@@ -572,38 +597,47 @@ def fit_files(
     batch_size: int = DEFAULT_BATCH_MAX_FILES,
     byte_budget: int = SCAN_BATCH_BYTE_BUDGET,
     entry_cost_of: Callable[[str], int] | None = None,
+    whole_backlog: bool = True,
 ) -> int:
     """Largest prefix of ``paths`` (ranked, packed as ``pack_batches`` packs) whose ``projected_cost``
     meets every axis of the ``distill`` run budget; at least one, the floor ``fit_units`` also keeps,
     when ``paths`` is non-empty. All of ``paths`` when that whole backlog meets the agents and minutes
-    caps and its tokens fit ``whole_backlog_bar``. Greedy packing is prefix-stable, so one pass prices
-    every prefix and a bisection finds the cut."""
+    caps and its tokens fit ``whole_backlog_bar``; ``whole_backlog=False`` (``paths`` leaves admitted
+    files out, so the run defers some) withholds that allowance.
+    Greedy packing is prefix-stable, so one pass prices every prefix and a bisection finds the cut."""
     if not paths:
         return 0
     budget = _run_budget.load("distill")
-    batch_of: list[int] = []
-    bytes_to: list[int] = []
-    batches = 0
+    #: Per prefix length - 1: (lifted records, scan batches, scanned file bytes).
+    prefixes: list[tuple[int, int, int]] = []
+    records = batches = file_bytes = 0
     for batch in pack_batches(
         list(paths), size_of=size_of, byte_budget=byte_budget, max_files=batch_size, entry_cost_of=entry_cost_of
     ):
-        batches += 1
+        scanned = False
         for rel in batch:
-            bytes_to.append((bytes_to[-1] if bytes_to else 0) + max(0, size_of(rel)))
-            batch_of.append(batches)
+            if is_lifted_run_record(rel):
+                records += 1
+            else:
+                batches += not scanned
+                scanned = True
+                file_bytes += max(0, size_of(rel))
+            prefixes.append((records, batches, file_bytes))
 
     def fits(n: int, cap: _run_budget.RunBudget = budget) -> bool:
+        lifted, scan_batches, scan_file_bytes = prefixes[n - 1]
         return _within(
             cap,
             projected_cost(
                 fixed,
-                topics=projected_topics(n),
-                batches=batch_of[n - 1],
-                scan_bytes=scan_bytes_bound(bytes_to[n - 1], batch_of[n - 1]),
+                topics=projected_topics(n - lifted),
+                batches=scan_batches,
+                scan_bytes=scan_bytes_bound(scan_file_bytes, scan_batches),
+                records=lifted,
             ),
         )
 
-    if fits(len(paths), whole_backlog_budget(budget)):
+    if fits(len(paths), whole_backlog_budget(budget) if whole_backlog else budget):
         return len(paths)
     low, high = 1, len(paths)
     while low < high:
@@ -616,17 +650,26 @@ def fit_files(
 
 
 def budget_block(
-    fixed: _run_budget.UnitCost, *, files: int, batches: int, scan_bytes: int, whole_backlog: bool = False
+    fixed: _run_budget.UnitCost,
+    *,
+    files: int,
+    batches: int,
+    scan_bytes: int,
+    whole_backlog: bool = False,
+    records: int = 0,
 ) -> dict[str, Any]:
     """The manifest's ``budget``: cap and ``projected_cost`` per axis for a run over ``files`` admitted
-    files in ``batches`` batches reading ``scan_bytes``; ``whole_backlog`` caps tokens at the
-    whole-backlog bar, as ``fit_files`` does for a run that defers nothing."""
+    files, ``records`` of them lifted run records, the rest in ``batches`` scan batches reading
+    ``scan_bytes``; ``whole_backlog`` caps tokens at the whole-backlog bar, as ``fit_files`` does for
+    a run that defers nothing."""
     budget = _run_budget.load("distill")
     if whole_backlog:
         budget = whole_backlog_budget(budget)
     return _run_budget.budget_report(
         budget,
-        projected_cost(fixed, topics=projected_topics(files), batches=batches, scan_bytes=scan_bytes),
+        projected_cost(
+            fixed, topics=projected_topics(files - records), batches=batches, scan_bytes=scan_bytes, records=records
+        ),
         _run_budget.over_cap_fixed(budget, fixed),
     )
 
@@ -662,7 +705,12 @@ _RACY_WINDOW_NS = 2_000_000_000
 def _code_fingerprint() -> str:
     """Schema of every cached derived value: changes when any fact-deriving code changes.
     Unreadable source yields a per-process token, so the cache never serves across it."""
+    from coordinator_core.distill.warp_consumed import read_box
+
     sources: list[Any] = [
+        read_box,
+        box_registry.same_box,
+        box_registry.fold_box_id,
         _ripe_filter._classify_one,
         _handoff_eligible,
         _memo_distill_fate_promote,
@@ -1101,6 +1149,8 @@ class _Cohorts:
     harvested_stems: frozenset[str] = frozenset()
     #: Filename date of the newest harvested log ("" when none is dated or harvested).
     newest_harvested_log: str = ""
+    #: ``{run, reason, box}`` of every warp run left out on its box.
+    warp_runs_left_out: list[dict[str, str | None]] = field(default_factory=list)
 
     @property
     def harvest_mode_names(self) -> list[str]:
@@ -1109,7 +1159,8 @@ class _Cohorts:
 
 def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
     """Run names the cleanup op would classify terminal, unconsumed and not parked: one predicate
-    for admission and cleanup. An unreadable log offers nothing (fail closed)."""
+    for admission and cleanup; admission then applies the box rule. An unreadable log offers nothing
+    (fail closed)."""
     from coordinator_core.distill.warp_consumed import CONSUMING_DISPOSITIONS, classify_runs
     from coordinator_core.ops.warp_consumed_cleanup import _is_parked
 
@@ -1130,24 +1181,53 @@ def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
 _WARP_RUN_MARKER_FILES = ("run-outcome.json", "halted.json", "run.json")
 
 
-def _warp_run_members(worktree_root: Path, log_path: str, param: str) -> list[tuple[str, Any]]:
-    """One worktree-relative ``(path, entry)`` per admitted run, naming its record file, which may
-    not exist yet. The log is read only when some run dir holds a marker file. A symlinked run dir
-    or record leading outside the repo raises DistillPathError under ``param``."""
+def _box_reader(cache: _ScopeCache, worktree_root: Path) -> Callable[[Path, str], str | None]:
+    """``warp_consumed.read_box`` cached per file; a failed read is never stored."""
+    from coordinator_core.distill.warp_consumed import read_box
+
+    def read(path: Path, box_field: str) -> str | None:
+        return cache.fact(
+            rel_id(path, worktree_root), _PathEntry(path), f"box:{box_field}", lambda: read_box(path, box_field)
+        )
+
+    return read
+
+
+def _warp_run_members(
+    worktree_root: Path, log_path: str, cache: _ScopeCache, param: str
+) -> tuple[list[tuple[str, Any]], list[dict[str, str | None]]]:
+    """(one worktree-relative ``(path, entry)`` per offered run, naming its record file, which may
+    not exist yet; the runs left out on their box as ``{run, reason, box}`` sorted by run). The log is
+    read only when some run dir holds a marker file. A symlinked run dir or record leading outside
+    the repo raises DistillPathError under ``param``."""
+    from coordinator_core.distill.warp_consumed import box_exclusion, cleared_boxes, run_boxes, uncleared_box
+
     warp_root = Path(record_homes.home_dir(str(worktree_root), "warp"))
     require_contained(worktree_root, param, record_homes.home_rel("warp"))
     found: set[str] = set()
     for filename in _WARP_RUN_MARKER_FILES:
         found.update(c.parent.name for c in warp_root.glob(f"*/{filename}") if c.is_file())
     if not found:
-        return []
+        return [], []
     for name in sorted(found):
         for path in (warp_root / name, warp_root / name / _warp_record.RECORD_FILE):
             if path.is_symlink():
                 require_match(worktree_root, param, os.path.abspath(path))
     admitted = _warp_runs_to_offer(worktree_root, log_path)
-    records = [warp_root / name / _warp_record.RECORD_FILE for name in sorted(found & admitted)]
-    return [(rel_id(path, worktree_root), _PathEntry(path)) for path in records]
+    cleared = cleared_boxes()
+    read = _box_reader(cache, worktree_root)
+    members: list[tuple[str, Any]] = []
+    left_out: list[dict[str, str | None]] = []
+    for name in sorted(found & admitted):
+        run_dir = warp_root / name
+        boxes = run_boxes(run_dir, read)
+        reason = box_exclusion(run_dir, cleared, boxes)
+        if reason is None:
+            record = run_dir / _warp_record.RECORD_FILE
+            members.append((rel_id(record, worktree_root), _PathEntry(record)))
+        else:
+            left_out.append({"run": name, "reason": reason, "box": uncleared_box(boxes, cleared)})
+    return members, left_out
 
 
 #: First calendar date in a run name, dashed or compact.
@@ -1196,8 +1276,10 @@ def _gather_cohorts(
     memos_dir: str | None,
     log_path: str,
     cohort_specs: list[CohortSpec] | None,
+    only_named_cohorts: bool = False,
 ) -> _Cohorts:
-    """The cohort scans compute_scope assembles: one walk per tree, facts from ``cache``."""
+    """The cohort scans compute_scope assembles: one walk per tree, facts from ``cache``.
+    ``only_named_cohorts`` leaves the specs and plans trees unwalked."""
     _require_scan_paths(
         worktree_root,
         specs_dir=specs_dir,
@@ -1215,7 +1297,7 @@ def _gather_cohorts(
     specs_dir_posix = Path(specs_dir).as_posix()
     specs_files = (
         _walk_files(specs_path, strict=True, contain=(worktree_root, "specs_dir"))
-        if specs_path.is_dir()
+        if specs_path.is_dir() and not only_named_cohorts
         else []
     )
     log = cache.log_facts(worktree_root / log_path)
@@ -1255,7 +1337,7 @@ def _gather_cohorts(
     sidecar_cohort.sort()
 
     plans_cohort: list[str] = []
-    if plans_path.is_dir():
+    if plans_path.is_dir() and not only_named_cohorts:
         plans_dir_posix = Path(plans_dir).as_posix()
         plans_files = _walk_files(plans_path, strict=True, contain=(worktree_root, "plans_dir"))
         plans_all = {rel for rel, entry in plans_files if not is_sidecar_filename(entry.name)}
@@ -1278,6 +1360,7 @@ def _gather_cohorts(
         else _default_cohort_specs(handoffs_dir, memos_dir if memos_dir is not None else memo_archive)
     )
     data_driven: dict[str, list[str]] = {}
+    left_out: list[dict[str, str | None]] = []
     # Refusals name the caller's own index, so the prepended log rows do not count.
     logs_prefix = len(LOGS_COHORT_SPECS)
     if cohort_specs is None or tuple(cohort_specs[:logs_prefix]) != LOGS_COHORT_SPECS:
@@ -1290,11 +1373,10 @@ def _gather_cohorts(
             param = f"cohort_specs[{index - logs_prefix}].glob"
         else:
             param = {"handoffs": "handoffs_dir", "memos": "memos_dir"}.get(spec.name, spec.name)
-        files = (
-            _warp_run_members(worktree_root, log_path, param)
-            if spec.name == WARP_RUNS_COHORT
-            else _cohort_files(worktree_root, spec, param)
-        )
+        if spec.name == WARP_RUNS_COHORT:
+            files, left_out = _warp_run_members(worktree_root, log_path, cache, param)
+        else:
+            files = _cohort_files(worktree_root, spec, param)
         for rel, entry in files:
             if spec.name == LOGS_COHORT and rel.rsplit("/", 1)[-1].startswith(_LOG_NON_ENTRY_PREFIX):
                 continue
@@ -1324,6 +1406,7 @@ def _gather_cohorts(
         entries=entries,
         harvested_stems=harvested_stems,
         newest_harvested_log=newest_harvested_log,
+        warp_runs_left_out=left_out,
     )
 
 
@@ -1669,7 +1752,7 @@ def scannable_count(
 ) -> int:
     """How many files an admitting distill.scope run owes a reading agent: scanned plus deferred,
     before the batch budget. ``owed_since_watermark`` narrows it to what the stored ``distill``
-    watermark still owes (changed since its base plus every candidate past its cursor), through
+    watermark still owes (stored deferred and newly changed files plus every candidate past its cursor), through
     ``_plan_watermark``: at most one ``changed_since``, no per-file spawn; no HEAD or no delta
     source leaves it unrestricted. ``cohort_specs`` omitted means PM_RULING_2026_08_06_COHORT_SPECS; the
     logs cohort is always scanned, for citations only. Without ``owed_since_watermark`` it equals
@@ -1699,9 +1782,9 @@ def scannable_count(
     owed = len(admitted.ranked)
     if owed_since_watermark:
         ranked = [rel for rel in admitted.ranked if cohort_of[rel] != WARP_RUNS_COHORT]
-        plan = _plan_watermark(worktree_root, ranked, len(ranked))
+        plan = _plan_watermark(worktree_root, ranked)
         if plan is not None:
-            owed = len(plan.scoped) + len(admitted.ranked) - len(ranked)
+            owed = len(plan.order) + len(admitted.ranked) - len(ranked)
     return owed if cap is None else min(owed, cap)
 
 
@@ -1722,26 +1805,25 @@ class _WatermarkPlan:
     changed: _run_watermark.ChangedSet
     candidates: list[str]
     rel_of: dict[str, str]
-    budget: int
     head: str
-    scoped: set[str]
-    proposed: _run_watermark.Watermark
-    window: frozenset[str]
+    due: _run_watermark.Owed
+    fingerprint: Callable[[str], str | None]
+    #: Stored deferred files a narrowed run cannot see; kept owed.
+    carried: tuple[str, ...] = ()
+    #: A narrowed run cannot see every change, so it must not move the stored base.
+    narrowed: bool = False
+    #: A run whose candidates omit whole trees: the cursor and pass_complete stay as stored.
+    hold_cursor: bool = False
 
-    def pack_order(self, rels: list[str]) -> list[str]:
-        """Backlog-slice files first in date order, changed extras after: byte-packing overflow
-        then trims the newest slice files (the cursor holds before them) or the extras (the base
-        holds), so a run always advances."""
-        return sorted(rels, key=lambda rel: (_wm_key(rel) not in self.window, _wm_key(rel)))
+    @property
+    def order(self) -> list[str]:
+        """Owed files in the order a budget takes them. Packing in this order makes overflow trim
+        the lowest priority, so a run always advances."""
+        return [self.rel_of[k] for k in self.due.order]
 
 
-def _backlog_window(wm: _run_watermark.Watermark | None, candidates: list[str], budget: int) -> list[str]:
-    start = bisect.bisect_right(candidates, wm.cursor) if wm and wm.cursor else 0
-    return candidates[start : start + max(budget, 0)]
-
-
-def _plan_watermark(worktree_root: Path, ranked: list[str], budget: int) -> _WatermarkPlan | None:
-    """The delta plus next backlog slice over the admitted candidates. None (scope unrestricted,
+def _plan_watermark(worktree_root: Path, ranked: list[str]) -> _WatermarkPlan | None:
+    """The owed changed files and backlog over the admitted candidates. None (scope unrestricted,
     nothing staged) when HEAD is unresolvable or no delta source answers."""
     head = _head_sha(worktree_root)
     if head is None:
@@ -1756,40 +1838,50 @@ def _plan_watermark(worktree_root: Path, ranked: list[str], budget: int) -> _Wat
         return None
     changed = _run_watermark.ChangedSet(_wm_key(rel) for rel in changed_paths if _wm_key(rel) in rel_of)
     changed.generation = changed_paths.generation
-    scoped_keys, proposed = _run_watermark.select(
-        candidates, wm, changed, budget, kind=WATERMARK_KIND, head_sha=head
+
+    @functools.cache
+    def fingerprint(key: str) -> str | None:
+        return _run_watermark.content_fingerprint(worktree_root / rel_of[key])
+
+    due = _run_watermark.owed(candidates, wm, changed, fingerprint=fingerprint)
+    return _WatermarkPlan(wm, changed, candidates, rel_of, head, due, fingerprint)
+
+
+def _settle_watermark(plan: _WatermarkPlan, scanned: list[str], admittable: int = 0) -> _run_watermark.Watermark:
+    """The watermark to stage for a run that scans ``scanned``. ``pass_complete`` holds only while
+    ``admittable`` is 0: scannable plus deferred, which already carry every fallback admission.
+    Trap: keying it on backlog_total instead would hold it false forever, since below_admission and
+    non-terminal files never admit."""
+    settled = _run_watermark.propose(
+        plan.candidates,
+        plan.wm,
+        plan.changed,
+        plan.due,
+        {_wm_key(rel) for rel in scanned},
+        kind=WATERMARK_KIND,
+        head_sha=plan.head,
+        fingerprint=plan.fingerprint,
     )
-    window = frozenset(_backlog_window(wm, candidates, budget))
-    return _WatermarkPlan(
-        wm, changed, candidates, rel_of, budget, head, {rel_of[k] for k in scoped_keys}, proposed, window
-    )
-
-
-def _settle_watermark(plan: _WatermarkPlan, overflow: list[str], admittable: int = 0) -> _run_watermark.Watermark:
-    """The watermark to stage once byte-packing has deferred ``overflow`` files: the cursor stops
-    before the first deferred backlog file, and a deferred changed file keeps the base so the next
-    run selects it again. ``pass_complete`` holds only while ``admittable`` is 0: scannable plus
-    deferred, which already carry every fallback admission. Trap: keying it on backlog_total instead
-    would hold it false forever, since below_admission and non-terminal files never admit."""
-    settled = _settle_cursor(plan, overflow)
-    return replace(settled, pass_complete=False) if admittable > 0 and settled.pass_complete else settled
-
-
-def _settle_cursor(plan: _WatermarkPlan, overflow: list[str]) -> _run_watermark.Watermark:
-    if not overflow:
-        return plan.proposed
-    wm = plan.wm
-    overflow_keys = {_wm_key(rel) for rel in overflow}
-    window = _backlog_window(wm, plan.candidates, plan.budget)
-    budget = next((i for i, key in enumerate(window) if key in overflow_keys), len(window))
-    _scoped, proposed = _run_watermark.select(
-        plan.candidates, wm, plan.changed, budget, kind=WATERMARK_KIND, head_sha=plan.head
-    )
-    if wm is not None and overflow_keys & set(plan.changed):
-        proposed = replace(
-            proposed, base_sha=wm.base_sha, base_generation=wm.base_generation, pass_complete=wm.pass_complete
+    settled = replace(settled, deferred=plan.carried + settled.deferred)
+    if plan.narrowed and plan.wm is not None:
+        unseen = {k: v for k, v in plan.wm.scanned.items() if k not in plan.rel_of}
+        settled = replace(
+            settled,
+            base_sha=plan.wm.base_sha,
+            base_generation=plan.wm.base_generation,
+            scanned={**unseen, **settled.scanned},
         )
-    return proposed
+    if plan.hold_cursor:
+        # A cursor past a file this run never listed would drop it from the backlog for good.
+        # Scanned files stay quiet through their fingerprints instead.
+        wm = plan.wm
+        settled = replace(
+            settled,
+            cursor=wm.cursor if wm else None,
+            pass_complete=bool(wm and wm.pass_complete),
+            scanned={**(wm.scanned if wm else {}), **settled.scanned},
+        )
+    return replace(settled, pass_complete=False) if admittable > 0 and settled.pass_complete else settled
 
 
 def compute_scope(
@@ -1810,6 +1902,7 @@ def compute_scope(
     admit: bool = False,
     max_scan_batches: int | None = None,
     warp_day: str | None = None,
+    only_named_cohorts: bool = False,
 ) -> ScopeResult:
     """Compute the full scope-manifest for one distill.scope run.
 
@@ -1818,13 +1911,17 @@ def compute_scope(
     (an unharvested log's citation ranks it first; uncited, a plan or spec, or a completion record
     older than the newest harvested log, ranks after), a file a guide or decision already cites is captured,
     and batches past ``max_scan_batches`` are deferred. ``max_scan_batches`` omitted is the count of
-    batches the topic-fitted file cap packs into (``fit_files``: fixed relay plus per-topic synthesis
+    batches the topic-fitted file cap packs into (``fit_files``: scan batches plus per-topic synthesis
     against the ``distill`` run budget, at least one): an over-budget backlog narrows and defers, never refuses or shards. Each file settles into exactly one of
     batches, ``mechanical``, ``not_admitted`` or ``deferred``; the manifest carries the last two and
     ``counts["scannable"]`` is the scanned count. Off (the library default), scope is unadmitted.
-    Admitting also applies the ``distill`` run watermark (``run_watermark``): only files changed
-    since its base plus the next backlog slice are scanned, the rest settle as ``deferred``, and
-    ``ScopeResult.watermark`` is the proposal a commit point promotes.
+    Admitting also applies the ``distill`` run watermark (``run_watermark``): one file budget is
+    shared by the changed files still owed and the next backlog slice, the rest settle as
+    ``deferred``, and ``ScopeResult.watermark`` is the proposal a commit point promotes.
+
+    ``only_named_cohorts`` (needs ``cohort_specs``) drops the harvest/skip/sidecars/plans core:
+    only the rows supply candidates (the logs cohort is still read for citations), the core's
+    cohorts and counts are absent, and the watermark keeps its cursor.
 
     Admitting offers the ``warp_runs`` of one day, ``warp_day`` (default: the oldest day holding an
     admitted run), writing each one's record file; other days' runs settle as ``deferred``. They are
@@ -1847,7 +1944,8 @@ def compute_scope(
     scanned and reported under ``cohorts[name]`` but never enters
     ``scannable``/``batches`` — it needs a deletability check, not a harvest.
 
-    Batches are packed chronologically under ``byte_budget`` (``size_of(rel_path)``
+    Batches are packed in selection order (chronological unadmitted, owed order under the watermark)
+    under ``byte_budget`` (``size_of(rel_path)``
     bytes per file, default the on-disk size) with ``batch_size`` as a hard file-count
     cap; see ``pack_batches``. With ``write_digests`` each scannable file's scan digest is
     written under the run directory first, batches are packed by digest bytes, and
@@ -1857,6 +1955,8 @@ def compute_scope(
     A log with content but no parseable row still raises DistillationLogUnparseableError.
     An unsafe ``run_id``, or a path or glob that leaves the repo, raises DistillPathError.
     """
+    if only_named_cohorts and cohort_specs is None:
+        raise ValueError("distill.scope only_named_cohorts needs cohort_specs: no cohort is named")
     _require_run_paths(worktree_root, run_id)
     if cohort_specs is not None:
         _require_cohort_globs(worktree_root, cohort_specs)
@@ -1872,6 +1972,7 @@ def compute_scope(
         memos_dir=memos_dir,
         log_path=log_path,
         cohort_specs=_with_logs(cohort_specs) if admit else cohort_specs,
+        only_named_cohorts=only_named_cohorts,
     )
     harvest_cohort = gathered.harvest
     skip_cohort = gathered.skip
@@ -1907,7 +2008,7 @@ def compute_scope(
     admitted: _Admitted | None = None
     wm_plan: _WatermarkPlan | None = None
     out_of_scope: list[str] = []
-    fixed = run_fixed_cost(wiki_slugs_map)
+    fixed = run_fixed_cost()
     fitted_batches = max_scan_batches or 0
     warp_waiting: list[str] = []
     warp_days: dict[str, str] = {}
@@ -1923,6 +2024,27 @@ def compute_scope(
         _write_warp_records(worktree_root, day_runs)
         rest = [rel for rel in admitted.ranked if cohort_of[rel] != WARP_RUNS_COHORT]
         scannable = day_runs + rest
+        wm_plan = _plan_watermark(worktree_root, rest)
+        if wm_plan is not None and only_named_cohorts:
+            wm_plan = replace(wm_plan, hold_cursor=True)
+        memo_archive = _memo_archive_reldir(worktree_root)
+        narrowed = (
+            only_named_cohorts
+            or any(_rebase_memo_glob(s, memo_archive) not in resolved_cohort_specs for s in PM_RULING_2026_08_06_COHORT_SPECS)
+            or Path(specs_dir).as_posix() != "archive/specs"
+            or Path(plans_dir).as_posix() != "docs/plans"
+        )
+        if wm_plan is not None and wm_plan.wm is not None and narrowed:
+            wm_plan = replace(
+                wm_plan,
+                narrowed=True,
+                carried=tuple(
+                    k
+                    for k in wm_plan.wm.deferred
+                    if k not in wm_plan.rel_of and (worktree_root / k.split(" ", 1)[-1]).is_file()
+                ),
+            )
+        pool = day_runs + (wm_plan.order if wm_plan is not None else rest)
         file_cap = None
         if max_scan_batches is None:
             fit_sizes: dict[str, int] = {}
@@ -1938,33 +2060,30 @@ def compute_scope(
 
             file_cap = fit_files(
                 fixed,
-                scannable,
+                pool,
                 fit_size_of,
                 batch_size=batch_size,
                 byte_budget=byte_budget,
                 entry_cost_of=fit_entry_cost,
+                whole_backlog=len(pool) == len(scannable) and not other_days,
             )
             # A file count bounds the batch count from above, so the batch cut below never binds;
-            # the file cap (applied to ``scannable``) is the real limit.
+            # the file cap (applied to ``pool``) is the real limit.
             max_scan_batches = file_cap
             fitted_batches = len(
                 pack_batches(
-                    scannable[:file_cap],
+                    pool[:file_cap],
                     size_of=fit_size_of,
                     byte_budget=byte_budget,
                     max_files=batch_size,
                     entry_cost_of=fit_entry_cost,
                 )
             )
-        cap = max_scan_batches * batch_size if file_cap is None else file_cap
-        warp_in = day_runs[:cap]
-        wm_plan = _plan_watermark(worktree_root, rest, cap - len(warp_in))
-        if wm_plan is not None:
-            out_of_scope = day_runs[cap:] + [rel for rel in rest if rel not in wm_plan.scoped]
-            scannable = warp_in + wm_plan.pack_order([rel for rel in rest if rel in wm_plan.scoped])
-        elif file_cap is not None and len(scannable) > file_cap:
-            out_of_scope = scannable[file_cap:]
-            scannable = scannable[:file_cap]
+        if wm_plan is not None or file_cap is not None:
+            selected = pool[: max_scan_batches * batch_size if file_cap is None else file_cap]
+            kept = set(selected)
+            out_of_scope = [rel for rel in scannable if rel not in kept]
+            scannable = selected
         out_of_scope += other_days
     else:
         scannable = sorted(scannable_set, key=_date_sort_key)
@@ -2000,14 +2119,14 @@ def compute_scope(
         digests = {rel: path for rel, path in digests.items() if rel in kept}
         keys = {rel: key for rel, key in keys.items() if rel in kept}
 
-    cohorts = {
+    core_cohorts = {} if only_named_cohorts else {
         "harvest": harvest_cohort,
         "skip": skip_cohort,
         "sidecars": sidecar_cohort,
         PLANS_COHORT: plans_cohort,
-        **data_driven_cohorts,
     }
-    cohort_modes = {
+    cohorts = {**core_cohorts, **data_driven_cohorts}
+    cohort_modes = {} if only_named_cohorts else {
         "harvest": "harvest",
         "skip": "check-only",
         "sidecars": "check-only",
@@ -2033,30 +2152,32 @@ def compute_scope(
     # re-deriving it from cohort_specs itself.
     manifest["cohort_modes"] = cohort_modes
     if admitted is not None:
+        records, scan_batches, file_bytes = scan_shape(
+            batches, lambda rel: digest_bytes.get(rel, keys[rel][1] if rel in keys else 0)
+        )
         manifest["budget"] = budget_block(
             fixed,
             files=len(scannable),
-            batches=len(batches),
-            scan_bytes=scan_bytes_bound(
-                sum(digest_bytes.get(rel, keys[rel][1] if rel in keys else 0) for rel in scannable), len(batches)
-            ),
+            batches=scan_batches,
+            scan_bytes=scan_bytes_bound(file_bytes, scan_batches),
             whole_backlog=not deferred,
+            records=records,
         )
 
     counts = {
-        "harvest": len(harvest_cohort),
-        "skip": len(skip_cohort),
-        "sidecars": len(sidecar_cohort),
-        PLANS_COHORT: len(plans_cohort),
         "scannable": len(scannable),
         "batches": len(batches),
         "mechanical": len(mechanical),
-        "archived_spec_total": debt_result.total_specs,
-        "harvest_debt": len(debt_result.harvest_debt),
-        # Deprecated alias of archived_spec_total, kept one release for distill_measure.
-        "harvest_debt_total": debt_result.total_specs,
-        "harvest_debt_warn": int(debt_result.warn),
     }
+    if not only_named_cohorts:
+        counts.update(
+            {name: len(paths) for name, paths in core_cohorts.items()},
+            archived_spec_total=debt_result.total_specs,
+            harvest_debt=len(debt_result.harvest_debt),
+            # Deprecated alias of archived_spec_total, kept one release for distill_measure.
+            harvest_debt_total=debt_result.total_specs,
+            harvest_debt_warn=int(debt_result.warn),
+        )
     counts.update({name: len(paths) for name, paths in data_driven_cohorts.items()})
     admittable = 0
     if admitted is not None and deferred is not None:
@@ -2075,13 +2196,17 @@ def compute_scope(
         if cohort_specs is not None:
             counts["cohort_excluded"] = _cohort_excluded_count(worktree_root, gathered, handoffs_dir, memos_dir)
 
-    proposed = _settle_watermark(wm_plan, overflow, admittable) if wm_plan is not None else None
+    scanned = [rel for rel in scannable if cohort_of[rel] != WARP_RUNS_COHORT]
+    proposed = _settle_watermark(wm_plan, scanned, admittable) if wm_plan is not None else None
     settle = (
-        (lambda extra: _settle_watermark(wm_plan, overflow + extra, admittable)) if wm_plan is not None else None
+        (lambda extra: _settle_watermark(wm_plan, [r for r in scanned if r not in set(extra)], admittable))
+        if wm_plan is not None
+        else None
     )
     return ScopeResult(
         manifest=manifest, counts=counts, digests=digests, keys=keys, watermark=proposed, settle=settle,
         fitted_batches=fitted_batches,
+        warp_runs_left_out=gathered.warp_runs_left_out,
     )
 
 
@@ -2195,7 +2320,9 @@ def attach_digests(payload: dict[str, Any], digests: dict[str, str]) -> None:
 
 
 _SCOPE_ONLY_FILE_RE = re.compile(
-    r"^(?:input|workflow-input|batch-\d+|wikislugs-\d+)\.json$|^" + re.escape(_run_watermark.PENDING_NAME) + r"$|\.tmp$"
+    r"^(?:input|workflow-input|warp-runs-left-out|batch-\d+|wikislugs-\d+)\.json$|^"
+    + re.escape(_run_watermark.PENDING_NAME)
+    + r"$|\.tmp$"
 )
 
 
@@ -2336,12 +2463,18 @@ def render_summary(manifest: dict[str, Any], counts: dict[str, int]) -> str:
         f"distill.scope run {manifest['run_id']}: "
         f"{counts['scannable']} scannable across {counts['batches']} batch(es), "
         f"{counts.get('mechanical', 0)} mechanical",
-        f"  harvest={counts['harvest']} skip={counts['skip']} "
-        f"sidecars={counts['sidecars']}" + (f" {dynamic_part}" if dynamic_part else ""),
-        f"  harvest_debt={counts['harvest_debt']} archived_spec_total={counts['archived_spec_total']} "
-        f"warn={'yes' if counts['harvest_debt_warn'] else 'no'}",
-        f"  wiki_dirs={manifest['wiki_dirs']} wiki_slugs_count={len(manifest['wiki_slugs'])}",
     ]
+    # No harvest_debt: the specs tree was not scanned (only_named_cohorts), so nothing is said of it.
+    if "harvest_debt" in counts:
+        lines += [
+            f"  harvest={counts['harvest']} skip={counts['skip']} "
+            f"sidecars={counts['sidecars']}" + (f" {dynamic_part}" if dynamic_part else ""),
+            f"  harvest_debt={counts['harvest_debt']} archived_spec_total={counts['archived_spec_total']} "
+            f"warn={'yes' if counts['harvest_debt_warn'] else 'no'}",
+        ]
+    elif dynamic_part:
+        lines.append(f"  {dynamic_part}")
+    lines.append(f"  wiki_dirs={manifest['wiki_dirs']} wiki_slugs_count={len(manifest['wiki_slugs'])}")
     if "not_admitted" in counts:
         by_reason = counts.get("not_admitted_by_reason", {})
         lines.insert(
@@ -2436,9 +2569,17 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
             literal string "pm_ruling_2026_08_06" selects
             PM_RULING_2026_08_06_COHORT_SPECS without the caller hand-typing it
             over JSON-RPC; a list supplies raw {"name","glob","filter","mode"}
-            row dicts instead. Omitted — the default — reproduces the
+            row dicts instead. A row may be a name alone ("memos", "completed"
+            or "warp_runs"), which selects that PM_RULING_2026_08_06_COHORT_SPECS
+            row. Omitted — the default — reproduces the
             pre-ruling hardcoded handoffs+memos behavior (see
             compute_scope/_default_cohort_specs).
+        only_named_cohorts (bool, optional, default false) — only the cohort_specs rows
+            supply candidates: no spec, sidecar or plan is scanned, listed or counted, and the
+            watermark cursor does not move. The logs cohort is still read for citations.
+            A named file behind the stored cursor and unchanged since the stored base is deferred,
+            not scanned. A run that defers nothing adds no backlog-pass ledger row.
+            Refused without cohort_specs.
         max_scan_batches, byte_budget (int > 0, optional) — measurement-run overrides of the
             slice fit and the per-batch byte budget; recorded as ``measurement_override`` in the
             manifest and the result.
@@ -2467,6 +2608,12 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
             "distill.scope requires a 'run_id' param (str, e.g. '2026-11-14-10h00' = YYYY-MM-DD-HHhMM); "
             "the caller supplies it; the handler never mints one from wallclock."
         )
+
+    only_named = params.get("only_named_cohorts", False)
+    if not isinstance(only_named, bool):
+        raise ValueError(f"distill.scope only_named_cohorts must be a boolean; got {only_named!r}")
+    if only_named and "cohort_specs" not in params:
+        raise ValueError("distill.scope only_named_cohorts needs cohort_specs: no cohort is named")
 
     worktree_root = main_worktree_root(repo_root)
     # The op admits: omitted cohort_specs means the PM-ruling set, not the legacy handoffs+memos
@@ -2507,6 +2654,16 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
                         "distill.scope cohort_specs row must be a "
                         f"{{name, glob, filter, mode}} dict; got {type(row).__name__}"
                     )
+                if set(row) == {"name"}:
+                    named = next((s for s in PM_RULING_2026_08_06_COHORT_SPECS if s.name == row["name"]), None)
+                    if named is None:
+                        accepted = ", ".join(s.name for s in PM_RULING_2026_08_06_COHORT_SPECS)
+                        raise ValueError(
+                            f"distill.scope cohort_specs row {row!r} names no engine-side cohort; "
+                            f"a name-only row accepts: {accepted}"
+                        )
+                    cohort_specs.append(named)
+                    continue
                 try:
                     cohort_specs.append(CohortSpec(**row))
                 except TypeError as exc:
@@ -2521,7 +2678,9 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
                 f"row dicts; got {type(raw_specs).__name__}"
             )
 
-    result = compute_scope(worktree_root, write_digests=True, admit=True, **kwargs)
+    result = compute_scope(
+        worktree_root, write_digests=True, admit=True, only_named_cohorts=only_named, **kwargs
+    )
     # Retire deletes, so it stays after compute_scope: every refusal comes first.
     retire_prior_scope_dirs(worktree_root, run_id)
     from coordinator_core.ops import backlog_pass_ledger
@@ -2529,7 +2688,7 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
 
     manifest = result.manifest
     slugs = wiki_slugs_as_dict(manifest)
-    fixed = run_fixed_cost(slugs)
+    fixed = run_fixed_cost()
     fitted = result.fitted_batches
     # Shards first, manifest last: a manifest on disk names only shards already written.
     payload = workflow_input(manifest, worktree_root)
@@ -2554,17 +2713,22 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
         if result.settle is not None:
             watermark = result.settle(dropped)
     result.counts["batches"] = len(payload["batches"])
+    records, scan_batches, file_bytes = scan_shape(
+        [b["files"] for b in payload["batches"]],
+        lambda rel: _file_bytes(worktree_root, result.digests.get(rel, rel)),
+    )
     manifest["budget"] = budget_block(
         fixed,
         files=len(kept),
-        batches=len(payload["batches"]),
-        scan_bytes=scan_bytes_bound(
-            sum(_file_bytes(worktree_root, result.digests.get(rel, rel)) for rel in kept), len(payload["batches"])
-        ),
+        batches=scan_batches,
+        scan_bytes=scan_bytes_bound(file_bytes, scan_batches),
         whole_backlog=not manifest["deferred"],
+        records=records,
     )
     if override:
         manifest["measurement_override"] = override
+    left_out = result.warp_runs_left_out
+    left_out_path = _write_run_file(worktree_root, run_id, "warp-runs-left-out.json", {"runs": left_out})
     written_path = write_scope_manifest(worktree_root, manifest)
     shard_manifest, shards = shard_workflow_input(payload)
     for shard_name, shard_body in shards.items():
@@ -2572,24 +2736,39 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
     workflow_path = _write_run_file(worktree_root, run_id, "workflow-input.json", shard_manifest)
     if watermark is not None:
         _run_watermark.stage(worktree_root / RUN_DIR_REL / run_id, watermark)
-    backlog_pass_ledger.append(
-        str(worktree_root),
-        "distill",
-        run_id,
-        manifest["budget"]["projected"]["tokens"],
-        result.counts["scannable"],
-        result.counts["deferred"],
-    )
+    # A named-cohorts run never looked at specs or plans, so its deferred == 0 must not close the pass.
+    if not only_named or result.counts["deferred"]:
+        backlog_pass_ledger.append(
+            str(worktree_root),
+            "distill",
+            run_id,
+            manifest["budget"]["projected"]["tokens"],
+            result.counts["scannable"],
+            result.counts["deferred"],
+        )
 
+    from coordinator_core.distill.warp_consumed import EXCLUSION_REASONS
+
+    left_out_block = {
+        "path": rel_id(left_out_path, worktree_root),
+        "total": len(left_out),
+        "by_reason": {reason: sum(row["reason"] == reason for row in left_out) for reason in EXCLUSION_REASONS},
+    }
+    left_out_line = (
+        f"  warp_runs_left_out={left_out_block['total']} "
+        + " ".join(f"{reason}={n}" for reason, n in left_out_block["by_reason"].items())
+        + f" path={left_out_block['path']}"
+    )
     result_dict = {
         "run_id": run_id,
+        "warp_runs_left_out": left_out_block,
         "input_json_path": rel_id(written_path, worktree_root),
         # Pass THIS as distill-harvest.workflow.js's args.inputFile, not input_json_path.
         "workflow_input_path": rel_id(workflow_path, worktree_root),
         "counts": result.counts,
         "budget": manifest["budget"],
         "measurement_override": override or None,
-        "summary": render_summary(manifest, result.counts),
+        "summary": render_summary(manifest, result.counts) + "\n" + left_out_line,
     }
     warning = empty_wiki_warning(worktree_root, result.manifest)
     if warning is not None:

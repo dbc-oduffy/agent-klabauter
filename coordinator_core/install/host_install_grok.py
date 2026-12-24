@@ -291,12 +291,13 @@ class PluginApply:
 
 
 def _run_grok(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
+    from coordinator_core.install.timeouts import HOST_PLUGIN_CLI_SECS
     from coordinator_core.win_portability import no_console_creationflags
 
     try:
         done = subprocess.run(
             list(argv), env=dict(env), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=90, **no_console_creationflags(),
+            timeout=HOST_PLUGIN_CLI_SECS, **no_console_creationflags(),
         )
     except subprocess.TimeoutExpired:
         return 124, f"{argv[1:3]} timed out"

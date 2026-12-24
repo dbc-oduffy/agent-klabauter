@@ -555,12 +555,21 @@ def test_default_entry_keeps_the_native_terminal_and_delivers_child_mail(monkeyp
     monkeypatch.setattr(gc.subprocess, "Popen", launch)
 
     assert gc.main() == 17
-    assert launches == [(gc.interactive_argv("grok", [], enroll=True, tty=True), {})]
+    assert launches == [(gc.interactive_argv("grok", [], enroll=True, tty=True), {"creationflags": 0})]
     assert launches[0][0][-1] == gc.ARMING_PROMPT
     assert bound == stopped == [target]
     assert [p.name for p in (adapter.inbox_root(tmp_path, target) / "pending").glob("*.json")] == [f"{'a' * 32}.json"]
     assert not (adapter.inbox_root(tmp_path, target) / "shown.jsonl").exists()
     assert not adapter.inbox_root(tmp_path, sibling).exists()
+
+
+def test_version_query_shares_the_invoking_console(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {})
+    monkeypatch.setattr(gc.subprocess, "call", lambda argv, **kw: seen.append((argv, kw)) or 0)
+    assert gc.main(["--version"]) == 0
+    assert seen == [(["grok", "--version"], {"creationflags": 0})]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="job objects are Windows-only")

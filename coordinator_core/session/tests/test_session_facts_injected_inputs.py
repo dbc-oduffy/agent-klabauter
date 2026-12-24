@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import branch_resolution as br
+from coordinator_core.testing import git_setup
 from coordinator_core.session import session_facts
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workstream_complete.session_history import read_session_history
@@ -30,7 +31,7 @@ def _git(root: Path, *args: str, minute: int = 0) -> str:
         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
         "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp,
     }
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
          "-c", "core.autocrlf=false", *args],
         cwd=root, capture_output=True, text=True, check=True, env=env, **no_console_creationflags(),

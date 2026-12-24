@@ -71,7 +71,7 @@ def _spawning_leg(root: Path, started: list, extra=None):
 
 def test_a_leg_child_recorded_through_spawn_detached_is_gone_after_main_returns(job, monkeypatch) -> None:
     root, home, started = job
-    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     owners: list[str] = []
     inner = _spawning_leg(root, started)
 

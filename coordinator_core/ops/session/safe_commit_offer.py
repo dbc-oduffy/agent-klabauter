@@ -312,6 +312,7 @@ from typing import (
 
 from functools import partial
 
+from coordinator_core.git.machine_local_paths import machine_local_paths
 from coordinator_core.git.path_canon import canonical_repo_relative_path_refusal
 from coordinator_core.git.commit import (
     CommitRefused,
@@ -1244,7 +1245,11 @@ def compute_offer(session_id: str, cwd: Optional[str] = None) -> SafeCommitOffer
 
     # A path under `.git/` (a session's own scratch, e.g. review-targets.txt) can land in the
     # touch-list but never in a tree: commit_paths refuses it and a remote's fsck rejects the push.
-    safe_paths = sorted(p for p in safe_paths if canonical_repo_relative_path_refusal(p) is None)
+    # commit_paths refuses a machine-local path the same way.
+    never_tracked = set(machine_local_paths(safe_paths))
+    safe_paths = sorted(
+        p for p in safe_paths if p not in never_tracked and canonical_repo_relative_path_refusal(p) is None
+    )
 
     offer: SafeCommitOffer = {
         "session_id": session_id,

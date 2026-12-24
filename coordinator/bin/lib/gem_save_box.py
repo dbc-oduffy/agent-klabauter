@@ -30,6 +30,18 @@ _HELP = (
 )
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.dirname(os.path.abspath(__file__))
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _settings_home() -> Path:
     base = Path.home()
     new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
@@ -44,10 +56,14 @@ def tool_path() -> Path:
     return _settings_home() / "group-em" / _TOOL_REL
 
 
-def _live_gem(cwd: str) -> bool:
-    """True iff this process's session is the live Group EM for ``cwd``'s repo; import and session-resolve failures raise."""
+def _ensure_engine_importable() -> None:
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _live_gem(cwd: str) -> bool:
+    """True iff this process's session is the live Group EM for ``cwd``'s repo; import and session-resolve failures raise."""
+    _ensure_engine_importable()
     from coordinator_core.bash_guards._gem_standing_kill import gem_standing
     from coordinator_core.session.core import resolve_session_id
 
@@ -76,10 +92,14 @@ def run(
     if not script.is_file():
         print(f"gem-save-box: tool script not found: {script}", file=err)
         return 2
-    return subprocess.run(
-        [sys.executable, str(script), *argv],
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).returncode
+    _ensure_engine_importable()
+    from coordinator_core.win_portability import no_console_passthrough_kwargs
+
+    done = subprocess.run([_python(), str(script), *argv], **no_console_passthrough_kwargs())
+    for stream, data in ((sys.stdout, done.stdout), (sys.stderr, done.stderr)):
+        if data and stream is not None:
+            stream.write(data.decode("utf-8", errors="replace"))
+    return done.returncode
 
 
 def main(argv: Sequence[str]) -> int:

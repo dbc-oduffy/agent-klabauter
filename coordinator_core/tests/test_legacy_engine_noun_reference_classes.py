@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -149,13 +150,13 @@ def _no_console_creationflags() -> int:
 
 def _init_bare_git_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(path)],
         check=True,
         capture_output=True,
         creationflags=_no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(path), "add", "-A"],
         check=True,
         capture_output=True,

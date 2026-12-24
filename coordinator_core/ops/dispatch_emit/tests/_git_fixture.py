@@ -78,3 +78,30 @@ def journaled_write(root: Path, run_id: str, rel: str, text: str) -> None:
         if i1 == i2 and i1:
             i1, j1 = i1 - 1, j1 - 1
         own_edit_journal.append(home, rel, "edit", "".join(old[i1:i2]), "".join(new[j1:j2]))
+
+
+def head_before_record_commits(root) -> str:
+    """HEAD with the terminal's own trailing run-record commits (`warp run <id>: record of ...`, paths
+    all run records or delivery notes) peeled off: the commit a landing left, or the unmoved HEAD of one that refused."""
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
+        ).stdout
+
+    rev = git("rev-parse", "HEAD").strip()
+    while True:
+        subject = git("log", "-1", "--format=%s", rev).strip()
+        paths = git("show", "--name-only", "--format=", rev).split()
+        if not (subject.startswith("warp run ") and ": record of " in subject
+                and paths and all(p.startswith(("state/warp/", "state/run-evidence/", "docs/delivery/")) for p in paths)):
+            return rev
+        rev = git("rev-parse", f"{rev}^").strip()
+
+
+def assert_no_product_landed(root, before: str) -> None:
+    """A refused landing may commit the run's records, never a product path."""
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", before.strip(), "HEAD"], cwd=str(root), capture_output=True, text=True,
+        check=True, **no_console_creationflags(),
+    ).stdout.split()
+    assert all(c.startswith(("state/warp/", "state/run-evidence/", "docs/delivery/")) for c in changed), changed

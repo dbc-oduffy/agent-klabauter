@@ -1,6 +1,8 @@
 """run_locate: unique-or-None resolution of a run's wf_ dir on tmp_path trees."""
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -154,6 +156,18 @@ def test_resolved_dir_is_reused_without_a_rescan_and_dropped_when_it_stops_namin
         encoding="utf-8",
     )
     assert rl.locate_run_dir(session, "run-1") is None
+
+
+def test_run_dirs_spans_sessions_and_skips_dirs_older_than_the_run(tmp_path):
+    root = tmp_path / "projects"
+    run = time.strftime("ask-%Y%m%dT%H%M%S-abc123", time.gmtime())
+    one = _wf(root / "p" / "s1", "wf_a", {"a": ("commit", run)})
+    two = _wf(root / "p" / "s2", "wf_b", {"b": ("commit", run)})
+    stale = _wf(root / "p" / "s1", "wf_old", {"o": ("commit", run)})
+    old = time.time() - 10 * 86400
+    os.utime(stale / "journal.jsonl", (old, old))
+    assert rl.run_dirs(["s1", "s2", "s1", "absent", None], run, root) == [one, two]
+    assert rl.run_dirs(["s1"], "../x", root) == []
 
 
 def test_path_shaped_ids_are_refused(tmp_path):

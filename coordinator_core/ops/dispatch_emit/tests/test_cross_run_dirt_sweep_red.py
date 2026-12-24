@@ -12,11 +12,21 @@ from __future__ import annotations
 
 import json
 
+from coordinator_core.git import git_objects
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import kept_work
 from coordinator_core.ops.dispatch_emit.tests.test_hunk_provenance import (  # noqa: F401 -- fixture + helpers
     ME, PATH, _run, _text, world,
 )
+
+
+def _store_under_git_sha(monkeypatch, data: bytes) -> None:
+    """The first stage stores the blob it names in `foreign_at_baseline` under its git sha."""
+    from coordinator_core.git import git_objects
+
+    stored = git_objects.read_object
+    real = kept_work.blob_sha(data)
+    monkeypatch.setattr(git_objects, "read_object", lambda common, sha: ("blob", data) if sha == real else stored(common, sha))
 
 
 def _mark_foreign(world, data: bytes) -> None:
@@ -58,6 +68,7 @@ def test_declared_foreign_at_baseline_path_the_run_never_rewrote_is_split_out_of
     world.head(_text({}))
     world.baseline(dirt)
     world.tree(dirt)
+    _store_under_git_sha(monkeypatch, dirt)
     d = world.root / "state" / "warp" / ME
     d.mkdir(parents=True, exist_ok=True)
     (d / "manifest.json").write_text(

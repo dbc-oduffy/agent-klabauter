@@ -90,6 +90,16 @@ def test_a_recorded_engine_is_not_overwritten_by_the_running_one(monkeypatch, tm
     assert _recorded(profile) == str(other)
 
 
+def test_record_running_engine_reports_a_refused_write(monkeypatch, tmp_path, profile):
+    root = _fake_engine(tmp_path / "it's", stamped=True)
+    monkeypatch.setattr(ui, "_BIN_DIR", root / "coordinator" / "bin")
+    out = io.StringIO()
+    assert ui.record_running_engine(out) is None
+    assert f"could not record repos.agent_klabauter = {root}:" in out.getvalue()
+    assert "single quote" in out.getvalue()
+    assert _recorded(profile) is None
+
+
 def test_record_running_engine_is_none_for_an_unstamped_tree(monkeypatch, tmp_path, profile):
     root = _fake_engine(tmp_path, stamped=False)
     monkeypatch.setattr(ui, "_BIN_DIR", root / "coordinator" / "bin")

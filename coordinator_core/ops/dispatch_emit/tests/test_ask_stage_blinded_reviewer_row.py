@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import emit, falsifier_integrity_phase as fip
+from coordinator_core.ops.dispatch_emit import ask_compose, emit, falsifier_integrity_phase as fip
 from coordinator_core.ops.dispatch_emit.ask_compose import SKILL_WEIGHT_MARKER
 from coordinator_core.ops.dispatch_emit.ask_stage import AskStageError, stage
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
@@ -123,7 +123,8 @@ def test_reviewer_row_refusals(tmp_path: Path, host, reviewed) -> None:
         stage(tmp_path, run_id="r1", plan_rel=PLAN_REL)
 
 
-def test_reviewer_row_verdict_persists_at_report_path() -> None:
+def test_reviewer_row_verdict_persists_at_report_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
     script = _compose()
     branch = script.split("r.agent_type === 'coordinator:falsifier-integrity-reviewer'", 1)[1].split("else _rows", 1)[0]
     assert "dispatch-reports/" in branch and "+ r.id + '.md'" in branch

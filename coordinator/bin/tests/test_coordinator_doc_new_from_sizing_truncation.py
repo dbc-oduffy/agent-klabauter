@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -34,7 +35,7 @@ _cli = _load_cli()
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], capture_output=True,
+    git_setup.run(["git", "init", "-q", str(tmp_path)], capture_output=True,
                    **no_console_creationflags())
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)

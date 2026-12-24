@@ -6,6 +6,7 @@ import sys
 
 import pytest
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -41,7 +42,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _run(cmd, cwd):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **_NO_CONSOLE)
+    return git_setup.run(cmd, cwd=cwd, capture_output=True, text=True, **_NO_CONSOLE)
 
 
 @pytest.fixture

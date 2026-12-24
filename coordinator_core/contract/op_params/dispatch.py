@@ -40,6 +40,7 @@ _KEYS = {
     "dispatch.objective_write": "axes falsifier_script run_id verbatim",
     "dispatch.reap_abandoned_runs": "correct_closed dry_run run_id run_ids session_id",
     "dispatch.rebind_plan_base": "plan stamp",
+    "dispatch.record_falsifier": "authored_by expected_when_true how kind reason run_id",
     "dispatch.record_halted_run_effected": "effect run_id",
     "dispatch.record_halted_run_landed": "dropped foreign in_run keep_open landed_under met_by pending_oracle run_id session_id sha shas",
     "dispatch.reemit": "params params_file",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.roadmap import census, prep_gate
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 # The repo fixture runs real git; needs a real process.
@@ -131,12 +132,12 @@ def test_prep_passes_a_screenable_entry_carrying_a_count() -> None:
 def repo(tmp_path: Path) -> Path:
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / "pkg").mkdir()
     (tmp_path / "tool.py").write_text("print(1)\n")
     (tmp_path / "pkg" / "__main__.py").write_text("print(1)\n")
     (tmp_path / "untracked.py").write_text("print(1)\n")
-    subprocess.run(["git", "add", "tool.py", "pkg/__main__.py"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "add", "tool.py", "pkg/__main__.py"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return tmp_path
 
 

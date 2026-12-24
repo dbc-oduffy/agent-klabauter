@@ -214,7 +214,10 @@ def _with_named_path_alternative(reply: object) -> object:
 def commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) -> dict:
     """Land a halted run's record and finished rows by named paths; an error or refusal reply carries
     ``HALT_REFUSAL_ALTERNATIVE``, never an instruction to stage the tree."""
-    return _with_named_path_alternative(_commit_halted_record(worktree_root, repo_root, params))
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import shared_imports
+
+    with shared_imports():
+        return _with_named_path_alternative(_commit_halted_record(worktree_root, repo_root, params))
 
 
 def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) -> dict:
@@ -531,6 +534,10 @@ def is_halt_record_path(path: str) -> bool:
     return is_cross_box_record(norm)
 
 
+#: Halt kinds whose reason names the next step, so it rides the baton's ``status_reason``.
+_BATON_REASON_KINDS = ("dependents_unstarted", "stage_pending_unresolved", "run_failed")
+
+
 def _stamp_run_baton(
     worktree_root: Path, run_id: str, kind: str, reason: Optional[str]
 ) -> tuple[Optional[str], Optional[dict]]:
@@ -550,7 +557,8 @@ def _stamp_run_baton(
     abs_path = contained_path(worktree_root / rel, [Path(home_dir(str(worktree_root), "handoffs"))])
     if abs_path is None or not abs_path.is_file():
         return None, None
-    value = f"run {run_id} halted: {kind}" + (f": {reason}" if reason else "")
+    # One line: a wrapped scalar makes the baton unreadable to the line-based lineage scan.
+    value = " ".join((f"run {run_id} halted: {kind}" + (f": {reason}" if reason else "")).split())
 
     def compose(old: str) -> str:
         split = split_frontmatter(old)
@@ -1295,6 +1303,8 @@ def _peer_hunks_excluded(worktree_root: Path, run_id: str, paths: list, supplied
     is left out of the path's own-hunks-only blob (added to `supplied`, the peer hunk stays dirty in the
     worktree); a path whose candidate is refused is returned in `refused`. A path no peer recorded
     changes nothing."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+
     refused: list = []
     named: dict = {}
     read_failures: dict = {}
@@ -1302,6 +1312,17 @@ def _peer_hunks_excluded(worktree_root: Path, run_id: str, paths: list, supplied
         if path in supplied:
             continue
         res = _candidate_for(worktree_root, run_id, path, declared=True)
+        # A catalog is cut per op entry: the line-diff fallbacks below never apply to it.
+        if own_hunk_candidate.is_catalog(path):
+            if "bytes" not in res:
+                if res.get("error"):
+                    read_failures[path] = f"candidate evidence error: {res['error']}"
+                refused.append(path)
+            elif res.get("excluded"):
+                named[path] = res["excluded"]
+                if not _supply(worktree_root, path, res, supplied):
+                    refused.append(path)
+            continue
         if res and "bytes" in res and res.get("excluded") == []:
             # The whole tree read as the run's own: a credited path (print, kept blob) whose peer hunk rode in.
             res = _measured_own_split(worktree_root, run_id, path, read_failures) or res
@@ -1554,7 +1575,8 @@ def _land(
         declared = [p for p in declared if p != sizing_rel]
         if sizing_rel:
             process_withheld[sizing_rel] = process_artifact_policy.WITHHELD_REASON
-    baton_rel, baton_error = _stamp_run_baton(worktree_root, run_id, halted["halted"], halt_reason)
+    baton_reason = halt_reason if halted["halted"] in _BATON_REASON_KINDS else None
+    baton_rel, baton_error = _stamp_run_baton(worktree_root, run_id, halted["halted"], baton_reason)
     if process_withheld:
         if baton_rel is not None:
             process_withheld[baton_rel] = process_artifact_policy.WITHHELD_REASON
@@ -2084,11 +2106,15 @@ def _land(
     for path in (kept_reply.get("kept") or {}).get(kept_work.POST_CHECKPOINT_KEY, ()):
         tail += "\nKept-Post-Checkpoint: " + path
 
+    note_claims: dict = {}
+
     def contents_now(landed: Iterable[str]) -> dict:
-        return _halt_contents(withheld, eviction, landed, code_writes[CODE_WRITES_KEY], request_chunks, finished)
+        out = _halt_contents(withheld, eviction, landed, code_writes[CODE_WRITES_KEY], request_chunks, finished)
+        return {**out, "left_out": {**note_claims, **out["left_out"]}}
 
     def compose_message(removed: list) -> str:
-        out = halted_record_message(run_id, halted, withheld, contents_now([*paths, *removed])) + tail
+        named = {**halted, HALT_PLAN_FIELD: plan_rel} if plan_rel and not halted.get(HALT_PLAN_FIELD) else halted
+        out = halted_record_message(run_id, named, withheld, contents_now([*paths, *removed])) + tail
         if landed_classes:
             out += "\nLands-Artifacts: " + ", ".join(f"{c}={n}" for c, n in sorted(landed_classes.items()))
         if removed:
@@ -2112,6 +2138,11 @@ def _land(
             [
                 *(p for p in (sizing_rel, baton_rel, outcome_rel, outcome_path, halt_plan, delivery_note_rel(run_id)) if isinstance(p, str) and p),
                 *run_artifact_paths(worktree_root, run_id),
+                # The plan's handoff and evidence are reachable only through this landing's own plan and doc paths.
+                *(
+                    p for cls in run_artifacts.HALT_LANDABLE_CLASSES for p in artifacts.by_class.get(cls, ())
+                    if (worktree_root / p).is_file()
+                ),
             ],
         )
     except RecordPathspecError as exc:
@@ -2125,6 +2156,19 @@ def _land(
         art_paths = [p for p in art_paths if p not in late_product]
         for p in late_product:
             own_blobs.pop(p, None)
+        message = compose_message(deleted)
+    from coordinator_core.ops.dispatch_emit import halt_note_claims
+
+    note_rel = delivery_note_rel(run_id)
+    named, note_rewritten = halt_note_claims.settle(
+        worktree_root, note_rel, landing=paths, deleted=deleted, withheld=withheld,
+    )
+    note_claims.update(named)
+    if note_rewritten:
+        own_blobs.pop(note_rel, None)
+        if note_rel not in paths:
+            paths.append(note_rel)
+    if note_claims:
         message = compose_message(deleted)
     commit_params: dict = {
         "paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True,
@@ -2141,6 +2185,8 @@ def _land(
             from coordinator_core.ops.dispatch_emit.terminal_commit_review import _recorded_fingerprints
 
             expected = _recorded_fingerprints(worktree_root, session_id, product, paths, deleted, excluded=set())
+            if note_rewritten:
+                expected.pop(note_rel, None)
             if expected:
                 commit_params["expected_content_sha256"] = expected
     supplied = {p: sha for p, sha in own_blobs.items() if p in paths}

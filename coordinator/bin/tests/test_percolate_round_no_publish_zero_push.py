@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.percolate import publish_slot as slot_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 from . import test_percolate_round as base
@@ -34,10 +35,10 @@ _REAL_RUN = subprocess.run
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return _REAL_RUN(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True,
-        env={**os.environ, **_GIT_ENV}, **_NC,
-    ).stdout.strip()
+    kwargs = dict(capture_output=True, text=True, check=True, env={**os.environ, **_GIT_ENV}, **_NC)
+    if args[0] == "for-each-ref":  # read while `subprocess.run` is patched
+        return _REAL_RUN(["git", "-C", str(cwd), "for-each-ref", *args[1:]], **kwargs).stdout.strip()
+    return git_setup.run(["git", "-C", str(cwd), *args], **kwargs).stdout.strip()
 
 
 def _is_push(cmd) -> bool:
@@ -59,8 +60,8 @@ class _Round:
 
         origin = tmp_path / "origin.git"
         self.source = tmp_path / "source"
-        _REAL_RUN(["git", "init", "-q", "--bare", str(origin)], check=True, **_NC)
-        _REAL_RUN(["git", "init", "-q", "-b", "main", str(self.source)], check=True, **_NC)
+        git_setup.run(["git", "init", "-q", "--bare", str(origin)], check=True, **_NC)
+        git_setup.run(["git", "init", "-q", "-b", "main", str(self.source)], check=True, **_NC)
         _git(self.source, "remote", "add", "origin", str(origin))
         (self.source / "f.txt").write_text("one\n", encoding="utf-8")
         _git(self.source, "add", "f.txt")

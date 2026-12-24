@@ -12,6 +12,7 @@ from typing import Dict, Sequence
 import pytest
 
 from coordinator_core.ops.ceremony.commit_gates import import_closure_gate
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -21,7 +22,7 @@ LANDED_X = "KEEP = 1\n"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), check=True,
         capture_output=True, **no_console_creationflags(),
     )

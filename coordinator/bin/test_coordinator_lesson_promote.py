@@ -319,12 +319,16 @@ def test_schema_missing_fails_loud() -> None:
             env={
                 "COORDINATOR_ENGINE_ROOT": bad_agent_klabauter_root,
                 "LESSON_PROMOTE_OUTBOX_ROOT": outbox,
+                "COORDINATOR_SETTINGS_HOME": os.path.join(tmpdir, "settings-home"),
             },
         )
+        log_path = os.path.join(tmpdir, "settings-home", "state", "engine-unreachable.log")
+        with open(log_path, encoding="utf-8") as fh:
+            log = fh.read().lower()
     if result.returncode == 0:
         raise AssertionError(f"{name}: " + ("expected non-zero exit when AGENT_KLABAUTER_ROOT has no coordinator_core; got 0"))
     combined = (result.stdout + result.stderr).lower()
-    if "schema" not in combined and "not a valid agent-klabauter checkout" not in combined:
+    if "coordinator engine" not in combined or ("schema" not in log and "coordinator_core" not in log):
         raise AssertionError(f"{name}: " + (f"error output names neither the schema nor the engine root. stderr: {result.stderr!r}"))
 
 

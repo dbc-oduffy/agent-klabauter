@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import hook_dispositions as hd
+from coordinator_core.testing import git_setup
 from coordinator_core.git.hook_disposition_entries import (
     load_entries,
     retired_stock_lfs_pre_push_shim as entry,
@@ -67,8 +68,8 @@ def test_nested_tracked_gitattributes_lfs_leaves_shim(tmp_path):
     sub.mkdir()
     (sub / ".gitattributes").write_text("*.bin filter=lfs\n", encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=flags)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, creationflags=flags)
+    git_setup.run(
         ["git", "add", "sub/.gitattributes"], cwd=root, check=True, creationflags=flags
     )
     assert hd.apply_repo(root, check_only=False) == []

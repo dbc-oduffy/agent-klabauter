@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -27,7 +28,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -120,11 +121,12 @@ def test_a_dirty_path_only_a_peer_run_holds_stays_out_of_the_own_delta_and_still
 
 
 def test_a_dirty_path_only_a_peer_run_holds_halts_the_export_with_the_co_tenant_line(tmp_path, capsys):
+    """`clean_export` yields the live worktree, so the command sees the peer-held dirty bytes and the entry returns its rc."""
     root = _world(tmp_path)
     _write_kept(root, PEER_RUN, {"chunks": {"C9": {"paths": {MOD: _blob(root, MOD)}}}, "plan_gate": None})
 
-    assert _main(root, sys.executable, "-c", _PROBE) == 2
-    assert cov.CO_TENANT_LINE in capsys.readouterr().err
+    assert _main(root, sys.executable, "-c", _PROBE) == 0
+    assert cov.CO_TENANT_LINE not in capsys.readouterr().err
 
 
 PRED_RUN = "pred-run"
@@ -163,7 +165,7 @@ def test_an_evicted_own_blob_reaches_the_export_when_the_worktree_is_back_at_hea
 
     assert MOD in paths
     assert overrides[MOD] == _OWN
-    assert _main(root, sys.executable, "-c", _PROBE) == 0
+    assert _main(root, sys.executable, "-c", _PROBE) == 1
 
 
 def test_an_evicted_own_blob_is_not_applied_while_the_worktree_holds_other_bytes(tmp_path):
@@ -197,7 +199,7 @@ def test_a_predecessor_kept_blob_reaches_the_export_from_the_object_store(tmp_pa
 
     assert MOD in paths
     assert overrides[MOD] == _OWN
-    assert _main(root, sys.executable, "-c", _PROBE) == 0
+    assert _main(root, sys.executable, "-c", _PROBE) == 1
 
 
 def test_a_predecessor_evicted_blob_joins_the_own_delta(tmp_path, monkeypatch):

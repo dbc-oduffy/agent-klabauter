@@ -634,9 +634,9 @@ def test_no_executor_record_python_script_then_directory_pytest_never_denied(rep
 def test_payload_without_session_id_never_adopts_a_process_scoped_ledger(repo, monkeypatch) -> None:
     from coordinator_core.hooks import dispatch_escape
 
-    fallback = dispatch_escape._resolve_session_id_op({})
-    d = session_dir_for(repo / ".git", fallback)
-    d.mkdir(parents=True)
+    assert dispatch_escape._resolve_session_id_op({}) == ""
+    d = session_dir_for(repo / ".git", "")
+    d.mkdir(parents=True, exist_ok=True)
     (d / "dispatched-agents.txt").write_text("abcdef0123456789\tsonnet\tcoordinator:executor\t1\n")
     anon = {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "pytest tests -q"}}
     for _ in range(3):
@@ -817,4 +817,4 @@ def test_deny_text_names_unresolved_dollar_cause() -> None:
     assert g._unresolved_dollar_script("python3 $NOPE_X1/a.py go") == "$NOPE_X1/a.py"
     assert g._unresolved_dollar_script("python3 a.py go") == ""
     text = render(g._deny_record("/s/sentinel", "$NOPE_X1/a.py"), Audience.EM)["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "unresolved $ variable" in text and "basename" in text
+    assert "Set in the environment" in text and "$NOPE_X1/a.py" in text

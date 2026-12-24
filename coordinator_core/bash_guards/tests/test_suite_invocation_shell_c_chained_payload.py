@@ -40,12 +40,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return str(tmp_path)
 
 
-def _verdict(cmd: str, cwd: str):
+def _verdict(cmd: str, cwd: str, agent_type: str = "coordinator:executor") -> "str | None":
     res = guard.check({
         "tool_name": "Bash",
         "session_id": "e641c238-68e3-480a-9e44-3ed73e8c5c94",
         "agent_id": "agent-1",
-        "agent_type": "coordinator:executor",
+        "agent_type": agent_type,
         "cwd": cwd,
         "tool_input": {"command": cmd},
     })
@@ -81,12 +81,13 @@ def test_file_scoped_chained_payload_is_not_denied_like_its_unwrapped_chain(repo
     assert _tiers(wrapped, repo) == _tiers(unwrapped, repo)
 
 
-def test_executor_is_refused_a_file_scoped_chained_payload_by_the_verdict(repo, real_verdict) -> None:
+def test_the_verdict_admits_an_executor_file_scoped_chained_payload_and_refuses_a_reviewer(repo, real_verdict) -> None:
     for cmd in (
         "python -m pytest tests/test_a.py; echo exit=$?",
         'bash -c "python -m pytest tests/test_a.py; echo exit=$?"',
     ):
-        assert _verdict(cmd, repo) == "deny"
+        assert _verdict(cmd, repo) != "deny"
+        assert _verdict(cmd, repo, "coordinator:code-reviewer") == "deny"
 
 
 def test_single_segment_payload_behaves_as_before(repo) -> None:

@@ -32,6 +32,7 @@
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-family-stage-prompt-preamble.py", "op": "hooks.guard_family_stage_prompt_preamble", "status": "port", "deny_key": null, "row": "C6"},
   {"event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "guard-codex-exec-windows-sandbox.py", "op": "hooks.guard_codex_exec_windows_sandbox", "status": "port", "deny_key": null, "row": "C4"},
   {"event": "PreToolUse", "matcher": "Agent", "script": "door_launch.py", "op": "hooks.guard_agent_route_admission", "status": "door-confirmed", "deny_key": null, "row": "C0"},
+  {"event": "PreToolUse", "matcher": "Bash|PowerShell|mcp__project-rag__.*|mcp__project_rag__.*", "script": "door_launch.py", "op": "hooks.guard_engine_corpus_only", "status": "door-confirmed", "deny_key": "guard-engine-corpus-only", "row": "C2"},
   {"event": "PreToolUse", "matcher": "Agent", "script": "door_launch.py", "op": "hooks.guard_ue_specialist_advisory", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PreToolUse", "matcher": "Agent|Workflow", "script": "door_launch.py", "op": "hooks.guard_brief_prescribed_method", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PreToolUse", "matcher": "Bash|mcp__.*example-game-repo.*", "script": "door_launch.py", "op": "hooks.guard_editor_python_direct", "status": "door-confirmed", "deny_key": null, "row": "C0"},

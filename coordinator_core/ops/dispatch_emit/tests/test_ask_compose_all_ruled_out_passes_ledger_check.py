@@ -28,11 +28,12 @@ def _script(monkeypatch) -> str:
 
 
 def _halt(script: str) -> str:
+    """The verdict-judging ledger-check halt: the only one that branches on `_emptyVerdict`."""
     start = -1
     while True:
         start = script.index("halted: 'ledger-check'", start + 1)
         text = script[start : script.index("}; }", start)]
-        if "late_rows unavailable" not in text:
+        if "_emptyVerdict" in text:
             return text
 
 

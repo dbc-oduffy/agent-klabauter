@@ -321,13 +321,13 @@ class TestForLoopWrappingFindExec:
         assert "permissionDecisionReason" not in hso
         ctx = hso["additionalContext"]
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration/pipe stage" in ctx
 
     def test_advises_on_macos_too(self) -> None:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_FIND_EXEC_CMD), host_is_windows=False)
         ctx = _advisory_context(out)
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration/pipe stage" in ctx
 
 
 class TestForLoopBareGlobStaysAdvisoryOnly:
@@ -341,7 +341,7 @@ class TestForLoopBareGlobStaysAdvisoryOnly:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration/pipe stage" in ctx
 
     def test_advises_on_macos_too(self) -> None:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=False)
@@ -352,14 +352,13 @@ class TestForLoopBareGlobStaysAdvisoryOnly:
         """Worklist Row P4: the bare-glob for-loop fallback is
         architecturally capped at a generic skeleton, decided explicitly
         (see `_FOR_LOOP_GENERIC_SUMMARY`'s own comment block) rather than
-        promoted -- this pins that the example still names itself as a
-        template ("do the per-item work") and never claims a concrete,
+        promoted -- this pins that the example body stays elided and never claims a concrete,
         command-specific translation exists for the actual glob/body in
         front of it."""
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
         assert "glob.glob" in ctx
-        assert "do the per-item work in-process" in ctx
+        assert 'for f in glob.glob("*.txt"):\\n    ...' in ctx
         example_line = ctx[ctx.index(" Example: ") :]
         assert 'rm "$f"' not in example_line
         assert "..." in example_line or "'..." in ctx

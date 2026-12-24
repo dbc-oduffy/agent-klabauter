@@ -1,4 +1,5 @@
-"""Two halted runs withholding one path against each other: the path lands whole; a one-sided hold names the route."""
+"""Halted holds on one path: a mutual hold commits the run record and leaves the path dirty; a one-sided hold reports
+the path not landed and names the holder."""
 
 from __future__ import annotations
 
@@ -49,11 +50,14 @@ def test_a_halted_holder_withholding_the_path_lands_naming_it_in_provenance(repo
 
     out, head = gate._land_dirty(repo)
 
-    assert out["committed"] is True, out
-    assert out.get("refused") is None, out
+    assert out.get("refused") == "land-not-landed", out
+    assert out["committed"] is not True and "already_landed" not in out, out
+    assert out["unlanded_paths"] == [PATH], out
     assert holder in str(gate._prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), out
     assert "Mutual hold" not in str(out), out
-    assert prod._git(["rev-parse", "HEAD"], repo).strip() != head
+    moved = prod._git(["diff", "--name-only", head, "HEAD"], repo).split()
+    assert all(p.startswith("state/warp/") for p in moved), moved
+    assert (repo / PATH).read_text(encoding="utf-8") == "x = 1\n"
 
 
 def test_a_live_landing_run_is_held_by_a_halted_holder_even_when_the_mirror_view_names_it_first(repo, monkeypatch):

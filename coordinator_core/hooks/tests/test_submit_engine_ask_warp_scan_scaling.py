@@ -149,7 +149,9 @@ def test_unmarked_emitted_run_is_found_by_the_live_run_index_without_listing_sta
     assert live_run_index.add(repo, INDEXED_RUN, time.time())
     seen = _forbid_listing(monkeypatch, repo / RECORD_DIR_ROOT)
 
-    assert mod._unmarked_emitted_run(repo, SIZING) == INDEXED_RUN
+    # A staged run with no token record counts as spent: found as a candidate, not offered for resume.
+    assert mod._unmarked_emitted_run(repo, SIZING, include_spent=True) == INDEXED_RUN
+    assert mod._unmarked_emitted_run(repo, SIZING) is None
     assert seen == []
 
 
@@ -168,7 +170,7 @@ def test_unmarked_emitted_run_refuses_what_is_marked_landed_or_another_sizings(r
 def test_unmarked_emitted_run_in_neither_store_is_not_found(repo):
     _stage(repo, TOKEN_RUN, "staged")  # on disk, but no token record and no live-run-index entry
 
-    assert mod._unmarked_emitted_run(repo, SIZING) is None
+    assert mod._unmarked_emitted_run(repo, SIZING, include_spent=True) is None
 
 
 def test_the_answer_does_not_depend_on_how_many_run_dirs_state_warp_retains(tmp_path):

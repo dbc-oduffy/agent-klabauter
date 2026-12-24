@@ -41,6 +41,7 @@ import pytest
 # test_repair_archived_verbs.py's own guard; this module reaches the same
 # registry, including the new "handoff.repair_deployment_state" op).
 import coordinator_core.ops.handoff_stamp  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ops.handoff_stamp import _repair_live_deployment_state_handler
 from coordinator_core.win_portability import no_console_creationflags
@@ -64,7 +65,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args), cwd=str(repo), capture_output=True, check=True,
             **no_console_creationflags(),
         )

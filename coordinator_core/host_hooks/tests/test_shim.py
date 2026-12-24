@@ -208,8 +208,9 @@ def test_cold_codex_apply_patch_reaches_the_write_guard(monkeypatch: pytest.Monk
     target = Path(tmp_path.anchor) / "zz-shim-new-dir" / "f.txt"
     patch = "*** Begin Patch\n*** Add File: %s\n+x\n*** End Patch" % target
     payload = {**CODEX_LS, "cwd": str(tmp_path), "tool_name": "apply_patch", "tool_input": {"command": patch}}
-    assert shim.run("codex", json.dumps({**payload, "agent_id": "sub-1"}))["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert shim.run("codex", json.dumps(payload)) == {}
+    # The drive-root rule holds for the top-level session as for a subagent.
+    for sent in ({**payload, "agent_id": "sub-1"}, payload):
+        assert shim.run("codex", json.dumps(sent))["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.deliberate_wall_clock(reason="bounds the shim dial budget against an engine that never answers; waiting burns no CPU")
@@ -445,13 +446,15 @@ def test_warm_evaluation_names_the_guards_the_engine_reported_and_never_forwards
     assert seen and seen[0]["params"]["payload"]["trace_guards"] is True
 
 
-def test_the_op_names_the_guards_its_chain_ran_only_for_a_requester() -> None:
+def test_the_op_names_the_guards_its_chain_ran_only_for_a_requester(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import asyncio
+
+    monkeypatch.chdir(tmp_path)
 
     from coordinator_core.ops import warm_guard_evaluate as op
 
     payload = {"tool_name": "Bash", "tool_input": {"command": "git checkout -b example-operator/machine-a/2026-11-22"},
-               "cwd": str(Path.cwd()), "session_id": "trace-test", "env": {}, "permission_mode": None}
+               "cwd": str(tmp_path), "session_id": "trace-test", "env": {}, "permission_mode": None}
     asked = asyncio.run(op._warm_guard_evaluate({"payload": {**payload, "trace_guards": True}}))
     plain = asyncio.run(op._warm_guard_evaluate({"payload": dict(payload)}))
     assert "block-noncanonical-branch-creation" in asked.get("guards_evaluated", [])

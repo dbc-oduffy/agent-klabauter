@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 from . import test_percolate_round as base
 
@@ -31,10 +32,13 @@ def _git(cwd: Path, *args: str, hours_ago: int = 0) -> str:
         stamp = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).replace(microsecond=0).isoformat()
         env["GIT_COMMITTER_DATE"] = stamp
         env["GIT_AUTHOR_DATE"] = stamp
-    result = _REAL_RUN(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    kwargs = dict(
+        capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    if args[0] == "rev-parse":  # read while `subprocess.run` is patched
+        result = _REAL_RUN(["git", "-C", str(cwd), "rev-parse", *args[1:]], **kwargs)
+    else:
+        result = git_setup.run(["git", "-C", str(cwd), *args], **kwargs)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 

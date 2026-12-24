@@ -25,7 +25,7 @@ def _doe_plugin_root() -> Path | None:
     candidates = (
         [Path(override)]
         if override
-        else [Path(__file__).resolve().parents[3].parent / "DoE-claude" / "coordinator"]
+        else [Path(__file__).resolve().parents[3].parent / "coordinator-content-repo" / "coordinator"]
     )
     for cand in candidates:
         if (cand / _SUP_REL).is_file():

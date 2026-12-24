@@ -1,6 +1,7 @@
 """The `--fire` CLI sites, the tranche chain fire and the plan-chain runner route natively for a Claude submitter and name `no_native_path` otherwise."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,19 @@ from coordinator_core.agent_pipe import bridge, roster
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import failed_fire_halt, tranche_chain
 from coordinator_core.ops.workflow_fire import fire as fire_module
-from coordinator_core.ops.workflow_fire import headless
+from coordinator_core.ops.workflow_fire import headless, native_route
 
 _SCRIPT = "state/run-1.workflow.mjs"
+
+
+class _OsNamed:
+    """`os` with another `name`, for one module's binding; the process-global `os` is untouched."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
 
 
 @pytest.fixture
@@ -42,7 +53,8 @@ def test_cli_fire_hands_a_claude_submitter_the_native_call_and_spawns_nothing(wo
     assert record["native"] is True
     assert record["native_call"].startswith("Workflow(")
     assert world["fired"] == []
-    assert len(world["sent"]) == 1 and record["native_call"] in world["sent"][0].content
+    assert len(world["sent"]) == 1
+    assert native_route.minted_start_command("run-1") in world["sent"][0].content
 
 
 @pytest.mark.parametrize("kind", ["codex", "agy", "grok"])
@@ -78,12 +90,10 @@ def test_tranche_chain_default_fire_stays_headless_for_codex_and_names_it(world:
 
 
 def test_native_route_for_a_claude_submitter_does_not_depend_on_the_os(world: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
-
     from coordinator_core.ops.workflow_fire import native_route
 
     _bind(world, "claude")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(native_route, "os", _OsNamed("nt"))
     route = native_route.resolve("em-session")
     call = native_route.native_call(_SCRIPT, {}, "run-1")
     monkeypatch.undo()

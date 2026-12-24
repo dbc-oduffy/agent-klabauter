@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git.ignore_match import IgnoreMatcher
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -34,7 +35,7 @@ def _isolated_git_env(tmp_path, monkeypatch):
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args],
         cwd=root,
         capture_output=True,

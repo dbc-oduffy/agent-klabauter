@@ -445,8 +445,19 @@ def _run_when_applies_command(rest: "list[str]", legs: "list[str]") -> int:
     if not rest or rest[0] != "--" or len(rest) < 2:
         sys.stderr.write("hook-run: --when-applies needs `-- <command>` after it\n")
         return 1
+
+    def _descriptor_or_devnull(stream) -> int:
+        try:
+            return stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return subprocess.DEVNULL
+
     # trap: with CREATE_NO_WINDOW and no explicit handles, a Windows child gets none of our streams.
-    streams: dict = {"stdin": 0, "stdout": 1, "stderr": 2}
+    streams: dict = {
+        "stdin": 0,
+        "stdout": _descriptor_or_devnull(sys.stdout),
+        "stderr": _descriptor_or_devnull(sys.stderr),
+    }
     if all(leg in _RETIRED_LEGS for leg in legs):
         raw = sys.stdin.buffer.read()
         if _is_submission(raw) is False:

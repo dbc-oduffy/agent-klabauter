@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -331,6 +332,8 @@ def test_cli_delegates_repo_to_reap_main(monkeypatch, argv):
 
 def test_cli_failure_is_exit_one_and_engine_unavailable_is_exit_one(monkeypatch):
     cli = _load_cli()
+    # A real start puts the script's own folder on sys.path.
+    monkeypatch.syspath_prepend(str(Path(cli.__file__).parent))
 
     def boom(_args):
         raise ValueError("no record")
@@ -426,6 +429,22 @@ def test_unresolved_pin_is_unrun_naming_the_pin_never_the_engine_interpreter(rep
     assert record.unrun[row].startswith("pinned interpreter unresolved: /no/such/python-xyz")
 
 
+def test_a_member_whose_parameter_id_holds_spaces_is_green_when_it_passes_and_red_when_it_fails(tmp_path):
+    (tmp_path / "test_p.py").write_text(
+        "import pytest\n\n@pytest.mark.parametrize('c', ['rm -rf ./a', 'ln -f b'])\n"
+        "def test_x(c):\n    assert c != 'ln -f b', '[1] - [2]'\n"
+    )
+    argv = [sys.executable, "-m", "pytest", *reap_green._PYTEST_FLAGS, "test_p.py"]
+    out = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    verdicts: dict = {}
+    reap_green._record_run(["test_p.py"], 1, out, verdicts)
+
+    def verdict(param):
+        return reap_green._row_verdict([("test_p.py", f"test_p.py::test_x[{param}]")], verdicts)[0]
+
+    assert (verdict("rm -rf ./a"), verdict("ln -f b"), verdict("rm -rf")) == ("green", "red", "unrun")
+
+
 def test_unparsed_failure_records_pytests_own_error_line_bounded_to_one_line():
     verdicts: dict = {}
     out = "collecting ...\nERROR: file or directory not found: tests/x.py\n" + "tail\n" * 3
@@ -453,3 +472,14 @@ def test_main_prints_no_nothing_ran_line_when_a_row_settled(monkeypatch, capsys)
     monkeypatch.setattr(reap_green, "reap", lambda root, *, budget: record)
     reap_green.main(["R"])
     assert "nothing ran" not in capsys.readouterr().out
+
+
+def test_a_new_head_reaches_unrun_rows_before_the_last_pass_reds(repo, spawns):
+    bad = _row(repo, "bad", "Failing tests:\n- tests/test_bad.py::test_nope")
+    good = _row(repo, "good", "Failing tests:\n- tests/test_good.py::test_ok")
+    first = reap_green.reap(repo, chunk_files=1, budget=0)
+    assert first.red == (bad,) and first.unrun == {good: "budget"}
+
+    (repo / ".git" / "refs" / "heads" / "main").write_text("b" * 40 + "\n")
+    second = reap_green.reap(repo, chunk_files=1, budget=0)
+    assert second.green == (good,) and second.unrun == {bad: "budget"}

@@ -20,7 +20,9 @@ from coordinator_core.ops.dispatch_emit import (
     emit,
     prompt_fragments,
 )
+from coordinator_core.ops.dispatch_emit.acceptance_gate import DEMOTE_RED_JS, demote_red
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import compact_staging
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.warm.caller_context import resolve_caller_context
 
 _REPO_ROOT = str(Path(ask_compose.__file__).resolve().parents[3])
@@ -284,6 +286,71 @@ def test_split_script_returns_what_the_whole_script_returns(monkeypatch, tmp_pat
     assert json.loads(whole)["acc"] == 42 and split == whole
 
 
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_demotion_code_staged_in_the_spill_tier_names_the_command_then_the_receipt_hint_and_no_pointer(tmp_path):
+    command = "python -m pytest coordinator_core/test_machine_resolver.py -q"
+    items = [{"id": "R1", "status": "met"}]
+    results = [{"row_id": "C1", "register_rows": ["R1"], "command": command}]
+    sink: dict = {}
+    stager, decl = compact_staging(sink, "/repo/state/warp/run")
+    token = ask_compose._SPILL.set(True)
+    try:
+        staged = ask_compose._stage_residual_runs(DEMOTE_RED_JS, stager)
+    finally:
+        ask_compose._SPILL.reset(token)
+    program = tmp_path / "demote.js"
+    program.write_text(
+        f"{decl}\n{staged}\n"
+        f"process.stdout.write(JSON.stringify(_demoteRed({json.dumps(items)}, {json.dumps(results)})));\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [_NODE, str(program)], capture_output=True, text=True, timeout=60, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    remaining = json.loads(done.stdout)[0]["remaining"]
+    assert remaining == demote_red(items, results)[0]["remaining"]
+    assert remaining == [
+        f'acceptance exit unreported: {command} (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")'
+    ]
+    assert ".md in full" not in remaining[0] and sink == {}
+
+
+@pytest.mark.parametrize("floor, degraded, spill", [(None, False, False), (64, True, False), (64, True, True)])
+def test_a_composed_script_carries_the_receipt_hint_inline_in_every_tier(monkeypatch, floor, degraded, spill):
+    row = {"row_id": "C1", "register_rows": ["R1"], "argv": ["python", "-m", "pytest"], "command": "python -m pytest"}
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [row])
+    tokens = [
+        (ask_compose._DEGRADED, ask_compose._DEGRADED.set(degraded)),
+        (ask_compose._SPILL, ask_compose._SPILL.set(spill)),
+    ]
+    if floor is not None:
+        tokens.append((ask_compose._STAGE_FLOOR, ask_compose._STAGE_FLOOR.set(floor)))
+    sink: dict = {}
+    try:
+        script = ask_compose.compose_ask_script(
+            repo_root="REPO",
+            prompt=None,
+            sizing_rel="state/sizings/x.yaml",
+            run_id=_RUN_ID,
+            session_id=None,
+            staged_out=sink,
+            wrap_stage=lambda _t: ("  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size", "Plan"]),
+            plan_blitz_text="stub",
+            **REVIEW_KW,
+        )
+    except ask_compose._OverCap as exc:
+        script = exc.script
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+    assert "acceptance-receipt: exit=<n> command=<command>" in script
+    assert not any(body.startswith(" (EM: append evidence") for body in sink.values())
+
+
 def test_a_script_reading_a_staged_prompt_the_sink_lacks_is_refused():
     with pytest.raises(ask_compose_split.SplitRefused, match="p-gone"):
         ask_compose_split.split_over_cap("const t = _readStagedPrompt('p-gone');\n", {}, _RECORD, cap=100)
@@ -295,7 +362,27 @@ def test_one_statement_over_the_child_ceiling_refuses(monkeypatch):
         ask_compose_split.split_over_cap(_flow_script(statements=4, pad=20_000), {}, _RECORD, repo_root="/r", cap=40_000)
 
 
+def test_an_over_cap_ask_is_refused_naming_the_headless_route_while_the_split_is_unproven(monkeypatch):
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 60_000)
+    monkeypatch.setattr(ask_compose, "SPLIT_PROVEN", False)
+    monkeypatch.setattr(ask_compose, "_split_over_cap", lambda *_a, **_k: pytest.fail("an unproven split was composed"))
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out, run_id, repo_root):
+        staged_out["kept"] = "body"
+        raise ask_compose._OverCap("composed ask script is over the cap", None, _flow_script())
+
+    sink = {"existing": "keep"}
+    with pytest.raises(ask_compose._OverCap) as exc:
+        compose(staged_out=sink, run_id="run-1", repo_root="/r")
+
+    text = str(exc.value)
+    assert "unproven" in text and '"executor": "headless"' in text and "resume_run_id" in text and text.endswith(ask_compose.SPILL_TIER_SUFFIX)
+    assert sink == {"existing": "keep"}
+
+
 def test_the_final_tier_files_children_in_the_sink_and_returns_the_parent(monkeypatch):
+    monkeypatch.setattr(ask_compose, "SPLIT_PROVEN", True)
     monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 60_000)
     script = _flow_script()
@@ -314,6 +401,7 @@ def test_the_final_tier_files_children_in_the_sink_and_returns_the_parent(monkey
 
 
 def test_the_final_tier_refuses_with_an_untouched_sink_when_no_split_fits(monkeypatch):
+    monkeypatch.setattr(ask_compose, "SPLIT_PROVEN", True)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 200)
 
     @ask_compose._overflow_tier

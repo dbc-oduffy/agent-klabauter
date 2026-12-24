@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_index import parse_index_identity
 from pathlib import Path
 
@@ -29,8 +30,8 @@ _LF = b"alpha\nbeta\ngamma\n"
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
+    return git_setup.real_git(
+        ["git", *args], reason="git's own index stat bytes are under test", cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 
 

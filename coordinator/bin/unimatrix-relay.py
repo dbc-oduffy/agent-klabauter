@@ -830,7 +830,8 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
 
     With both `expected_session_id` and `expected_name_digest` (`send-session`), a pid that holds no entry of the
     addressed session is re-resolved to the live session now holding that sessionId (a rename keeps it), else
-    the unique live session answering to the name; neither exits `name gone: <name-digest>`.
+    the unique live session answering to the name; neither exits `name gone: <name-digest>`. A sessionId
+    match under another name is refused (`target mismatch`) while another live session holds the addressed name.
     """
     def refuse(message):
         record_delivery({"ok": False, "pid": pid, "session": expected_session_id, "error": message})
@@ -870,19 +871,23 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
         found = target.get("sessionId")
         refuse(f"{TARGET_MISMATCH}: pid {pid} holds session {found} ({target.get('name')}), "
                f"not addressed session {expected_session_id}")
-    renamed = (expected_session_id is not None and target.get("sessionId") == expected_session_id
-               and not _name_matches(_exported_name(target), expected_name_digest or ""))
     if expected_name_digest is not None:
         name = _exported_name(target)
-        if not renamed and not _name_matches(name, expected_name_digest):
-            refuse(f"{TARGET_MISMATCH}: pid {pid} holds {name}, not the addressed session")
         same = []
         for p, d, _ in entries():
             n = _exported_name(d)
             if (not (d.get("macSocketPath") or d.get("unimatrixMirror"))
                     and _name_matches(n, expected_name_digest)):
                 same.append(p)
-        if len(same) > 1 and not renamed:
+        # A sessionId match under another name is a rename only while nothing else answers to the addressed one.
+        renamed = (expected_session_id is not None and target.get("sessionId") == expected_session_id
+                   and not _name_matches(name, expected_name_digest))
+        if renamed and same:
+            refuse(f"{TARGET_MISMATCH}: session {expected_session_id} is now {name}, and pid "
+                   f"{','.join(map(str, same))} holds the addressed name")
+        if not renamed and not _name_matches(name, expected_name_digest):
+            refuse(f"{TARGET_MISMATCH}: pid {pid} holds {name}, not the addressed session")
+        if len(same) > 1:
             refuse(f"ambiguous: {len(same)} live sessions named {name} (pids {','.join(map(str, same))})")
     if expected_name_digest is not None:
         answer = _router_resolve(name) if isinstance(name, str) else None
@@ -1589,10 +1594,16 @@ def send_mux(stdin, stdout) -> None:
 SEND_MUX_IDLE_WATCHDOG_SECONDS = 120
 
 
+def _switched_off() -> bool:
+    try:
+        from _unimatrix.off_switch import is_off
+    except ImportError:  # a lone copy of the relay runs without the package
+        return False
+    return is_off()
+
+
 def _serve_send_mux(stdin, stdout, arm, handover=None, pending=b"") -> None:
     """One SSH forced command, with the normal named send checks on every request."""
-    from _unimatrix.off_switch import is_off
-
     reader = _LineReader(stdin, pending)
     while True:
         arm(SEND_MUX_IDLE_WATCHDOG_SECONDS)
@@ -1600,7 +1611,7 @@ def _serve_send_mux(stdin, stdout, arm, handover=None, pending=b"") -> None:
             line = reader.readline(512 * 1024 + 1)
         finally:
             arm(0)
-        if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or is_off():
+        if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or _switched_off():
             return
         if handover is not None and handover.due():
             unread = base64.b64encode(line + bytes(reader.buffer)).decode()
@@ -2162,7 +2173,8 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, 
             ps = proc_start(pid)
             if ps is None:
                 ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                                    capture_output=True, text=True, check=True).stdout.strip()
+                                    capture_output=True, text=True, check=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
             domain, key_name = pid_domain(), key_file_name(pid, path)
         entry.update(pid=pid, procStart=ps, pidDomain=domain,
                      messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client)
@@ -3055,6 +3067,16 @@ _PIN_UNREAD = object()
 _PIN_CACHE = {}
 
 
+def _place_engine() -> None:
+    """Put the engine on sys.path when lib/ sits beside this script; callers fall back when it does not."""
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+    except ImportError:
+        return
+    ensure_engine_on_path(__file__)
+
+
 def _pin_value():
     """The machine-local `unimatrix.python` value when it names a file, else None; one read per settings home."""
     home = str(settings_home())
@@ -3062,6 +3084,7 @@ def _pin_value():
         reader = settings_home() / "bin" / "_machine_local.py"
         val = None
         if reader.is_file():
+            _place_engine()
             try:
                 from coordinator_core import machine_local_spawn
 
@@ -3085,7 +3108,7 @@ def forced_command_interpreter(pin_value=_PIN_UNREAD):
     elif pin_value:
         found = pin_value
     elif sys.platform == "darwin":
-        found = next((p for p in HOMEBREW_PYTHONS if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+        found = next((p for p in HOMEBREW_PYTHONS if os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK))), None)
     else:
         found = None
     return found or sys.executable
@@ -3418,10 +3441,11 @@ def _ram_linux():
     return total, fields.get("MemAvailable", fields.get("MemFree"))
 
 
-def _ram_darwin():
+def _ram_darwin() -> tuple:
     total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
-                               timeout=3).stdout.strip())
-    vm = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3).stdout
+                               timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip())
+    vm = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     page = re.search(r"page size of (\d+) bytes", vm)
     size = int(page.group(1)) if page else 4096
     pages = 0
@@ -3555,6 +3579,7 @@ def _win_load(cpu_times=None, proc_times=None, sleep=None, now=None) -> dict:
 
 
 def _read_cpu_pct() -> float | None:
+    _place_engine()
     try:
         from coordinator_core.group_em import capacity_probe
     except ImportError:
@@ -3567,6 +3592,7 @@ def _read_cpu_pct() -> float | None:
 
 
 def _read_load5() -> float | None:
+    _place_engine()
     try:
         from coordinator_core.group_em import box_load
     except ImportError:
@@ -3589,25 +3615,16 @@ def _ps_top_cpu(out: str) -> list:
 
 
 def _read_top_cpu() -> list:
+    _place_engine()
     try:
         from coordinator_core.group_em import capacity_probe
     except ImportError:
         if sys.platform == "win32":
             return _win_load()["top_cpu"]
         proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pcpu=,comm="], capture_output=True, text=True,
-                              timeout=_PS_TIMEOUT_S)
+                              timeout=_PS_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return _ps_top_cpu(proc.stdout)
     return capacity_probe._top_cpu()
-
-
-def _place_engine() -> None:
-    """Put the engine on sys.path when lib/ sits beside this script; callers fall back when it does not."""
-    try:
-        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
-        from cc_invoke import ensure_engine_on_path
-    except ImportError:
-        return
-    ensure_engine_on_path(__file__)
 
 
 def _read_engine_sample() -> dict:
@@ -3764,8 +3781,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    from _unimatrix.off_switch import is_off as _unimatrix_off
-    if _unimatrix_off() and not any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
+    if _switched_off() and not any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
         raise SystemExit(0)
     if any(_a in ("-h", "--help") for _a in sys.argv[1:]):
         print("usage: unimatrix-relay [-h]\nunimatrix relay daemon")

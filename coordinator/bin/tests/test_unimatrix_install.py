@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import time
-import time
 import tomllib
 import types
 from pathlib import Path
@@ -51,6 +50,16 @@ def _ship_registry(engine_root):
     target = Path(engine_root).joinpath(*ui.HOST_REGISTRY_REL)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_registry_file(), target)
+
+
+class _OsNamed:
+    """`os` with another `name`, for one module's binding; the process-global `os` is untouched."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
 
 
 @pytest.fixture(autouse=True)
@@ -593,7 +602,7 @@ def test_macos_prefers_homebrew_python_over_stub(monkeypatch, tmp_path):
     brew.chmod(0o755)
     monkeypatch.setattr(ui, "HOMEBREW_PYTHONS", (str(tmp_path / "absent"), str(brew)))
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(ui._lib("python_interp"), "os", _OsNamed("posix"))
     assert ui.forced_command_interpreter() == str(brew)
     monkeypatch.setattr(ui, "HOMEBREW_PYTHONS", (str(tmp_path / "absent"),))
     assert ui.forced_command_interpreter() == sys.executable
@@ -1211,7 +1220,8 @@ def test_runtime_status_names_the_server_constant_when_entry_present(runtime_box
     from coordinator_core.install.host_targets import MCP_SERVER_NAME
     root, hp = runtime_box
     _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
-    _codex_toml_beside(hp).write_text(f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "{host_install_codex.expected_url(os.environ)}"\n', encoding="utf-8")
+    url = host_install_codex.expected_url(os.environ)
+    _codex_toml_beside(hp).write_text(f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "{url}"\n', encoding="utf-8")
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     assert f"Codex runtime: {MCP_SERVER_NAME} MCP present" in out.getvalue()
@@ -5917,6 +5927,22 @@ def test_gate_refuses_a_second_reexec(monkeypatch, tmp_path):
     assert "3.11" in str(exc.value.code)
 
 
+@pytest.mark.parametrize("has_stdout", [True, False])
+def test_reexec_on_windows_hands_the_child_both_streams_and_relays_its_exit_code(monkeypatch, has_stdout):
+    stdout = types.SimpleNamespace(fileno=lambda: 11) if has_stdout else None
+    stderr = types.SimpleNamespace(fileno=lambda: 12)
+    monkeypatch.setattr(ui, "sys", types.SimpleNamespace(platform="win32", stdout=stdout, stderr=stderr))
+    seen = []
+    monkeypatch.setattr(ui.subprocess, "call", lambda argv, **kw: seen.append((argv, kw)) or 7)
+    with pytest.raises(SystemExit) as exc:
+        ui._reexec("py", ["x.py", "--install"])
+    assert exc.value.code == 7
+    [(argv, kw)] = seen
+    assert argv == ["py", "x.py", "--install"]
+    assert kw["stdout"] == (11 if has_stdout else subprocess.DEVNULL)
+    assert kw["stderr"] == 12
+
+
 def test_gate_probe_accepts_this_interpreter_and_rejects_a_missing_one(tmp_path):
     assert ui._runs_modern(sys.executable) is True
     assert ui._runs_modern(str(tmp_path / "absent")) is False
@@ -6599,6 +6625,7 @@ def test_agy_enrollment_and_registration_load_the_engine_module_from_the_engine_
     assert ui.enroll_agy_runtime(root, consent=True) == 0
     agy = [entry for entry in loaded if entry[1] == "host_install_agy"]
     assert agy and all(entry == (root, "host_install_agy") for entry in agy)
+    assert all(Path(entry_root) == root for entry_root, _ in loaded), loaded
     loaded.clear()
     ui.register_agy_plugin(seen["tree"], tmp_path / "plugins.json", io.StringIO(), check=True, engine_root=tmp_path / "eng")
     assert loaded == [(tmp_path / "eng", "host_install_agy")]
@@ -6966,13 +6993,15 @@ def test_install_refuses_a_locally_edited_installer_copy_and_leaves_its_bytes(mo
 
 def test_engine_holds_blob_knows_a_committed_revision_and_not_an_edit(tmp_path):
     import subprocess
+    from coordinator_core.testing import git_setup
+
     repo = tmp_path / "shipped-engine"
     (repo / "coordinator" / "bin").mkdir(parents=True)
     shipped = repo / "coordinator" / "bin" / ui.INSTALLER_NAME
     shipped.write_bytes(b"# installer v1\n")
     try:
         for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v1"]):
-            subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True, timeout=60)
+            git_setup.run(["git", "-C", str(repo), *argv], check=True, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         pytest.skip("git unavailable")
     shipped.write_bytes(b"# installer v2\n")
@@ -7844,8 +7873,8 @@ def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_r
 
 
 def test_seed_host_status_line_refuses_ephemeral_settings_home_into_non_ephemeral_config(tmp_path, monkeypatch):
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    # Trap: under the suite's redirected TEMP, tmp_path is not under gettempdir(), which is what the guard reads.
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(Path(ui.tempfile.gettempdir()) / tmp_path.name / "settings"))
     monkeypatch.setattr(ui, "_footer_write", lambda *a, **k: pytest.fail("must not write"))
     cfg = (
         Path("C:/Users/someone/.gemini/antigravity-cli/settings.json")  # external-constraint: abs-path-ok: synthetic non-ephemeral host config fixture, never opened
@@ -7888,3 +7917,16 @@ def test_owned_hook_script_matches_retired_settings_home_and_grok_seed_cleans_le
     split_grok = tmp_path / ".grok" / "hooks" / "coordinator.json"
     assert ui.seed_grok_hook(split_grok, tmp_path / "dest") == "created"
     assert "PreToolUse" not in json.loads(legacy_grok.read_text(encoding="utf-8")).get("hooks", {})
+
+
+def test_record_running_engine_reports_a_refused_write(monkeypatch, tmp_path):
+    root = tmp_path / "it's-engine"
+    reader = root / "coordinator" / "templates" / "bin" / "_machine_local.py"
+    reader.parent.mkdir(parents=True)
+    shutil.copy2(ui._BIN_DIR.parent / "templates" / "bin" / "_machine_local.py", reader)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.setattr(ui, "running_stamped_engine", lambda: str(root))
+    out = io.StringIO()
+    assert ui.record_running_engine(out) is None
+    assert f"could not record repos.agent_klabauter = {root}: " in out.getvalue()
+    assert not (tmp_path / "registry" / "registry.local.toml").exists()

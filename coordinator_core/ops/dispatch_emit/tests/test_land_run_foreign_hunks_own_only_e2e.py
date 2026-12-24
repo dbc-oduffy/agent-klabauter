@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
+    RECORD_DIR_ROOT,
     RUN_DIR_ROOT,
     StageManifest,
     measured_rev_record_path,
@@ -69,10 +70,13 @@ def _stage(root) -> str:
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
     manifest = StageManifest(
-        run_dir=f"{RUN_DIR_ROOT}/{RUN}", rows=(), review_declared_paths=(),
-        marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", write_baseline=baseline,
+        run_dir=f"{RUN_DIR_ROOT}/{RUN}", rows=(), review_declared_paths=tuple(LANDING),
+        marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", write_baseline=baseline, foreign_at_baseline=dict(baseline),
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
+    # Trap: the clean export reads the manifest beside measured-rev.json, in the record dir.
+    kept = {**manifest.to_json(), "head_sha": _git(root, "rev-parse", "HEAD").strip()}
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(kept))
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)

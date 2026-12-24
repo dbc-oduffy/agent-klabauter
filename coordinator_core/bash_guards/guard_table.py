@@ -29,6 +29,8 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "block-worktree-creation": ("worktree",),
     "p4-verb-fence": ("p4", "git", "attrib", "chmod", "encodedcommand"),
     "block-approval-sentinel-creation": ("doctrine-edit-approved", "doctrine_edit_gate", "guard_level", "machine_local_coordinator_", "xargs", "sh", "python"),
+    "block-doctrine-guard-lowering": ("doctrine",),
+    "refuse-unrecordable-detached-spawn": ("&", "nohup", "setsid", "disown", "start-process", "saps", "start", "sajb", "-asjob"),
     "block-worktree-sentinel-creation": ("override-worktree-guard", "xargs", "sh", "python"),
     "block-stash-destruction": ("stash",),
     "block-perforce-submit": ("p4", "submit", "shelve"),

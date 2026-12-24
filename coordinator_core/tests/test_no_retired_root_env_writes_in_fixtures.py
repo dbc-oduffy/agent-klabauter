@@ -89,6 +89,14 @@ EXCLUDED_PATHS: dict[str, str] = {
         "asserts the override-doc render is INVARIANT to this env var — the "
         "value is set in order to prove it changes nothing."
     ),
+    "bin/tests/test_agent_klabauter_doctor_c14_probes.py": (
+        "asserts the doctor still reports a set-but-retired pin by name; the pin "
+        "is the subject."
+    ),
+    "scripts/tests/test_setup_engine_root_never_source_tree.py": (
+        "asserts the old name is advisory only and does not resolve; the pin is "
+        "the subject."
+    ),
 }
 
 #: Directory names never walked: caches, and the gitignored trees sessions and

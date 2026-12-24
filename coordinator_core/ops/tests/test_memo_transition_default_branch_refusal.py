@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.memo_transition import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -27,7 +28,7 @@ body
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

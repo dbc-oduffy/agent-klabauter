@@ -58,16 +58,10 @@ def _clone_verdict(cwd):
     return None if result is None else result.summary
 
 
-def test_clone_denial_into_occupied_dir_outside_repo_names_no_placeholder(tmp_path: Path) -> None:
-    verdict = _clone_verdict(tmp_path)
-    assert verdict is not None
-    assert "<repo>" not in verdict
-    assert "empty or absent" in verdict
+def test_clone_into_occupied_dir_outside_repo_is_allowed(tmp_path: Path) -> None:
+    assert _clone_verdict(tmp_path) is None
 
 
-def test_clone_denial_into_occupied_dir_inside_repo_names_no_placeholder(tmp_path: Path) -> None:
+def test_clone_into_occupied_dir_inside_repo_is_allowed(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
-    verdict = _clone_verdict(tmp_path)
-    assert verdict is not None
-    assert "<repo>" not in verdict
-    assert "empty or absent" in verdict
+    assert _clone_verdict(tmp_path) is None

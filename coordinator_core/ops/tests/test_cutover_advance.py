@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.cutover_advance import _cutover_advance
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
@@ -51,13 +52,13 @@ def git_repo_root(tmp_path: Path) -> Path:
     """
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_root), capture_output=True, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(repo_root), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "user.email", "cutover-advance-test@agent-klabauter.test"],
         cwd=str(repo_root), capture_output=True, check=True,
     **no_console_creationflags(),
 )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Cutover Advance Test"],
         cwd=str(repo_root), capture_output=True, check=True,
     **no_console_creationflags(),

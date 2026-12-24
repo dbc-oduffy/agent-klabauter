@@ -68,7 +68,10 @@ def test_nothing_restored_is_a_typed_refusal_not_success(tmp_path):
     out = _handler({"run_id": run_id}, root)
 
     assert out["refused"].startswith(RESTORE_NOTHING_REFUSAL) and "a.txt" in out["refused"]
-    assert out["paths"]["a.txt"] == {"status": "skipped", "reason": "missing-own-delta"}
+    assert out["paths"]["a.txt"] == {
+        "status": "skipped",
+        "reason": "refire-own-delta-refused: the path is neither new in the run, journaled, nor in its write baseline",
+    }
 
 
 def test_restore_success_carries_no_refusal(tmp_path):

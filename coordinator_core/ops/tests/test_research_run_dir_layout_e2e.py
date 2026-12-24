@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import _research_layout as layout
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops.research_archive_workdir import _handler as archive_handler
 from coordinator_core.ops.research_close import _handler as close_handler
@@ -28,7 +29,7 @@ _LEGACY_TRAIL = "docs/research/trail/old-run.yaml"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )

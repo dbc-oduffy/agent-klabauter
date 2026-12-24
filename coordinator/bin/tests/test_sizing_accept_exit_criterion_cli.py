@@ -16,8 +16,12 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _BIN_DIR = os.path.dirname(_TESTS_DIR)
 if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
+from coordinator_core.testing import git_setup
 
 cli = importlib.import_module("sizing-accept-exit-criterion")
+
+
+_NEW_BAR = "`coordinator-invoke sizing.accept` records the new bar; `python -m pytest coordinator/tests` passes"
 
 
 class TestHelp(unittest.TestCase):
@@ -107,7 +111,7 @@ class TestStatementOnlyThroughOp(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo = Path(tmp.name)
-        subprocess.run(["git", "init", "-q", str(repo)], check=True,
+        git_setup.run(["git", "init", "-q", str(repo)], check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         sizing = repo / "state" / "sizings" / "20260101-a.yaml"
         sizing.parent.mkdir(parents=True)
@@ -120,7 +124,7 @@ class TestStatementOnlyThroughOp(unittest.TestCase):
             encoding="utf-8",
         )
         params = cli.build_params(
-            ["--sizing", "state/sizings/20260101-a.yaml", "--statement", "New bar.",
+            ["--sizing", "state/sizings/20260101-a.yaml", "--statement", _NEW_BAR,
              "--mode", "ceo"]
         )
         self.assertNotIn("pm_quote", params)
@@ -131,7 +135,7 @@ class TestStatementOnlyThroughOp(unittest.TestCase):
     def test_xs_to_l_statement_only_is_recorded(self):
         result, doc = self._run("S", "spec-dispatch")
         self.assertEqual(result["exit_code"], 0, result)
-        self.assertEqual(doc["exit_criterion"]["statement"], "New bar.")
+        self.assertEqual(doc["exit_criterion"]["statement"], _NEW_BAR)
         self.assertIsNone(doc["exit_criterion"]["accepted"])
 
     def test_xl_hands_on_statement_only_is_refused_by_the_op(self):

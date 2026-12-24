@@ -21,10 +21,10 @@ def _init(path) -> None:
         ("config", "user.name", "t"),
         ("config", "core.autocrlf", "false"),
     ):
-        subprocess.run(["git", *args], cwd=path, check=True)
+        subprocess.run(["git", *args], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (path / "f.txt").write_bytes(b"x\n")
-    subprocess.run(["git", "add", "-A"], cwd=path, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

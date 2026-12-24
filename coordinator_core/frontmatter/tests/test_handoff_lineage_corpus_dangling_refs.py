@@ -44,6 +44,7 @@ from coordinator_core.dag import (
     check_successor_edge,
     _LazyHandoffIdIndex,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.schema_validate import (
     _build_handoff_id_index,
     _check_referential_integrity_id_refs,
@@ -224,9 +225,10 @@ def _pred(successor: str, extra: str = '') -> str:
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 

@@ -483,6 +483,17 @@ def test_default_xs_lane_opts_launch_claude_with_worker_scope(tmp_path: Path, mo
     assert "--strict-mcp-config" in argv
 
 
+def test_a_claude_worker_finds_the_settings_bin_when_the_engine_path_lacks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_bin = tmp_path / "settings" / "bin"
+    settings_bin.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
+    monkeypatch.setenv("PATH", "base")
+    _, env = _scoped_launch(tmp_path, monkeypatch, None)
+    assert env["PATH"].split(os.pathsep)[-2:] == ["base", str(settings_bin)]
+
+
 def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

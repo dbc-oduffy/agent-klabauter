@@ -1,14 +1,14 @@
-"""A peer-held path the halt evicted reaches the clean mirror at HEAD plus the run's own hunk from the
+"""A peer-held path the halt evicted reaches the own-delta overlay at HEAD plus the run's own hunk from the
 withheld-own-delta record, never at HEAD alone and never with the peer's hunk."""
 from __future__ import annotations
 
 import json
 import subprocess
-import sys
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -32,7 +32,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, input=None if stdin is None else stdin,
         **no_console_creationflags(),
@@ -89,17 +89,3 @@ def test_the_own_delta_record_outranks_an_evicted_blob_that_carries_the_peer_hun
     _paths, overrides = cov.own_dirty_tracked_writes(root, RUN, head)
 
     assert overrides.get(SHARED) == OWN_BYTES
-
-
-def test_the_mirror_holds_the_evicted_peer_held_path_at_head_plus_the_own_hunk_only(evicted_repo):
-    root, _record = evicted_repo
-    head = _git(root, "rev-parse", "HEAD").strip()
-    paths, overrides = cov.own_dirty_tracked_writes(root, RUN, head)
-    probe = (
-        "import sys; t = open('src/shared.py', 'rb').read().decode();"
-        "sys.exit(0 if 'line 02 run edit' in t and 'line 18 peer edit' not in t else 3)"
-    )
-
-    ran = cov.run_in_export(root, RUN, paths, [sys.executable, "-c", probe], overrides)
-
-    assert ran.returncode == 0, ran.stderr

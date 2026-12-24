@@ -6,7 +6,7 @@ The authenticated EM session supplies the session and provider. An explicit `ses
 match the authenticated session. `caller` defaults to `<family>-em`, and absolute `cwd` defaults
 to the op's repo root. Unresolved identity returns `bad-request` with `routing_status: routing-unresolved`. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
-`em_rationale`, `em_size`, `stop_after` ("plan" parks the run after planning and is refused on a sizing recorded XS; "none" clears the stop on a resumed run), `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
+`em_rationale`, `em_size`, `stop_after` ("plan" parks the run after planning and is refused on a sizing recorded XS; "none" clears the stop on a resumed run), `chatty`, `cross_repo_approved`, `supersedes`, `writes`, `add_writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
 `executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (omitted: use the authenticated EM's provider; an explicit backend must match it).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
@@ -48,7 +48,7 @@ _SCAFFOLD = {"ask": "", "ask_source": "pm", "em_context": ""}
 
 _EXTRA_KEYS = (
     "em_context", "context", "brief", "brief_file", "route_preference", "em_rationale", "em_size",
-    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh", "after_run",
+    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "add_writes", "resume_run_id", "resume_in_place", "takeover", "fresh", "after_run",
     "preminted_run_id",
 )
 _KNOWN_KEYS = frozenset(
@@ -569,7 +569,8 @@ def _xs_writes_early_refusal(params: dict, repo_root: Optional[Path]) -> Optiona
         arm = resolve_arm(sizing)
     except Exception:  # noqa: BLE001 -- early leg only; the fire gate owns the loud verdict
         return None
-    return xs_writes_refusal(arm, sizing, params.get("writes"))
+    declared = [w for key in ("writes", "add_writes") if isinstance(params.get(key), list) for w in params[key]]
+    return xs_writes_refusal(arm, sizing, declared or params.get("writes"))
 
 
 def _xs_stop_after_early_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
@@ -855,9 +856,12 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         rebound = _with_bound_identity({"session_id": claimed}, repo_root)
         mismatched = rebound.get("session_id") != session_id
     if not session_id or family is None or mismatched:
+        from coordinator_core.ops.dispatch_emit.em_family import mixed_markers_unresolved
+
         refusal = {
             "refused": "bad-request", "routing_status": "routing-unresolved",
-            "reason": "Identity unresolved: submit from an authenticated EM session with a verified session and provider.",
+            "reason": (family is None and vibe_sid is None and mixed_markers_unresolved(repo_root))
+            or "Identity unresolved: submit from an authenticated EM session with a verified session and provider.",
         }
         missing = [key for key, absent in (
             ("session_id", not session_id or mismatched), ("caller", family is None), ("backend", family is None),

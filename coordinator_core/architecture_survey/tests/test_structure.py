@@ -1,4 +1,4 @@
-"""structure.fetch: file-index from git, edges from one graph call, dead-paths from a batched door; unfetched branches covered:false."""
+"""structure.fetch: file-index from git, three needs from one structure-map answer, index from the currency door."""
 from __future__ import annotations
 
 import copy
@@ -10,37 +10,101 @@ import pytest
 
 from coordinator_core.architecture_survey import contract, structure
 from coordinator_core.architecture_survey.structure import StructureUnavailable, fetch
+from coordinator_core.git import git_state
+from coordinator_core.git import run as git_run
 
 REAL_COSTS = json.loads((Path(structure.__file__).parent / "rag_read_costs.json").read_text(encoding="utf-8"))
 RUN_ID = "20261112T170000Z-ab12"
 PAGES = ["docs/architecture/a.md", "docs/architecture/b.md"]
+MAP = "project_structure_map"
+INDEX = "example_retrieval_repo_show_index"
+SHA = "a" * 40
+HEAD = "b" * 40
+
+ATLAS_ROWS = [
+    {"path": "a/one.py", "system": "alpha"},
+    {"path": "a/two.py", "system": "alpha"},
+    {"path": "b/three.py", "system": "beta"},
+]
+TOUCH = {"sha": "c" * 40, "committed_at": "2026-12-01T00:00:00+00:00"}
 
 
-GRAPH = {"data": {"systems": [{"name": "coordinator_core"}, {"name": "docs"}],
-                  "edges": [{"from_system": "docs", "to_system": "coordinator_core", "weight": 3}],
-                  "limits": {"excludes": "dynamic imports"}},
-         "provenance": {"source_name": "agent-klabauter"}}
+def _map_envelope(name: str = "") -> dict:
+    return {
+        "verdict": "ok",
+        "data": {
+            "systems": [
+                {"name": "alpha", "file_count": 2, "line_count": 30},
+                {"name": "beta", "file_count": 1, "line_count": 5},
+                {"name": "(tests)", "file_count": 9, "line_count": 90},
+            ],
+            "edges": [
+                {"from_system": "alpha", "to_system": "beta", "weight": 3},
+                {"from_system": "alpha", "to_system": "(tests)", "weight": 7},
+            ],
+            "files": [{"path": r["path"], "system": r["system"], "last_touch": TOUCH} for r in ATLAS_ROWS],
+            "index_commit": HEAD,
+            "last_touch_unavailable": None,
+            "limits": {"excludes": "dynamic imports"},
+            "boundary_citations": [{"source_file": "a/one.py"}],
+        },
+        "provenance": {"source_name": name},
+    }
 
 
-def _costs(batched: bool = True, edges: bool = True) -> dict:
+def _shortened_envelope() -> dict:
+    env = _map_envelope()
+    env["data"]["systems"] = [{"name": s["name"]} for s in env["data"]["systems"]]
+    env["data"]["files"] = [{"path": r["path"]} for r in ATLAS_ROWS]
+    env["provenance"]["shortened_tier"] = 1
+    return env
+
+
+def _index_envelope(*stamps: tuple[str, str]) -> dict:
+    rows = [{"branch": b, "git_sha": s} for b, s in (stamps or (("work+dirty", SHA),))]
+    return {"verdict": "ok", "data": {"refs": {"l2": {"branches": rows}}}, "provenance": {}}
+
+
+PENDING = {"verdict": "partial_coverage", "data": {"pending": True, "retry_after_s": 15}, "provenance": {}}
+
+
+def _costs(batched: bool = True, edges: bool = True, index: bool | None = None) -> dict:
     costs = copy.deepcopy(REAL_COSTS)
-    if not edges:
-        costs["needs"]["edges"]["fetch"] = False
+    costs["needs"]["edges"]["fetch"] = edges
+    costs["index_currency"]["fetch"] = edges if index is None else index
     if batched:
         costs["needs"]["dead-paths"]["batched_door"] = "project_doc_links_batch"
         costs["doors"]["project_doc_links_batch"] = {"cost_class": "within", "timeout_ms": 700}
     return costs
 
 
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
 class FakePost:
+    """Answers each door from a queue of envelopes; the last one repeats."""
+
     def __init__(self, repo_root: Path, *, doc_envelope: dict | None = None, git_root: str | None = None,
                  source_name: str = "agent-klabauter", exc: Exception | None = None):
         self.calls: list[str] = []
+        self.arguments: list[dict] = []
+        self.timeouts: list[float] = []
         self.repo_root = repo_root
         self.git_root = git_root
         self.source_name = source_name
         self.exc = exc
-        self.graph_envelope = copy.deepcopy(GRAPH)
+        self.maps = [_map_envelope()]
+        self.indexes = [_index_envelope()]
         self.doc_envelope = doc_envelope if doc_envelope is not None else {
             "data": {"results": [
                 {"file": PAGES[0], "outbound": [
@@ -57,14 +121,20 @@ class FakePost:
     def __call__(self, url, payload, timeout_s):
         door = payload["params"]["name"]
         self.calls.append(door)
+        self.arguments.append(payload["params"]["arguments"])
+        self.timeouts.append(timeout_s)
         assert url == "http://127.0.0.1:8767/mcp"
         if door == "project_list_sources":
             if self.exc:
                 raise self.exc
             return {"data": {"resolution": {"git_root": self.git_root or str(self.repo_root)}},
                     "provenance": {"source_name": self.source_name}}
-        if door == "project_architecture_graph":
-            return self.graph_envelope
+        if door in (MAP, INDEX):
+            queue = self.maps if door == MAP else self.indexes
+            answer = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return copy.deepcopy(answer)
         assert door == "project_doc_links_batch"
         assert payload["params"]["arguments"] == {"paths": PAGES}
         assert timeout_s == pytest.approx(0.7)
@@ -80,29 +150,51 @@ def _cwd(tmp_path, monkeypatch):
     monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
 
 
-def _run(tmp_path, post, costs=None):
+@pytest.fixture(autouse=True)
+def git(monkeypatch):
+    """`rev-list --count` answers from this dict; a None count is a sha git does not know."""
+    state = {"behind": 0, "branch": "work", "argv": []}
+
+    def _run(argv, **_kwargs):
+        state["argv"].append(list(argv))
+        known = state["behind"] is not None
+        return git_run.GitResult(0 if known else 128, f"{state['behind']}\n" if known else "", "", False)
+
+    monkeypatch.setattr(git_run, "run_git", _run)
+    monkeypatch.setattr(git_state, "head_branch", lambda _root: state["branch"])
+    return state
+
+
+@pytest.fixture
+def atlas(monkeypatch):
+    monkeypatch.setattr(structure, "_file_index_need",
+                        lambda _repo: structure._need(True, "git-ls-files", 0, None, ATLAS_ROWS))
+
+
+def _run(tmp_path, post, costs=None, clock=None):
     run_dir = tmp_path / RUN_ID
-    return fetch(tmp_path, run_dir, PAGES, costs=costs or _costs(), post=post), run_dir
+    clock = clock or Clock()
+    result = fetch(tmp_path, run_dir, PAGES, costs=costs or _costs(), post=post, sleep=clock.sleep, clock=clock)
+    assert contract.validate_structure(result) == []
+    return result, run_dir
 
 
-def test_batched_door_yields_dead_paths_from_one_call(tmp_path):
+def test_batched_door_yields_dead_paths_from_one_call(tmp_path, atlas):
     post = FakePost(tmp_path)
     result, run_dir = _run(tmp_path, post)
-    assert contract.validate_structure(result) == []
     assert json.loads((run_dir / "structure.json").read_text(encoding="utf-8")) == result
     need = result["needs"]["dead-paths"]
     assert need["covered"] and need["door"] == "project_doc_links_batch" and need["calls"] == 1
     assert [r["target"] for r in need["payload"]["dead"]] == ["gone.py", "x"]
-    assert post.calls == ["project_list_sources", "project_doc_links_batch", "project_architecture_graph"]
+    assert post.calls == ["project_list_sources", "project_doc_links_batch", MAP, INDEX]
 
 
-def test_costs_without_batched_door_is_pending_and_calls_nothing(tmp_path):
+def test_costs_without_batched_door_is_pending_and_calls_nothing(tmp_path, atlas):
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post, _costs(batched=False, edges=False))
     need = result["needs"]["dead-paths"]
     assert need["covered"] is False and need["reason"] == "batched-doc-links-door-pending"
     assert post.calls == []
-    assert contract.validate_structure(result) == []
 
 
 def test_per_page_door_never_called_even_when_within(tmp_path):
@@ -114,80 +206,232 @@ def test_per_page_door_never_called_even_when_within(tmp_path):
 
 
 def test_batched_door_over_bar_is_pending(tmp_path):
-    costs = _costs()
+    costs = _costs(edges=False)
     costs["doors"]["project_doc_links_batch"]["cost_class"] = "over-bar"
-    costs["needs"]["edges"]["fetch"] = False
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post, costs)
     assert result["needs"]["dead-paths"]["reason"] == "batched-doc-links-door-pending"
     assert post.calls == []
 
 
-def test_edges_and_system_map_come_from_one_graph_call(tmp_path):
+def test_one_map_call_covers_three_needs_under_atlas_names(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    result, _ = _run(tmp_path, post, _costs(batched=False))
+    assert post.calls == [MAP, INDEX]
+    assert post.arguments[0] == {
+        "project_root": str(tmp_path.resolve()),
+        "mapping": {"alpha": ["a/one.py", "a/two.py"], "beta": ["b/three.py"]},
+    }
+    needs = result["needs"]
+    for name in ("system-map", "edges", "last-touch"):
+        assert needs[name]["covered"] and needs[name]["door"] == MAP
+    assert (needs["edges"]["calls"], needs["system-map"]["calls"], needs["last-touch"]["calls"]) == (1, 0, 0)
+    assert [(s["name"], s["file_count"], s["line_count"]) for s in result["systems"]] == [
+        ("alpha", 2, 30), ("beta", 1, 5)]
+    assert all(len(s["fingerprint"]) == 64 for s in result["systems"])
+    assert needs["system-map"]["payload"]["uncounted"] == []
+    assert needs["system-map"]["payload"]["limits"] == {"excludes": "dynamic imports"}
+    edges = needs["edges"]["payload"]
+    assert edges["edges"] == [{"from_system": "alpha", "to_system": "beta", "weight": 3}]
+    assert edges["edges_left_out"] == 1 and "boundary_citations" not in edges
+    last = needs["last-touch"]["payload"]
+    assert last["head"] == HEAD and last["files"][0] == {"path": "a/one.py", **TOUCH}
+
+
+def test_system_the_door_did_not_count_is_listed_and_gets_no_row(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps[0]["data"]["systems"] = post.maps[0]["data"]["systems"][:1]
+    result, _ = _run(tmp_path, post)
+    assert [s["name"] for s in result["systems"]] == ["alpha"]
+    assert result["needs"]["system-map"]["payload"]["uncounted"] == ["beta"]
+
+
+def test_stale_door_cache_mark_is_carried(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps[0]["data"]["door_cache"] = {"stale": True, "age_s": 12}
+    result, _ = _run(tmp_path, post)
+    assert result["needs"]["system-map"]["payload"]["door_cache"] == {"stale": True, "age_s": 12}
+
+
+def test_pending_then_ok_waits_and_asks_again(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps = [PENDING, _map_envelope()]
+    clock = Clock()
+    result, _ = _run(tmp_path, post, _costs(batched=False), clock)
+    assert post.calls == [MAP, INDEX, MAP]
+    assert clock.slept == [15.0]
+    assert result["needs"]["edges"]["covered"] and result["needs"]["edges"]["calls"] == 2
+    assert post.timeouts[2] == pytest.approx(5.0)
+
+
+def test_pending_past_the_bound_leaves_needs_uncovered(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps = [PENDING]
+    clock = Clock()
+    result, _ = _run(tmp_path, post, _costs(batched=False), clock)
+    assert clock.slept == [15.0]
+    for name in ("system-map", "edges", "last-touch"):
+        need = result["needs"][name]
+        assert not need["covered"] and need["reason"] == "door-pending: waited 15s"
+    assert result["systems"] == []
+
+
+def test_both_doors_are_asked_before_the_first_sleep_under_one_deadline(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps = [PENDING, _map_envelope()]
+    post.indexes = [PENDING, _index_envelope()]
+    clock = Clock()
+    result, _ = _run(tmp_path, post, _costs(batched=False), clock)
+    assert post.calls == [MAP, INDEX, MAP, INDEX]
+    assert clock.slept == [15.0]
+    assert result["index"]["state"] == "current"
+
+
+@pytest.mark.parametrize("name", ["system-map", "last-touch"])
+def test_shortened_reply_is_uncovered_as_shortened(tmp_path, atlas, name):
+    post = FakePost(tmp_path)
+    post.maps = [_shortened_envelope()]
+    result, _ = _run(tmp_path, post)
+    assert result["needs"][name]["reason"] == "door-reply-shortened"
+    assert result["needs"]["edges"]["covered"] is True
+    assert result["systems"] == []
+
+
+def test_truncated_list_is_uncovered_as_truncated(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps[0]["data"]["truncation"] = {"lists": {"files": {"returned": 1, "total": 3}}}
+    result, _ = _run(tmp_path, post)
+    assert result["needs"]["last-touch"]["reason"] == "door-reply-truncated"
+    assert result["needs"]["system-map"]["covered"] is True
+    assert result["index"]["unindexed"] is None
+
+
+def test_unavailable_last_touch_gives_the_door_reason(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps[0]["data"]["last_touch_unavailable"] = "git_log_failed"
+    result, _ = _run(tmp_path, post)
+    assert result["needs"]["last-touch"]["reason"] == "git_log_failed"
+
+
+def test_unreadable_atlas_makes_no_map_call(tmp_path):
+    post = FakePost(tmp_path)
+    result, _ = _run(tmp_path, post, _costs(batched=False))
+    assert post.calls == [INDEX]
+    reason = result["needs"]["file-index"]["reason"]
+    for name in ("system-map", "edges", "last-touch"):
+        assert result["needs"][name]["reason"] == reason and result["needs"][name]["calls"] == 0
+
+
+def test_stamp_at_head_is_current_and_index_commit_is_never_used(tmp_path, atlas, git):
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post)
-    assert contract.validate_structure(result) == []
-    edges, smap = result["needs"]["edges"], result["needs"]["system-map"]
-    assert edges["covered"] and edges["door"] == "project_architecture_graph" and edges["calls"] == 1
-    assert edges["payload"]["edges"][0]["weight"] == 3
-    assert smap["covered"] and smap["calls"] == 0
-    assert [s["name"] for s in smap["payload"]["systems"]] == ["coordinator_core", "docs"]
-    assert post.calls.count("project_architecture_graph") == 1
+    index = result["index"]
+    assert (index["commit"], index["commits_behind"], index["state"]) == (SHA, 0, "current")
+    assert index["commit"] != HEAD
+    assert index["dropped_paths"] is None and index["unindexed"] == []
+    assert "dropped_paths" in index["reason"]
+    assert git["argv"] == [["-C", str(tmp_path.resolve()), "rev-list", "--count", f"{SHA}..HEAD"]]
 
 
-def test_graph_scope_must_match_the_recorded_file_index(tmp_path, monkeypatch):
-    from coordinator_core.architecture_survey import structure
-
-    rows = [{"path": "coordinator_core/cartography/atlas.py", "system": "cartography"}]
-    monkeypatch.setattr(structure, "_file_index_need", lambda _repo: structure._need(True, None, 0, None, rows))
+def test_missing_fields_on_an_unshortened_reply_are_named_as_missing(tmp_path, atlas):
     post = FakePost(tmp_path)
+    post.maps = [_shortened_envelope()]
+    del post.maps[0]["provenance"]["shortened_tier"]
     result, _ = _run(tmp_path, post)
-
-    assert result["needs"]["file-index"]["covered"] is True
-    assert result["needs"]["edges"]["covered"] is False
-    assert result["needs"]["system-map"]["covered"] is False
-    assert "1 atlas-only, 2 graph-only" in result["needs"]["edges"]["reason"]
-    assert post.calls.count("project_architecture_graph") == 1
+    for name in ("system-map", "last-touch"):
+        assert result["needs"][name]["reason"] == "door-reply-missing-fields"
 
 
-def test_edges_without_the_fetch_opt_in_stay_door_over_bar_and_uncalled(tmp_path):
+def test_stamp_behind_head(tmp_path, atlas, git):
+    git["behind"] = 4
+    result, _ = _run(tmp_path, FakePost(tmp_path))
+    assert (result["index"]["commits_behind"], result["index"]["state"]) == (4, "behind")
+
+
+def test_first_row_for_the_branch_is_taken_and_a_stale_reply_is_noted(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.indexes = [_index_envelope(("main", "d" * 40), ("work", SHA), ("work+dirty", "e" * 40))]
+    post.indexes[0]["data"]["door_cache"] = {"stale": True, "age_s": 40}
+    result, _ = _run(tmp_path, post)
+    assert result["index"]["commit"] == SHA
+    assert "of 2 for branch work" in result["index"]["reason"]
+    assert "age 40s" in result["index"]["reason"]
+
+
+@pytest.mark.parametrize("answer, behind, expected", [
+    (_index_envelope(("other", SHA)), 0, "no index stamp for branch work"),
+    (_index_envelope(), None, "unknown to git"),
+    ({"verdict": "timeout", "data": {}}, 0, "door-degraded"),
+    (StructureUnavailable("down"), 0, "door-failed: StructureUnavailable"),
+    (RuntimeError("boom"), 0, "door-failed: RuntimeError"),
+    (PENDING, 0, "door-pending"),
+    ({"verdict": "ok", "data": {}, "provenance": {"source_name": "other"}}, 0, "another project"),
+])
+def test_index_without_a_usable_stamp_is_unmeasured_and_never_raises(tmp_path, atlas, git, answer, behind, expected):
+    git["behind"] = behind
+    post = FakePost(tmp_path)
+    post.indexes = [answer]
+    result, _ = _run(tmp_path, post)
+    index = result["index"]
+    assert (index["commit"], index["commits_behind"], index["state"]) == (None, None, "unmeasured")
+    assert expected in index["reason"]
+    assert result["needs"]["edges"]["covered"] is True
+
+
+def test_index_not_fetched_is_unmeasured(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    result, _ = _run(tmp_path, post, _costs(batched=False, index=False))
+    assert post.calls == [MAP]
+    assert result["index"]["state"] == "unmeasured" and "not fetched" in result["index"]["reason"]
+
+
+def test_edges_without_the_fetch_opt_in_stay_door_over_bar_and_uncalled(tmp_path, atlas):
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post, _costs(edges=False))
-    for name in ("system-map", "edges"):
+    for name in ("system-map", "edges", "last-touch"):
         need = result["needs"][name]
         assert need["covered"] is False and need["calls"] == 0 and need["payload"] is None
         assert need["reason"].startswith("door-over-bar")
-    assert "project_architecture_graph" not in post.calls
+    assert MAP not in post.calls
 
 
-def test_edges_opt_in_refused_when_caller_cost_over_the_bar(tmp_path):
+def test_edges_opt_in_refused_when_caller_cost_over_the_bar(tmp_path, atlas):
     costs = _costs()
-    costs["doors"]["project_architecture_graph"]["caller_process_ms_median"] = 900
+    costs["doors"][MAP]["caller_process_ms_median"] = 900
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post, costs)
     assert result["needs"]["edges"]["covered"] is False
-    assert "project_architecture_graph" not in post.calls
+    assert MAP not in post.calls
 
 
-def test_degraded_graph_is_uncovered_not_a_raise(tmp_path):
+def test_degraded_map_is_uncovered_not_a_raise(tmp_path, atlas):
     post = FakePost(tmp_path)
-    post.graph_envelope = {"verdict": "warming", "data": {}, "provenance": {"source_name": "agent-klabauter"}}
+    post.maps = [{"verdict": "warming", "data": {}, "provenance": {"source_name": "agent-klabauter"}}]
     result, _ = _run(tmp_path, post)
-    assert result["needs"]["edges"]["covered"] is False and result["needs"]["edges"]["reason"] == "door-degraded"
-    assert result["needs"]["system-map"]["covered"] is False
+    for name in ("system-map", "edges", "last-touch"):
+        assert result["needs"][name]["reason"] == "door-degraded"
 
 
-def test_graph_envelope_naming_another_project_raises(tmp_path):
+def test_map_timeout_is_door_failed(tmp_path, atlas):
     post = FakePost(tmp_path)
-    post.graph_envelope = {"data": {}, "provenance": {"source_name": "other"}}
+    post.maps = [TimeoutError("slow")]
+    result, _ = _run(tmp_path, post)
+    assert result["needs"]["edges"]["reason"] == "door-failed: TimeoutError"
+
+
+def test_unreachable_map_door_raises_without_asking_the_index(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps = [StructureUnavailable("rag daemon unreachable")]
+    with pytest.raises(StructureUnavailable, match="unreachable"):
+        _run(tmp_path, post, _costs(batched=False))
+    assert post.calls == [MAP]
+
+
+def test_map_envelope_naming_another_project_raises(tmp_path, atlas):
+    post = FakePost(tmp_path)
+    post.maps = [_map_envelope("other")]
     with pytest.raises(StructureUnavailable, match="another project"):
-        _run(tmp_path, post)
-
-
-def test_last_touch_stays_uncovered_with_its_recorded_reason(tmp_path):
-    result, _ = _run(tmp_path, FakePost(tmp_path))
-    need = result["needs"]["last-touch"]
-    assert need["covered"] is False and need["reason"] == REAL_COSTS["needs"]["last-touch"]["reason"]
+        _run(tmp_path, post, _costs(batched=False))
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -199,10 +443,12 @@ def test_file_index_uncovered_when_the_recorded_atlas_is_unreadable(tmp_path):
     assert need["covered"] is False and need["payload"] is None and need["reason"]
 
 
-def test_system_set_disagrees_does_not_block_dead_paths(tmp_path):
-    assert REAL_COSTS["system_set"]["result"] == "disagrees"
-    result, _ = _run(tmp_path, FakePost(tmp_path))
-    assert result["needs"]["dead-paths"]["covered"] is True
+def test_recorded_costs_point_the_three_needs_at_the_structure_map():
+    for name in ("system-map", "edges", "last-touch"):
+        assert REAL_COSTS["needs"][name]["door"] == MAP
+    assert REAL_COSTS["doors"][MAP]["pending"] == {"max_wait_s": 20}
+    assert REAL_COSTS["system_set"]["accepts_caller_mapping"] is True
+    assert structure._edges_door(REAL_COSTS) == MAP
 
 
 def test_foreign_project_identity_raises_and_calls_only_identity(tmp_path):
@@ -287,30 +533,3 @@ def test_default_post_refused_connection_is_unavailable(monkeypatch):
     monkeypatch.setattr(structure.urllib.request, "urlopen", _refuse)
     with pytest.raises(StructureUnavailable, match="unreachable"):
         structure._default_post("http://127.0.0.1:1/mcp", {"jsonrpc": "2.0"}, 1.0)
-
-
-def test_edges_only_fetch_names_its_repo_and_skips_the_cwd_identity_probe(tmp_path):
-    seen: list[dict] = []
-
-    class GraphOnly(FakePost):
-        def __call__(self, url, payload, timeout_s):
-            seen.append(payload["params"]["arguments"])
-            self.calls.append(payload["params"]["name"])
-            env = copy.deepcopy(GRAPH)
-            env["provenance"]["source_name"] = tmp_path.name
-            return env
-
-    post = GraphOnly(tmp_path)
-    result, _ = _run(tmp_path, post, _costs(batched=False))
-    assert post.calls == ["project_architecture_graph"]
-    assert seen == [{"repo": tmp_path.name}]
-    assert result["needs"]["edges"]["covered"] is True
-
-
-def test_edges_only_fetch_refuses_an_envelope_for_another_project(tmp_path):
-    class Foreign(FakePost):
-        def __call__(self, url, payload, timeout_s):
-            return copy.deepcopy(GRAPH)
-
-    with pytest.raises(StructureUnavailable, match="another project"):
-        _run(tmp_path, Foreign(tmp_path), _costs(batched=False))

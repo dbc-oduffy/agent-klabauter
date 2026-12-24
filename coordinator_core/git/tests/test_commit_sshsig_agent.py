@@ -9,10 +9,13 @@ the shape of a git-made signed commit, and cost zero spawns.
 from __future__ import annotations
 
 import base64
+import os
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 
@@ -22,6 +25,7 @@ load_ssh_private_key = pytest.importorskip(
     "cryptography.hazmat.primitives.serialization"
 ).load_ssh_private_key
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import commit as commit_mod
 from coordinator_core.git import sshsig
 from coordinator_core.git import run as run_mod
@@ -29,6 +33,7 @@ from coordinator_core.git import run as run_mod
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+_SOCK_DIR_PREFIX = "sa-"
 _HAS_UNIX = hasattr(socket, "AF_UNIX")
 
 
@@ -38,7 +43,7 @@ def _isolated_slots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 
@@ -70,6 +75,12 @@ class FakeAgent:
             sig = self.key.sign(data)
             return bytes([14]) + _s(_s(b"ssh-ed25519") + _s(sig))
         return bytes([5])
+
+
+def sock_path(name: str) -> str:
+    """A short socket path: `tmp_path` and the test temp root overrun the AF_UNIX `sun_path` limit.
+    `UnixServer.close` removes its directory."""
+    return os.path.join(tempfile.mkdtemp(prefix=_SOCK_DIR_PREFIX, dir="/tmp" if os.name != "nt" else None), name)  # AF_UNIX path limit
 
 
 class UnixServer:
@@ -115,6 +126,9 @@ class UnixServer:
     def close(self) -> None:
         self.closed = True
         self.sock.close()
+        parent = os.path.dirname(self.path)
+        if os.path.basename(parent).startswith(_SOCK_DIR_PREFIX):
+            shutil.rmtree(parent, ignore_errors=True)
 
 
 class PipeServer:
@@ -303,7 +317,7 @@ def _assert_agent_commit(repo, outcome, keyfile, monkeypatch, popens, git_calls)
 def test_agent_path_signs_verifies_and_spawns_nothing(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch) -> None:
     keyfile, private, pub_text, blob = key
     agent = FakeAgent(private, blob)
-    sock = str(tmp_path / "a.sock")
+    sock = sock_path("a.sock")
     server = UnixServer(sock, agent)
     try:
         repo = _repo(tmp_path, keyfile, pub_text)
@@ -356,14 +370,23 @@ def test_key_missing_from_agent_falls_back(tmp_path: Path, key, monkeypatch: pyt
     assert other.returncode == 0
     other_blob = base64.b64decode((tmp_path / "other.pub").read_text().split()[1])
     agent = FakeAgent(private, other_blob)
-    sock = str(tmp_path / "b.sock")
+    sock = sock_path("b.sock")
     server = UnixServer(sock, agent)
     try:
         repo = _repo(tmp_path, keyfile, pub_text)
         monkeypatch.setenv("SSH_AUTH_SOCK", sock)
         _, git_calls = _spawn_spies(monkeypatch)
+        asked_before_git: list = []
+        spied_run_git = run_mod.run_git
+
+        def marking(args, **kw):
+            asked_before_git.append(list(agent.requests))
+            return spied_run_git(args, **kw)
+
+        monkeypatch.setattr(run_mod, "run_git", marking)
         outcome = commit_mod.commit_paths(repo, ["new.txt"], "add new, signed")
-        assert agent.requests == [11]
+        # The fallback's own ssh-keygen also dials SSH_AUTH_SOCK, so count what was asked before git ran.
+        assert asked_before_git == [[11]]
         assert [c[:2] for c in git_calls] == [["commit-tree", "-S"]]
         assert outcome.sign_warning is None
         assert _git(repo, "verify-commit", outcome.sha, check=False).returncode == 0
@@ -375,7 +398,7 @@ def test_key_missing_from_agent_falls_back(tmp_path: Path, key, monkeypatch: pyt
 def test_non_ssh_format_never_contacts_the_agent(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch) -> None:
     keyfile, private, pub_text, blob = key
     agent = FakeAgent(private, blob)
-    sock = str(tmp_path / "c.sock")
+    sock = sock_path("c.sock")
     server = UnixServer(sock, agent)
     try:
         repo = _repo(tmp_path, keyfile, pub_text, fmt="openpgp")
@@ -587,7 +610,7 @@ def _serve_as_onepassword(monkeypatch, address) -> None:
 def test_onepassword_signer_signs_in_process_with_zero_spawns(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch, program) -> None:
     keyfile, private, pub_text, blob = key
     agent, other = FakeAgent(private, blob), FakeAgent(private, blob)
-    op_sock, env_sock = str(tmp_path / "op.sock"), str(tmp_path / "env.sock")
+    op_sock, env_sock = sock_path("op.sock"), sock_path("env.sock")
     servers = [UnixServer(op_sock, agent), UnixServer(env_sock, other)]
     try:
         repo = _program_repo(tmp_path, keyfile, pub_text, program)
@@ -610,7 +633,7 @@ def test_onepassword_signer_signs_in_process_with_zero_spawns(tmp_path: Path, ke
 def test_other_ssh_program_still_goes_to_git(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch, program) -> None:
     keyfile, private, pub_text, blob = key
     agent = FakeAgent(private, blob)
-    sock = str(tmp_path / "d.sock")
+    sock = sock_path("d.sock")
     server = UnixServer(sock, agent)
     try:
         repo = _program_repo(tmp_path, keyfile, pub_text, program)
@@ -649,7 +672,7 @@ def test_onepassword_without_a_platform_socket_falls_back_to_git(tmp_path: Path,
 def test_deadline_cut_timeout_reaches_the_exchange_on_the_onepassword_route(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch) -> None:
     keyfile, private, pub_text, blob = key
     agent = FakeAgent(private, blob)
-    sock = str(tmp_path / "e.sock")
+    sock = sock_path("e.sock")
     server = UnixServer(sock, agent)
     try:
         repo = _program_repo(tmp_path, keyfile, pub_text, "op-ssh-sign")

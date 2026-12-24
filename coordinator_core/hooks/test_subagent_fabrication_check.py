@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Every fixture builds a REAL git repo (per module docstring) so `git status
 # --porcelain` -- the production probe `_handler`/`verify_target_clean`
@@ -25,7 +26,7 @@ def _run(coro):
 
 
 def _git(repo_root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo_root),
         check=True,

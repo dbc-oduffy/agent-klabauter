@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -48,9 +49,9 @@ _mod = _load_reap_module()
 
 @pytest.fixture()
 def git_repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 

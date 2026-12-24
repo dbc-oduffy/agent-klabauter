@@ -28,6 +28,7 @@ def _backdate(path, seconds: int = 3600) -> None:
 
 def test_orphans_stays_empty_and_mtime_orphans_names_the_recent_unclaimed_file(tmp_path: Path) -> None:
     repo = seeded_repo(tmp_path, readme="x")
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     (repo / "old.py").write_text("written before the session")
     _backdate(repo / "old.py")
     core.init("mine", cwd=str(repo))

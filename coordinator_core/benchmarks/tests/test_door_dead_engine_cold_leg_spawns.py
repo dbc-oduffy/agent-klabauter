@@ -26,6 +26,7 @@ def test_the_pinned_base_door_source_is_the_committed_bytes_at_base(tmp_path):
     committed = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "show", f"{mod.BASE_SHA}:{mod.DOOR_DIR_REL}/door_posix.c"],
         capture_output=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     assert (out / "door_posix.c").read_bytes() == committed
     assert b"RESPAWN ON MISS" in committed
@@ -36,7 +37,7 @@ def test_the_pinned_base_door_source_is_the_committed_bytes_at_base(tmp_path):
 def test_stop_engine_processes_ends_a_process_rooted_at_the_clone(tmp_path):
     root = tmp_path / "clone"
     root.mkdir()
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(root)])
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(root)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         deadline = time.monotonic() + 10
         while not mod.server_processes(root) and time.monotonic() < deadline:

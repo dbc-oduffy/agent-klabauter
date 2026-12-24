@@ -371,24 +371,25 @@ RETIRED_HELPER_STEMS = frozenset({
 # rather than merely unlikely: adding a bin CLI to ``deny`` without adding it
 # here turns the suite red.
 PUBLISHER_ONLY_TARGETS = frozenset({
+    "bench-publish-gates.py",
+    "bench-repo-key-gate.py",
     "check-persona-slug-leak.py",
     "coordinator-publish.py",
     "coordinator-validate-local-config.py",
     "engine-gap-lint.py",
     "klabauter-promote.py",
-    # Temporary deny-list hold-back in the declarations yaml (klabauter ships
-    # no _machine_local.py yet). Drop this entry in the same change that lifts
-    # the hold-back; the equality test goes red until both move together.
-    # Reserved in substrate._AGENT_HELPER_RESERVED_NAMES, so it gets no
-    # agent-helper forwarder either way.
-    "machine-local.py",
     "percolate-gate.py",
     "percolate-mirror.py",
     "percolate-push.py",
     "percolate-round.py",
+    "publish-test-parity.py",
     "publish-time-transform-py.py",
+    "publish-strip-inventory.py",
+    "publish-test-parity.py",
     "publish.py",
+    "restore-mirror-tokens.py",
     "verify-publish-targets-portable-sync.py",
+    "warm-idle-cpu-measure.py",
     "test_append_goal_event_prose.py",
     "test_coordinator_delegation_prose.py",
     "test_coordinator_doc_new_prose.py",

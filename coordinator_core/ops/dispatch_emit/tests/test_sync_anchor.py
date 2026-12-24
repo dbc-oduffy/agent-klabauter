@@ -51,7 +51,7 @@ status: ready
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+    done = subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.strip()
 
 

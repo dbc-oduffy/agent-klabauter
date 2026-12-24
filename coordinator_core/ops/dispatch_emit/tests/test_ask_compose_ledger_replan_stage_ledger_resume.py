@@ -3,7 +3,9 @@ items as landed, and the plan-blitz stage read never runs on a ledger resume. As
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit import ask_compose
+import re
+
+from coordinator_core.ops.dispatch_emit import ask_compose, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_LEDGER_CREDITED_FIELD
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -14,6 +16,9 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 def _script(monkeypatch, arm: str = "m_plus") -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
+    # Assert on the source spelling: the shipped script is minified (comments stripped, identifiers shortened).
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -23,7 +28,17 @@ def _script(monkeypatch, arm: str = "m_plus") -> str:
 
 def _replan_prompt(script: str) -> str:
     end = script.index("label: 'ledger-replan'")
-    return script[script.rindex("Ledger-resume re-plan leg", 0, end):end]
+    call = script[script.rindex("_replanLeg = () => agent(", 0, end):end]
+    # The prompt text is hoisted into shared `_PF`/`_BB` constants; read the call with each one it names resolved.
+    decls = dict(re.findall(r"^const (_(?:PFC?|BB)\d+) = (.*?);$", script, re.M | re.S))
+    text = call
+    seen: set[str] = set()
+    while True:
+        fresh = set(re.findall(r"\b_(?:PFC?|BB)\d+\b", text)) - seen
+        if not fresh:
+            return text
+        seen |= fresh
+        text += "".join(decls.get(name, "") for name in fresh)
 
 
 def test_replan_stage_params_carry_ledger_resume(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,8 +53,8 @@ def test_replan_prompt_names_credited_landed_items(monkeypatch: pytest.MonkeyPat
 
 def test_blitz_stage_read_is_skipped_on_a_ledger_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    guard = "_planRel && !_resumeLedger && !_stagedManifest"
-    assert script.count(guard) == script.count("_blitzStageRead(); }") >= 1
+    reads = re.findall(r"^.*\{ await _blitzStageRead\(\); \}", script, re.M)
+    assert reads and all("!_resumeLedger && !_stagedManifest" in line for line in reads)
 
 
 def test_the_non_ledger_only_rows_resume_never_gains_ledger_resume(monkeypatch: pytest.MonkeyPatch) -> None:

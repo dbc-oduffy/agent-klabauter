@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import plan_readiness_verdict as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_stage
 from coordinator_core.ops.dispatch_emit.ask_contract import UNCOMMITTED_NOT_LANDED, premise_ref
 from coordinator_core.roadmap import prep_gate
@@ -39,7 +40,7 @@ _ANCHOR = (
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
         capture_output=True,

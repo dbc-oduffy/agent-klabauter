@@ -1,4 +1,4 @@
-"""A met judge whose recorded falsifier could not run reaches every close leg of the terminal commit.
+"""A met judge reaches every close leg of the terminal commit only over a falsifier the engine ran to a pass.
 
 The judge result goes through the engine's verdict rules, lands in `inline_review.criterion` the way
 the run record carries it, and drives `dispatch.land_run` over the full-path fixture and then its close job: the
@@ -12,6 +12,7 @@ import copy
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -61,10 +62,26 @@ def _review(judged: dict) -> dict:
     return review
 
 
-def _run(tmp_path, monkeypatch, judged: dict):
+def _record_how(repo, how: str) -> None:
+    """Name *how* as the plan's falsifier and commit it, as a plan leg would."""
+    plan = repo / driver.PLAN_REL
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace(
+            "  text: a.py exists\n", f"  text: a.py exists\n  falsifier:\n    how: '`{how}`'\n", 1
+        ),
+        encoding="utf-8",
+    )
+    driver._git(repo, "commit", "-q", "-m", "falsifier", "--", driver.PLAN_REL)
+
+
+_PASSES = f"{Path(sys.executable).as_posix()} -c pass"
+
+
+def _run(tmp_path, monkeypatch, judged: dict, how: str = _PASSES):
     from coordinator_core.session import claims
 
     repo, script = driver.build_fixture(tmp_path / "work")
+    _record_how(repo, how)
     outbox = tmp_path / "lessons-outbox"
     outbox.mkdir()
     monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(outbox))
@@ -149,7 +166,19 @@ def _work_dir(tmp_path: Path) -> None:
     (tmp_path / "work").mkdir()
 
 
-def test_a_met_over_an_unrun_falsifier_closes_every_leg_in_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_met_over_a_falsifier_the_engine_cannot_run_is_not_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, out, _legs = _run(tmp_path, monkeypatch, _judged("error"), how="no-such-falsifier-command-xyz")
+
+    assert out["criterion_status"] == "indeterminate", out
+    assert out["engine_falsifier"]["status"] == "indeterminate", out
+    text = (repo / driver.PLAN_REL).read_text(encoding="utf-8")
+    assert "status: implemented" not in text
+    assert "status: met" not in text.partition("review_stamp:")[2]
+
+
+def test_a_met_the_engine_runs_to_a_pass_closes_every_leg_in_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     judged = _judged("error")
     assert judged["status"] == "met" and judged["reason"].startswith("met; recorded falsifier did not run")
 

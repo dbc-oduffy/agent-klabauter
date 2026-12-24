@@ -137,8 +137,9 @@ def test_router_delivers_a_send_addressed_to_a_muse_from_address(box, monkeypatc
             address = f"muse-{SID}.{router_mod._contract().local_box()}"
             resp = await router._dispatch({"op": "send", "as": "cli", "to": address, "text": "reply-nonce"})
             assert resp["ok"] is True, resp
-            assert resp.get("resolved_to") in router.peers
-            assert router.peers[resp["resolved_to"]]["target"] == SID
+            assert router.peers[resp.get("resolved_to") or router.pick_peer(address)]["target"] == SID
+            queues = [q.read_text(encoding="utf-8") for q in box.rglob(f"{SID}.queue")]
+            assert len(queues) == 1 and "reply-nonce" in queues[0], queues
         finally:
             await router.stop()
 

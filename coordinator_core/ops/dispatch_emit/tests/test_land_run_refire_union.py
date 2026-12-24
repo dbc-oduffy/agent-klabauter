@@ -119,8 +119,8 @@ def test_a_union_refused_path_is_named_withheld_with_its_reason_and_never_commit
     _kept(repo, **{MOD: "VALUE = 7\n"})
     real = rodu.own_delta_union
 
-    def refusing(root, run_id):
-        got = real(root, run_id)
+    def refusing(root, run_id, **kw):
+        got = real(root, run_id, **kw)
         entry = got.paths.pop(MOD)
         got.refused[MOD] = rodu.UnionEntry(MOD, None, entry.blob, entry.source, entry.run_id, "a peer hunk overlaps the run's")
         return got
@@ -129,6 +129,7 @@ def test_a_union_refused_path_is_named_withheld_with_its_reason_and_never_commit
 
     out = _land(repo)
 
+    assert out["committed"] is True, out
     assert not _committed_versions(repo, MOD)
     assert out["withheld"][MOD] == f"{land_run.REFIRE_UNION_REFUSED}: a peer hunk overlaps the run's", out
 

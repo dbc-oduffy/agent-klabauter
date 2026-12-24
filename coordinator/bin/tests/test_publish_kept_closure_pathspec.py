@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -62,8 +63,8 @@ def _repo_with_subroot(tmp_path):
         f = repo / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(body.encode())
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, creationflags=_NO_WINDOW)
     return repo, publish._git_rev_parse(repo, "HEAD")
 
 
@@ -119,8 +120,8 @@ def test_open_introduced_red_row_dir_stays_in_the_closure(tmp_path, monkeypatch)
     red = repo / "pkg" / publish._INTRODUCED_RED_HOME / "x-introduced-red-abc123.yaml"
     red.parent.mkdir(parents=True)
     red.write_text("introduced_red: true\nstatus: open\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "red"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "red"], check=True, creationflags=_NO_WINDOW)
     sha = publish._git_rev_parse(repo, "HEAD")
     row = f"pkg|mirror|{repo / 'pkg'}|{tmp_path / 'dest'}||bin"
     spec = _pathspec(monkeypatch, repo, sha, row)

@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.sizing_accept_exit_criterion as accept_mod
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: this file spawns a real process (git) because the op
 # resolves its worktree root through git, which no fixture stands in for.
@@ -38,7 +39,7 @@ _GIT_ENV = {"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "t@t",
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env={**os.environ, **_GIT_ENV},
         timeout=15, stdin=subprocess.DEVNULL,

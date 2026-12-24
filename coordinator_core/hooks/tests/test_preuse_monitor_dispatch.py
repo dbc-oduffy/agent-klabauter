@@ -42,7 +42,8 @@ def test_parity_with_doe_script(command: str) -> None:
     if not doe:
         assert out == {}
         return
-    assert out["hookSpecificOutput"]["additionalContext"].removeprefix("[coordinator] ") == doe["hookSpecificOutput"]["additionalContext"]
+    assert doe["hookSpecificOutput"]["additionalContext"]  # same shapes speak; the native wording is shorter
+    assert out["hookSpecificOutput"]["additionalContext"].removeprefix("[coordinator] ") == pm.ADVISORY
 
 
 @pytest.mark.parametrize("command", ["sleep 1790; echo t", "sleep 30", "sleep 1.5m && echo done", "sleep 30\n"])

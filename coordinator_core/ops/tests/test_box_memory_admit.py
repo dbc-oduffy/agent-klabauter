@@ -142,7 +142,13 @@ def _op_with_parent_reservation(tmp_path, monkeypatch: pytest.MonkeyPatch, row_k
     monkeypatch.setattr(real, "default_cpu_budget", lambda: 1)
     monkeypatch.setattr(real, "read_memory_status", lambda: real.MemoryStatus(
         avail_gib * GIB, 256 * GIB, 0, 400 * GIB))
-    real.register_command(ledger, row_key, os.getppid(), 22.74, cores=cores)
+    # A live holding counts as measured RSS, so the parent must measure at its declared peak.
+    parent = os.getppid()
+    rss = lambda pid: 22.74 * 1024 if pid == parent else 0.0
+    decide = real.decision_reserved_bytes
+    monkeypatch.setattr(real, "tree_rss_mb", rss)
+    monkeypatch.setattr(real, "decision_reserved_bytes", lambda path, **kw: decide(path, **{"rss_fn": rss, **kw}))
+    real.register_command(ledger, row_key, parent, 22.74, cores=cores)
     return _call("box_memory.admit", {"key": "k", "default_peak_gib": 23.06})["result"]
 
 

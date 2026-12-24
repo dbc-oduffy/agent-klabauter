@@ -110,6 +110,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.workflow_fire import fire
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -177,7 +178,7 @@ def _prune_projects_under(config_path: Path, root: Path) -> None:
 
 
 def _git(args: list, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

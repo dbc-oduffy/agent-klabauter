@@ -16,6 +16,7 @@ import pytest
 
 from coordinator_core.ipc import DISPATCH_TIMEOUT_SECS
 from coordinator_core.ops.ceremony import git_native, push as push_mod
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ _BRANCH = "work/vm/2026-10-06"
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

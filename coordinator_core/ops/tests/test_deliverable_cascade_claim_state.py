@@ -34,6 +34,7 @@ from unittest import mock
 import pytest
 
 import coordinator_core.claim_state as claim_state_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.deliverable_cascade as cascade_mod
 import coordinator_core.ops.handoff_children  # noqa: F401 — fires @register_op side effect
 import coordinator_core.ops.handoff_transition  # noqa: F401 — fires @register_op side effect
@@ -73,7 +74,7 @@ def _git(
         and "Session-Id:" not in args_list[2]
     ):
         args_list[2] = f"{args_list[2]}\n\nSession-Id: {session_id}"
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args_list],
         capture_output=True,
         text=True,

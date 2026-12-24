@@ -79,7 +79,7 @@ def test_declared_terminal_targets_preserve_wave_scope(three_wave: Path) -> None
     assert manifest.test_targets == (
         "pkg/tests/test_contract.py",
         "pkg/tests/test_message budget.py",
-        "pkg/tests/test_windows.py",
+        "pkg/tests/test_windows.py::test_example",
     )
     assert manifest.no_test_target is None
     assert manifest.wave_test_targets == {

@@ -119,8 +119,10 @@ from coordinator_core.install.wrapper_onto_path import _on_path as _bin_dst_on_p
 from coordinator_core.launchable import _is_windows
 from coordinator_core.engine_root import coordinator_engine_root
 from coordinator_core.ops import check_windows_ssh_binary, ensure_python3_exe_shim, seed_skill_overrides
+from coordinator_core.session.core import stable_pid_alive
 from coordinator_core.trusted_root_guard import is_trusted as _trusted_root
 from coordinator_core.trusted_root_guard import resolve_plugin_root as _resolve_plugin_root
+from coordinator_core.warm.breadcrumb import read_breadcrumb
 from coordinator_core.warm.settings import is_warm_enabled
 from coordinator_core.warm.supervisor import read_discovery_with_cause
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -329,6 +331,9 @@ def check_door_provenance(plugin_root: str, agent_klabauter_root: str) -> int:
         `scripts/setup.py`; its absence is a different leg's concern, not
         this one's failure.
 
+    It also fails when the live warm engine this checkout's breadcrumb names
+    runs under an interpreter other than the pin.
+
     On Windows it also fails when the committed prebuilt is itself behind
     its sources (`door_install.committed_prebuilt_source_drift`): every
     verdict above compares against that prebuilt, so a stale one passes
@@ -339,9 +344,30 @@ def check_door_provenance(plugin_root: str, agent_klabauter_root: str) -> int:
     rc = _report_installed_verdict(
         door_install.verify_installed_provenance(settings_home() / "bin")
     )
+    rc = max(rc, _report_engine_interpreter())
     if _is_windows():
         rc = max(rc, _report_prebuilt_currency())
     return rc
+
+
+def _report_engine_interpreter() -> int:
+    record = read_breadcrumb() or {}
+    pid, running = record.get("pid"), record.get("python")
+    if not isinstance(pid, int) or not isinstance(running, str) or not running:
+        return 0
+    stored = record.get("stable_pid_start_epoch")
+    if not stable_pid_alive(pid, stored_start_epoch=str(stored) if stored is not None else ""):
+        return 0
+    why = door_install.running_interpreter_mismatch(running)
+    if why is None:
+        return 0
+    print(f"[door-provenance] FAIL: the warm engine (pid {pid}) is {why}", file=sys.stderr)
+    print(
+        "[door-provenance] remediation: run `python scripts/setup.py`, then "
+        "`python coordinator/bin/warm-engine-stop.py`",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _report_prebuilt_currency() -> int:

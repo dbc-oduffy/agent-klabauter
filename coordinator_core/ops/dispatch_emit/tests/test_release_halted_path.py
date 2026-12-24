@@ -546,3 +546,27 @@ def test_a_stale_staged_run_with_a_live_token_is_still_refused_and_unmarked(tmp_
 
     assert out["ok"] is False and "neither halted nor landed" in out["error"]
     assert not (record_dir(root, FE) / "halted.json").exists()
+
+
+@pytest.mark.parametrize("status,settles", [("halted", False), (None, True)])
+def test_only_a_release_that_settles_a_stopped_run_commits_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: "str | None", settles: bool
+) -> None:
+    from coordinator_core.ops.dispatch_emit import run_record_set
+
+    root = _repo(tmp_path, manifest={"rows": [{"id": "C1", "writes": [HELD, OTHER]}]})
+    if status is None:
+        rdir = record_dir(root, RUN)
+        (rdir / "halted.json").unlink()
+        (rdir / "run-stage.json").write_text(
+            json.dumps({"stage": "staged", "started_at": "2020-01-01T00:00:00Z"}), encoding="utf-8"
+        )
+    calls = []
+    landed = {"sha": "abc", "paths": []}
+    monkeypatch.setattr(run_record_set, "commit_run_record", lambda *a: calls.append(a[2]) or landed)
+
+    out = _call(root, run_id=RUN, path=HELD, reason="r")
+
+    assert out["ok"] is True, out
+    assert out.get("record_commit") == (landed if settles else None)
+    assert calls == ([RUN] if settles else [])

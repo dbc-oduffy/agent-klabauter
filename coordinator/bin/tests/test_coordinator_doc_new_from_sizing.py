@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.requirement_register import row_pin as _row_pin
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -71,7 +72,7 @@ def _sizing_text(tshirt: str | None = "M", intent: str | None = "Mint a baton fr
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **_NO_CONSOLE)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **_NO_CONSOLE)
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")

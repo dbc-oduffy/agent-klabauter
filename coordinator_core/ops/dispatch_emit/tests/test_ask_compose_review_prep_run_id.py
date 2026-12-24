@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, script_minify, script_rename
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, record_dir
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -27,7 +28,7 @@ _FLAGS = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 

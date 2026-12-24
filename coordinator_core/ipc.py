@@ -1216,6 +1216,7 @@ _CEREMONY_PACKAGE_ALIASES = frozenset({
     "review.snapshot_diff_and_head",
     "close.background",
     "close.review",
+    "governed_by.ledger",
 })
 
 

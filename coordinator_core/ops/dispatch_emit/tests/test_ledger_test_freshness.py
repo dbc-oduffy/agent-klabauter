@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import hashlib
 import json
 import os
@@ -572,13 +573,14 @@ def test_a_run_json_cycle_does_not_loop(tmp_path):
 def _committed_repo(tmp_path):
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / "a.py").write_bytes(b"x = 1\n")
     (tmp_path / "b.py").write_bytes(b"y = 1\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
         ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
         check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

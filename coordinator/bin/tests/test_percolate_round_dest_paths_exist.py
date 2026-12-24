@@ -5,6 +5,7 @@ import subprocess as _subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ _mod = _load_module()
 
 
 def _git_run(args, **kwargs):
-    return _subprocess.run(args, capture_output=True, text=True, **_NO_WINDOW, **kwargs)
+    return git_setup.run(args, capture_output=True, text=True, **_NO_WINDOW, **kwargs)
 
 
 def _init_real_repo(repo_root: Path) -> None:

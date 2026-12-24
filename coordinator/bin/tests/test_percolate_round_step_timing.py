@@ -43,6 +43,7 @@ _ROUND_STEPS = [
     "commit_op",
     "commit",
     "engine_import_gate",
+    "thin_test_gate",
     "push",
     "shadow_reap",
     "round_tempdir_teardown",
@@ -235,32 +236,44 @@ def test_a_failing_step_still_reports_itself_and_the_total(_stubbed, tmp_path, m
     assert steps == [*_PREFLIGHT_STEPS, "real_run", "scan_secrets", "shadow_reap", "round_tempdir_teardown", "total"]
 
 
-def test_delegation_times_the_commit_clone_materialise(_stubbed, tmp_path, monkeypatch, capsys):
+class _Loader:
+    PinnedSourceError = RuntimeError
+
+    def __init__(self, activate=lambda root, sha: None) -> None:
+        self.activate = activate
+        self.ran: list = []
+
+    def run_entry(self, root, sha, entry, argv):
+        self.ran.append((sha, entry, argv))
+        return 0
+
+    def deactivate(self) -> None:
+        pass
+
+
+def test_delegation_times_the_pinned_source_activation(_stubbed, tmp_path, monkeypatch, capsys):
     mod = _stubbed._mod
-    clone_module = mod._commit_clone_module()
-    ran = []
+    loader = _Loader()
     monkeypatch.setattr(mod, "_resolve_clone_sha", lambda root, ref: "a" * 40)
-    monkeypatch.setattr(clone_module, "materialise_commit_clone", lambda root, sha, cache: tmp_path / "clone")
-    monkeypatch.setattr(
-        clone_module, "run_entry_from_clone", lambda clone, entry, argv: ran.append((clone, entry, argv)) or 0
-    )
+    monkeypatch.setattr(mod, "_pinned_source_for", lambda root, sha: (loader, sha))
 
-    assert mod._delegate_to_commit_clone(["alpha"], None, "alpha") == 0
+    assert mod._delegate_to_pinned_source(["alpha"], None, "alpha") == 0
 
-    assert ran and ran[0][0] == tmp_path / "clone"
+    assert loader.ran and loader.ran[0][0] == "a" * 40
     lines = _step_lines(capsys.readouterr().err)
-    assert [(m["round"], m["step"]) for m in lines] == [("alpha", "commit_clone_materialise")]
+    assert [(m["round"], m["step"]) for m in lines] == [("alpha", "pinned_source_activate")]
 
 
-def test_a_failed_materialise_still_reports_its_step(_stubbed, tmp_path, monkeypatch, capsys):
+def test_a_failed_activation_still_reports_its_step(_stubbed, tmp_path, monkeypatch, capsys):
     mod = _stubbed._mod
-    clone_module = mod._commit_clone_module()
 
     def _boom(*_a, **_k):
-        raise RuntimeError("clone failed")
+        raise RuntimeError("pin failed")
 
+    loader = _Loader(activate=_boom)
     monkeypatch.setattr(mod, "_resolve_clone_sha", lambda root, ref: "a" * 40)
-    monkeypatch.setattr(clone_module, "materialise_commit_clone", _boom)
+    monkeypatch.setattr(mod, "_pinned_source_for", lambda root, sha: (loader, sha))
 
-    assert mod._delegate_to_commit_clone(["alpha"], None, "alpha") == mod._EXIT_FAIL
-    assert [m["step"] for m in _step_lines(capsys.readouterr().err)] == ["commit_clone_materialise"]
+    assert mod._delegate_to_pinned_source(["alpha"], None, "alpha") == mod._EXIT_FAIL
+    assert loader.ran == []
+    assert [m["step"] for m in _step_lines(capsys.readouterr().err)] == ["pinned_source_activate"]

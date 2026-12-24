@@ -1,13 +1,13 @@
-"""A path the run and a peer both touched (git status `MM`) reaches the clean mirror at HEAD plus only the run's own hunk."""
+"""A path the run and a peer both touched (git status `MM`) reaches the own-delta overlay at HEAD plus only the run's own hunk."""
 from __future__ import annotations
 
 import json
 import subprocess
-import sys
 
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, review_edits, run_write_prints
@@ -33,7 +33,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, input=None if stdin is None else stdin.encode("utf-8"),
         **no_console_creationflags(),
@@ -86,18 +86,6 @@ def test_own_delta_keeps_the_shared_declared_path_and_overrides_it_with_the_own_
 
     assert paths == [SHARED]
     assert overrides == {SHARED: "".join(OWN_LINES).encode("utf-8")}
-
-
-def test_the_clean_mirror_holds_the_mm_path_at_head_plus_the_own_hunk_never_head_alone_or_the_peer_hunk(mm_repo):
-    paths, overrides = cov.own_delta(mm_repo, RUN, [SHARED])
-    probe = (
-        "import sys; t = open('f.txt', 'rb').read().decode();"
-        "sys.exit(0 if 'line 02 run edit' in t and 'line 18 peer edit' not in t and 'line 18\\n' in t else 3)"
-    )
-
-    ran = cov.run_in_export(mm_repo, RUN, paths, [sys.executable, "-c", probe], overrides)
-
-    assert ran.returncode == 0, ran.stderr
 
 
 def test_a_shared_path_the_run_cannot_split_carries_no_override(mm_repo, monkeypatch):

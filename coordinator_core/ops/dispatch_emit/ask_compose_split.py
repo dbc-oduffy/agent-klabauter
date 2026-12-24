@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Mapping
 
 from coordinator_core.ops.dispatch_emit import ask_phase_children as _pc
 from coordinator_core.ops.dispatch_emit.js_helper_prune import (
@@ -46,6 +46,10 @@ _FUNCTION = re.compile(r"\s*(?:async\s+)?function\b")
 _NON_FN_PAREN = {"if", "for", "while", "switch", "catch", "with", "await"}
 _GLOBAL_GUARD = re.compile(r"\s*if\(typeof ([\w$]+)==='undefined'\)globalThis\.\1=")
 _NON_JSON_INIT = re.compile(r"=\s*(?:new\s+(?:WeakMap|WeakSet|Date|Promise)\b|\(?\s*async\b[^;]*\)\s*\(\s*\))")
+#: Where an identifier starts: after no identifier character and no member dot; the spread `...` is no member dot.
+_NAME_START = r"(?<![\w$])(?<!(?<!\.\.)\.)"
+#: A builtin function named as a value (`Array.isArray`, `String`): a child redeclares the alias, as JSON drops it.
+_BUILTIN_FN = re.compile(r"(?:Array|JSON|Math|Number|Object|String)\.[a-z]\w*$|(?:Array|Boolean|Number|Object|String)$")
 _FRESH = re.compile(r"new\s+Weak(?:Map|Set)\s*\(\s*\)$")
 _STAGED_READ = re.compile(r"_readStagedPrompt\('([^']+)'\)")
 _MUTATORS = (
@@ -56,13 +60,19 @@ _Deliver = Callable[[str], str]
 #: The parent's catch for a phase child that throws: the failure becomes a recorded `run_failed` halt the run returns,
 #: through `_recordHaltNoToken` when the prefix declares it; a throw in this handler leaves the original error.
 _PHASE_FAILURE_JS = (
-    "let _pm='phase child failed: '+String((_phaseErr&&_phaseErr.message)||_phaseErr).slice(0,500);"
+    "let _phaseMsg='phase child failed: '+String((_phaseErr&&_phaseErr.message)||_phaseErr).slice(0,500);"
     "if(typeof _halted==='undefined'||typeof _runId==='undefined')throw _phaseErr;"
-    "_halted={halted:'run_failed',reason:_pm,sizing:typeof _sizingRel==='undefined'?null:_sizingRel,run_id:_runId};"
-    "let _hc=null;try{if(typeof _refireNextAction==='function')_refireNextAction();"
-    "if(typeof _recordHaltNoToken==='function')_hc=await _recordHaltNoToken();}catch(_e2){_hc={error:'halt record not written: '+String((_e2&&_e2.message)||_e2).slice(0,300)};}"
-    "return {halted_by:_halted,halt_commit:_hc,sizing:_halted.sizing,run_id:_runId};"
+    "_halted={halted:'run_failed',reason:_phaseMsg,sizing:typeof _sizingRel==='undefined'?null:_sizingRel,run_id:_runId};"
+    "let _phaseRec=null;try{if(typeof _refireNextAction==='function')_refireNextAction();"
+    # external-constraint: the Workflow host has no `engineOp`, so there only the commit agent can write the record.
+    "if(typeof _RUN_TOKEN!=='undefined'&&_RUN_TOKEN&&typeof _commitHaltRecord==='function'){"
+    "try{_phaseRec=await _commitHaltRecord();}catch(_phaseErr3){_phaseRec={error:'halt-commit leg failed: '+String((_phaseErr3&&_phaseErr3.message)||_phaseErr3).slice(0,300)};}}"
+    "if((!_phaseRec||(_phaseRec.committed!==true&&!_phaseRec.already_landed))&&typeof _recordHaltNoToken==='function')"
+    "_phaseRec={...(_phaseRec||{}),...((await _recordHaltNoToken())||{})};}catch(_phaseErr2){_phaseRec={error:'halt record not written: '+String((_phaseErr2&&_phaseErr2.message)||_phaseErr2).slice(0,300)};}"
+    "return {halted_by:_halted,halt_commit:_phaseRec,sizing:_halted.sizing,run_id:_runId};"
 )
+#: Script names `_PHASE_FAILURE_JS` reads. Trap: a composed script spells them shortened; `split_over_cap` takes that map.
+FAILURE_NAMES = ("_halted", "_runId", "_sizingRel", "_refireNextAction", "_recordHaltNoToken", "_commitHaltRecord", "_RUN_TOKEN")
 
 
 class SplitRefused(Exception):
@@ -208,6 +218,8 @@ def _depth0_arrow(init: str) -> bool:
 
 def _function_valued(init: str) -> bool:
     init = init.strip()
+    while init.startswith("(") and _matching(init).get(len(init) - 1) == 0:
+        init = init[1:-1].strip()
     return bool(re.match(r"(?:async\s+)?function\b", init)) or (bool(re.match(r"(?:async\b\s*)?[(\w$]", init)) and _depth0_arrow(init))
 
 
@@ -221,7 +233,8 @@ class _Unit:
     """One statement of the script: its source, masked source, the names it declares and reads, and how a child carries it.
 
     ``pure`` units (function and literal declarations) replicate into every child that references them; the others
-    run once, in order, inside one child. ``hoist`` names are declared at a child's top and carried out."""
+    run once, in order, inside one child. ``hoist`` names are declared at a child's top and carried out.
+    ``regrow`` is the helper that redeclares, in a later phase, the function this unit assigned inside a branch."""
 
     text: str
     code: str
@@ -233,6 +246,7 @@ class _Unit:
     exec_text: str = ""
     assigns: str = ""
     fresh: bool = False
+    regrow: "_Unit | None" = None
 
 
 def _unit(text: str) -> _Unit:
@@ -251,7 +265,9 @@ def _unit(text: str) -> _Unit:
     if decl_head is not None:
         unit.hoist = declares
         body = _init_of(unit)
-        if len(declares) == 1 and body and decl_head.group(1) == "const" and (_function_valued(body) or _literal_valued(body)):
+        if len(declares) == 1 and body and decl_head.group(1) == "const" and (
+            _function_valued(body) or _literal_valued(body) or _BUILTIN_FN.match(body.strip())
+        ):
             unit.pure = True
         if len(declares) == 1 and _FRESH.match(body.strip()):
             unit.pure, unit.fresh = True, True
@@ -347,7 +363,7 @@ def _rename(text: str, mapping: dict[str, str]) -> str:
     code = _mask(text)
     names = "|".join(re.escape(n) for n in sorted(mapping, key=len, reverse=True))
     out: list[tuple[int, int, str]] = []
-    for m in re.finditer(rf"(?<![\w$.])({names})(?![\w$])", code):
+    for m in re.finditer(rf"{_NAME_START}({names})(?![\w$])", code):
         a, b = m.span()
         p = a - 1
         while p >= 0 and code[p] in " \t\r\n":
@@ -397,7 +413,15 @@ def _inner_names(body: str, bcode: str) -> list[str]:
 
 def _count(code: str, name: str) -> int:
     """How many times ``name`` occurs as an identifier (not a member) in masked ``code``."""
-    return len(re.findall(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code))
+    return len(re.findall(rf"{_NAME_START}{re.escape(name)}(?![\w$])", code))
+
+
+def _count_assigned(code: str, name: str) -> int:
+    """How many times masked ``code`` assigns the identifier ``name``, its declaration included."""
+    return len(re.findall(rf"{_NAME_START}{re.escape(name)}\s*=(?![=>])", code))
+
+
+_FN_ASSIGN = re.compile(rf"{_NAME_START}([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(?:async\b\s*)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>)")
 
 
 class _Builder:
@@ -413,10 +437,13 @@ class _Builder:
         unit = _unit(text)
         if unit.code.strip() in ("", ";"):
             return
-        wrap = _wrapper(unit) if len(text) >= _FLATTEN_MIN else None
+        wrap = _wrapper(unit) if len(text) >= _FLATTEN_MIN or self._assigns_outer_function(unit) else None
         if wrap is not None and self._flatten(wrap, guard):
             return
         if unit.pure and (guard is None or (unit.decl and not unit.assigns)):
+            if unit.hoist:  # `_state_names` may find it reads state: it then runs here, under its guard, as an assignment
+                stripped = _strip_decl_keyword(unit)
+                unit.exec_text = f"if({guard}){{{stripped}}}" if guard and stripped else stripped
             self.units.append(unit)
         elif unit.decl and unit.hoist:
             stripped = _strip_decl_keyword(unit)
@@ -426,7 +453,16 @@ class _Builder:
         else:
             unit.pure = False
             unit.exec_text = f"if({guard}){{{text}}}" if guard else text
+            if unit.assigns and guard and _count_assigned(self.script_code, unit.assigns) == 2:
+                unit.regrow = _unit(f"let {unit.assigns}=null;{unit.exec_text}")
+                unit.regrow.pure = True
             self.units.append(unit)
+
+    def _assigns_outer_function(self, unit: _Unit) -> bool:
+        """True when a block assigns a function to a name declared outside it: a later phase can redeclare it only from a unit of its own."""
+        if unit.decl or unit.assigns:
+            return False
+        return any(m.group(1) in self.seen for m in _FN_ASSIGN.finditer(unit.code))
 
     def _flatten(self, wrap: tuple[str, str], guard: str | None) -> bool:
         cond, body = wrap
@@ -489,7 +525,9 @@ def _state_names(units: list[_Unit], script_code: str) -> set[str]:
             state.update(u.hoist)
     pure = [u for u in units if u.pure and u.hoist and not u.assigns and not u.fresh and not _function_valued(_init_of(u))]
     for u in pure:
-        if re.search(rf"(?<!const )(?<!let )(?<!var )(?<![\w$.]){re.escape(u.hoist[0])}\s*{_MUTATORS}", script_code):
+        if u.hoist[0] in fn_names and _count_assigned(script_code, u.hoist[0]) == 1 + sum(o.assigns == u.hoist[0] for o in units):
+            continue  # invariant: every assignment but the declaration is a function the child redeclares
+        if re.search(rf"(?<!const )(?<!let )(?<!var ){_NAME_START}{re.escape(u.hoist[0])}\s*{_MUTATORS}", script_code):
             u.pure = False
             state.update(u.hoist)
     changed = True
@@ -504,12 +542,19 @@ def _state_names(units: list[_Unit], script_code: str) -> set[str]:
 
 
 def split_over_cap(
-    script: str, sink: dict, record_dir: str, *, repo_root: str | None = None, cap: int | None = None
+    script: str,
+    sink: dict,
+    record_dir: str,
+    *,
+    repo_root: str | None = None,
+    cap: int | None = None,
+    short_names: Mapping[str, str] | None = None,
 ) -> SplitResult:
     """Split the over-cap ``script`` into a parent driver and phase children, each child under `ASK_CHILD_CEILING_BYTES`.
 
     ``sink`` is the staged-prompt sink the compose filled; ``record_dir`` is the run's repo-relative POSIX record dir;
     ``repo_root`` seeds the driver's root key; ``cap`` is the runner cap the parent must fit (default the emit cap).
+    ``short_names`` maps each of `FAILURE_NAMES` the compose shortened to its spelling in ``script``.
     Nothing is dropped: every staged body stays in ``sink`` and every tail statement lands in exactly one child.
     Raises `SplitRefused` when no split fits or carried state cannot cross a child boundary.
     """
@@ -525,14 +570,16 @@ def split_over_cap(
         raise SplitRefused("the script has no statements to split")
     tops = [_unit(script[a:b]) for a, b in spans]
     seen = {n for u in tops for n in u.declares}
+    failure_js = _rename(_PHASE_FAILURE_JS, dict(short_names or {}))
     cut = _largest_prefix(script, spans, cap, deliver_script)
+    cut = _uncrossed_cut(tops, cut)
     last_error = "no prefix of the script fits the runner cap"
     while cut > 0:
         try:
-            return _split_at(script, spans, tops, cut, seen, record_dir, repo_root, cap, deliver_script)
+            return _split_at(script, spans, tops, cut, seen, record_dir, repo_root, cap, deliver_script, failure_js)
         except _TailTooBig as exc:
             last_error = str(exc)
-            cut -= 1
+            cut = _uncrossed_cut(tops, cut - 1)
     raise SplitRefused(last_error)
 
 
@@ -549,21 +596,59 @@ def _largest_prefix(script: str, spans: list[tuple[int, int]], cap: int, deliver
     return lo
 
 
+def _assigns_function(code: str, name: str) -> bool:
+    """True when masked ``code`` assigns ``name`` an arrow or a `function`."""
+    return any(m.group(1) == name for m in _FN_ASSIGN.finditer(code))
+
+
+def _uncrossed_cut(tops: list[_Unit], cut: int) -> int:
+    """The largest cut at or below ``cut`` that leaves no function assigned inside a parent statement for the tail to call.
+
+    A phase redeclares a function its own statement assigns; one assigned inside a branch cannot cross as JSON."""
+    names = {n for u in tops for n in u.declares}
+    spans = []
+    for h, u in enumerate(tops):
+        if u.pure or u.decl:
+            continue
+        for n in {m.group(1) for m in _FN_ASSIGN.finditer(u.code)} & names:
+            readers = [r for r, other in enumerate(tops) if r > h and not other.pure and n in other.refs]
+            if readers:
+                spans.append((h, readers[-1]))
+    while any(h < cut <= r for h, r in spans):
+        cut = min(h for h, r in spans if h < cut <= r)
+    return cut
+
+
+def _keyed_by_promises(code: str, name: str) -> bool:
+    """True when every `name.set(k,` of masked ``code`` keys on a `const k` holding an `async function` call's promise.
+
+    invariant: a promise never crosses a phase, so each phase only looks up keys it set itself and a fresh map serves it."""
+    for write in re.finditer(rf"{_NAME_START}{re.escape(name)}\s*\.\s*(?:set|add)\s*\(\s*([\w$]+)?", code):
+        made = re.findall(rf"\bconst\s+{re.escape(write.group(1) or '')}\s*=\s*(?:([\w$]+)\s*\()?", code[: write.start()]) if write.group(1) else []
+        if not made or not made[-1] or not re.search(rf"\basync\s+function\s+{re.escape(made[-1])}\s*\(", code):
+            return False
+    return True
+
+
 def _ser_key(name: str) -> str:
     """The carried key a `Set`/`Map` named ``name`` travels under: its entries as a JSON array."""
     return name + _SER_SUFFIX
 
 
 def _ser_kinds(script: str) -> dict[str, str]:
-    """Names initialised `new Set(`/`new Map(`, mapped to that constructor."""
+    """Names initialised `new Set(`/`new Map(`, or through a const the script declares as `(a)=>new Set(a)`, mapped to that constructor."""
     code = _mask(script)
-    return {m.group(1): m.group(2) for m in re.finditer(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*new\s+(Set|Map)\b", code)}
+    kinds = {m.group(1): m.group(2) for m in re.finditer(rf"{_NAME_START}([A-Za-z_$][\w$]*)\s*=\s*new\s+(Set|Map)\b", code)}
+    for alias, kind in re.findall(r"\bconst\s+([\w$]+)\s*=\s*\(\w+\)\s*=>\s*new\s+(Set|Map)\(\w+\)\s*;", code):
+        for m in re.finditer(rf"{_NAME_START}([A-Za-z_$][\w$]*)\s*=\s*{re.escape(alias)}\(", code):
+            kinds[m.group(1)] = kind
+    return kinds
 
 
 def _non_json_names(script: str) -> set[str]:
     """Names the script initialises or assigns a value `JSON.stringify` cannot carry."""
     code = _mask(script)
-    return {m.group(1) for m in re.finditer(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*" + _NON_JSON_INIT.pattern, code)}
+    return {m.group(1) for m in re.finditer(rf"{_NAME_START}([A-Za-z_$][\w$]*)\s*" + _NON_JSON_INIT.pattern, code)}
 
 
 def _assemble(hoisted: list[str], pure_text: str, exec_parts: list[str]) -> str:
@@ -586,6 +671,7 @@ def _split_at(
     repo_root: str | None,
     cap: int,
     deliver: _Deliver,
+    failure_js: str,
 ) -> SplitResult:
     """The split keeping the first ``cut`` statements in the parent; `_TailTooBig` when that parent is still over ``cap``."""
     prefix = script[: spans[cut - 1][1]]
@@ -600,6 +686,7 @@ def _split_at(
     prefix_names = {n for u in tops[:cut] for n in u.hoist if not u.pure}
     pure_defs: dict[str, list[_Unit]] = {}
     order = {id(u): k for k, u in enumerate(all_units)}
+    order.update({id(u.regrow): k for k, u in enumerate(all_units) if u.regrow is not None})
     for u in all_units:
         if u.pure:
             for n in (*u.declares, *((u.assigns,) if u.assigns else ())):
@@ -610,6 +697,8 @@ def _split_at(
     fresh = {n for u in all_units if u.fresh for n in u.declares}
     bodies: list[tuple[str, set[str], set[str]]] = []
     group_refs: list[set[str]] = []
+    group_units: list[list[_Unit]] = []
+    group_regrown: list[set[str]] = []
     for units, helpers in _pack(tail, pure_defs, state, order):
         hoisted = [n for u in units for n in u.hoist]
         refs: set[str] = set()
@@ -621,15 +710,22 @@ def _split_at(
         pure_text = "\n".join(h.text.strip() for h in helpers)
         for h in helpers:
             refs |= set(h.refs)
-        needs = {r for r in refs if r in state}
+        regrown = {n for h in helpers for n in h.declares if n in state}
+        needs = {r for r in refs if r in state and r not in regrown}
+        group_regrown.append(regrown)
         if "args" in refs:
             exec_parts = [_rename(p, {"args": ARGS_KEY}) for p in exec_parts]
             pure_text = _rename(pure_text, {"args": ARGS_KEY})
             needs.add(ARGS_KEY)
         group_refs.append(refs)
+        group_units.append(units)
         bodies.append((_assemble(hoisted, pure_text, exec_parts), needs, set(hoisted)))
+    for n in sorted(state):
+        homes = [i for i, units in enumerate(group_units) if any(_assigns_function(_mask(u.exec_text), n) for u in units)]
+        if homes and any(n in refs and n not in group_regrown[i] for i, refs in enumerate(group_refs) if i > homes[0]):
+            raise SplitRefused(f"function {n!r} is assigned in one split phase and called in another")
     for n in sorted(fresh):
-        if sum(n in refs for refs in group_refs) > 1:
+        if sum(n in refs for refs in group_refs) > 1 and not _keyed_by_promises(_mask(script), n):
             raise SplitRefused(f"{n!r} is a per-script WeakMap/WeakSet that more than one split phase reads")
     later = [set().union(*(b[1] for b in bodies[i + 1 :])) for i in range(len(bodies))]
     phase_groups: list[_pc.PhaseGroup] = []
@@ -648,11 +744,8 @@ def _split_at(
         produced = keys((needs | hoisted) & later[gi])
         carried_out = sorted(produced | {DONE_KEY, RET_KEY})
         norm = "".join(f"{_ser_key(n)}=[...{n}];" for n in sorted(n for n in ser_in if _ser_key(n) in produced))
-        norm += "".join(
-            f"if({n}===undefined){n}=null;" for n in carried_out if n not in (DONE_KEY, RET_KEY) and n not in ser_keys
-        )
         phase_groups.append(
-            _pc.PhaseGroup(f"stage-{gi + 1}", deliver(head + body + norm + "\n"), tuple(carried_in), tuple(carried_out))
+            _pc.PhaseGroup(f"stage-{gi + 1}", head + body + norm + "\n", tuple(carried_in), tuple(carried_out))
         )
     seed: set[str] = set()
     produced_names = {DONE_KEY, RET_KEY}
@@ -671,7 +764,7 @@ def _split_at(
     if uses_args:
         prelude_args[ARGS_KEY] = None
     try:
-        parent, files = _pc.split(prefix, phase_groups, record_dir, prelude_args)
+        parent, files = _pc.split(prefix, phase_groups, record_dir, prelude_args, deliver=deliver)
     except ValueError as exc:
         raise SplitRefused(str(exc)) from None
     seed_items = [f"{n}:[...{n[: -len(_SER_SUFFIX)]}]" if n in ser_keys else f"{n}:{n}" for n in sorted(seed)]
@@ -683,7 +776,7 @@ def _split_at(
     parent = (
         parent[: -len(ret_line)]
         + "let _askSt;try{_askSt=await _runPhaseChildren(_PHASE_MANIFEST,Object.assign({},"
-        + f"typeof args==='object'&&args?args:{{}},{{{','.join(seed_items)}}}));}}catch(_phaseErr){{{_PHASE_FAILURE_JS}}}\n"
+        + f"typeof args==='object'&&args?args:{{}},{{{','.join(seed_items)}}}));}}catch(_phaseErr){{{failure_js}}}\n"
         + f"return _askSt.{RET_KEY};\n"
     )
     size = len(deliver(parent).encode("utf-8"))
@@ -696,6 +789,7 @@ def _pack(
     tail: list[_Unit], pure_defs: dict[str, list[_Unit]], state: set[str], order: dict[int, int]
 ) -> list[tuple[list[_Unit], list[_Unit]]]:
     """Greedy groups of tail flow units: each ``(units, helpers)`` fits `ASK_CHILD_CEILING_BYTES` with its replicated pure helpers.
+    A function an earlier group assigned inside a branch joins the helpers as its `regrow` unit.
 
     Raises `SplitRefused` when one unit and the helpers it needs alone exceed the ceiling."""
     budget = _pc.ASK_CHILD_CEILING_BYTES - _CHILD_OVERHEAD
@@ -703,6 +797,7 @@ def _pack(
     units: list[_Unit] = []
     helpers: dict[int, _Unit] = {}
     size = 0
+    regrow: dict[str, _Unit] = {}
 
     def closure(seed_refs: set[str]) -> dict[int, _Unit]:
         add: dict[int, _Unit] = {}
@@ -710,10 +805,10 @@ def _pack(
         seen_names: set[str] = set()
         while queue:
             name = queue.pop()
-            if name in seen_names or name in state:
+            if name in seen_names or (name in state and name not in regrow):
                 continue
             seen_names.add(name)
-            for h in pure_defs.get(name, ()):
+            for h in (regrow[name],) if name in regrow else pure_defs.get(name, ()):
                 if id(h) not in helpers and id(h) not in add:
                     add[id(h)] = h
                     queue.extend(h.refs)
@@ -728,6 +823,7 @@ def _pack(
         extra = sum(len(h.text.encode("utf-8")) for h in add.values())
         if units and size + own + extra > budget:
             groups.append((units, sorted(helpers.values(), key=lambda h: order[id(h)])))
+            regrow.update({p.assigns: p.regrow for p in units if p.regrow is not None})
             units, helpers, size = [], {}, 0
             add = closure(wanted)
             extra = sum(len(h.text.encode("utf-8")) for h in add.values())

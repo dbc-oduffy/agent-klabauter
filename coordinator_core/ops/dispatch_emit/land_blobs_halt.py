@@ -88,7 +88,10 @@ def write_halt_record(root: Path, run_id: str, declared: list, record_dir: Optio
         target = stranded_sibling.write(record_dir, entries)
         if target is not None:
             return {"recorded": True, "path": target.as_posix(), "paths": sorted(entries)}
-        (record_dir / stranded_sibling.TOUCHED_FILE).unlink(missing_ok=True)
+        try:
+            (record_dir / stranded_sibling.TOUCHED_FILE).unlink(missing_ok=True)
+        except NotADirectoryError:  # a file sits where the record dir belongs: nothing was written
+            pass
         unrecorded = sorted(entries)
     return {"committed": False, "sha": None,
             "error": "halt record incomplete: base and run blobs not written for every declared path",

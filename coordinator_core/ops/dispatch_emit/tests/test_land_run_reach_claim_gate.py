@@ -43,7 +43,9 @@ def test_an_unreachable_claim_refuses_with_head_unmoved_and_the_token_redeemable
 
     assert out["committed"] is False and out["refused"] == REACH_CLAIM_REFUSED, out
     assert out["reach_claims"]["unreachable"], out
-    assert prod._git(["rev-parse", "HEAD"], repo).strip() == head
+    moved = prod._git(["diff", "--name-only", head, "HEAD"], repo).split()
+    assert sorted(moved) == sorted(out["record_commit"]["paths"]) if moved else True, (moved, out)
+    assert not set(moved) & set(_TREE), moved
     assert run_token.admits(repo, prod.RUN, token, prod.SCRIPT)
 
 

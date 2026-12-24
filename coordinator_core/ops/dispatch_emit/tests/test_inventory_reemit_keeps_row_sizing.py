@@ -20,7 +20,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_inventory_binds_sizing_per_ro
     _repo,
 )
 
-pytestmark = pytest.mark.complete
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("readable_compose")]
 
 _SPEC_LINE = re.compile(r"^Spec: (\S+) \(([^)]+)\)")
 
@@ -69,7 +69,7 @@ def test_emit_binds_every_row_to_its_own_plans_sizing(monkeypatch, tmp_path):
         assert sizing_of[plan] == _PLANS[plan][1]
 
 
-def test_reemit_carries_the_inventory_and_the_re_emit_keeps_each_rows_sizing(monkeypatch, tmp_path):
+def test_reemit_keeps_each_rows_sizing(monkeypatch, tmp_path):
     repo, inventory = _repo(tmp_path)
     _install_belts(monkeypatch, tmp_path)
     emit_params = {"inventory_path": inventory.as_posix(), "target_root": repo.as_posix()}
@@ -77,15 +77,7 @@ def test_reemit_carries_the_inventory_and_the_re_emit_keeps_each_rows_sizing(mon
     reply = reemit._handler({"params": emit_params}, repo / ".git")
     assert reply["ok"] is True, reply
     script = repo / reply["script_path"]
-    assert script.is_file()
-    spills = sorted((repo / "scratch" / "warp").glob("defer-params-*.headless.json"))
-    assert len(spills) == 1
-    carried = json.loads(spills[0].read_text(encoding="utf-8"))
-    assert carried["inventory_path"] == inventory.as_posix()
-
-    out = repo / "reemitted.workflow.mjs"
-    assert _emit(repo, Path(carried["inventory_path"]), out) == cli_module.EXIT_OK
-    assert _by_plan_map(out.read_text(encoding="utf-8")) == {plan: sizing for plan, (_, sizing) in _PLANS.items()}
+    assert _by_plan_map(script.read_text(encoding="utf-8")) == {plan: sizing for plan, (_, sizing) in _PLANS.items()}
 
 
 def test_a_plan_naming_another_plans_sizing_record_is_refused_at_emit_naming_the_plan(monkeypatch, tmp_path, capsys):

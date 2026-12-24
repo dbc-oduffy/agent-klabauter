@@ -408,7 +408,7 @@
       "schema_version": "1.5.0"
     },
     "handoff": {
-      "field_order": ["title", "created", "branch", "status", "predecessor", "predecessor_id", "consumed_by", "consumed_at", "claimed_by", "claimed_at", "claimed_by_name", "claimed_by_address", "human_claimant", "human_assignee", "reaped_from_session", "session_goal", "machine", "kind", "venue", "open_tasks", "authoring_session", "workstream", "producer", "repo", "install_chain_order", "scope", "pickup_ready", "deployment_state", "gate_dependency", "no_longer_blocked_by", "gate_notes", "blocking_notes", "gate_cleared_by", "reconcile_disposition", "reconcile_disposition_reason", "gate_evidence", "last_gate_recheck", "park_note", "shipped_in", "shipped_in_kind", "continued_into", "disposed_successors", "closed_reason", "blocks", "blocked_by", "roadmap_id", "stub_id", "sprint", "wave", "covers", "cost", "suggested_priority", "category", "summary", "reviewed_at_workstream_complete", "completeness_checklist", "supersedes", "additional_predecessors", "forked_from", "replan_of", "deliverable_id", "deliverable_ids", "sizing_objects", "sizing_object", "initiative", "caption", "status_reason", "owner", "origin_session", "origin_handoff", "origin_handoff_id", "origin_plan_id", "plan_ids", "origin_goal_id", "handoff_id", "handoff_id_aliases", "recovers_session", "handoff_phase", "baton_role", "execution_authorized_by", "execution_authorized_at", "execution_authorized_sha", "execution_authorized_note", "distill_fate", "in_repo_capture", "carried_items", "review_signals", "governing_plan", "aggregate_execution", "plan_blitz_hold_reason", "plan_blitz_hold_cite", "plan_blitz_hold_until", "plan_blitz_hold_cleared_by", "superseded_by"],
+      "field_order": ["title", "created", "branch", "status", "predecessor", "predecessor_id", "consumed_by", "consumed_at", "claimed_by", "claimed_at", "claimed_by_name", "claimed_by_address", "human_claimant", "human_assignee", "reaped_from_session", "session_goal", "machine", "kind", "venue", "open_tasks", "owned_workflow_runs", "authoring_session", "workstream", "producer", "repo", "install_chain_order", "scope", "pickup_ready", "deployment_state", "gate_dependency", "no_longer_blocked_by", "gate_notes", "blocking_notes", "gate_cleared_by", "reconcile_disposition", "reconcile_disposition_reason", "gate_evidence", "last_gate_recheck", "park_note", "shipped_in", "shipped_in_kind", "continued_into", "disposed_successors", "closed_reason", "blocks", "blocked_by", "roadmap_id", "stub_id", "sprint", "wave", "covers", "cost", "suggested_priority", "category", "summary", "reviewed_at_workstream_complete", "completeness_checklist", "supersedes", "additional_predecessors", "forked_from", "replan_of", "deliverable_id", "deliverable_ids", "sizing_objects", "sizing_object", "initiative", "caption", "status_reason", "owner", "origin_session", "origin_handoff", "origin_handoff_id", "origin_plan_id", "plan_ids", "origin_goal_id", "handoff_id", "handoff_id_aliases", "recovers_session", "handoff_phase", "baton_role", "execution_authorized_by", "execution_authorized_at", "execution_authorized_sha", "execution_authorized_note", "distill_fate", "in_repo_capture", "carried_items", "review_signals", "governing_plan", "aggregate_execution", "plan_blitz_hold_reason", "plan_blitz_hold_cite", "plan_blitz_hold_until", "plan_blitz_hold_cleared_by", "superseded_by"],
       "fields": {
         "additional_predecessors": {"items": "string", "type": "array"},
         "aggregate_execution": {"type": "object"},
@@ -466,6 +466,7 @@
         "origin_handoff_id": {"nullable": true, "type": "string"},
         "origin_plan_id": {"nullable": true, "type": "string"},
         "origin_session": {"nullable": true, "type": "string"},
+        "owned_workflow_runs": {"items": "union", "type": "array"},
         "owner": {"nullable": true, "type": "string"},
         "park_note": {"type": "string"},
         "pickup_ready": {"type": "boolean"},
@@ -523,7 +524,7 @@
       "path_globs": ["state/handoffs/**/*.md"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/handoff.schema.json",
-      "schema_version": "11.7.1"
+      "schema_version": "11.8.0"
     },
     "handoff-archived": {
       "field_order": ["title", "created", "branch", "status", "predecessor", "consumed_by", "consumed_at", "claimed_by", "claimed_at", "claimed_by_name", "claimed_by_address", "sizing_objects", "human_claimant", "human_assignee", "reaped_from_session", "shipped_in", "shipped_in_kind", "continued_into", "disposed_successors", "closed_reason", "session_goal", "machine", "kind", "authoring_session", "workstream", "producer", "scope", "pickup_ready", "deployment_state", "gate_dependency", "blocks", "blocked_by", "roadmap_id", "reconcile_disposition", "reconcile_disposition_reason", "reviewed_at_workstream_complete", "provision_eta", "handoff_id", "handoff_id_aliases", "predecessor_id", "origin_handoff_id", "governing_plan", "distill_fate", "in_repo_capture", "superseded_by"],
@@ -731,7 +732,7 @@
       "schema_version": "1.7.0"
     },
     "plan": {
-      "field_order": ["title", "created", "author", "status", "branch", "reviewer", "source", "superseded_by", "scope_mode", "problem_set", "predecessor_handoff", "claimed_by_handoff", "prerequisite_of", "source_memo", "scope", "agent_sessions", "deliverable_id", "sizing_object", "plan_id", "initiative", "caption", "closed_reason", "closed_at", "status_reason", "owner", "suggested_priority", "provisional_until", "revisit_by", "tasks", "standing_rules", "pm_brief", "execution_authorized_by", "execution_authorized_at", "execution_authorized_sha", "execution_authorized_note", "status_override_by", "status_override_reason", "status_override_at", "review_signals", "review_verified_by", "review_verified_at", "review_verified_findings", "atlas_consult", "review_stamp", "mise_prepped_by", "mise_prepped_at", "approved_body_sha", "mise_prepped_sha", "mise_prepped_findings", "census", "corrects", "declared_absent", "pm_ruling", "prime_exit_criterion", "gated_exit_criteria", "exit_criterion_met", "grouping_approvals", "depends_on_plan", "row_build_gate", "wiring", "capabilities", "register_claims"],
+      "field_order": ["title", "created", "author", "status", "branch", "reviewer", "source", "superseded_by", "scope_mode", "problem_set", "predecessor_handoff", "claimed_by_handoff", "prerequisite_of", "source_memo", "scope", "agent_sessions", "deliverable_id", "sizing_object", "plan_id", "initiative", "caption", "closed_reason", "closed_at", "status_reason", "owner", "suggested_priority", "provisional_until", "revisit_by", "tasks", "standing_rules", "pm_brief", "execution_authorized_by", "execution_authorized_at", "execution_authorized_sha", "execution_authorized_note", "status_override_by", "status_override_reason", "status_override_at", "review_signals", "review_verified_by", "review_verified_at", "review_verified_findings", "atlas_consult", "review_stamp", "mise_prepped_by", "mise_prepped_at", "approved_body_sha", "mise_prepped_sha", "mise_prepped_findings", "census", "corrects", "declared_absent", "pm_ruling", "prime_exit_criterion", "gated_exit_criteria", "exit_criterion_met", "grouping_approvals", "depends_on_plan", "row_build_gate", "rag_unavailable", "wiring", "capabilities", "register_claims"],
       "fields": {
         "agent_sessions": {"items": "string", "type": "array"},
         "approved_body_sha": {"type": "string"},
@@ -770,6 +771,7 @@
         "prime_exit_criterion": {"type": "object"},
         "problem_set": {"type": "string"},
         "provisional_until": {"nullable": true, "type": "date"},
+        "rag_unavailable": {"type": "object"},
         "register_claims": {"type": "object"},
         "review_signals": {"items": "string", "type": "array"},
         "review_stamp": {"type": "object"},
@@ -817,7 +819,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/plan.schema.json",
-      "schema_version": "2.47.0"
+      "schema_version": "2.48.0"
     },
     "plan-coverage-check": {
       "field_order": ["plan", "author", "created", "status", "verdict", "title"],
@@ -911,7 +913,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "authored: a fenced block inside a plan, schema applies_to is null",
       "schema": "coordinator_core/frontmatter/schemas/plan-tasks.schema.json",
-      "schema_version": "3.27.0"
+      "schema_version": "3.28.0"
     },
     "prior-art-check": {
       "field_order": ["reviewer", "verdict", "plan", "author", "created", "status", "conflicts", "compatible", "silent", "title"],
@@ -1179,10 +1181,11 @@
       "schema_version": "1.2.0"
     },
     "sizing-object": {
-      "field_order": ["schema", "intent", "appetite", "research", "estimate", "route", "detents", "fork", "xl_exit", "tie_break", "writes", "mechanically_uniform", "provenance", "scout_evidence", "doc_consumers", "ask_conflicts", "surfaced_to_pm", "pm_resolution", "status", "resolution", "goal_id", "deliverable_id", "plan", "superseded_note", "declined_note", "premise", "spike_amendments", "intent_source", "precedent", "boundary_in_notch", "probe", "detent_discharges", "em_analysis", "blocked_by", "awaiting_gate", "peer_notes", "name", "autonomous_discharge", "exit_criterion", "baton", "family", "interaction_mode", "pm_verbatims", "design_route", "initiatives", "acceptance_rows", "requirement_register"],
+      "field_order": ["schema", "intent", "appetite", "research", "estimate", "research_ineligible", "route", "detents", "fork", "xl_exit", "tie_break", "writes", "mechanically_uniform", "provenance", "scout_evidence", "doc_consumers", "ask_class", "ask_conflicts", "surfaced_to_pm", "pm_resolution", "status", "resolution", "goal_id", "deliverable_id", "plan", "superseded_note", "declined_note", "premise", "spike_amendments", "intent_source", "precedent", "boundary_in_notch", "probe", "detent_discharges", "em_analysis", "blocked_by", "awaiting_gate", "peer_notes", "name", "autonomous_discharge", "exit_criterion", "baton", "family", "interaction_mode", "pm_verbatims", "design_route", "initiatives", "acceptance_rows", "requirement_register"],
       "fields": {
         "acceptance_rows": {"items": "object", "type": "array"},
         "appetite": {"enum": ["small", "medium", "large"], "type": "string"},
+        "ask_class": {"enum": ["operational", "code"], "type": "string"},
         "ask_conflicts": {"items": "object", "type": "array"},
         "autonomous_discharge": {"items": "object", "type": "array"},
         "awaiting_gate": {"items": "string", "type": "array"},
@@ -1217,6 +1220,7 @@
         "provenance": {"type": "object"},
         "requirement_register": {"type": "object"},
         "research": {"type": "object"},
+        "research_ineligible": {"type": "object"},
         "resolution": {"type": "object"},
         "route": {"enum": ["dispatch", "spec-dispatch", "shape", "plan", "roadmap", "pm-decision", "goal-setting", "research"], "required": true, "type": "string"},
         "schema": {"required": true, "type": "string"},
@@ -1237,7 +1241,7 @@
       "path_globs": ["state/sizings/**/*.yaml"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/sizing-object.schema.json",
-      "schema_version": "1.58.0"
+      "schema_version": "1.61.0"
     },
     "spike-result": {
       "field_order": ["title", "created", "author", "mechanism", "verdict", "gated_route", "discharged_by", "evidence_commit"],

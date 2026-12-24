@@ -64,7 +64,8 @@ READ_ONLY_GETTEMPDIR = frozenset(
         ("coordinator_core/testing/fs_containment.py", "_coordinator_temp"),
         # Path classifiers: compare a path against the temp root, write nothing.
         ("coordinator_core/install/substrate.py", "_refuse_machine_mutation"),
-        ("coordinator_core/ops/queue_append.py", "_is_swept_tmp_root"),
+        ("coordinator_core/ops/queue_append.py", "_temp_root_candidates"),
+        ("coordinator/bin/coordinator-queue-append.py", "_lesson_temp_roots"),
         ("coordinator/bin/coordinator-lesson-add.py", "_is_swept_tmp_root"),
         ("coordinator/bin/lib/cli_shared.py", "_is_swept_tmp_root"),
         ("coordinator/bin/coordinator-doc-new.py", "_safe_output_roots"),
@@ -103,7 +104,7 @@ READ_ONLY_GETTEMPDIR = frozenset(
         # Names the harness `claude` dir under Temp to scan; creates nothing.
         ("coordinator_core/ops/claude_home_census.py", "claude_temp_root"),
         # Reads: free-space probe, throwaway-path classifier, scratchpad glob, scratch-target classifier.
-        ("coordinator_core/group_em/watch.py", "_low_disk_tick"),
+        ("coordinator_core/group_em/low_disk.py", "_check"),
         ("coordinator_core/ops/check_registry_codename_leak.py", "_is_throwaway_path"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "_context_path"),
         ("coordinator_core/ops/new_project_scaffold.py", "_is_scratch_target"),

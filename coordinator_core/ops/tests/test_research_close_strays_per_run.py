@@ -36,14 +36,15 @@ def test_a_sibling_runs_untracked_deliverable_is_a_peer_file_not_a_refusal(repo,
     assert not [p for p in _git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() if "other-run" in p]
 
 
-def test_a_stray_outside_any_run_dir_still_refuses(repo, scratch, claims):
+def test_a_stray_outside_any_run_dir_is_reported_as_own_not_peer(repo, scratch, claims):
     stray = repo / "docs" / "research" / "other-topic" / "loose.md"
     stray.parent.mkdir(parents=True)
     stray.write_text("loose\n", encoding="utf-8")
     _hold(claims, "me", "docs/research/other-topic/loose.md")
     out = _close(repo, scratch, "corpus", outputs=["final.md"], session_id="me")
-    assert out["exit_code"] == 1 and out["deliverable"] is False, out
+    assert out["exit_code"] == 0 and out["deliverable"] is True, out
     assert out["strays"] == ["docs/research/other-topic/loose.md"]
+    assert "peer_files" not in out
 
 
 @pytest.mark.parametrize(

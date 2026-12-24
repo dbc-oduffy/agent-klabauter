@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -122,7 +123,7 @@ def test_xs_s_with_null_acceptance_proceeds(repo, tshirt, route, arm) -> None:
 @pytest.mark.parametrize("mode", ["hands-on", "pm", "ceo"])
 @pytest.mark.parametrize("tshirt,route", [("M", "plan"), ("L", "spec-dispatch")])
 def test_agent_run_plan_and_dispatch_to_l_skip_acceptance_and_stamp_the_engine(repo, mode, tshirt, route) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt=tshirt, route=route, mode=mode)
     v = gate(repo, REL, writes=["a.py"])
     assert v.halt is None and v.arm == ("s" if tshirt == "L" else "m_plus")
@@ -132,7 +133,7 @@ def test_agent_run_plan_and_dispatch_to_l_skip_acceptance_and_stamp_the_engine(r
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_m_plus_baton_carries_the_sizing_deliverable_id(repo) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan")
     v = gate(repo, REL)
     assert v.halt is None and v.arm == "m_plus"
@@ -202,7 +203,7 @@ def test_research_route_without_a_research_block_refuses_naming_the_block_remedy
     _put(repo, tshirt="S", route="research", research=research)
     v = gate(repo, REL)
     assert v.halt["kind"] == "refusal"
-    assert "sizing-assemble --research-class" in v.halt["reason"]
+    assert "sizing-assemble --amend-research --research-class" in v.halt["reason"]
     assert "sizing-assemble --amend-route" in v.halt["reason"]
     assert "emit-dispatch-workflow" not in v.halt["reason"]
 
@@ -231,7 +232,7 @@ def test_recorded_acceptance_carries_no_engine_stamp(repo) -> None:
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_accepted_m_returns_arm_and_baton(repo) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED)
     v = gate(repo, REL)
     assert v.halt is None and v.arm == "m_plus"
@@ -242,7 +243,7 @@ def test_accepted_m_returns_arm_and_baton(repo) -> None:
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_accepted_multi_session_xl_baton_carries_the_plan_route(repo) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="XL", route="pm-decision", accepted=ACCEPTED, xl_exit="accept_multi_session")
     v = gate(repo, REL)
     assert v.halt is None and v.arm == "m_plus"

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import scope_orphan_census as census_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.session_hub_path import hub_for_common
 
@@ -19,7 +20,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo,
         capture_output=True,

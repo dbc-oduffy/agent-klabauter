@@ -110,7 +110,9 @@ def test_the_digest_criterion_refreshes_the_record_and_is_read_back(env):
 
     out = env.reland(task_output_path=env.digest(criterion=_FRESH))
 
-    assert env.record()["criterion"] == _FRESH
+    record = dict(env.record()["criterion"])
+    assert record.pop("falsifier")["engine_run"]["status"] == "not_applicable"
+    assert record == _FRESH
     assert out["criterion_status"] == "met"
     assert out["review_stamp"] == "deferred" and out["plan_status"] == "deferred"
 

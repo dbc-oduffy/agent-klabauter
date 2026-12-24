@@ -86,10 +86,15 @@ def test_all_pass(value): assert value
     return root, sha
 
 
-def _store(root, sha, node=NODE, status="pass", **extra):
-    key = test_result_reuse.key_for(root, RUN, [node], head_sha=sha)
+def _record(root, sha, targets, nodes, result):
+    key = test_result_reuse.key_for(root, RUN, targets, head_sha=sha)
     assert key is not None
-    assert test_result_reuse.record(root, RUN, key, {"status": status, "tests_run": 1, **extra})
+    assert test_result_reuse.record(root, RUN, key, result, targets=targets, nodes=nodes)
+
+
+def _store(root, sha, node=NODE, status="pass"):
+    outcome = "passed" if status == "pass" else "failed"
+    _record(root, sha, [node], {node: outcome}, {"status": status, "tests_run": 1})
 
 
 def _measure(root, sha, *targets):
@@ -168,7 +173,7 @@ def test_a_stored_pass_for_another_sha_does_not_credit(tmp_path, spawned):
 
 def test_a_stored_pass_that_ran_no_test_does_not_credit(tmp_path, spawned):
     root, sha = _fixture(tmp_path)
-    _store(root, sha, tests_run=0)
+    _record(root, sha, [NODE], {}, {"status": "pass", "tests_run": 0})
 
     reply = op._handler(_params(sha), root)
 
@@ -177,12 +182,64 @@ def test_a_stored_pass_that_ran_no_test_does_not_credit(tmp_path, spawned):
 
 def test_a_stored_pass_with_no_test_count_does_not_credit(tmp_path, spawned):
     root, sha = _fixture(tmp_path)
-    key = test_result_reuse.key_for(root, RUN, [NODE], head_sha=sha)
-    assert test_result_reuse.record(root, RUN, key, {"status": "pass"})
+    _record(root, sha, [NODE], {}, {"status": "pass"})
 
     reply = op._handler(_params(sha), root)
 
     assert reply["ok"] is False and reply["met_by_unwired"]["R1"].startswith(op.PYTEST_NODE_UNMEASURED)
+
+
+def _combined(tmp_path, outcomes, status, **leg):
+    root, sha = _fixture(tmp_path)
+    names = ("test_helper", "test_other")
+    _write(root, "tests/test_pure.py", "".join(f"def {n}():\n    assert True\n" for n in names))
+    marker = f"state/warp/{RUN}/halted.json"
+    held = json.loads((root / marker).read_text(encoding="utf-8"))
+    _write(root, marker, json.dumps({**held, "blocking": ["R1", "R2"]}))
+    sha = _commit(root, "add a second test", "tests/test_pure.py", marker)
+    nodes = [f"tests/test_pure.py::{n}" for n in names]
+    stored = {node: outcome for node, outcome in zip(nodes, outcomes) if outcome}
+    _record(root, sha, nodes, stored, {"status": status, "tests_run": len(stored), **leg})
+    met_by = {f"R{i}": {"sha": sha, "pytest_node": node, "observed": "passed"} for i, node in enumerate(nodes, 1)}
+    return op._handler({"run_id": RUN, "sha": sha, "keep_open": True, "met_by": met_by}, root)
+
+
+def test_a_combined_leg_credits_each_passed_node(tmp_path, spawned):
+    reply = _combined(tmp_path, ("passed", "passed"), "pass")
+
+    assert reply.get("ok") is True, reply
+    assert set(reply["met_by_wired"]) == {"R1", "R2"}
+    _no_pytest(spawned)
+
+
+@pytest.mark.parametrize("outcome,status,code", [
+    ("failed", "fail", "PYTEST_NODE_FAILED"),
+    ("skipped", "pass", "PYTEST_NODE_UNMEASURED"),
+    ("not-run", "pass", "PYTEST_NODE_UNMEASURED"),
+    (None, "pass", "PYTEST_NODE_UNMEASURED"),
+])
+def test_a_combined_leg_refuses_only_the_node_it_did_not_pass(tmp_path, spawned, outcome, status, code):
+    reply = _combined(tmp_path, ("passed", outcome), status)
+
+    assert reply.get("ok") is True, reply
+    assert set(reply["met_by_wired"]) == {"R1"}
+    reason = reply["met_by_unwired"]["R2"]
+    assert reason.startswith(getattr(op, code))
+    assert ("test_leg_run --head-sha" in reason) is (outcome is None)
+    _no_pytest(spawned)
+
+
+@pytest.mark.parametrize("leg", [
+    {"peer_edits_verdict": "unproven"}, {"peer_edits": ["src/x.py"]}, {"peer_edits_unread": "x"},
+    {"peer_edits_shared": ["src/x.py"]}, {"revision_check_skipped": "x"}, {"head_sha": "b" * 40},
+])
+def test_a_combined_leg_a_peer_may_have_made_green_credits_no_node(tmp_path, spawned, leg):
+    reply = _combined(tmp_path, ("passed", "failed"), "fail", **leg)
+
+    assert reply["ok"] is False, reply
+    assert reply["met_by_unwired"]["R1"].startswith(op.PYTEST_NODE_UNMEASURED)
+    assert reply["met_by_unwired"]["R2"].startswith(op.PYTEST_NODE_FAILED)
+    _no_pytest(spawned)
 
 
 def test_a_node_in_an_untracked_file_is_refused(tmp_path, spawned):
@@ -352,12 +409,13 @@ def test_helper(): assert True
     _no_pytest(spawned)
 
 
-def test_mixed_selection_cannot_credit_one_node(tmp_path, spawned):
+def test_a_mixed_selection_credits_the_node_it_passed(tmp_path, spawned):
     root, sha = _fixture(tmp_path)
     measured = _measure(root, sha, NODE, "tests/test_pure.py::test_all_pass")
     assert measured["status"] == "pass" and measured["tests_run"] == 3
     spawned.clear()
-    assert op._handler(_params(sha), root)["ok"] is False
+    reply = op._handler(_params(sha), root)
+    assert reply.get("ok") is True and set(reply["met_by_wired"]) == {"R1"}, reply
     _no_pytest(spawned)
 
 

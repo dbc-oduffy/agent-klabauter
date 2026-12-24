@@ -67,12 +67,14 @@ def _hold_in_file_io(bench_dir: Path) -> None:
             pass
 
 
-def _bench_worker_init(stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False) -> None:
+def _bench_worker_init(
+    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False
+) -> None:
     """Pool-worker initializer: the engine's own init, then a body wrapper that parks `HOLD_OP`
     and stamps each op's worker CPU ms and spawn count into its reply as `_bench`."""
     from coordinator_core.warm import server
 
-    (_ORIGINAL_INIT or server._worker_process_init)(stderr_dir, stall_dir, forward_queue, prewarm_emit)
+    (_ORIGINAL_INIT or server._worker_process_init)(stderr_dir, stall_dir, forward_queue, prewarm_emit, hook_lane)
     from coordinator_core import ipc
 
     ipc.allow_unstamped_dispatch()
@@ -182,7 +184,7 @@ class _Rig:
     def hold_heavy_slots(self, count: int) -> None:
         """Submit `count` `HOLD_OP` calls through `_pool_dispatch` and wait until each worker reports it is parked."""
         for index in range(count):
-            msg = {"jsonrpc": "2.0", "id": 9000 + index, "method": HOLD_OP, "params": {}}
+            msg = {"jsonrpc": "2.0", "id": 9000 + index, "method": HOLD_OP, "params": {}, **self._origin()}
             thread = threading.Thread(target=self._call_holder, args=(index, msg), daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -201,6 +203,10 @@ class _Rig:
             resp = {"raised": f"{type(exc).__name__}: {exc}"}
         self.replies[index] = (resp, time.monotonic() - t0)
 
+    def _origin(self) -> dict:
+        """The envelope fields that key each op's telemetry to the scratch repo, never the process cwd."""
+        return {"_origin_worktree": str(self.repo), "_caller_cwd": str(self.repo)}
+
     def hook_message(self, op: str, request_id: int) -> dict:
         repo = str(self.repo)
         base = {"cwd": repo, "session_id": "s-hook-lane-bench"}
@@ -214,7 +220,7 @@ class _Rig:
             }
         else:
             payload = {**base, "tool_name": "Read", "tool_input": {}}
-        return {"jsonrpc": "2.0", "id": request_id, "method": op, "params": {"payload": payload}}
+        return {"jsonrpc": "2.0", "id": request_id, "method": op, "params": {"payload": payload}, **self._origin()}
 
     def _live_procs(self) -> list:
         procs = list(self.ctx.__dict__.get("_retired_procs", []))
@@ -464,4 +470,7 @@ def main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

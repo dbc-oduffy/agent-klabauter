@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.frontmatter.primitives import APPROVED_BODY_CHANGED, APPROVED_BODY_OK, check_approved_body, stamp_approved_body_sha
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -50,7 +51,7 @@ def _git(cwd, *args: str) -> None:
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.mark.spawns_process

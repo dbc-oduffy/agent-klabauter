@@ -165,7 +165,7 @@ def test_exec_agy_windows_names_stdio(monkeypatch):
     assert ac.exec_agy(["agy", "x"]) == 7
     argv, kw = calls[0]
     assert argv == ["agy", "x"]
-    assert kw == {"stdin": ac.sys.stdin, "stdout": ac.sys.stdout, "stderr": ac.sys.stderr}
+    assert kw == {"stdin": ac.sys.stdin, "stdout": ac.sys.stdout, "stderr": ac.sys.stderr, "creationflags": 0}
 
 
 def test_coordinator_agy_alias_delegates():

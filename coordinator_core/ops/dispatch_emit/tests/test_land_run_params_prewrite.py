@@ -40,6 +40,7 @@ const _retestAttempts = 0;
 const _halted = %(hostile)s;
 const _consumedReturns = [];
 const _planRel = null;
+const _recoveryRecordDoc = {};
 const _refireNextAction = () => {};
 """
 
@@ -64,7 +65,7 @@ def node():
 
 def _evaluate(node, js_call: str, tail: str, token: str, hostile: dict) -> str:
     prog = (
-        chan.PARAMS_BLOCK_JS
+        chan.PARAMS_LINE_JS + "\n"
         + _NODE_PROLOGUE % {"run_id": json.dumps(_RUN_ID), "token": json.dumps(token), "hostile": json.dumps(hostile)}
         + "(async () => {\n"
         + tail.replace("__CALL__", js_call)
@@ -111,6 +112,8 @@ def _landed_params(monkeypatch, repo, path) -> dict:
         return {"ok": True}
 
     monkeypatch.setitem(ipc._REGISTRY, OP_NAME, probe)
+    # The hostile keys are deliberately undeclared; this pins transport, not the op's key check.
+    monkeypatch.setattr(ipc, "undeclared_param_keys", lambda *_a, **_k: [])
     stdout, stderr, code = _dispatch_argv(
         [OP_NAME, "--params-file", str(path), "--repo", str(repo)], str(repo), allow_warm=False
     )
@@ -159,7 +162,6 @@ def test_composed_prompt_names_only_the_params_file_command(node, repo, prompt_f
     )
     assert prompt.count(f"coordinator-invoke {OP_NAME}") == 1
     assert "'{" not in prompt
-    assert "already written to" in prompt
 
 
 def test_a_refused_token_writes_nothing_and_tells_the_agent_to_stop(node, repo):

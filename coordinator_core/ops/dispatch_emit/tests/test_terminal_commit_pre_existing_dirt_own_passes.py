@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import ManifestRow, StageManifest
@@ -122,9 +123,9 @@ def _halted(root, name, sizing, withheld, prints: bool = True):
         {"status": "halted", "sizing_rel": sizing, "run_artifacts": {"withheld": withheld}}
     ))
     if prints:
-        from coordinator_core.ops.dispatch_emit.halted_record_commit import _record_withheld_prints
-
-        _record_withheld_prints(root, f"state/warp/{name}", withheld, [])
+        assert halted_run.record_withheld(d, withheld)
+    else:
+        halted_withheld_index.add_run(root, name, withheld, sizing_rel=sizing)
     return d
 
 

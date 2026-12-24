@@ -27,7 +27,7 @@ def stub(tmp_path, monkeypatch):
         if box["stdout"] is not None:
             stdout.write(box["stdout"])
             stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({box['returncode']})"])
+        child = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({box['returncode']})"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

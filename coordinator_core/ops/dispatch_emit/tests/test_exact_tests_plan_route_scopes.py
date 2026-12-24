@@ -31,8 +31,8 @@ def _repo(tmp_path: Path) -> Path:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return tmp_path
 
 
@@ -61,6 +61,13 @@ def _row_own(script: str) -> dict:
     return json.loads(match.group(1))
 
 
+def _widened_text(root: Path, waves: list[list[WaveRow]], row_id: str, listed: bool) -> str:
+    """The row's writes and body after test widening, lowercased: what the compose hands its agent as the row."""
+    widened = emit._widen_waves_with_test_referencers(waves, root, (LISTED,) if listed else None)
+    row = next(r for wave in widened for r in wave if r.id == row_id)
+    return "\n".join([*row.writes, row.body or ""]).lower()
+
+
 def _commit_request(script: str) -> dict:
     marker = "coordinator:terminal-commit-request v1 "
     text = script.split(marker, 1)[1]
@@ -78,7 +85,7 @@ def test_a_listed_plan_names_only_listed_tests_and_the_exact_command(tmp_path: P
     assert script.count(UNLISTED) == 1
     skipped = f"{{ test: {emit._js_string_literal(UNLISTED)}, reason: {emit._js_string_literal(exact_tests.SKIP_REASON)} }}"
     assert skipped in script
-    assert UNLISTED not in _row_own(script)["A"]["t"]
+    assert UNLISTED not in _widened_text(tmp_path, _rows(["pkg/b.py", LISTED]), "A", True)
     assert '"zero_run_cause"' in script
 
 
@@ -94,7 +101,7 @@ def test_a_plan_without_a_list_composes_no_exact_leg(tmp_path: Path) -> None:
 
     assert "exact-list-drift" not in script
     assert "zero_run_cause" not in script.split("// coordinator:terminal-commit-request")[0]
-    assert UNLISTED in _row_own(script)["A"]["t"]
+    assert UNLISTED in _widened_text(tmp_path, _rows(["pkg/b.py", LISTED]), "A", False)
 
 
 def test_a_listed_row_check_narrows_to_the_list_and_skips_the_rest(tmp_path: Path) -> None:
@@ -180,16 +187,17 @@ def test_a_test_file_a_later_wave_row_declares_is_granted_to_no_earlier_row(tmp_
     script = _compose(_repo(tmp_path), listed=listed)
 
     own = _row_own(script)
+    a_text = _widened_text(tmp_path, _rows(["pkg/b.py", LISTED]), "A", listed)
     request = _commit_request(script)
     chunk_a = next(c for c in request["chunks"] if c["id"] == "A")
     chunk_b = next(c for c in request["chunks"] if c["id"] == "B")
     row_a_prompt = script.split("_rows['A'] = ", 1)[1].split("_rows['B'] = ", 1)[0]
 
-    assert own["A"]["t"].split("\n", 1)[0] == "pkg/a.py"
+    assert own["A"]["w"][0] == "pkg/a.py"
     assert LISTED not in chunk_a["paths"] and LISTED not in chunk_a["declared"]
     assert LISTED in chunk_b["paths"]
-    assert f"outside your writes: run, do not edit:\n- `{LISTED}`" in own["A"]["t"]
-    assert f"in your writes: run them:\n- `{LISTED}`" not in own["A"]["t"]
+    assert f"outside your writes: run, do not edit:\n- `{LISTED}`" in a_text
+    assert f"in your writes: run them:\n- `{LISTED}`" not in a_text
     assert f"paths: ['pkg/a.py', '{LISTED}'" not in row_a_prompt
 
 
@@ -197,7 +205,7 @@ def test_a_test_file_a_later_wave_row_declares_is_granted_to_no_earlier_row(tmp_
 def test_a_test_file_two_rows_reach_by_widening_is_granted_to_the_later_row_only(tmp_path: Path, listed: bool) -> None:
     script = _compose(_repo(tmp_path), listed=listed, b_writes=["pkg/b.py"])
 
-    own = _row_own(script)
+    a_text = _widened_text(tmp_path, _rows(["pkg/b.py"]), "A", listed)
     request = _commit_request(script)
     chunk_a = next(c for c in request["chunks"] if c["id"] == "A")
     chunk_b = next(c for c in request["chunks"] if c["id"] == "B")
@@ -205,19 +213,22 @@ def test_a_test_file_two_rows_reach_by_widening_is_granted_to_the_later_row_only
 
     assert LISTED not in chunk_a["paths"] and LISTED not in chunk_a["declared"]
     assert (LISTED in chunk_b["paths"]) is (not listed)
-    assert f"in your writes: run them:\n- `{LISTED}`" not in own["A"]["t"]
+    assert f"in your writes: run them:\n- `{LISTED}`" not in a_text
     assert f"paths: ['pkg/a.py', '{LISTED}'" not in row_a_prompt
     if not listed:
-        assert f"outside your writes: run, do not edit:\n- `{LISTED}`" in own["A"]["t"]
+        assert f"outside your writes: run, do not edit:\n- `{LISTED}`" in a_text
+
+
+def _one_row() -> list[list[WaveRow]]:
+    return [[WaveRow(id="X", title="x", surface="pkg", writes=["pkg/a.py"], reads=[], depends_on=[])]]
 
 
 def _single_row_compose(root: Path, listed: bool) -> str:
     """A one-row run with exact writes: the XS shape of the plan route."""
     if listed:
         exact_tests.write_pin(root, "wf", [LISTED])
-    row = WaveRow(id="X", title="x", surface="pkg", writes=["pkg/a.py"], reads=[], depends_on=[])
     return emit.compose_script(
-        [[row]], name="wf", description="d", repo_root=root,
+        _one_row(), name="wf", description="d", repo_root=root,
         script_path=str(root / "wf.workflow.mjs"), **REVIEW_KW,
     )
 
@@ -225,14 +236,14 @@ def _single_row_compose(root: Path, listed: bool) -> str:
 def test_a_one_row_run_with_exact_writes_gets_the_default_selection_without_a_list(tmp_path: Path) -> None:
     script = _single_row_compose(_repo(tmp_path), listed=False)
 
-    assert UNLISTED in _row_own(script)["X"]["t"]
+    assert UNLISTED in _widened_text(tmp_path, _one_row(), "X", False)
     assert "exact-list-drift" not in script
 
 
 def test_a_one_row_run_with_exact_writes_obeys_the_list_and_widens_nothing(tmp_path: Path) -> None:
     script = _single_row_compose(_repo(tmp_path), listed=True)
 
-    own = _row_own(script)["X"]["t"]
+    own = _widened_text(tmp_path, _one_row(), "X", True)
     assert UNLISTED not in own
     assert "_halted = 'exact-list-drift:" in script
     chunk = next(c for c in _commit_request(script)["chunks"] if c["id"] == "X")

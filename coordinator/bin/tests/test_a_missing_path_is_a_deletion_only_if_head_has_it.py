@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -24,7 +25,7 @@ spec.loader.exec_module(safe_commit)
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args],
         check=True,
         capture_output=True,

@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Mapping, Sequence
 
 from coordinator_core.agent_types import substitute_agent_type
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.emit import (
     _AGENT_MODELS,
     _EXECUTOR_AGENT_TYPE,
@@ -79,6 +80,7 @@ from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
+from coordinator_core.ops.dispatch_emit.code_lookup import ENGINE_CORPUS_ONLY, CodeLookup, brief_line
 from coordinator_core.ops.dispatch_emit.rag_use import (
     HALT_PROJECT_RAG_CADENCE,
     HALT_PROJECT_RAG_NOT_SERVING,
@@ -144,8 +146,13 @@ def _apart_from_run_dir(name: str, scratch_dir: str | None) -> bool:
     return not scratch_dir.rstrip("/").endswith(f"{RUN_DIR_ROOT}/{name}")
 
 
+def _engine_only(code_lookup: CodeLookup | None) -> bool:
+    return code_lookup is not None and code_lookup.mode == ENGINE_CORPUS_ONLY
+
+
 def _revisions_decl(
     name: str, repo_root: str | None = None, rag_root: str | None = None, scratch_dir: str | None = None,
+    code_lookup: CodeLookup | None = None,
 ) -> str:
     """The script's one `REVISIONS` const: the stage-start read of the run's revisions file, spliced after `RELAY`.
 
@@ -153,6 +160,7 @@ def _revisions_decl(
     (all of which splice `REVISIONS`) states it; an unserved or absent root adds nothing. A given
     `scratch_dir` adds the one `Working scratch:` binding and the run-id line; when it is not the run's
     own dir the revisions line also says it is the run's own file, not the working scratch.
+    An engine-corpus-only `code_lookup` states its own line instead, served or not.
     """
     from coordinator_core.ops.dispatch_emit.emit import _example_retrieval_repo_brief_line
     from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_citation_clause
@@ -166,9 +174,9 @@ def _revisions_decl(
         revisions += (
             f"\n\nWorking scratch: {scratch_dir}. Read and write every stage input and output under the working "
             "scratch; never derive a path from the run id."
-            f"\n\nRun id: {name} (this run's own files: revisions.md, finished.md under {RUN_DIR_ROOT}/{name}/)."
+            f"\n\nRun id: {name} (this run's own files: revisions.md, finished.md under {_anchored_rel(repo_root, f'{RUN_DIR_ROOT}/{name}')}/)."
         )
-    rag_line = _example_retrieval_repo_brief_line(rag_root)
+    rag_line = brief_line(code_lookup) if _engine_only(code_lookup) else _example_retrieval_repo_brief_line(rag_root)
     if rag_line:
         revisions += f"\n\n{rag_line}"
     if rag_root:
@@ -1582,6 +1590,7 @@ def resolve_research_belts(
     research: bool = True,
     roots: Sequence | None = None,
     defs: object = None,
+    code_lookup: CodeLookup | None = None,
 ) -> ResearchBelts | None:
     """Every installed declaration of both slots that matches `writes` and the sizing's size, or None when none does.
 
@@ -1590,7 +1599,10 @@ def resolve_research_belts(
     or above its `min_sizing`; with no `tshirt` the size is unknown and only the first two pass. A
     provider whose agent is missing is kept so the leg halts on it. In a UE repo at M or above (or at an
     unknown size) the result is active with no provider at all, so the legs call the gate and it halts.
+    An engine-corpus-only `code_lookup` owes no belt: the result is None.
     """
+    if _engine_only(code_lookup):
+        return None
     owed = _ue_mandatory.mandatory_slots(repo_root, tshirt)
 
     owed_here = owed if research else _ue_mandatory.mandatory_slots(repo_root, tshirt, list(writes))
@@ -1639,7 +1651,8 @@ def _belt_head(belts: ResearchBelts, run_id: str, changed: Sequence[str], scoped
         f"const _runId = {_js_string_literal(run_id)};",
         f"const _sizingRel = {_js_string_literal(belts.sizing_rel)};",
         f"const REPO_ROOT = {_js_string_literal(belts.repo_root)};",
-        f"const _changedPaths = {json.dumps(list(changed))};",
+        # Changed paths are repo-relative identity; scratch dirs arrive absolute.
+        f"const _changedPaths = {json.dumps([p.removeprefix(belts.repo_root.rstrip('/') + '/') for p in changed])};",
         *prelude,
     ]
     pre = _belt_legs.pre_planning_leg_js(
@@ -1680,6 +1693,7 @@ def compose_chain_script(
     belts: ResearchBelts | None = None,
     rerun_labels: tuple[str, ...] | None = None,
     rerun_nested: frozenset[str] | None = None,
+    code_lookup: CodeLookup | None = None,
 ) -> str:
     """One Workflow script running `segments` in order; each segment keeps its own stores in its own block, and every segment after the first, and every keyed segment, writes under `{{scratch_dir}}/<segment name>/`.
 
@@ -1699,12 +1713,14 @@ def compose_chain_script(
     `rerun_labels` (None = every agent runs) spawns only the listed fan-out agents; in a chain a label
     names its segment as `<segment>/<label>` and a bare label is the root segment's. `rerun_nested` names the
     segments that sit under their own `<scratch>/<name>/` dir when the caller split the chain (default: by chain position).
+    An engine-corpus-only `code_lookup` replaces the example-retrieval-repo line and drops the prefetch and both belt legs.
     """
     if not segments:
         raise PipelineEmitRefused(["a chain needs at least one segment"])
     _check_fanout_group(fanout_group)
-    belts = belts if belts is not None and belts.active else None
-    prefetch = _rag_prefetch.prefetch_applies(rag_root)
+    engine_only = _engine_only(code_lookup)
+    belts = belts if belts is not None and belts.active and not engine_only else None
+    prefetch = not engine_only and _rag_prefetch.prefetch_applies(rag_root)
     chained = len(segments) > 1
     scoped = chained or legs is not None
     leg_of = [(legs or {}).get(segment_name(m, i), segment_name(m, i)) for m, i, _ in segments]
@@ -1776,7 +1792,7 @@ def compose_chain_script(
         "",
         f"const ITEM_MARK = {json.dumps(ITEM_MARK)};",
         _RELAY_DECL,
-        _revisions_decl(name, repo_root, rag_root, inputs.scratch_dir),
+        _revisions_decl(name, repo_root, rag_root, inputs.scratch_dir, code_lookup),
         _finish_decl(name, repo_root, inputs.scratch_dir),
     ]
     if any(stage.fire_check for stage in active):
@@ -1932,6 +1948,7 @@ def compose_chain_parts(
     agent_types: AgentTypes | None = None,
     belts: ResearchBelts | None = None,
     rerun_labels: tuple[str, ...] | None = None,
+    code_lookup: CodeLookup | None = None,
 ) -> tuple[ChainPart, ...]:
     """The chain as one script when it fits the cap, else one script per leg, ordered by each leg's first segment.
 
@@ -1948,12 +1965,15 @@ def compose_chain_parts(
             segments, run_id=run_id, agent_type_host=agent_type_host, next_action=next_action, legs=legs,
             fanout_group=fanout_group, stage_families=stage_families, repo_root=repo_root,
             rag_root=rag_root, agent_types=agent_types, belts=belts, rerun_labels=rerun_labels,
+            code_lookup=code_lookup,
         )
     except _ScriptCapRefused:
         if len(segments) < 2:
             raise
     else:
-        return (ChainPart(tuple(segment_name(m, i) for m, i, _ in segments), script),)
+        # invariant: `dispatch.emit` refuses on delivered bytes, so the split decision measures those, not the composed text.
+        if len(segments) < 2 or len(deliver_script(script).encode("utf-8")) <= WORKFLOW_SCRIPT_CAP_BYTES:
+            return (ChainPart(tuple(segment_name(m, i) for m, i, _ in segments), script),)
     nested = [
         (manifest, replace(inputs, scratch_dir=f"{inputs.scratch_dir.rstrip('/')}/{segment_name(manifest, inputs)}")
          if index > 0 or inputs.segment_key else inputs, schedule)
@@ -1981,7 +2001,7 @@ def compose_chain_parts(
             next_action=next_action if index == len(groups) - 1 else None,
             legs=legs or {}, nest_scratch=False, fanout_group=fanout_group, stage_families=stage_families,
             repo_root=repo_root, rag_root=rag_root, agent_types=agent_types, belts=part_belts(index),
-            rerun_labels=rerun_labels, rerun_nested=split_nested,
+            rerun_labels=rerun_labels, rerun_nested=split_nested, code_lookup=code_lookup,
         ))
         for index, group in enumerate(groups)
     )
@@ -1996,10 +2016,12 @@ def compose_pipeline_script(
     agent_type_host: str | None,
     fanout_group: str = "auto",
     stage_families: StageFamilies | None = None,
+    repo_root: str | None = None,
     rag_root: str | None = None,
     agent_types: AgentTypes | None = None,
     belts: ResearchBelts | None = None,
     rerun_labels: tuple[str, ...] | None = None,
+    code_lookup: CodeLookup | None = None,
 ) -> str:
     """The Workflow script text for `manifest` run over `inputs` on `schedule`; deterministic for fixed arguments.
 
@@ -2008,6 +2030,6 @@ def compose_pipeline_script(
     """
     return compose_chain_script(
         [(manifest, inputs, schedule)], run_id=run_id, agent_type_host=agent_type_host,
-        fanout_group=fanout_group, stage_families=stage_families, rag_root=rag_root, agent_types=agent_types,
-        belts=belts, rerun_labels=rerun_labels,
+        fanout_group=fanout_group, stage_families=stage_families, repo_root=repo_root, rag_root=rag_root,
+        agent_types=agent_types, belts=belts, rerun_labels=rerun_labels, code_lookup=code_lookup,
     )

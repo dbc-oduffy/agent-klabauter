@@ -15,14 +15,8 @@ _cartography_symbols) as a side-effect. Wired into
 coordinator_core.ops.__init__, which imports this module — this op is LIVE on
 the dispatch path.
 
-Consumption status: UNCONSUMED — no call site exists today. Coordinator-content-repo's
-frozen contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names this op
-under its `arch-census` lane, but the survey's Workflow script does not call
-it; only `cartography.chunk_table` and `cartography.churn` have call sites
-(docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The survey calls
-two of nine cartography op names"). Would be consumed by the
-`arch-census`-lane annotation step this contract describes, if and when that
-lane's Workflow script is wired.
+Consumption status: invoked by coordinator-content-repo's
+`coordinator/pipelines/deep-architecture-survey/survey_symbols_step.py`.
 
 Wire params:
     target_root (str, required) — containment root; every path in `files` is
@@ -129,9 +123,8 @@ Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C4 (cartography.symbols); non-Python routing added by
 docs/plans/2026-08-08-cartography-consumes-symbol-extract.md § chunk C3.
 
-Negative-spec (AC5): `cartography.edges` / `cartography.op_edges` are NOT
-routed to `symbol_extract` here or anywhere else — its tree-sitter tier
-emits no edges, and this module adds no edge extraction of any kind.
+Negative-spec (AC5): this module adds no edge extraction of any kind;
+`symbol_extract`'s tree-sitter tier emits no edges.
 """
 
 from __future__ import annotations
@@ -310,7 +303,7 @@ def _cartography_symbols(params: dict, repo_root: Optional[Path] = None) -> dict
 
     Raises:
         ValueError — if `target_root` or `files` is missing (descriptive
-        message naming the required param), matching the cartography.tree /
+        message naming the required param), matching the
         cartography.file_index error contract; or if
         `classify_foreign_symbol_coverage` reports `missing_grammar` or
         `partial_coverage` for any extension among the requested non-Python

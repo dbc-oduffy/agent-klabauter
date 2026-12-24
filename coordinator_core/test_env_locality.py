@@ -190,8 +190,11 @@ def test_darwin_is_settled_without_touching_the_disk(monkeypatch: pytest.MonkeyP
     def _explode(*a, **k):
         raise AssertionError("darwin must not read the filesystem")
 
-    monkeypatch.setattr(EL.os, "open", _explode)
-    assert EL._machine_rung_uncached({}).call == "attended"
+    # Undone before teardown, whose fixtures open files themselves.
+    with monkeypatch.context() as patched:
+        patched.setattr(EL.os, "open", _explode)
+        got = EL._machine_rung_uncached({})
+    assert got.call == "attended"
 
 
 # ------------------------------------------------------------ contract

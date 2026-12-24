@@ -1,4 +1,4 @@
-"""Locate the Workflow `wf_` run dir of the run a close leg belongs to (COMPUTE_ONLY, spawn-free)."""
+"""Locate the Workflow `wf_` run dirs of a run (COMPUTE_ONLY, spawn-free)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 DEFAULT_AGENT_DESCRIPTIONS = ("commit", "halt-commit")
 _PARAMS_TAIL = "terminal-commit-params.json"
@@ -94,17 +94,36 @@ def _head(path: Path, nbytes: int) -> str:
         return ""
 
 
-def _run_floor(run_id: str) -> Optional[float]:
-    """Epoch seconds before which no wf_ dir can belong to the run: the `YYYYMMDDTHHMMSS` stamp in
-    the run id less a day (any timezone). None when the id carries no stamp."""
+def run_stamp(run_id: str) -> Optional[datetime]:
+    """The `YYYYMMDDTHHMMSS` stamp a run id carries, read as UTC. None when it carries none."""
     m = _RUN_STAMP.search(run_id)
     if m is None:
         return None
     try:
-        stamp = datetime.strptime(m.group(0), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        return datetime.strptime(m.group(0), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
     except ValueError:
         return None
-    return stamp.timestamp() - _FLOOR_MARGIN_S
+
+
+def _run_floor(run_id: str) -> Optional[float]:
+    """Epoch seconds before which no wf_ dir can belong to the run: the run id's stamp less a day
+    (any timezone). None when the id carries no stamp."""
+    stamp = run_stamp(run_id)
+    return None if stamp is None else stamp.timestamp() - _FLOOR_MARGIN_S
+
+
+def run_sessions(record_dir: Path, session_ids: Iterable[str] = ()) -> list[str]:
+    """`session_ids` plus the session, submitter and drivers in `record_dir`'s run-stage.json, each once."""
+    try:
+        stage = json.loads((record_dir / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stage = None
+    found = list(session_ids)
+    if isinstance(stage, dict):
+        drivers = stage.get("driver_session_ids")
+        found += [stage.get("session_id"), stage.get("submitter_session_id")]
+        found += drivers if isinstance(drivers, list) else []
+    return list(dict.fromkeys(s for s in found if isinstance(s, str) and s))
 
 
 def _mtime(path: Path) -> float:
@@ -114,8 +133,30 @@ def _mtime(path: Path) -> float:
         return float("-inf")
 
 
-#: (wf_root, run_id, descriptions) -> the wf dir this process resolved. Process-local: a separate
-#: close-job process starts empty and scans once. Re-verified on every hit, never trusted.
+def run_dirs(session_ids: Iterable[str], run_id: str, root: Optional[Path] = None) -> list[Path]:
+    """Every `wf_` dir of those sessions whose journal is not older than the run, sorted per session.
+
+    Candidates only: a dir here may hold no agent of the run (agent_usage.own_agents decides).
+    A session with no single session dir contributes nothing."""
+    if not run_id or Path(run_id).name != run_id:
+        return []
+    floor = _run_floor(run_id)
+    found: list[Path] = []
+    for session_id in dict.fromkeys(s for s in session_ids if isinstance(s, str)):
+        session_dir = session_dir_for(session_id, root)
+        if session_dir is None:
+            continue
+        try:
+            with os.scandir(session_dir / "subagents" / "workflows") as it:
+                wf_dirs = sorted(Path(e.path) for e in it if e.name.startswith("wf_") and e.is_dir())
+        except OSError:
+            continue
+        found.extend(wf for wf in wf_dirs if floor is None or _mtime(wf / "journal.jsonl") >= floor)
+    return found
+
+
+#: (wf_root, run_id, descriptions) -> the wf dir this process resolved. Process-local: a new
+#: process starts empty and scans once. Re-verified on every hit, never trusted.
 _FOUND: dict = {}
 
 
@@ -148,7 +189,7 @@ def locate_run_dir(
     `scratch/warp/<run_id>/terminal-commit-params.json`. None when absent or ambiguous.
 
     A keyed lookup reads one journal and no other run's: `wf_id` (a `wf_` dir name the caller
-    recorded for the run; speculative: no caller passes it yet, the intended one is the close job) and, failing that, the dir this process already resolved for the run
+    recorded for the run; speculative: no caller passes it yet) and, failing that, the dir this process already resolved for the run
     are each verified in place and returned or refused, never widened to a scan. Without a key
     the journal gates the reads (metas and transcripts open only for unsettled agents), and a run
     id carrying a timestamp skips, on a stat alone, every dir whose journal predates the run."""

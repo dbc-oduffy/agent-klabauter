@@ -21,7 +21,7 @@ from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
 SELF = "5e1f0000-0000-4000-8000-0000000000c5"
 HUNK_A = "rev/a.py"
@@ -93,8 +93,8 @@ def _fire(repo: Path, **extra) -> dict:
     )
 
 
-def _committed(repo: Path) -> list:
-    out = _git(["show", "--numstat", "--format=", "HEAD"], repo)
+def _committed(repo: Path, sha: str) -> list:
+    out = _git(["show", "--numstat", "--format=", sha], repo)
     return sorted(ln.split("\t")[-1] for ln in out.splitlines() if ln.strip())
 
 
@@ -106,7 +106,7 @@ def test_kept_review_chunk_lands_both_hunks(repo):
     _stage(repo, kept_review=(HUNK_A, HUNK_B), recorded=(HUNK_A, HUNK_B))
     out = _fire(repo)
     assert out["committed"] is True, out
-    assert {HUNK_A, HUNK_B} <= set(_committed(repo))
+    assert {HUNK_A, HUNK_B} <= set(_committed(repo, out["sha"]))
     assert not _dirty(repo, HUNK_A) and not _dirty(repo, HUNK_B)
 
 
@@ -125,8 +125,8 @@ def test_withheld_with_a_reason_commits_and_stays_dirty(repo):
     _stage(repo, kept_review=(HUNK_A,), recorded=(HUNK_A, HUNK_B))
     out = _fire(repo, withhold_paths=[{"path": HUNK_B, "reason": "operator holds the second review hunk"}])
     assert out["committed"] is True, out
-    assert HUNK_A in _committed(repo)
-    assert HUNK_B not in _committed(repo)
+    assert HUNK_A in _committed(repo, out["sha"])
+    assert HUNK_B not in _committed(repo, out["sha"])
     assert _dirty(repo, HUNK_B)
 
 
@@ -135,7 +135,7 @@ def test_recorded_hunk_already_at_head_does_not_refuse(repo):
     (repo / HUNK_B).write_text("V = 0\n", encoding="utf-8")
     out = _fire(repo)
     assert out["committed"] is True, out
-    assert HUNK_A in _committed(repo)
+    assert HUNK_A in _committed(repo, out["sha"])
     assert not _dirty(repo, HUNK_B)
 
 
@@ -224,4 +224,4 @@ def test_no_recorded_hunks_leaves_landing_unchanged(repo):
     _stage(repo, kept_review=(), recorded=())
     out = _fire(repo)
     assert out["committed"] is True, out
-    assert HUNK_A not in _committed(repo)
+    assert HUNK_A not in _committed(repo, out["sha"])

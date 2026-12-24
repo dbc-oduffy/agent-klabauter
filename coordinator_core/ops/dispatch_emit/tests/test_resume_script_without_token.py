@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,7 +14,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_resume_build as hrb, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+from coordinator_core.ops.dispatch_emit.halt_pauses import recovery_command_for, resume_command_for
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
 
@@ -57,14 +58,33 @@ def _guard_line(text: str) -> str:
     return lines[0]
 
 
-def _step0(guard: str, args_js: str) -> dict:
+def _token_decl(text: str) -> str:
+    """The `_RUN_TOKEN` declaration the resume script carries (the launcher-child or plain form)."""
+    return next(ln for ln in text.splitlines() if ln.startswith("  const _RUN_TOKEN = "))
+
+
+def _shared_consts(text: str, fragment: str) -> str:
+    """The script's one-line shared constants `fragment` reads, with those they read, in script order."""
+    found: dict[str, re.Match[str]] = {}
+    wanted = [fragment]
+    while wanted:
+        for name in re.findall(r"\b_(?!RUN_TOKEN\b|runId\b)\w+\b", wanted.pop()):
+            m = None if name in found else re.search(rf"^[ \t]*const {name} ?= ?.*;$", text, re.M)
+            if m:
+                found[name] = m
+                wanted.append(m.group(0).split("=", 1)[1])
+    return "\n".join(m.group(0) for m in sorted(found.values(), key=lambda m: m.start()))
+
+
+def _step0(guard: str, args_js: str, decl: str, consts: str) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
     program = (
         "(async () => {\n"
         f"const args = {args_js}; const _runId = {json.dumps(RUN)};\n"
-        + ask_compose._RUN_TOKEN_DECL_JS + "\n"
+        + consts + "\n"
+        + decl + "\n"
         + guard + "\n"
         "console.log(JSON.stringify({ reached: true }));\n"
         "})().then((r) => { if (r) console.log(JSON.stringify(r)); });"
@@ -81,7 +101,7 @@ def _step0(guard: str, args_js: str) -> dict:
 def test_the_resume_script_refuses_at_step_0_before_any_dispatch(repo: Path) -> None:
     text = _resume_text(repo)
     guard = text.index(_guard_line(text))
-    assert text.index(ask_compose._RUN_TOKEN_DECL_JS) < guard
+    assert text.index(_token_decl(text)) < guard
     first_dispatch = min(
         i for i in (text.find("phase('", guard), text.find("await _agent", guard), text.find("await agent(", guard)) if i >= 0
     )
@@ -90,9 +110,9 @@ def test_the_resume_script_refuses_at_step_0_before_any_dispatch(repo: Path) -> 
 
 @pytest.mark.spawns_process
 def test_a_resume_script_without_a_token_returns_a_refusal_naming_the_start_command(repo: Path) -> None:
-    guard = _guard_line(_resume_text(repo))
+    text = _resume_text(repo)
 
-    out = _step0(guard, "undefined")
+    out = _step0(_guard_line(text), "undefined", _token_decl(text), _shared_consts(text, _guard_line(text) + _token_decl(text)))
 
     assert out["halted"] == out["kind"] == ask_compose.HALT_REFUSAL
     assert resume_command_for(RUN) in out["reason"]
@@ -101,9 +121,9 @@ def test_a_resume_script_without_a_token_returns_a_refusal_naming_the_start_comm
 
 @pytest.mark.spawns_process
 def test_a_resume_script_with_a_token_passes_step_0(repo: Path) -> None:
-    guard = _guard_line(_resume_text(repo))
+    text = _resume_text(repo)
 
-    assert _step0(guard, json.dumps({"runToken": TOKEN})) == {"reached": True}
+    assert _step0(_guard_line(text), json.dumps({"runToken": TOKEN}), _token_decl(text), _shared_consts(text, _guard_line(text) + _token_decl(text))) == {"reached": True}
 
 
 def test_a_script_that_is_not_a_resume_script_carries_no_step_0_refusal(repo: Path) -> None:
@@ -122,7 +142,9 @@ def test_a_no_token_commit_halt_names_the_one_call_recovery(repo: Path) -> None:
     marker = halted_run._read(record_dir(repo, RUN))
 
     assert marker["reason"].startswith(ask_compose.NO_RUN_TOKEN_COMMIT_REASON)
-    assert resume_command_for(RUN) in marker["reason"]
+    command = marker[halted_run.HALT_RESUME_COMMAND_FIELD]
+    assert command == recovery_command_for(repo, RUN, REL, halted="commit") and RUN in command
+    assert command in marker["reason"]
 
 
 def test_any_other_halt_reason_is_left_unchanged(repo: Path) -> None:

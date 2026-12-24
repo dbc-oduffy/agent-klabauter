@@ -20,11 +20,13 @@ from coordinator_core.git.agent_provenance import VENDOR_ENV
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import rewrite_input
 from coordinator_core.ipc import dispatch_message
-from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halt_resume_build, halted_run, staged_stall
+from coordinator_core.ops import engine_ask_submit
+from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halt_resume_build, halted_run, requirements_ledger, staged_stall
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.workflow_fire import fire, headless, headless_agents, native_route, op
 from coordinator_core.ops.workflow_fire.notify import ensure_firer_binding, notify_terminal
+from coordinator_core.session import liveness
 
 HOSTS = sorted(warp_fire.NO_WORKFLOW_HOSTS)
 STALL_RUN = "warp-2026-11-05-stale-aaaaaa-20261105T193635-85710d"
@@ -71,13 +73,14 @@ def _notice_texts(sent):
 def test_drain_hands_a_claude_em_the_native_call_through_the_mailbox(tmp_path, gate, monkeypatch, mailbox, no_headless):
     gate["state"] = blocker_check.CLEARED
     _bind(monkeypatch, "claude")
-    sid = _hold(tmp_path, fire=_spec(backend=None))
+    sid = _hold(tmp_path, fire=_spec(backend="claude"))
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
     minted = _read(tmp_path, sid, record.MINTED_SUFFIX)
     assert minted["native_handoff"]["notify_to"] == "peer"
     assert minted["fired"] == f"native-handoff:{minted['run_id']}"
     texts = _notice_texts(mailbox)
-    assert len(texts) == 1 and 'Workflow({"scriptPath": ' in texts[0] and minted["run_id"] in texts[0]
+    assert len(texts) == 1 and native_route.minted_start_command(minted["run_id"]) in texts[0]
+    assert "Workflow(" not in texts[0]
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
     assert len(_notice_texts(mailbox)) == 1
 
@@ -88,7 +91,7 @@ def test_drain_names_each_workflow_less_host_and_keeps_its_headless_route(tmp_pa
     start = Start()
     monkeypatch.setattr(headless, "start", start)
     _bind(monkeypatch, host)
-    sid = _hold(tmp_path, fire=_spec(backend=None))
+    sid = _hold(tmp_path, fire=_spec(backend=host))
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
     minted = _read(tmp_path, sid, record.MINTED_SUFFIX)
     assert minted["no_native_path"] == f"no_native_path: {host}"
@@ -102,6 +105,7 @@ def env(monkeypatch):
     from coordinator_core.ops.workflow_fire import authority
 
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", "em", {}))
+    monkeypatch.setattr(engine_ask_submit, "_interactive_em_family", lambda *a: ("sess-1", box.get(VENDOR_ENV, "claude")))
     return box
 
 
@@ -137,14 +141,16 @@ def test_submit_names_each_workflow_less_host_and_fires_through_its_headless_rou
     fired: list = []
     monkeypatch.setattr(op, "_workflow_fire", lambda p, cwd: fired.append(p) or {"fire_id": "fire-1"})
     env[VENDOR_ENV] = host
-    env["CODEX_THREAD_ID"] = "t-1" if host == "codex" else ""
+    env["CODEX_THREAD_ID"] = "sess-1" if host == "codex" else ""
     reply = _submit(tmp_path, caller=f"{host}-em", backend=host)
     assert reply["no_native_path"] == f"no_native_path: {host}"
     assert len(fired) == 1 and "native" not in reply
 
 
-def _stall(tmp_path, monkeypatch):
+def _stall(tmp_path, monkeypatch, host):
     monkeypatch.setattr(staged_stall, "checkout_epoch", lambda root: None)
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: sid == "sess-A")
+    requirements_ledger.start(tmp_path, STALL_RUN, verified_em_route={"version": 1, "session_id": "sess-A", "provider": host})
     monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
     monkeypatch.setattr(staged_stall.live_run_index, "read", lambda root, ms, **kw: {STALL_RUN: frozenset()})
     monkeypatch.setattr(staged_stall, "_notify", lambda target, text: "handed-off")
@@ -176,9 +182,9 @@ def _stall(tmp_path, monkeypatch):
 
 def test_a_stalled_run_resumes_as_a_native_call_for_a_claude_em(tmp_path, monkeypatch, no_headless):
     monkeypatch.chdir(tmp_path)
-    _stall(tmp_path, monkeypatch)
+    _stall(tmp_path, monkeypatch, "claude")
     monkeypatch.setenv(VENDOR_ENV, "claude")
-    reply = halt_pauses.resume_paused({"run_id": STALL_RUN}, tmp_path)
+    reply = halt_pauses.resume_paused({"run_id": STALL_RUN, "session_id": "sess-A"}, tmp_path)
     assert reply["exit_code"] == 0, reply
     assert reply["native"] is True and reply["native_call"].startswith("Workflow(")
     assert STALL_RUN in reply["native_call"] or reply["script_path"] in reply["native_call"]
@@ -187,9 +193,9 @@ def test_a_stalled_run_resumes_as_a_native_call_for_a_claude_em(tmp_path, monkey
 @pytest.mark.parametrize("host", HOSTS)
 def test_a_stalled_run_names_each_workflow_less_host(tmp_path, monkeypatch, host):
     monkeypatch.chdir(tmp_path)
-    _stall(tmp_path, monkeypatch)
+    _stall(tmp_path, monkeypatch, host)
     monkeypatch.setenv(VENDOR_ENV, host)
-    reply = halt_pauses.resume_paused({"run_id": STALL_RUN}, tmp_path)
+    reply = halt_pauses.resume_paused({"run_id": STALL_RUN, "session_id": "sess-A"}, tmp_path)
     assert reply["native"] is False and reply[native_route.NO_NATIVE_PATH] == host and "native_call" not in reply
 
 

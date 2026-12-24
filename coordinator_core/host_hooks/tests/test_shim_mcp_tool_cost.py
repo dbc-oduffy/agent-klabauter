@@ -56,7 +56,7 @@ def repo(tmp_path, monkeypatch):
     _git(root, "commit", "-q", "-m", "base")
     base = _git(root, "rev-parse", "HEAD")
     for name in paths:
-        (root / name).write_text("b\n" * 40, encoding="utf-8")
+        (root / name).write_text("b\n" * 200, encoding="utf-8")
     monkeypatch.setattr(xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
     monkeypatch.setattr(xs_lane_budget, "read_lane", lambda r, sid: {"base_sha": base, "paths": list(paths)})
     return root, base, paths

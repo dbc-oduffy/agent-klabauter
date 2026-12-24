@@ -24,7 +24,7 @@ router.__spec__.loader.exec_module(router)
 def _entry(**over) -> dict:
     return {"pid": os.getpid(), "sessionId": OLD_SID, "cwd": "D:\\agent-klabauter", "name": ALIAS,
             "nameSource": "derived", "messagingSocketPath": PIPE,
-            "procStart": "Tue Dec 22 10:00:00 2026", **over}
+            "procStart": router._core_module("proc").proc_start(os.getpid()), **over}
 
 
 class _Router:

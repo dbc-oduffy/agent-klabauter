@@ -37,14 +37,14 @@ def _fire_leg(repo: Path, monkeypatch, verdict: dict) -> Path:
 
 
 def _refire_fixture(repo: Path) -> Path:
-    """An earlier fire's edit and its unstamped leg record, as the pre-fix writer left them."""
+    """An earlier fire's unstamped leg record, then an edit newer than the record's file."""
     write = repo / "a.py"
     write.write_text("x = 1\n", encoding="utf-8")
     _age(write, -3600)
     stale_leg = measured_rev_record_path(repo, RUN).parent / "test-leg.json"
     stale_leg.parent.mkdir(parents=True, exist_ok=True)
     stale_leg.write_text(json.dumps({"status": "pass", "tests_run": 17}), encoding="utf-8")
-    _age(stale_leg, -3500)
+    _age(stale_leg, -3700)
     return write
 
 

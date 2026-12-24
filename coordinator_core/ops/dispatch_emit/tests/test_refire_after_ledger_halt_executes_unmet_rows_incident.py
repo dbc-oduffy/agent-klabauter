@@ -36,7 +36,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_refire_after_ledger_halt_resu
 )
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 HALTED_RUN = "ask-20261017T014048-0c9cac"
 REFIRE_RUN = "warp-2026-10-17-refire-20261017T020238-a32fd8"
@@ -120,7 +120,7 @@ def test_the_composed_resume_script_runs_a_remaining_work_leg_before_the_verify(
     leg = script.index("label: 'ledger-remaining'")
     assert script.index("if (_resumeLedger && !_ledgerExec && ((_gate.resume_ledger.blocking ?? []).length || _reviseNoted)) {") < leg
     assert leg < script.index("label: 'verify'")
-    prompt = script[leg - 2200 : leg]
+    prompt = script[script.index("if (_resumeLedger && !_ledgerExec && ((_gate.resume_ledger.blocking") : leg]
     assert "_gate.resume_ledger.remaining ?? {}" in prompt and "_gate.resume_ledger.revise_notes ?? []" in prompt
     assert "agentType: 'coordinator:executor'" in script[leg:][:200]
     assert f"_nextAction.params.{TERMINAL_RESUME_LEDGER_PARAM} = " in script

@@ -238,6 +238,7 @@ def test_every_per_family_aggregator_is_seeded():
 def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
     assert ed.ops_for("PreToolUse", "Bash") == (
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_engine_corpus_only",
         "hooks.guard_git_merge_dirty_tree",
         "hooks.guard_editor_python_direct",
         "hooks.em_presubmit_advisory",
@@ -248,6 +249,7 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
     )
     assert ed.ops_for("PreToolUse", "PowerShell") == (
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_engine_corpus_only",
         "hooks.guard_git_merge_dirty_tree",
         "hooks.em_presubmit_advisory",
         "hooks.preuse_python_thread_caps",

@@ -305,6 +305,7 @@ def test_an_unreadable_token_store_holds_the_recovery_entry_rather_than_firing(t
     candidate = _shell(root, _ask_id(50), at=now - 100)
     token_home = run_token.legacy_record_dir(root) if legacy else run_token._record_home(root)
     unreadable_dir = token_home / run_token._DIR
+    unreadable_dir.mkdir(parents=True, exist_ok=True)  # a missing folder is empty, not unreadable
     scandir = os.scandir
 
     def unreadable(path):

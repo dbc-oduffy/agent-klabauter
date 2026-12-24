@@ -69,6 +69,8 @@ import os
 import sys
 from pathlib import Path, PurePosixPath
 
+INSTALL_CLASS = False  # writes one generated manifest; see door_install.declared_install_class
+
 
 
 #: Populated by `_resolve_caller_context()`, deferred out of module scope so the non-stdlib
@@ -92,7 +94,7 @@ MANIFEST_BASENAME = "doctrine-surfaces.json"
 #: discover that relationship on its own, so `_aliases` supplies it. Do not add
 #: entries the path-directed resolver already handles by walking the tree.
 DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"
-GLOBAL_SOURCE_NAMES = (PurePosixPath(DOCTRINE_SOURCE).name, "CLAUDE.md")
+GLOBAL_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
 GLOBAL_ALIAS_KEY = "~/.claude/CLAUDE.md"
 #: Hosts whose rendered global doctrine is a file: Claude's CLAUDE.md, and the AGENTS.md-class slot of
 #: every other file-slot host. No host is privileged: each renders from DOCTRINE_SOURCE.

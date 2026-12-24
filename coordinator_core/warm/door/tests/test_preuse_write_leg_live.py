@@ -40,12 +40,12 @@ def test_an_out_of_scope_write_starts_nothing(run, path):
 
 
 def test_a_write_inside_a_registered_external_workspace_starts_the_command(run, tmp_path):
-    root = tmp_path / "vendor"
-    root.mkdir()
+    # trap: not under tmp_path, whose own folder names can put both paths in another leg's scope
+    root = "C:/ext/vendor"
     registry = tmp_path / "settings-home" / "machine-local" / "registry.toml"
     registry.parent.mkdir(parents=True)
     registry.write_text(f"[external_workspaces.v]\npath = '{root}'\n", encoding="utf-8")
-    inside, outside = _edit(str(root / "x.txt")), _edit(str(tmp_path / "other" / "x.txt"))
+    inside, outside = _edit(f"{root}/x.txt"), _edit("C:/ext/other/x.txt")
     assert run(inside, legs=_LEG)[1] == inside
     assert run(outside, legs=_LEG)[1] is None
 
@@ -54,5 +54,5 @@ def test_a_registry_table_named_with_an_escape_starts_the_command(run, tmp_path)
     registry = tmp_path / "settings-home" / "machine-local" / "registry.toml"
     registry.parent.mkdir(parents=True)
     registry.write_text('["external\\u005fworkspaces".v]\npath = "/nowhere/else"\n', encoding="utf-8")
-    payload = _edit(str(tmp_path / "x.txt"))
+    payload = _edit("C:/ext/x.txt")
     assert run(payload, legs=_LEG)[1] == payload

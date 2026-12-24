@@ -18,13 +18,14 @@ only at module top (terminal_commit cold-import pin); the readers are imported l
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import time
 from pathlib import Path
-from typing import Iterable, Mapping, Optional, Sequence
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 SIBLING_WITHHELD_REASON = "sibling-claimed"
 
@@ -354,9 +355,47 @@ def submitting_session(root: Path, own_run_id: Optional[str]) -> str:
     return sid if isinstance(sid, str) else ""
 
 
+def _live_row_names_none(row: dict, interest: frozenset, by_dir: bool) -> bool:
+    """Whether a not-halted claim row's paths, prefixes and extras all miss `interest` (paths, or with `by_dir`
+    directories, where a prefix covering or lying under one counts as naming it)."""
+    named = [_norm(p) for p in (*row["p"], *row["e"])]
+    prefixes = [_norm(p) for p in row["x"]]
+    if by_dir:
+        return not any(p.rpartition("/")[0] in interest for p in (*named, *prefixes)) and not any(
+            d == pre or d.startswith(pre + "/") for d in interest for pre in prefixes
+        )
+    return not any(c in named or any(c == pre or c.startswith(pre + "/") for pre in prefixes) for c in interest)
+
+
+def _names_no_landing(root: Path, run_id: str, interest: frozenset, by_dir: bool, live: bool = False) -> bool:
+    """True when `run_id`'s valid claim row names no path of `interest` (landing paths, or with `by_dir` landing
+    directories): it is skipped without opening a record. A missing, stale or unreadable-flagged row, or one with
+    no declared path or prefix (its claim may come from plan-spine `writes`), is False. A run not halted is also
+    False unless `warp_run_deliverable.may_skip_unweighed`. `live` (the run holds a token) derives a row for a run
+    with no marker. Needs an open `call_io_scope` for a row not yet stored to be derived."""
+    from coordinator_core.ops import warp_run_deliverable
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, halted_withheld_index
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    row = halted_withheld_index.claim_footprint(root, run_id, live=live)
+    if row is None or row["u"] or not (row["p"] or row["x"]):
+        return False
+    if not row["h"]:
+        return warp_run_deliverable.may_skip_unweighed(run_id) and _live_row_names_none(row, interest, by_dir)
+    record = root / RECORD_DIR_ROOT / run_id
+    standin = _indexed_halt_marker(record)
+    if standin is None:
+        return False
+    if not by_dir:
+        return halted_hold_release._irrelevant(root, record, standin, interest)
+    named = (*halted_run._withheld_of(standin), *row["p"], *row["x"], *row["e"])
+    return not any(_norm(p).rpartition("/")[0] in interest for p in named)
+
+
 def _unlanded_run_ids(
     root: Path, own_run_id: Optional[str], own_plan: Optional[str] = None, minted_before: Optional[tuple] = None,
-    covering: Optional[Sequence[str]] = None,
+    covering: Optional[Sequence[str]] = None, landing: Optional[Iterable[str]] = None, *, by_dir: bool = False,
+    keep: Optional[Callable[[str], bool]] = None,
 ) -> list:
     """Run ids other than `own_run_id` that are halted and unresumed, or hold a fresh token
     (unclaimed or claimed) and are a live peer's (`warp_run_deliverable._live_peer_run`), sorted.
@@ -367,20 +406,61 @@ def _unlanded_run_ids(
     whose successor landed or whose sizing is superseded, is not listed. A listed halted run may
     still claim nothing: `_held_extras` narrows it to what it withheld or left dirty. With `covering`, a
     readable halted run that withholds none of those paths is skipped before `release_reason` weighs it, and a run
-    whose index entry shows that (`index_clear_runs`) is skipped without opening its marker."""
+    whose index entry shows that (`index_clear_runs`) is skipped without opening its marker.
+
+    Without `landing` the list is complete. With `landing` (the landing's paths; with `by_dir`, its
+    directories) a run `_names_no_landing` is left out: its valid claim row was checked for withheld
+    paths, manifest and commit-request paths and prefixes, and the extra records (`_extra_declared`); plan-spine
+    `writes` are not in a row, so a run declaring nothing else is kept. With or without it, a run whose valid row
+    says not halted and holds no fresh token is left out unread, as it is never listed. A run `keep` answers True
+    for is never left out for naming no landing path (a source a claim row does not carry)."""
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index
+
+    interest = None if landing is None else frozenset(_norm(p) for p in landing)
+    from coordinator_core.git import call_io_scope
+
+    with halted_hold_release.release_scope():
+        # an inherited release scope on another thread has no thread-local io scope, and rows derive only inside one
+        with contextlib.nullcontext() if call_io_scope.scope_open() else call_io_scope.call_io_scope():
+            found = _weigh_unlanded(root, own_run_id, own_plan, minted_before, covering, interest, by_dir, keep)
+    halted_withheld_index.claims_flush(root)
+    return found
+
+
+def _weigh_unlanded(
+    root: Path, own_run_id: Optional[str], own_plan: Optional[str], minted_before: Optional[tuple],
+    covering: Optional[Sequence[str]], interest: Optional[frozenset], by_dir: bool,
+    keep: Optional[Callable[[str], bool]] = None,
+) -> list:
+    """`_unlanded_run_ids`' body."""
     from coordinator_core.ops import warp_run_deliverable
-    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, run_token
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, halted_withheld_index, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    def token_fresh(run_id: str) -> bool:
+        return any(
+            (r := run_token.read_cached(run_token._record_path(root, run_id, claimed=c, home=home))) is not None
+            and run_token._fresh(r) for c in (False, True)
+        )
 
     now = time.time()
     found = []
     clear = index_clear_runs(root, covering)
     home = run_token._record_home(root)
     submitter = submitting_session(root, own_run_id)
+    holding = frozenset() if interest is None else frozenset(run_token.held_run_ids(root))
     for run_id, stamp in _stamped_candidates(root):
         if run_id == own_run_id or run_id in clear:
             continue
         if stamp is not None and now - stamp > run_token.TTL_SECONDS:
+            continue
+        if (
+            interest is not None and _names_no_landing(root, run_id, interest, by_dir, run_id in holding)
+            and not (keep is not None and keep(run_id))
+        ):
+            continue
+        row = halted_withheld_index.claim_footprint(root, run_id)
+        if row is not None and not row["h"] and not token_fresh(run_id):
             continue
         if released_ask_holder(root, run_id, own_run_id, home):
             continue
@@ -394,11 +474,12 @@ def _unlanded_run_ids(
         except halted_run.UnreadableHaltRecord:
             found.append(run_id)
             continue
+        halted = marker is not None and marker.get("status") == halted_run.STATUS_HALTED
+        if halted and covering is not None and not _withholds_any(marker, covering):
+            continue  # before supersession, which opens the run's records
         if marker is not None and halted_hold_release.supersession_reason(root, run_id) is not None:
             continue
-        if marker is not None and marker.get("status") == halted_run.STATUS_HALTED:
-            if covering is not None and not _withholds_any(marker, covering):
-                continue
+        if halted:
             if halted_hold_release.irrelevant(root, root / RECORD_DIR_ROOT / run_id, marker):
                 continue
             if stamp is not None and not halted_hold_release.release_reason(root, run_id, own_run_id, own_plan):
@@ -750,9 +831,12 @@ def sibling_run_claims(
                 ),
                 own_run_id, minted_before, submitter,
             ) or {}
-            halted_hold_release.prefetch_kept_at_head(root, _in_window_run_ids(root, own_run_id))
+            halted_hold_release.prefetch_kept_at_head(root, [
+                r for r in _in_window_run_ids(root, own_run_id)
+                if not _names_no_landing(root, r, frozenset(wanted), False)
+            ])
             if unlanded is None:
-                unlanded = _unlanded_run_ids(root, own_run_id, own_plan, minted_before)
+                unlanded = _unlanded_run_ids(root, own_run_id, own_plan, minted_before, landing=wanted)
             halted_ids = {run_id for run_id in unlanded if warp_run_deliverable._halted(root, run_id)}
             extras = {
                 run_id: _held_extras(root, run_id, dirty, wanted, attr, own_run_id, own_plan, run_id in halted_ids)
@@ -822,7 +906,10 @@ def shared_dir_holds(
         with halted_hold_release.release_scope():
             if _candidates(root) is None:
                 return wanted
-            unlanded = _unlanded_run_ids(root, own_run_id, own_plan)
+            unlanded = _unlanded_run_ids(
+                root, own_run_id, own_plan,
+                landing=own_dirs & {p.rpartition("/")[0] for p in wanted}, by_dir=True,
+            )
             for run_id in unlanded:
                 if warp_run_deliverable._halted(root, run_id):
                     try:

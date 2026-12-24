@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -22,6 +23,24 @@ from coordinator_core.session_baton import store
 SID = "sess-minted-reuse"
 _BLITZ = "export const meta = { phases: [{ title: 'Plan' }] };\nreturn { ready: [] };\n"
 _TAGS = ("job", "other", "old", "new")
+# Bound at import, before any fixture stubs it: the emit a detached child runs.
+_REAL_EMIT = mod._default_emit
+
+
+def assert_complete_hand_offs(root: Path, handed: list, session_id: str, writes: list) -> None:
+    """Each `(run_id, params)` handed off carries all its child needs; `writes`, one path per child, stands in its sizing."""
+    sizings = [(root / p["sizing_path"]).read_text(encoding="utf-8") for _, p in handed if (root / p["sizing_path"]).is_file()]
+    for run_id, params in handed:
+        assert params["ask"] is True and params["reserved_run_id"] == run_id, params
+        assert (root / params["sizing_path"]).is_file(), params
+        assert params["session_id"] == session_id, params
+        assert Path(params["target_root"]) == root, params
+    assert sorted(w for w in writes for text in sizings if w in text) == sorted(writes), sizings
+
+
+def assert_child_writes_script(root: Path, run_id: str, params: dict) -> None:
+    _REAL_EMIT({**params, "preminted_run_id": run_id}, root)
+    assert (root / "scratch" / "warp" / f"{run_id}.workflow.mjs").is_file(), run_id
 
 
 @pytest.fixture
@@ -51,6 +70,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return {"path": f"scratch/warp/{run_id}.workflow.mjs", "run_id": run_id, "fire_args": {}}
 
     monkeypatch.setattr(mod, "_default_emit", stub_emit)
+    monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: False)
     return root
 
 
@@ -106,6 +126,28 @@ def test_a_resubmission_after_a_post_mint_death_reuses_the_minted_launcher(repo)
     assert Path(first).is_file()
 
 
+def test_a_resubmission_with_no_launcher_mints_the_reused_slices_and_hands_each_off(repo, monkeypatch) -> None:
+    handed: list = []
+    monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: launch is None)
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((run_id, params)) or True)
+    real_mint = mod._mint_run
+
+    def died(params, root):
+        raise RuntimeError("the hook died here")
+
+    monkeypatch.setattr(mod, "_mint_run", died)
+    assert _submit(repo, _asks())["hookSpecificOutput"]["permissionDecision"] == "deny"
+    monkeypatch.setattr(mod, "_mint_run", real_mint)
+
+    env = _submit(repo, _asks())
+
+    assert len(_parents(repo)) == 1
+    assert "Re-submission of " + _parents(repo)[0] in json.dumps(env)
+    assert [run_id for run_id, _ in handed] == _runs(repo, _parents(repo)[0])
+    assert_complete_hand_offs(repo, handed, SID, [f"pkg/m{i}.py" for i in range(3)])
+    assert_child_writes_script(repo, *handed[0])
+
+
 def test_a_parent_with_a_started_run_is_not_reused(repo) -> None:
     first = _script(_submit(repo, _asks()))
     runs = _runs(repo, _parents(repo)[0])
@@ -124,6 +166,13 @@ def test_different_asks_mint_their_own_parent(repo) -> None:
     assert len(_parents(repo)) == 2
 
 
+def _join_reap() -> None:
+    """The orphan reap runs on a daemon thread the reply never waits on."""
+    for t in threading.enumerate():
+        if t is not threading.current_thread() and t.daemon:
+            t.join(10)
+
+
 def test_an_aged_all_minted_parent_is_reaped_by_the_next_submission(repo) -> None:
     _submit(repo, _asks("old"))
     old = _parents(repo)[0]
@@ -136,6 +185,7 @@ def test_an_aged_all_minted_parent_is_reaped_by_the_next_submission(repo) -> Non
     old_digest = next((repo / minted_parent.DIGEST_DIR_REL).glob("*.json")).stem
 
     _submit(repo, _asks("new"))
+    _join_reap()
 
     assert old not in _parents(repo)
     assert not old_launcher.exists()
@@ -156,6 +206,7 @@ def test_an_aged_entry_over_a_started_parent_keeps_the_run_files(repo) -> None:
     _age(repo, minted_parent.REUSE_TTL_S + 60)
 
     _submit(repo, _asks("new"))
+    _join_reap()
 
     assert old in _parents(repo)
     for run_id in old_runs:

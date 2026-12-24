@@ -19,9 +19,8 @@ GUARD_NAME = "guard-grep-tool-scope"
 # invariant: production's exact text; the "[guard]" prefix is not the "[coordinator]" stamp
 # `_hook_envelope.deny` adds, so the envelope is built here.
 _DENY_TEXT = (
-    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. "
-    "Use the project index (`project_symbol`, `project_semantic_search`) for discovery or supply a scoped file or subpath. "
-    "A file-type glob does not lift this denial."
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. "
+    "Instead: `project_symbol`, `project_semantic_search`, or a scoped file or subpath; a file-type glob does not count."
 )
 
 

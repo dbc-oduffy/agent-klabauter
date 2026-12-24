@@ -66,7 +66,7 @@ def _emit(repo: Path, *extra: str) -> tuple:
 
 
 def _registered(script: str) -> set:
-    names = re.findall(r"_rows\['([\w-]+)'\] = _runRow\(", script)
+    names = re.findall(r"'work:([\w-]+)'", script)
     return {rid for name in names for rid in name.split("-")}
 
 

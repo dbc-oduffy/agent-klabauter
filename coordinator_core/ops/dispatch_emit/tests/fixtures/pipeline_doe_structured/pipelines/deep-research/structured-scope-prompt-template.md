@@ -28,7 +28,7 @@ Read the sizing first.
 1. Read the sizing at {{brief}}. Take the spec path from the `research.targets` entry with
    `source: structured`. If the sizing names a subject key, use it; otherwise the spec's subjects
    list governs.
-2. Read the spec YAML (format: `coordinator/pipelines/deep-research/spec-format.md`), and for
+2. Read the spec YAML (format: `${CLAUDE_PLUGIN_ROOT}/pipelines/deep-research/spec-format.md`), and for
    each subject the existing data file named by `known_context.per_subject.source_file`
    (replace `{SUBJECT}` with the subject key). A missing data file is recorded, not an error.
 3. Extract every topic in the spec. No topic cap.

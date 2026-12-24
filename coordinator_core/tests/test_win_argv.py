@@ -38,4 +38,4 @@ def test_module_imports_only_stdlib_leaf():
         "bad = [m for m in sys.modules if m == 'coordinator' or m.startswith('coordinator.')]\n"
         "sys.exit(1 if bad else 0)\n"
     )
-    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+    assert subprocess.run([sys.executable, "-c", code], check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0

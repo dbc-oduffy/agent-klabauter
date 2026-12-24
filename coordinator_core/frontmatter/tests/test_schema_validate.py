@@ -44,6 +44,7 @@ from coordinator_core.frontmatter.primitives import (
     serialize_yaml_scalar,
     split_frontmatter,
 )
+from coordinator_core.testing import git_setup
 # Moved `import datetime` to stdlib group (was after local imports).
 
 from coordinator_core.frontmatter.schema_validate import (
@@ -3906,7 +3907,7 @@ class TestDriftCheck:
         _check_vendored_against_doe('handoff', _HANDOFF_SCHEMA)  # should not raise
 
         vendored = json.loads(_HANDOFF_SCHEMA.read_text(encoding='utf-8'))
-        doe_result = subprocess.run(
+        doe_result = git_setup.run(
             ['git', '-C', str(_DOE_REPO), 'show', 'HEAD:coordinator/schemas/handoff.schema.json'],
             capture_output=True,
             text=True,
@@ -4597,17 +4598,14 @@ _QUEUE_SCHEMA_PINS = {
 # stays red until bin/agent-klabauter-revendor-schema.py re-vendors DoE's 1.55.0 bytes.
 _QUEUE_SCHEMA_AHEAD_PINS: dict = {
     'sizing-object': {
-        'doe_ref': '665f47ff5d26900211e3871c8f93ddda73580fa2',
+        'doe_ref': '71083c168d31335bf20a82602fd74982a6091035',
         'reason': (
-            '`research.permanence` enum [working, permanent] (renamed from `research.output_class`) '
-            'is agent-klabauter-first (research.close promotes a permanent run into permanent_root.<audience>), '
-            'awaiting DoE canonical-first landing; every other leaf equals DoE HEAD'
+            'top-level `ask_class` enum [operational, code] (1.61.0) is agent-klabauter-first '
+            '(sizing-assemble records it), awaiting DoE canonical-first landing; every '
+            'other DoE leaf is retained'
         ),
-        'provenance': (
-            'docs/plans 2026-12-11-hnd-research-permanence-promote-ou-02f47d C2; '
-            'memo to coordinator-content-repo-em (topic sizing-object-permanence)'
-        ),
-        'local_shape_hash': '942b696ba47348d4f00bbacc7ad2069b74d44315de4ebdb76f95b36256d4384d',
+        'provenance': 'commit 3017734fd30 (fail-closed ask classifier)',
+        'local_shape_hash': '29ed4a883432d5e8bf6f303af363c2ce949495883b2fcd1543ec8d60e998b2a5',
     },
 }
 
@@ -4626,7 +4624,7 @@ def _schema_version_tuple(schema: dict) -> tuple:
 
 
 def _check_reserved_pin(name: str, schema_path: Path, entry: dict) -> None:
-    doe = subprocess.run(
+    doe = git_setup.run(
         ['git', '-C', str(_DOE_REPO), 'show', f'HEAD:coordinator/schemas/{name}.schema.json'],
         capture_output=True,
         text=True,
@@ -4742,7 +4740,7 @@ def _isolated_git_env(repo: Path) -> dict:
 
 
 def _advisory_git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ['git', '-C', str(repo), *args],
         check=True,
         capture_output=True,
@@ -5630,7 +5628,7 @@ def _ahead_git(repo: Path, *args: str, env: dict | None = None) -> None:
     run_env = _isolated_git_env(repo)
     if env:
         run_env.update(env)
-    subprocess.run(
+    git_setup.run(
         ['git', '-C', str(repo), *args],
         check=True,
         capture_output=True,
@@ -8328,7 +8326,7 @@ class TestCheckSchemaDriftBatch:
 
     @staticmethod
     def _git(repo, *args) -> None:
-        subprocess.run(
+        git_setup.run(
             ['git', '-C', str(repo), *args],
             check=True, capture_output=True, text=True, timeout=30,
             stdin=subprocess.DEVNULL, env=_isolated_git_env(Path(repo)),

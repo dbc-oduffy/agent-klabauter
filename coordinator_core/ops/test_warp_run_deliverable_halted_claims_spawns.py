@@ -7,6 +7,7 @@ import json
 import pytest
 
 from coordinator_core.ops.test_warp_run_deliverable_halted_claims import HALTED_ID, _claims, _record
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 
@@ -26,7 +27,7 @@ def _git_repo_with_two_withheld(tmp_path, b_head) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args, stdin: str = ""):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, input=stdin,
             capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

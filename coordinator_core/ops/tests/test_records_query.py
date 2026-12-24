@@ -44,6 +44,7 @@ from textwrap import dedent
 import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
 
@@ -102,21 +103,21 @@ def _run(coro):
 def _make_git_repo(root: Path) -> Path:
     """Create a minimal git repo at ``root`` and return its common_dir (.git path)."""
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(root),
         capture_output=True,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "records-query-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Records Query Test"],
         cwd=str(root),
         capture_output=True,
@@ -1309,6 +1310,14 @@ class TestTypeToGlobDerivedGate:
     #       for this fix, not structurally unqueryable. Candidates for a
     #       future add when a caller needs them.
     _TYPE_TO_GLOB_DELIBERATE_EXCLUSIONS: dict[str, str] = {
+        "doctrine-surface-baseline": "single fixed JSON file (state/doctrine-surface-baseline.json), no wildcard — not a record set",
+        "doctrine-surface-correct-by-design": "single fixed JSON file (state/doctrine-surface-correct-by-design.json), no wildcard — not a record set",
+        "distillation-source-hashes": "single fixed JSON file (state/distillation-source-hashes.json), no wildcard — not a record set",
+        "posix-exec-baseline": "single fixed JSON file (state/posix-exec-baseline.json), no wildcard — not a record set",
+        "posix-exec-exempt-prefixes": "single fixed JSON file (state/posix-exec-exempt-prefixes.json), no wildcard — not a record set",
+        "posix-exec-pending-exemption": "single fixed JSON file (state/posix-exec-pending-exemption.json), no wildcard — not a record set",
+        "prior-art-check-peer-repos": "plan sidecar named by one fixed path, no wildcard — read with its plan, not a record set",
+        "mise-inventory": "record-shaped, but its applies_to is a comma-joined list of named files, which this module cannot glob — not yet wired",
         "capability-manifest":     "single JSON file (state/capabilities/manifest.json), no wildcard, not frontmatter-shaped",
         "fleet-capability-index":  "single JSON file (state/capabilities/fleet-index.json), no wildcard, not frontmatter-shaped",
         "coordinator-local-md":    "single fixed file (coordinator.local.md), no wildcard — not a record set",

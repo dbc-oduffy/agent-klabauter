@@ -64,11 +64,6 @@ from coordinator_core.hooks._envelope import allow_advisory, no_advisory
 from coordinator_core.hooks.support.message_envelope import Message, compose, render
 from coordinator_core.ipc import register_op
 
-_WIKI_ANCHOR = (
-    "coordinator/docs/wiki/guard-message-concision.md"
-    "#derive-global-doctrine-mirror-and-fail-loud"
-)
-
 _DEV_SENTINEL_NAME = ".coordinator-dev-repo"
 
 
@@ -301,6 +296,24 @@ def _is_authoring_tree_shell_command(payload: dict) -> bool:
     return isinstance(command, str) and _AUTHORING_TREE_MARKER in command
 
 
+def _source_differs_from_copies(repo_root: Path) -> bool:
+    """True when a tracked source is not byte-equal to its `~/.claude` or settings-home copy, or cannot be compared."""
+    try:
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.install import host_doctrine_slots as slots
+
+        home = slots.live_dir(settings_home())
+        tracked = _tracked_path(repo_root)
+        pairs = [] if tracked is None else [(tracked, _live_path()), (tracked, home / "AGENTS.md")]
+        for rule in _tracked_rules_files(repo_root):
+            pairs.append((rule, _live_rules_dir() / rule.name))
+            if rule.name == "rules.md":
+                pairs.append((rule, home / "rules" / rule.name))
+        return any(source.read_bytes() != copy.read_bytes() for source, copy in pairs)
+    except Exception:
+        return True
+
+
 _SLOT_CHANGED = frozenset({"created", "added", "updated", "removed"})
 _SLOT_QUIET = frozenset({"present", "covered", "absent"})
 
@@ -336,7 +349,7 @@ def _refresh_host_slots(repo_root: Path, notes: "list[str]") -> None:
         try:
             written = [name for name, status in slots.refresh_live_copy(source, home) if status == "written"]
         except (OSError, ValueError) as exc:
-            notes.append(f"global doctrine live copy not refreshed: {exc}")
+            notes.append(f"global doctrine not refreshed: {exc}")
             return
         if written:
             parts.append(f"live copy refreshed ({', '.join(written)})")
@@ -371,6 +384,9 @@ def evaluate(payload: dict) -> "Optional[Message]":
     if not _is_dev_repo(repo_root):
         return None
     assert repo_root is not None
+    # trap: a command that only reads the tree names it too; rewriting copies on it changes files nobody edited.
+    if shell_write and not _source_differs_from_copies(repo_root):
+        return None
 
     hook_event_name = payload.get("hook_event_name")
     if not isinstance(hook_event_name, str):
@@ -444,7 +460,7 @@ def evaluate(payload: dict) -> "Optional[Message]":
 
     if not notes:
         return None
-    return compose("; ".join(notes), anchor=_WIKI_ANCHOR)
+    return compose("; ".join(notes))
 
 
 @register_op("hooks.derive_global_doctrine_live_copy")

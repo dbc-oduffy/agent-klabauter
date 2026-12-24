@@ -85,7 +85,8 @@ def measure(variant: str) -> dict[str, Any]:
     """Run one trivial turn with the engine argv for `variant` and return its flags, usage and total."""
     with tempfile.TemporaryDirectory(prefix=f"k1-{variant}-") as tmp:
         argv, env = engine_launch(variant, Path(tmp))
-        for key in ("USER", "LOGNAME"):
+        # The engine's child env is allowlisted, so the benchmark origin is carried across by name.
+        for key in ("USER", "LOGNAME", "COORDINATOR_INVOCATION_ORIGIN"):
             if key in os.environ:
                 env.setdefault(key, os.environ[key])
         proc = subprocess.run(
@@ -130,4 +131,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

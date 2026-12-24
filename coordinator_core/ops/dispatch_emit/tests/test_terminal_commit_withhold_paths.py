@@ -151,7 +151,7 @@ def test_all_withheld_never_commits_the_run_state_record(repo):
     head = _git(["rev-parse", "HEAD"], repo)
     out = _run(repo, request)
     assert out["committed"] is False and out["nothing_to_commit"] is True, out
-    assert f"state/warp/{RUN}/withhold.jsonl" in out["run_artifacts"]["ignored_excluded"], out
+    assert f"state/warp/{RUN}/withhold.jsonl" not in _git(["ls-files"], repo)
     assert _git(["rev-parse", "HEAD"], repo) == head
     assert "?? b.py" in _status(repo)
     assert list(out["withheld_chunks"]) == ["C2"]

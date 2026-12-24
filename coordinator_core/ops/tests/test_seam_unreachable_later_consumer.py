@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import plan_seam_check as op
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ ROW = "- id: {id}\n  title: t\n  surface: s\n  change_kind: code-edit\n  writes:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

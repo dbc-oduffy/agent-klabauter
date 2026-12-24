@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import _dc_rm
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -18,7 +19,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,

@@ -1165,11 +1165,15 @@ def _compose_example_retrieval_repo_leg(
 
     Withheld when `already` (the legs composed so far) or the worker's own spawn prompt carries
     the line or the example-retrieval-repo plugin's `EXAMPLE-RETRIEVAL-REPO-FIRST` token, and when this (session,
-    agent) was already handed it. No subprocess; a lookup miss or error yields "".
+    agent) was already handed it. A spawn prompt carrying the engine-corpus-only mark yields "".
+    No subprocess; a lookup miss or error yields "".
     """
+    from coordinator_core.hooks.guard_engine_corpus_only import is_marked
     from coordinator_core.ops.dispatch_emit import emit
 
     if emit._carries_example_retrieval_repo_line(already) and emit._carries_example_retrieval_repo_repo_key(already):
+        return ""
+    if is_marked(payload):
         return ""
     root = cwd or payload.get("cwd")
     if not isinstance(root, str) or not root:
@@ -1239,34 +1243,46 @@ _RUN_ID_IN_PROMPT_RE = re.compile(
 
 def _run_phase_for_stage(stage: str) -> str:
     """The run-stage `phase` a Workflow stage label starts, or "" for a label that starts none."""
-    if "review" in stage:
-        return "review"
-    if stage in ("plan", "plan-revise", "plan-patch", "plan-prep-repair"):
-        return "plan-author"
-    return ""
+    from coordinator_core.ops.dispatch_emit.run_step import phase_for_step
+
+    return phase_for_step(None, stage)
+
+
+def _run_id_in_prompt(prompt: Optional[str]) -> Optional[re.Match]:
+    return _RUN_ID_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
 
 
 def _advance_run_phase(
     payload: Dict[str, Any], cwd: Optional[str], prompt_cache: Optional[Dict[str, str]] = None
 ) -> None:
-    """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage, else heartbeat `last_activity_at`.
+    """Stamp the agent-klabauter run's run-stage `phase` when this child's stage label starts a step, else heartbeat `last_activity_at`.
 
     Any agent type: the Workflow child resolves through `run_stage_lookup`, its stage label picks
-    the phase (empty for an unlabelled stage, which throttle-touches activity only), and the run id comes from the spawn prompt's sidecar or `warp/<run>` path. In-process
-    reads and at most one atomic write; a miss or error is silent.
+    the phase (empty for a label that starts no step, which throttle-touches activity only), and the
+    run id comes from a sidecar or `warp/<run>` path in the spawn prompt, else in another
+    sibling's: the child's own transcript does not exist yet at SubagentStart. So the first agent of
+    a Workflow run stamps nothing. In-process reads and at most one atomic write; a miss or error is
+    silent.
     """
     try:
         from coordinator_core.ops.dispatch_emit import run_stage_lookup
+        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_agent_dispatch_at
 
         found = run_stage_lookup.resolve(payload)
-        phase = _run_phase_for_stage(found[1]["stage"]) if found else ""
         if not found:
             return
+        phase = _run_phase_for_stage(found[1]["stage"])
         root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
-        prompt = _read_spawn_prompt_cached(payload, prompt_cache)
-        match = _RUN_ID_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
-        if not root or not match:
+        if not root:
+            return
+        match = _run_id_in_prompt(_read_spawn_prompt_cached(payload, prompt_cache))
+        if not match:
+            for path in run_stage_lookup.sibling_transcripts(found[0], payload.get("agent_id")):
+                match = _run_id_in_prompt(chan.read_spawn_prompt(str(path)))
+                if match:
+                    break
+        if not match:
             return
         stamp_agent_dispatch_at(record_dir(Path(root), match.group(1)), phase)
     except Exception:

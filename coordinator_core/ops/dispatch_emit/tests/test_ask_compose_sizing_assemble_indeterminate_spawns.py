@@ -4,6 +4,7 @@ sizing is unconfirmed, and every refusal halt on a {sizing} submission names a {
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -11,9 +12,18 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import REVERIFY_INDETERMINATE
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, shared_decls
 from coordinator_core.warp_fire import fire_command
 from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    """These tests read the composed script by its source spelling, so the identifier rename and the minify stay off."""
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -36,10 +46,12 @@ def _compose(**over) -> str:
     return compose_ask_script(**kw)
 
 
-def _scout_halt_lines(script: str) -> list[str]:
-    lines = script.splitlines()
-    start = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("if (!_scoutAssembled)"))
-    return lines[start:start + 4]
+def _scout_halt_chain(script: str) -> str:
+    """The `if (_scoutNeedsContext(...)) ... else { _sizingRel = ... }` chain, cut by its own first and last clause."""
+    start = script.index("if (_scoutNeedsContext(_scouted)")
+    tail = "else { _sizingRel = _boundRelOf(_scouted.sizing_path)"
+    end = script.index("; }", script.index(tail, start)) + len("; }")
+    return script[start:end]
 
 
 def _run_halt(scouted: dict, tmp_path) -> dict:
@@ -47,13 +59,16 @@ def _run_halt(scouted: dict, tmp_path) -> dict:
     if not shutil.which("node"):
         pytest.skip("node not installed")
     script = _compose()
-    refire_cmd = next(ln for ln in script.splitlines() if "const _refireCmd = " in ln)
+    refire_cmd = re.search(r"const _refireCmd = .*?\}\}\)'\);", script, re.S).group(0)
     prog = (
+        shared_decls(script) + "\n"
         "const REPO_ROOT = 'REPO'; const _sizingPath = 'REPO/state/sizings/x.yaml'; const _runId = 'run-1';\n"
         "const _boundRelOf = () => null; let _sizingRel = null; let _halted = null; const _scoutAssembled = true;\n"
+        "const _scoutNeedsContext = () => false; const _scoutRefused = () => false; const _noShellCall = () => false;\n"
+        "const _execRefused = () => false; const _execHalt = null; const _engineAsm = false; const _scoutedFirst = {}; let _decision = null;\n"
         + refire_cmd + "\n"
         f"const _scouted = {json.dumps(scouted)};\n"
-        + "\n".join(_scout_halt_lines(script))
+        + _scout_halt_chain(script)
         + "\nconsole.log(JSON.stringify({ halted: _halted, sizing_rel: _sizingRel }));\n"
     )
     f = tmp_path / "t.js"

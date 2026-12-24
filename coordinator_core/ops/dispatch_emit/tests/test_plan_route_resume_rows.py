@@ -91,7 +91,11 @@ def _stage(tmp_path: Path, rows: str, only_rows: list[str]) -> dict:
 
 
 def test_resume_stages_only_incomplete_rows(tmp_path):
-    rows = _row("C1", ["docs/x/c1.md"]) + _row("C2", ["docs/x/c2.md"], dep=_DEP_C1) + _row("C3", ["docs/x/c3.md"])
+    rows = (
+        _row("C1", ["docs/x/c1.md"], extra="  disposition: coded\n")
+        + _row("C2", ["docs/x/c2.md"], dep=_DEP_C1)
+        + _row("C3", ["docs/x/c3.md"])
+    )
     reply = _stage(tmp_path, rows, ["C2", "C3"])
     assert "error" not in reply
     assert sorted(r["id"] for r in reply["rows"]) == ["C2", "C3"]
@@ -99,7 +103,7 @@ def test_resume_stages_only_incomplete_rows(tmp_path):
     assert not (tmp_path / reply["run_dir"] / "briefs" / "C1.md").exists()
 
 
-def test_resume_admits_its_own_leftover_and_refuses_foreign_dirt(tmp_path, capsys):
+def test_resume_admits_its_own_leftover_including_a_path_resumed_rows_share(tmp_path, capsys) -> None:
     rows = (
         _row("C1", ["docs/x/c1.md"])
         + _row("C2", ["docs/x/c2.md"])
@@ -113,8 +117,8 @@ def test_resume_admits_its_own_leftover_and_refuses_foreign_dirt(tmp_path, capsy
     assert "C2: 1 uncommitted path(s) in its own writes carried as its prior draft" in err
 
     (repo / "docs" / "x" / "shared.md").write_text("dirt\n", encoding="utf-8")
-    assert _emit(repo, "--resume-rows", "C3,C4") == plan_route.EXIT_DATA_ERROR
-    assert "docs/x/shared.md" in capsys.readouterr().err
+    assert _emit(repo, "--resume-rows", "C3,C4") == plan_route.EXIT_OK
+    assert "1 uncommitted path(s) in its own writes carried" in capsys.readouterr().err
 
 
 def test_resume_of_only_em_owned_rows_returns_them_owed(tmp_path):

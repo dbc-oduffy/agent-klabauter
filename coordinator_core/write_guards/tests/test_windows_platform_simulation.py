@@ -125,7 +125,7 @@ def test_settings_guard_denies_windows_drive_letter_backslash_form(monkeypatch):
     )
     assert result is not None
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "Users" in reason and "me" in reason and "DoE-claude" in reason
+    assert "Users" in reason and "me" in reason and "coordinator-content-repo" in reason
 
 
 def test_settings_guard_denies_posix_home_path_when_simulated_windows(monkeypatch):
@@ -266,6 +266,11 @@ def test_norm_is_stable_under_windows_path_semantics(_windows_os_path):
 
 
 def test_doctrine_guard_denies_on_windows_shaped_home_claude_md(_windows_os_path, monkeypatch):
+    # The doctrine guard warns unless its own per-guard key says strict (e775490f0c).
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-EDITS", "strict")
+    from coordinator_core import machine_profile
+
+    machine_profile.reset_cache()
     windows_home_claude_md = guard_doctrine_surface_edits._norm(
         "C:\\Users\\me\\.claude\\CLAUDE.md"
     )
@@ -286,7 +291,7 @@ def test_doctrine_guard_denies_on_windows_shaped_home_claude_md(_windows_os_path
     assert result is not None
     out = result["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
-    assert "CLAUDE.md, AGENTS.md and rules files" in out["permissionDecisionReason"]
+    assert "CLAUDE.md/AGENTS.md/rules: EM write denied" in out["permissionDecisionReason"]
 
 
 def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, monkeypatch):

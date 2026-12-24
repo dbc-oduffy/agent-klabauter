@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Real git repos built by the _git/_commit helpers; needs a real process.
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -53,7 +54,7 @@ def test_parse_mailmap_missing_file(tmp_path):
 @pytest.mark.spawns_process
 def _git(repo, *args):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env,
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -101,6 +102,7 @@ def test_probe_non_repo_and_unborn_head(tmp_path):
 def test_canonicalize_does_not_touch_disk(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("disk read")
-    monkeypatch.setattr(Path, "read_text", boom)
-    monkeypatch.setattr("builtins.open", boom)
-    assert cd.canonicalize(["a@x.com"], mailmap={}, bot_excludes=[]) == {"a@x.com"}
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", boom)
+        patch.setattr("builtins.open", boom)
+        assert cd.canonicalize(["a@x.com"], mailmap={}, bot_excludes=[]) == {"a@x.com"}

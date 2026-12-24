@@ -297,7 +297,8 @@ def _run_scratch_module() -> ModuleType:
 
 
 def publish_engine_export_base() -> Path:
-    """``<scratch_root>/agent-klabauter-publish-engine`` (not created); fleet Temp when ``paths.scratch_root`` is unset."""
+    """``<scratch_root>/agent-klabauter-publish-engine`` (not created); fleet Temp when ``paths.scratch_root`` is unset.
+    No writer remains: the name only locates leftover exports."""
     return _run_scratch_module().scratch_root(fleet_temp_root()) / PUBLISH_ENGINE_DIRNAME
 
 
@@ -426,7 +427,8 @@ def _reap_dead_owner_dirs(
 
 
 # Rebuildable caches under the old tmpfs root, never copied: (path under ``coordinator/``, max age s).
-# bug-blitz keeps prune_claude_temp's 7-day retention; the mirrors and commit clones rebuild cheaply.
+# bug-blitz keeps prune_claude_temp's 7-day retention; the mirrors rebuild cheaply.
+# ``agent-klabauter-commit-clone`` has no writer: it is listed so leftover clones drain.
 _LEGACY_CACHE_PATHS = (
     (("clean-mirror",), 86400),
     ((FLEET_DIRNAME, "agent-klabauter-commit-clone"), 86400),
@@ -436,7 +438,7 @@ _legacy_root_reaped = False
 
 
 def _commit_clone_leased(clone: Path) -> bool:
-    """True when ``<clone>/.git/in-use/`` names a live pid (mirrors commit_clone._clone_in_use; no import)."""
+    """True when ``<clone>/.git/in-use/`` names a live pid: the lease a leftover commit clone may hold."""
     from coordinator_core.group_em import session_registry
 
     try:
@@ -782,6 +784,7 @@ COORDINATOR_ROOT_WRITERS: tuple[RootWriter, ...] = (
         "fleet-caches", SCOPE_FLEET, (), OWNER_SIGNAL_NONE, 86400, KEEP_LATEST,
         prefixes=_FLEET_CACHE_DIR_PREFIXES, name_pattern=_BARE_MKDTEMP_PATTERN,
     ),
+    # agent-klabauter-commit-clone and agent-klabauter-publish-engine have no writer; the rows drain leftovers.
     RootWriter(
         "agent-klabauter-commit-clone", SCOPE_FLEET, ("agent-klabauter-commit-clone",), OWNER_SIGNAL_LEASE, 86400, KEEP_LATEST
     ),

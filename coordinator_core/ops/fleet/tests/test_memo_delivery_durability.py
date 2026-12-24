@@ -46,13 +46,14 @@ import pytest
 from coordinator_core.ops.fleet._memo_anchor import anchor_names, read_pin
 from coordinator_core.ops.fleet.memo_heal import _memo_heal_inbox
 from coordinator_core.ops.fleet.memo_send import _memo_send
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check,
         **no_console_creationflags(),
     )

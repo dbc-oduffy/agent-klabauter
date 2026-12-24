@@ -128,14 +128,51 @@ def test_a_failed_fire_halt_returns_one_next_action_and_no_intermediate_resume_p
     assert len(seen) == 1 and seen[0]["halted_by"]["next_action"] == action
 
 
-def test_a_run_with_no_sizing_anywhere_halts_with_no_refire(tmp_path):
-    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+def test_a_run_with_no_sizing_anywhere_halts_with_the_abandon_action_never_null(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire
 
     rd = record_dir(tmp_path, RUN)
     rd.mkdir(parents=True)
-    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom") == [RUN]
+    commits: dict = {}
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom", commits) == [RUN]
     marker = halted_run.read_strict(rd)
-    assert marker["sizing_rel"] is None and "next_action" not in marker
+    assert marker["sizing_rel"] is None
+    action = marker["next_action"]
+    assert halt_refire.is_exit_next_action(action) and action["route"] == "abandon"
+    assert json.loads(action["call"].split("'")[1]) == {"abandon_run": RUN}
+
+
+def test_a_run_whose_only_sizing_is_in_fire_intake_or_run_json_halts_with_that_sizing(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    monkeypatch.setattr(failed_fire_halt, "_commit", lambda *_a, **_k: {"committed": False})
+    intake_sizing = "state/sizings/2026-12/2026-12-18-intake-aaaaaa.yaml"
+    bound_sizing = "state/sizings/2026-12/2026-12-18-bound-bbbbbb.yaml"
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    (rd / "fire-intake.json").write_text(json.dumps({"sizing_rel": intake_sizing}), encoding="utf-8")
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom") == [RUN]
+    assert halted_run.read_strict(rd)["sizing_rel"] == intake_sizing
+
+    other = "warp-2026-12-18-other-cccccc-20261218T000000-aaaaaa"
+    rd2 = record_dir(tmp_path, other)
+    rd2.mkdir(parents=True)
+    (rd2 / "run.json").write_text(json.dumps({"sizing_rel": bound_sizing}), encoding="utf-8")
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [other], "boom") == [other]
+    marker = halted_run.read_strict(rd2)
+    assert marker["sizing_rel"] == bound_sizing and marker["next_action"]["resume"]["sizing"] == bound_sizing
+
+
+def test_the_abandon_action_reaches_the_halt_commit_as_halted_by(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, terminal_commit
+
+    seen = []
+    monkeypatch.setattr(terminal_commit, "_handler", lambda params, repo_root=None: seen.append(params) or {"committed": True})
+    monkeypatch.setattr("coordinator_core.lifecycle.git_common_dir", lambda root: root)
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom", {}) == [RUN]
+    assert len(seen) == 1 and seen[0]["halted_by"]["next_action"] == halted_run.read_strict(rd)["next_action"]
 
 
 def test_a_run_with_only_a_submission_sizing_halts_with_that_sizing(tmp_path, monkeypatch):

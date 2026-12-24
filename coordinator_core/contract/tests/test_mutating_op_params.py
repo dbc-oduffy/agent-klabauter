@@ -25,6 +25,8 @@ _CENSUS_FALSE_READS = {
     "hooks.agent_postuse_dispatch": {"tool_input", "tool_response"},
     "hooks.postuse_agent_dispatch": {"tool_input", "tool_response"},
     "hooks.enforce_agent_dispatch_mode": {"cwd", "permission_mode", "session_id", "tool_input"},
+    # terminal_commit sends a hook event of its own through reentrant_dispatch.
+    "dispatch.terminal_commit": {"tool_name"},
 }
 
 

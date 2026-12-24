@@ -10,9 +10,12 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
-from coordinator_core.bash_guards._command_tokenizer import exceeds_tokenizable_ceiling
+from coordinator_core.bash_guards._command_tokenizer import (
+    exceeds_tokenizable_ceiling,
+    split_unquoted_newlines,
+)
 from coordinator_core.bash_guards.write_claim_record import (
     _is_bare_heredoc_opener,
     _is_claimable_target,
@@ -122,7 +125,7 @@ def _git_segments(cmd: str) -> List[List[str]]:
     segs: List[List[str]] = [[]]
     skip = False
     for t in toks:
-        if t in _SEPARATORS:
+        if t in _SEPARATORS or (t and not t.strip(";")):
             segs.append([])
             skip = False
             continue
@@ -349,6 +352,157 @@ def _verb_writes(cmd: str, cwd: str, root: str) -> List[str]:
     return paths
 
 
+_DEST_FLAG_VERBS = frozenset({"cp", "mv", "install"})
+#: `-g`/`-m`/`-o`/`-S` take an attached value, so a `t` after one of them (`-oroot`) is not `-t`.
+_DEST_FLAG_RE = re.compile(r"^(?:--target-directory(?:=(.*))?|-(?:(?![gmoSt])[a-zA-Z])*t(.*))$")
+
+
+def _dest_flag_writes(cmd: str, cwd: str) -> Tuple[Set[str], List[str]]:
+    """For `cp`/`mv`/`install -t DIR` segments: the source operands, which are not destinations,
+    and the absolute DIR of each. A name that is also the last operand of a segment without `-t`
+    is a destination there, so it is not reported as a source."""
+    sources: Set[str] = set()
+    plain_dests: Set[str] = set()
+    dests: List[str] = []
+    cur = cwd
+    for toks in _git_segments(split_unquoted_newlines(cmd)):
+        if not toks:
+            continue
+        if toks[0] == "cd" and len(toks) > 1:
+            cur = os.path.normpath(toks[1] if os.path.isabs(toks[1]) else os.path.join(cur, toks[1]))
+            continue
+        if os.path.basename(toks[0]) not in _DEST_FLAG_VERBS:
+            continue
+        dest = None
+        operands: List[str] = []
+        args = iter(toks[1:])
+        for a in args:
+            m = _DEST_FLAG_RE.match(a)
+            if m:
+                dest = m.group(1) or m.group(2) or next(args, None)
+            elif not a.startswith("-"):
+                operands.append(a)
+        if dest:
+            sources.update(operands)
+            dests.append(os.path.normpath(dest if os.path.isabs(dest) else os.path.join(cur, dest)))
+        elif operands:
+            plain_dests.add(operands[-1])
+    return sources - plain_dests, dests
+
+
+_REDIRECT_TARGET_RE = re.compile(r"(?<![<>])(?:&>>?|\d*>\|?|\d*>>)\s*(?!&)([^\s;&|<>()]+)")
+_TOKEN_REDIRECT_RE = re.compile(r"(?<![<>])(?:&>>?|\d*>>|\d*>\|?)(?!&)([^\s;&|<>()]*)")
+_SEPARATOR_TOKEN_RE = re.compile(r"[;&|]+")
+_SPAN_OPEN, _SPAN_CLOSE = "", ""
+_SPAN_RE = re.compile(f"{_SPAN_OPEN}(\\d+){_SPAN_CLOSE}")
+_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _shell_view(cmd: str, heredoc_bodies_are_data: bool = True) -> Optional[Tuple[List[str], List[str]]]:
+    """`(tokens, spans)` for `cmd`: the shared tokenizer's tokens over `cmd` with every heredoc body
+    dropped and every quoted span swapped for an opaque marker word, so a quoted `<` or `>` and a
+    heredoc body are data and only an unquoted operator is left to read as a redirect. `spans` holds
+    the original quoted text each marker stands for (`_restore`). None when the command does not
+    tokenize (an unterminated quote, past the tokenizer ceiling)."""
+    from coordinator_core.bash_guards._command_tokenizer import tokenize_full_command
+
+    out: List[str] = []
+    spans: List[str] = []
+    pending: List[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "\n" and pending:
+            out.append("\n")
+            i += 1
+            while pending and i < n:
+                end = cmd.find("\n", i)
+                end = n if end < 0 else end
+                if cmd[i:end].strip() == pending[0]:
+                    pending.pop(0)
+                i = end + 1 if end < n else n
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            j = i + 1
+            while j < n and cmd[j] != c:
+                j += 2 if (c == '"' and cmd[j] == "\\") else 1
+            if j >= n:
+                return None
+            spans.append(cmd[i:j + 1])
+            out.append(f"{_SPAN_OPEN}{len(spans) - 1}{_SPAN_CLOSE}")
+            i = j + 1
+            continue
+        if cmd.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        m = _HEREDOC_RE.match(cmd, i) if c == "<" else None
+        if m:
+            if heredoc_bodies_are_data:
+                pending.append(m.group(2))
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        out.append(c)
+        i += 1
+    from coordinator_core.bash_guards._write_bump_sink_shapes import _host_is_windows
+
+    tokens = tokenize_full_command("".join(out), preserve_windows_backslashes=_host_is_windows())
+    return None if tokens is None else (tokens, spans)
+
+
+def _restore(word: str, spans: List[str]) -> str:
+    """`word` with each quoted-span marker replaced by the original quoted text."""
+    return _SPAN_RE.sub(lambda m: spans[int(m.group(1))], word)
+
+
+def _segments(tokens: List[str], spans: List[str]) -> List[Tuple[List[str], List[str]]]:
+    """One `(words, redirect_targets)` per simple command: the tokenizer's control-operator tokens
+    split the segments, and an unquoted redirect operator token (or one glued to a word, as in
+    `echo x>f`) moves its target out of the words. A duplication such as `2>&1` names no target."""
+    out: List[Tuple[List[str], List[str]]] = []
+    words: List[str] = []
+    targets: List[str] = []
+    k = 0
+    while k <= len(tokens):
+        tok = tokens[k] if k < len(tokens) else None
+        if tok is None or _SEPARATOR_TOKEN_RE.fullmatch(tok):
+            if words or targets:
+                out.append((words, targets))
+            words, targets = [], []
+            k += 1
+            continue
+        matches = list(_TOKEN_REDIRECT_RE.finditer(tok))
+        if not matches:
+            words.append(_restore(tok, spans))
+            k += 1
+            continue
+        for m in matches:
+            target = m.group(1)
+            if not target and m is matches[-1] and k + 1 < len(tokens) and not _SEPARATOR_TOKEN_RE.fullmatch(tokens[k + 1]):
+                k += 1
+                target = tokens[k]
+            if target:
+                targets.append(_restore(target, spans).strip("'\""))
+        k += 1
+    return out
+
+
+def redirect_targets(cmd: str, heredoc_bodies_are_data: bool = False) -> List[str]:
+    """Every file an unquoted redirect operator of `cmd` writes. A quoted `>` names none; a heredoc
+    body is read as shell (an interpreter fed `bash -s <<EOF` can run it) unless
+    `heredoc_bodies_are_data`. A command that does not tokenize falls back to the raw-text pattern,
+    which over-reports."""
+    view = _shell_view(cmd, heredoc_bodies_are_data)
+    if view is None:
+        return [m.group(1).strip("'\"") for m in _REDIRECT_TARGET_RE.finditer(cmd)]
+    return [t for _, targets in _segments(*view) for t in targets]
+
+
 def _posix(path: str) -> str:
     """`os.path.normpath` emits backslashes on Windows; git/verb targets cross the projection
     boundary with '/' so every consumer sees one separator for them. Trap: literal-redirect targets
@@ -360,7 +514,8 @@ def shell_writes(cmd: str, cwd: str, root: str, with_git: bool = False) -> List[
     """Every in-repo write target of `cmd`, deduplicated, in encounter order. `with_git` adds the
     pathspecs of `git checkout --/restore/apply`; the pre-fire XS budget leaves it off,
     since those targets carry no projectable body and would be denied as unmeasurable.
-    `git add` and `git commit` record work already on disk, so they are never write targets."""
+    `git add` and `git commit` record work already on disk, so they are never write targets;
+    neither is a `mkdir` operand, which names a directory and writes no content."""
     if not cmd or not cmd.strip() or not root:
         return []
     try:
@@ -372,6 +527,8 @@ def shell_writes(cmd: str, cwd: str, root: str, with_git: bool = False) -> List[
         body_for = _body_targets(lit[0]) if lit else {}
         out: Dict[str, ShellWrite] = {}
         skip_next = False
+        sources, dests = _dest_flag_writes(cmd, cwd)
+        redirected: Optional[List[str]] = None
         for resolved, head_base, raw in _iter_write_sink_candidates(cmd, cwd):
             if skip_next:
                 skip_next = False
@@ -379,6 +536,11 @@ def shell_writes(cmd: str, cwd: str, root: str, with_git: bool = False) -> List[
             if _is_bare_heredoc_opener(raw):
                 skip_next = True
                 continue
+            if head_base == "mkdir" or (head_base in _DEST_FLAG_VERBS and raw in sources):
+                if redirected is None:
+                    redirected = redirect_targets(cmd)
+                if raw not in redirected:
+                    continue
             if not _is_claimable_target(raw, head_base, resolved):
                 continue
             if _rel_if_inside(resolved, root) is None or resolved in out:
@@ -387,6 +549,9 @@ def shell_writes(cmd: str, cwd: str, root: str, with_git: bool = False) -> List[
                 out[resolved] = ShellWrite(resolved, lit[1], body_for[raw])
             else:
                 out[resolved] = ShellWrite(resolved, None, False)
+        for d in dests:
+            if _rel_if_inside(d, root) is not None and d not in out:
+                out[d] = ShellWrite(d, None, False)
         seen = {_posix(k) for k in out}
         if with_git and "git" in cmd:
             for p in _git_writes(cmd, cwd, root):

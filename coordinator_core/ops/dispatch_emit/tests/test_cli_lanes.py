@@ -14,7 +14,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import admission, cli as cli_module, op
 
 from .conftest import REVIEW_KW
-from .test_op_lanes import RUN, _inventory, _write_master
+from .test_op_lanes import RUN, _inventory, _plans_are_sized, _write_master  # noqa: F401
 from pathlib import Path
 
 

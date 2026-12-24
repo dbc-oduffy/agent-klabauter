@@ -17,8 +17,9 @@ _DENY_CMD = "git reset --hard"
 _SESSION = "s-verdict-only"
 _ENV = "COORDINATOR_GUARD_VERDICT_ONLY"
 
-# Per-call telemetry is the one row a verdict-only run may still write.
-_TELEMETRY_PARTS = ("agent-process-ledger", "destructive-guard-fail-open.log")
+# A verdict-only run may still write per-call telemetry and the run-pointer cache, which any reader
+# rebuilds from the token records on first read (`ops.dispatch_emit.run_pointers.held`).
+_TELEMETRY_PARTS = ("agent-process-ledger", "destructive-guard-fail-open.log", "coordinator-warp-run-pointers")
 
 
 def _payload(repo: Path, cmd: str) -> str:

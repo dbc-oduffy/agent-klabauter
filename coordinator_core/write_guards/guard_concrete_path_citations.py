@@ -110,8 +110,7 @@ made the cap unreachable for exactly the surface it was written for, and the
 guard re-warned on every touch of a session scratch tree. When no git common
 dir is resolvable the sentinel falls back to
 `tempfile.gettempdir()/coordinator-sessions/<session>/`, keyed the same way.
-Only a session with no id at all (`pid-<pid>` key) still degrades to "may
-fire more than once", which remains strictly better than never firing.
+A call with no session id writes no sentinel, so it warns every time.
 
 Hint accuracy across tiers
 ----------------------------
@@ -353,7 +352,7 @@ def _session_key(payload: dict) -> str:
         safe = re.sub(r"[^A-Za-z0-9_-]", "", sid.strip())
         if safe:
             return safe
-    return f"pid-{os.getpid()}"
+    return ""
 
 
 def _sentinel_base(repo_root: "Path | None") -> Path:
@@ -384,9 +383,10 @@ _NO_SESSION_BUCKET = "no-session"
 def _claim_warn_once(repo_root: "Path | None", payload: dict) -> bool:
     """Atomically claim this session's one WARN slot; True iff this call
     won it (i.e. should actually emit the advisory). A session carrying no
-    id at all is keyed per-process and so degrades to "always warn" --
-    strictly better than never warning at all, matching the precedent this
-    mirrors."""
+    id writes nothing and always warns."""
+    session_key = _session_key(payload)
+    if not session_key:
+        return True
     base = _sentinel_base(repo_root)
     # A warn-once sentinel is not a session and must never mint one. This used
     # to be `<hub>/<session_key>/` unconditionally, and when `repo_root`
@@ -401,7 +401,6 @@ def _claim_warn_once(repo_root: "Path | None", payload: dict) -> bool:
     # `bash_guards/_override_log_path` uses) whenever the session's own
     # directory does not already exist.
     sessions_root = hub_for_common(base)
-    session_key = _session_key(payload)
     sentinel_dir = sessions_root / session_key
     if not sentinel_dir.is_dir():
         sentinel_dir = sessions_root / _NO_SESSION_BUCKET / session_key
@@ -484,11 +483,10 @@ def _fix_hint(target: str, *, committable: bool, key: str = _DEFAULT_ROOT_KEY) -
         else "wrong on other hosts if this file is ever kept or copied."
     )
     return (
-        f"Resolve through the settings-home key: `machine-local get {key}` "
-        "(`docs/reference/settings-home-key-resolution.md`), run "
+        f"Instead: `machine-local get {key}` (`docs/reference/settings-home-key-resolution.md`), "
         f"`{_fix_command()} --apply {target}`, or mark the line "
         f"`abs-path-ok: key={key}` / `abs-path-ok: carve-out=<id>` "
-        f"(listed in `.abs-path-carve-outs.toml`). {consequence[0].upper()}{consequence[1:]}"
+        f"(`.abs-path-carve-outs.toml`). {consequence[0].upper()}{consequence[1:]}"
     )
 
 

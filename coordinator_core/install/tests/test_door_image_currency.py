@@ -343,7 +343,7 @@ def test_posix_install_rebuilds_a_door_built_from_older_door_core(tmp_path, monk
     monkeypatch.setattr(door_build, "write_python_sidecar", lambda *_a, **_kw: None)
     builds: list[Path] = []
 
-    def _fake_build(_engine_root, *, output):
+    def _fake_build(_engine_root, *, output, python_bin=None):
         builds.append(Path(output))
         return posix_build.PosixDoorBuildResult(True, Path(output), None)
 
@@ -374,7 +374,7 @@ def _win32_compile_fresh_install(tmp_path, monkeypatch, *, built_sources):
 
     fresh = door_install.NATIVE_IMAGE_MAGIC[0] + b"freshly compiled door image" * 4
 
-    def _fake_build(_engine_root, *, output):
+    def _fake_build(_engine_root, *, output, python_bin=None):
         Path(output).write_bytes(fresh)
         Path(str(output) + ".provenance.json").write_text(
             json.dumps(

@@ -80,7 +80,8 @@ def test_a_worker_killed_after_the_commit_resolves_finished_with_the_sha(repo, j
 
     record = dispatch_ack.read_land_intent(journal, KEY)
     assert record["kind"] == "halted_record_commit"
-    assert record["phase"] == land_intent.PHASE_COMMITTED and record["sha"] == head
+    # The nested commit leaves the halted record at "committing"; the verdict is read off git.
+    assert record["phase"] == land_intent.PHASE_COMMITTING and record["expected_blobs"]
     status = _status_of_lost_worker(journal)
 
     assert status["state"] == dispatch_ack.STATE_FINISHED

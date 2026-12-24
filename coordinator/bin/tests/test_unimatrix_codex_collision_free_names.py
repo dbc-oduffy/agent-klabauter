@@ -1,4 +1,4 @@
-"""Two Codex sessions in one folder register under distinct engine-sequenced names, end to end."""
+"""Two Codex sessions in one folder register under distinct engine-allocated names, end to end."""
 import importlib.util
 import re
 from pathlib import Path
@@ -28,7 +28,7 @@ def _register(tmp_path, monkeypatch, directory, sid, cwd):
         {'session_id': sid, 'cwd': str(cwd), 'hook_event_name': 'SessionStart'}, directory)
 
 
-def test_two_sessions_one_folder_get_distinct_sequenced_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_two_sessions_one_folder_get_distinct_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     settings, locks = tmp_path / 'settings', tmp_path / 'locks'
     directory = settings / 'host-sessions' / 'codex'
     locks.mkdir()

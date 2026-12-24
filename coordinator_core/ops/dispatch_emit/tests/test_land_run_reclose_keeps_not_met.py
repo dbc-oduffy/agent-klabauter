@@ -65,7 +65,7 @@ def test_a_reclose_clears_rows_whose_recorded_paths_have_landed_and_takes_the_me
 
     assert out["criterion_status"] == "met"
     record = env.record()
-    assert record["criterion"] == _FRESH
+    assert {k: v for k, v in record["criterion"].items() if k != "falsifier"} == _FRESH
     assert "unlanded" not in record["inputs"]
     assert "unlanded_paths" not in record["inputs"]
 
@@ -93,4 +93,4 @@ def test_a_reclose_without_unlanded_rows_still_takes_the_met_criterion(env):
     out = env.reland(task_output_path=env.digest(criterion=_FRESH))
 
     assert out["criterion_status"] == "met"
-    assert env.record()["criterion"] == _FRESH
+    assert {k: v for k, v in env.record()["criterion"].items() if k != "falsifier"} == _FRESH

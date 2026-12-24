@@ -139,6 +139,63 @@ def _resolve_python_exe() -> str | None:
     return sys.executable or shutil.which("python3") or shutil.which("python")
 
 
+def _configured_python() -> str | None:
+    """The configured pin (`COORDINATOR_PYTHON`, else machine-local `coordinator.python`)
+    when it is an absolute file that can start, a Windows windowless pin as its console sibling.
+    Reads the registry in-process: starts no process."""
+    from coordinator_core import pyresolve
+
+    pin = pyresolve.pinned_python_bin_in_process()
+    if not pin or not (os.path.isabs(pin) and os.path.isfile(pin) and _can_start(pin)):
+        return None
+    return pyresolve.normalised_interpreter(pin)
+
+
+def _can_start(python: str) -> bool:
+    """False for an interpreter that is not executable, or a venv's whose base install is gone.
+    Starts no process."""
+    if os.name != "nt" and not os.access(python, os.X_OK):
+        return False
+    try:
+        config = (Path(python).parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return True
+    homes = [value.strip() for key, _, value in (line.partition("=") for line in config.splitlines())
+             if key.strip().lower() == "home"]
+    return all(os.path.isdir(home) for home in homes)
+
+
+def _recorded_python() -> str | None:
+    """The interpreter the installed door records (settings home `bin/door.python.txt`),
+    when it is an absolute existing file."""
+    from coordinator_core._settings_home import settings_home
+
+    recorded = Path((settings_home() / "bin" / "door.python.txt").read_text(encoding="utf-8").strip())
+    return str(recorded) if recorded.is_absolute() and recorded.is_file() else None
+
+
+def _warm_python() -> str | None:
+    """The interpreter a warm script starts under: the configured pin, else the door's
+    record, else None. Under a `pythonw.exe` parent, its windowless sibling. Starts no
+    process. Never raises."""
+    chosen = None
+    for source in (_configured_python, _recorded_python):
+        try:
+            chosen = source()
+        except Exception:  # noqa: BLE001 -- spawn_detached never raises; try the next source
+            continue
+        if chosen:
+            break
+    if not chosen or Path(sys.executable or "").name.lower() != "pythonw.exe":
+        return chosen
+    try:
+        from coordinator_core.install.host_sampler_scheduler import _windowless_python
+
+        return _windowless_python(chosen)
+    except Exception:  # noqa: BLE001 -- spawn_detached never raises
+        return chosen
+
+
 def _windows_detached_flags() -> int:
     """Compose the Windows-only detached-process creation flags.
 
@@ -345,6 +402,7 @@ def desktop_session_refused() -> bool:
         return subprocess.run(
             [launchctl, "asuser", str(os.getuid()), "/usr/bin/true"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).returncode != 0
     except (OSError, subprocess.SubprocessError):
         return True
@@ -352,13 +410,13 @@ def desktop_session_refused() -> bool:
 
 def _darwin_launchctl_exe() -> str | None:
     cand = shutil.which("launchctl") or os.path.join(os.sep, "bin", "launchctl")
-    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+    return cand if os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)) else None
 
 
 def _posix_nice_exe() -> str | None:
     """Absolute path of the POSIX `nice` utility, or None when it is not installed."""
     for cand in (os.path.join(os.sep, "usr", "bin", "nice"), shutil.which("nice")):
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        if cand and os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)):
             return cand
     return None
 
@@ -392,6 +450,10 @@ def spawn_detached(
 
     `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
     death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
+
+    A `coordinator_core/warm/` script starts under the configured `coordinator.python`, else
+    the installed door's record (`_warm_python`); every other script, and any `site_free`
+    spawn, under this one.
 
     Respawns by the RESOLVED ABSOLUTE interpreter path against `script_path` (never `-m`),
     matching the proven precedent: a module-relative import can silently fail to resolve
@@ -451,7 +513,11 @@ def spawn_detached(
     script_path = str(resolved_path)
     if _warm_spawn_refused_for_test(resolved_path):
         return False
-    python_exe = _resolve_python_exe()
+    python_exe = None
+    # `site_free` appends this interpreter's own purelib, so it must keep this interpreter.
+    if resolved_path.parent.name == "warm" and not site_free:
+        python_exe = _warm_python()
+    python_exe = python_exe or _resolve_python_exe()
     if not python_exe:
         _log_spawn_failure(
             repo_root, script_path, args, RuntimeError("no python interpreter resolvable")

@@ -74,6 +74,16 @@ def registry_map_source(extra_ops: int = 0) -> str:
     return "OP_MODULE_MAP = {\n" + "\n".join(rows) + "\n}\n"
 
 
+def registration_surfaces() -> dict:
+    """The registration files the landing's registry gate reads, classifying `OP`."""
+    return {
+        "coordinator_core/authz/classification.py": f'OP_CLASSIFICATION = {{"{OP}": None}}\n',
+        "coordinator_core/op_scopes.py": f'_OP_KEY_SCOPE = {{"{OP}": None}}\n',
+        "coordinator_core/ops/__init__.py": f'_EAGER_OP_MODULES = [("{OP_DOTTED}", "")]\n',
+        "coordinator_core/authz/registration_quad.py": "_KNOWN_UNCLASSIFIED_OPS_DEBT = frozenset()\n_KNOWN_INCOMPLETE_REGISTRATIONS = {}\n",
+    }
+
+
 def write(root, rel: str, text: str) -> None:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +93,8 @@ def write(root, rel: str, text: str) -> None:
 def seed_op_repo(tmp_path, monkeypatch, extra_ops: int = 0, op_text: str | None = None) -> Path:
     """A git repo at HEAD holding the registry map, one op module and the catalog rendered for them."""
     root = _repo(tmp_path, monkeypatch)
+    for rel, text in registration_surfaces().items():
+        write(root, rel, text)
     write(root, REGISTRY_MAP, registry_map_source(extra_ops))
     write(root, OP_MODULE, op_text if op_text is not None else op_source(OLD_DOC))
     for rel, text in render(contracts_for(OLD_DOC, extra_ops)).items():
@@ -93,7 +105,7 @@ def seed_op_repo(tmp_path, monkeypatch, extra_ops: int = 0, op_text: str | None 
 
 
 def blob(root, rel: str) -> str:
-    out = subprocess.run(["git", "cat-file", "blob", f"HEAD:{rel}"], cwd=str(root), capture_output=True, check=True)
+    out = subprocess.run(["git", "cat-file", "blob", f"HEAD:{rel}"], cwd=str(root), capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.decode("utf-8")
 
 

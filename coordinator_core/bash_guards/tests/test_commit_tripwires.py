@@ -19,6 +19,7 @@ import importlib
 import importlib.util
 import subprocess
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -43,7 +44,7 @@ pytestmark = [
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=root,
         check=True,

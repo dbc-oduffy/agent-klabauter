@@ -6,6 +6,7 @@ import shlex
 import subprocess
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.git.correction_note import SENTINEL, parse_note
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -22,7 +23,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", *args], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _repo(tmp_path):

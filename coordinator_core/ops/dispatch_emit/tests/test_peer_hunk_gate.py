@@ -198,10 +198,20 @@ def test_one_co_declared_call_resolves_the_record_home_once_not_per_sibling(repo
         run_token.mint(repo, run_id, "b.mjs", session_id=SELF)
     homes: list = []
     real = run_token._record_home
-    monkeypatch.setattr(run_token, "_record_home", lambda root: homes.append(sys._getframe(1).f_code.co_name) or real(root))
+
+    def probe(root):
+        frame, liveness = sys._getframe(1), False
+        while frame is not None:
+            liveness = liveness or frame.f_code.co_filename.endswith(("warp_run_deliverable.py", "warp_live.py"))
+            frame = frame.f_back
+        if not liveness:
+            homes.append(sys._getframe(1).f_code.co_name)
+        return real(root)
+
+    monkeypatch.setattr(run_token, "_record_home", probe)
     holds = peer_hunk_gate.co_declared_peer_holds(repo, OWN, [PATH], [PATH])
     assert holds == [(PATH, run_id) for run_id in sorted(run_ids)]
-    assert homes.count("_unlanded_run_ids") == 1
+    assert homes.count("_weigh_unlanded") == 1
     assert "_record_path" not in homes
 
 

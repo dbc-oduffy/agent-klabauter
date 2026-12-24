@@ -72,6 +72,7 @@ def _stub_root(tmp_path: Path, scripts: dict[str, str]) -> Path:
     (root / "coordinator_core" / "_engine_stamp").write_text(
         f"door-watchdog-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
     )
+    (root / "coordinator_core" / "_engine_source_head").write_text("0" * 40 + "\n", encoding="utf-8")
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     for name, body in scripts.items():

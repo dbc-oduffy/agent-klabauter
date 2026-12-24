@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -60,7 +61,7 @@ def _halted() -> dict:
 def _write_fire(root: Path) -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
-    record = {"run_id": replay.RUN_ID, "state": "pending", "reserved_at": 1.0, "pid": 0}
+    record = {"run_id": replay.RUN_ID, "state": "pending", "reserved_at": time.time() - 5, "pid": 0}
     (registry / "fire-1.json").write_text(json.dumps(record), encoding="utf-8")
 
 

@@ -79,6 +79,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import ALREADY_LANDED_KEY
 from coordinator_core.ops.dispatch_emit.halt_gap_reverify_closure import closed_by_reverify
 from coordinator_core.ops.dispatch_emit.halted_run_route import halted_refusal, route_suffix
+from coordinator_core.ops.dispatch_emit.release_halted_path import _release_suffix
 from coordinator_core.ops.dispatch_emit.ledger_recovery import (
     RECOVERY_RECORD_PARAM, RECOVERY_WITHHELD_PARAM, _posix as _norm_rel, persist_engine_record,
 )
@@ -510,7 +511,9 @@ def _dispatch(params: dict, repo_root: Optional[Path]) -> dict:
     # run state uncommitted, so only the dispatcher and server-window clamps bound it.
     budget = float("inf") if mode == "halted" else None
     try:
-        with land_byte_gate.admit(root, holder_label=_gate_holder_label(params)):
+        from coordinator_core.ops.dispatch_emit.engine_falsifier import one_run_per_call
+
+        with land_byte_gate.admit(root, holder_label=_gate_holder_label(params)), one_run_per_call():
             return _dispatch_admitted(mode, root, repo_root, params, budget)
     except land_byte_gate.LandGateParked as exc:
         return _gate_parked_reply(mode, params, exc)
@@ -582,7 +585,9 @@ def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, bud
         try:
             with land_deadline.scope(budget_secs=attempt_budget):
                 if mode == "halted":
-                    return _dispatch_halted_bounded(root, repo_root, params)
+                    reply = _dispatch_halted_bounded(root, repo_root, params)
+                    _commit_owed_record(root, repo_root, params, reply)
+                    return reply
                 if mode == "product":
                     land_deadline.check("land_run.dispatch")
                 reply = _dispatch_mode(mode, root, repo_root, params)
@@ -634,17 +639,20 @@ def _reviewed_overrun_flaggable(mode: str, params: dict, exc: land_deadline.Land
 
 _RECORD_COMMIT_SKIPPED_CODES = frozenset({
     "queued", "gate-parked", "halted-run", "mode-ambiguous", "run-id-unsafe", "no-record-of-a-run-write",
+    "halt-read-indeterminate",
+    # trap: a commit on a branch that is behind diverges it, and the advised fast-forward can no longer run.
+    "land-ref-behind-upstream",
 })
 
 
 def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object) -> None:
-    """Commit what the run still owes the tree after a product-mode terminal and put the outcome under `reply["record_commit"]` (`{sha, paths}` or `{error, paths}`); nothing is added when nothing is owed.
+    """Commit what the run still owes the tree after a product or halted terminal and put the outcome under `reply["record_commit"]` (`{sha, paths}` or `{error, paths}`); nothing is added when nothing is owed.
 
     A landed reply owes only the stamps written after its landing commit. A refused, uncommitted reply owes the whole record set, except when the caller has not proven it is the run (no safe `run_id`, a `run-token*` refusal) or another call owns the terminal. Never raises; never changes `committed` or `refused`."""
     if not isinstance(reply, dict) or "record_commit" in reply:
         return
-    run_id = params.get("run_id")
-    if not (isinstance(run_id, str) and safe_id(run_id)):
+    run_id = _gate_holder_label(params)
+    if not safe_id(run_id):
         return
     if reply.get("committed") is not True:
         refused = reply.get("refused")
@@ -659,6 +667,7 @@ def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object
 
 if TYPE_CHECKING:
     from coordinator_core.bounded_io import IoIndeterminate
+    from coordinator_core.ops.dispatch_emit.commit_request import CommitRequest
     from coordinator_core.ops.dispatch_emit.refire_own_delta_union import Union
     from coordinator_core.ops.dispatch_emit.run_token import HaltWriteIndeterminate
 
@@ -1135,6 +1144,30 @@ def _own_product_unlanded(own: Iterable[str], landed: Collection[str], dirty: Op
 NOT_LANDED_REFUSED = "land-not-landed"
 
 
+def _halted_held_not_landed(held: Mapping, root: Path) -> dict:
+    """Not-landed reply keys for a landing with nothing to commit because halted holders withhold `held`
+    (`{path: holder run id}`): the paths are `unlanded_paths` and each holder is named in `provenance`,
+    with its release call when one applies."""
+    from coordinator_core.ops.dispatch_emit import landing_integrity, peer_hunk_gate
+
+    findings = [
+        landing_integrity.Finding(
+            p, peer_hunk_gate.PEER_HUNKS_CO_DECLARED,
+            f"{h}: a halted run's record could not be read, so the path is held" if h == UNREADABLE_HALT_RECORD
+            else f"{h}: withheld by that halted run{_release_suffix(root, h, p)}",
+        )
+        for p, h in sorted(held.items())
+    ]
+    return {
+        "ok": False, "retry_safe": True, "refused": NOT_LANDED_REFUSED, "unlanded_paths": sorted(held),
+        "provenance": landing_integrity.provenance_entries(findings),
+        "error": (
+            f"{NOT_LANDED_REFUSED}: nothing to commit; unlanded: {', '.join(sorted(held))}. "
+            "Re-fire the landing once the hold named in provenance is cleared."
+        ),
+    }
+
+
 def _not_landed_product(
     reply: dict, sha: str, paths: Sequence[str], unlanded: Sequence[str], refused: str = NOT_LANDED_REFUSED,
 ) -> dict:
@@ -1485,6 +1518,23 @@ def _reclose(root: Path, reclose: dict) -> dict:
     standing = criterion if isinstance(criterion, dict) else record.get("criterion")
     if not isinstance(standing, dict) or standing.get("status") != "met":
         criterion = _recorded_rejudge_met(root, plan, sha) or criterion
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_owed
+
+    unrun = engine_run_owed(record)
+    target = criterion if isinstance(criterion, dict) else (record.get("criterion") if unrun else None)
+    engine_run = None
+    if isinstance(target, dict) or unrun:
+        from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+        judged = dict(target) if isinstance(target, dict) else {}
+        engine_run = apply_engine_verdict(
+            root, run_close.bare_run_id(stem), plan, {"criterion": judged},
+            _close_kind(_read_rel(root, plan)) == ("xs-s-run", False),
+        )
+        if isinstance(target, dict):
+            criterion = judged
+        else:
+            run_close.amend_close_job(root, stem, inputs={"engine_run": engine_run})
     _requeue_close(root, {}, key=stem, criterion=criterion)
     refreshed = run_close._load(root, stem) or record
     held = refreshed.get("criterion")
@@ -1495,6 +1545,10 @@ def _reclose(root: Path, reclose: dict) -> dict:
     }
     if isinstance(held, dict) and held.get("status"):
         reply["criterion_status"] = held["status"]
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+
+    if engine_run_summary(engine_run):
+        reply["engine_falsifier"] = engine_run_summary(engine_run)
     return reply
 
 
@@ -1534,7 +1588,7 @@ def _delivery_not_rostered(inline_review: dict, root: Optional[Path] = None) -> 
     )
 
 
-def _anchor_request(root: Path, params: dict, inline_review: Optional[dict]):
+def _anchor_request(root: Path, params: dict, inline_review: Optional[dict]) -> Optional[CommitRequest]:
     """The zero-chunk request for a marker-less run whose review delivered PASS with no product
     file: it still owes the plan an ``Inline-Review`` record commit. None for any other shape."""
     from coordinator_core.ops.dispatch_emit.commit_request import CommitRequest, plan_deliverable_id
@@ -2679,11 +2733,13 @@ def _read_markers_strict(root: Path, exclude_run: Optional[str], skip: frozenset
     """Read every in-TTL sibling record dir's `halted.json` strictly, bar the run ids in `skip` (runs whose
     index entry already shows they withhold none of the landing); ValueError on a corrupt or
     unreadable one (absent is fine). `_unlanded_run_ids` cannot list such a run, so it is scanned here.
-    Cost: one read per in-TTL record dir outside `skip`; the record-dir listing and stamps come from
-    `halted_hold_release.record_stamps`, read once per `release_scope`."""
+    Cost: one stat per in-TTL record dir outside `skip`, plus one read where a marker exists that no claim row
+    was derived from; the record-dir listing and stamps come from `halted_hold_release.record_stamps`, read once
+    per `release_scope`."""
+    import os
     import time
 
-    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, run_token
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, halted_withheld_index, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
     now = time.time()
@@ -2691,7 +2747,14 @@ def _read_markers_strict(root: Path, exclude_run: Optional[str], skip: frozenset
     for name, stamp in halted_hold_release.record_stamps(root):
         if name == exclude_run or name in skip or (stamp is not None and now - stamp > run_token.TTL_SECONDS):
             continue
-        halted_run.read_strict(base / name)
+        try:
+            st = os.stat(os.path.join(base, name, halted_withheld_index.HALTED_FILE))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            st = None
+        if st is None or not halted_withheld_index.marker_was_read(root, name, st):
+            halted_run.read_strict(base / name)
 
 
 # `minted_before` no token-only run precedes: `_unlanded_run_ids` lists halted runs alone, as `foreign_halted_withheld` keeps only those.
@@ -2806,6 +2869,46 @@ def _merge_in_progress(root: Path) -> bool:
         return (resolve_git_dir(root) / "MERGE_HEAD").exists()
     except Exception:  # noqa: BLE001 -- unknown keeps the whole-path hold
         return True
+
+
+def _released_holder_clear(root: Path, run_id: str, paths: Sequence[str]) -> dict:
+    """`{path: (own hunks, halted run id, True)}`, the `halted_clear` shape, for each path no hold covers whose
+    tree still carries lines a halted run recorded: its hold was released, its lines were not landed.
+
+    A path is absent when any excluded line has a live, unknown or unhalted owner, when an owner released that
+    path by name (its lines were adopted on purpose), when no whole hunk is the run's own, or when the own lines
+    share a hunk with the peer's. Never raises."""
+    out: dict = {}
+    try:
+        from coordinator_core.ops.dispatch_emit import co_declared_settle, co_tenant_owner, own_hunk_stage
+        from coordinator_core.ops.dispatch_emit.halted_hold_release import released_path_reasons
+        from coordinator_core.ops.dispatch_emit.halted_record_commit import _candidate_for
+
+        named = co_tenant_owner.peer_hunk_runs_many(root, paths, exclude_run_id=run_id) if paths else {}
+        for path in (p for p in paths if named.get(p)):
+            res = _candidate_for(root, run_id, path, declared=True)
+            excluded = res.get("excluded") or []
+            owners = {e.get("owner") for e in excluded}
+            if "bytes" not in res or not owners or res.get("ambiguous") or not all(
+                isinstance(o, str) and safe_id(o) and co_declared_settle.sibling_halted(root, o)
+                and path not in released_path_reasons(root, o) for o in owners
+            ):
+                continue
+            diff = own_hunk_stage.read_diff(root, [path]).get(path)
+            if diff is None:
+                continue
+            head_lines = diff.head_bytes.splitlines(keepends=True)
+            kept = own_hunk_stage._hunks_of(path, head_lines, res["bytes"].splitlines(keepends=True))
+            anchors = {(h.old_start, h.old_len, h.new_len) for h in kept}
+            own = [h for h in diff.hunks if (h.old_start, h.old_len, h.new_len) in anchors]
+            if own and own_hunk_stage.splice_hunks(
+                path, head_lines, own_hunk_stage._worktree_lines(root, path),
+                sorted((h.old_start, h.old_len, h.new_start, h.new_len) for h in own),
+            ) == res["bytes"]:
+                out[path] = (own, sorted(owners)[0], True)
+    except Exception:  # noqa: BLE001 -- unread evidence names no peer: the path lands as it did before
+        return out
+    return out
 
 
 def _halted_only_release(
@@ -3599,6 +3702,8 @@ def _ledger_gate(
             code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
             note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
             reopen_closed_at=requirements_ledger.reopen_closed_at_of(run_dir),
+            verdict_basis=requirements_ledger.verdict_basis_of(run_dir),
+            arrivals=requirements_ledger.row_arrivals_of(run_dir),
         )
         out = _land_em_blocked_rows(out, verdict, [*gated, *recovery_reasons], operator)
         if out["pass"] and measurement_failures:
@@ -3762,7 +3867,9 @@ def _ledger_gate(
             "error": None, "refused": None, "close": None,
         }, ledger, []
     judgeable = _judgeable_refusal(
-        result["failures"], accountable_run=run_dir.name, ledger_items=len(ledger.items),
+        result["failures"],
+        judge_call=lambda: requirements_ledger.judge_call(run_dir, run_dir.name, root, ledger.sizing_rel),
+        accountable_run=run_dir.name, ledger_items=len(ledger.items),
         all_of_pm_ask=ledger.all_of_pm_ask,
         awaiting_operator=[
             {"id": r["id"], "row": r["row"], "command": r["command"]} for r in result["open"] if "command" in r
@@ -5042,6 +5149,33 @@ def _still_unlanded(root: Path, inputs: dict) -> list:
     return [r for r in rows if not recorded.get(r) or any(p in dirty for p in recorded[r])]
 
 
+def _repeat_call_criterion(root: Path, params: dict) -> Optional[dict]:
+    """The repeat call's ``inline_review.criterion`` carrying the engine's own result, any caller-sent
+    ``engine_run`` dropped; None when the call has no criterion or no close job exists. Never raises."""
+    review = params.get("inline_review")
+    criterion = review.get("criterion") if isinstance(review, dict) else None
+    if not isinstance(criterion, dict):
+        return None
+    judged = dict(criterion)
+    held = judged.get("falsifier")
+    judged["falsifier"] = {k: v for k, v in held.items() if k != "engine_run"} if isinstance(held, dict) else {}
+    try:
+        from coordinator_core.ops.dispatch_emit import run_close
+        from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+        key = PurePosixPath(str(params.get("script_path", "")).replace("\\", "/")).stem
+        if not (root / run_close.close_job_path(key)).is_file():
+            return None
+        plan = params.get("plan_path") or (run_close._load(root, key) or {}).get("plan_rel")
+        apply_engine_verdict(
+            root, run_close.bare_run_id(key), plan, {"criterion": judged},
+            bool(plan) and _close_kind(_read_rel(root, plan)) == ("xs-s-run", False),
+        )
+    except Exception:  # noqa: BLE001 -- the stripped criterion holds the flip
+        pass
+    return judged
+
+
 def _requeue_close(root: Path, params: dict, *, key: Optional[str] = None, criterion: Optional[dict] = None) -> None:
     """A repeat call after a landing re-queues the close legs the first call's job never recorded and
     refreshes the record's ``criterion`` when this call carries a different one. ``key`` names the
@@ -5133,6 +5267,20 @@ def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict, writes=None
             unknown_reason = out.get("reason") or "stamp merge trial could not run"
     if unknown_reason is not None:
         token_state["stamp_advisories"] = [f"stamp-ancestry-unknown: {unknown_reason}"]
+
+
+def _stamp_committing_phase(root: Path, run_id: str, ask_run_dir: Optional[Path]) -> None:
+    """Set `phase` `committing` on the run-stage of the landing run and of its ask record dir; a halted,
+    landed or absent record is left as it is."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_agent_dispatch_at
+    from coordinator_core.ops.dispatch_emit.run_close import bare_run_id
+
+    bare = bare_run_id(run_id)
+    homes = [record_dir(root, bare)] if safe_id(bare) else []
+    if ask_run_dir is not None and ask_run_dir not in homes:
+        homes.append(ask_run_dir)
+    for home in homes:
+        stamp_agent_dispatch_at(home, "committing")
 
 
 def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) -> dict:
@@ -5282,7 +5430,7 @@ def _new_red_gate(
     run_id: Optional[str] = None,
 ) -> dict:
     """The test leg over the landing's python paths: their tests plus each module's direct importers, run in the
-    in the working tree at the post-land tree and re-run at the pre-land tip. `{}` when nothing could run;
+    working tree; its reds are re-run at the landing's bytes and at the pre-land tip. `{}` when nothing could run;
     otherwise `new_red` (node ids red post-land and green at the tip, normalized), `pre_existing`,
     `importer_targets`, `targets_run`, and `advisory` when the leg could not measure (setup, timeout,
     interpreter): an unmeasured landing proceeds, never refuses. A bulk test, outside the op budget.
@@ -5326,14 +5474,39 @@ def _new_red_gate(
             m for m in (str(d.get("message") or "").strip() for d in result.get("failing_detail") or []) if m
         ) or "no failure message recorded (see test sidecar)"
         out["advisory"] = f"new-red gate unmeasured: {detail}"[:300]
+    if out["new_red"]:
+        with land_deadline.excepted():
+            _measure_new_reds(root, out, post)
     return out
+
+
+def _measure_new_reds(root: Path, gate: dict, post: str) -> None:
+    """Keep in `gate["new_red"]` only the ids red at the landing's own bytes (`post`): the others need uncommitted
+    edits of others and go to `peer_dirt_reds`. Of the kept ones, those red at the tip too go to `pre_existing`. A
+    pass that proves nothing changes nothing; `tip_measured` says whether the tip answered."""
+    from coordinator_core.ops import test_leg_run
+
+    deadline = time.monotonic() + _NEW_RED_BUDGET_S
+    tests = [i for i in gate["new_red"] if i.split("::", 1)[0].endswith(".py")]
+    other = [i for i in gate["new_red"] if i not in tests]
+    landing = test_leg_run.failing_at_commit(root, tests, post, deadline - time.monotonic()) if tests else None
+    if landing is not None:
+        gate["peer_dirt_reds"] = [i for i in tests if i not in landing]
+        tests = sorted(landing)
+    files = sorted({i.split("::", 1)[0] for i in tests})
+    tip = test_leg_run.failing_at_commit(root, files, gate["base"], deadline - time.monotonic()) if files else None
+    gate["tip_measured"] = tip is not None
+    old = [i for i in tests if i in (tip or ())]
+    gate["pre_existing"] = [*gate["pre_existing"], *old]
+    gate["new_red"] = [*other, *(i for i in tests if i not in old)]
 
 
 def _new_red_refusal(gate: dict) -> str:
     ids = gate["new_red"]
     shown = ", ".join(ids[:_NEW_RED_SHOWN]) + (f" (+{len(ids) - _NEW_RED_SHOWN} more)" if len(ids) > _NEW_RED_SHOWN else "")
     return (
-        f"landing refused: {len(ids)} test node id(s) red after this landing and green at the pre-land tip "
+        f"landing refused: {len(ids)} test node id(s) red after this landing and "
+        f"{'green' if gate.get('tip_measured') else 'not measured'} at the pre-land tip "
         f"{gate['base'][:12]}: {shown}. Fix the change or the test, then re-land."
     )
 
@@ -5485,6 +5658,7 @@ def _mutual_wait_holders(
 
 def _overlay_refusal_text(
     reach_dirt_foreign: dict, own_withheld: dict, verdict: str, detail: object, remedy: str,
+    root: Optional[Path] = None,
 ) -> str:
     """The clean-overlay red/unverified refusal. Each reach path is named with what is known of it: a path
     this run wrote and withheld (with the reason, which carries the claimant run id), a path a run claims
@@ -5502,6 +5676,9 @@ def _overlay_refusal_text(
             parts.append(f"{p} (claimed by run {holder})")
         else:
             parts.append(f"{p} (uncommitted, no run claims it)")
+        if root is not None:
+            named = {holder if claimed else None, _withholder(own_withheld.get(p))}
+            parts[-1] += "".join(_release_suffix(root, run, p) for run in sorted(r for r in named if r))
     own = any(p in own_withheld for p in reach_dirt_foreign)
     return (
         f"landing refused: the clean-overlay verdict is {verdict}: {detail}. Uncommitted paths in the verified "
@@ -5725,12 +5902,26 @@ def _unproven_keys(
     return out
 
 
+def _nothing_landed_keys(held: dict, unproven: dict) -> dict:
+    """The reply keys of a landing with nothing to commit: `_halted_held_not_landed`'s and `_unproven_keys`' as one,
+    every unlanded path and both reasons named."""
+    if not (held and unproven):
+        return {**held, **unproven}
+    return {
+        **held, **unproven,
+        "unlanded_paths": sorted({*held["unlanded_paths"], *unproven["unlanded_paths"]}),
+        "error": f"{held['error']} {unproven['error']}",
+    }
+
+
 def _refire_union(root: Path, run_id: Optional[str]) -> "Union":
     """The run's recorded writes over every attempt, each imaged as HEAD plus only its change
     (`refire_own_delta_union.own_delta_union`); empty with no run id. Never raises."""
     from coordinator_core.ops.dispatch_emit.refire_own_delta_union import Union, own_delta_union
 
-    return own_delta_union(root, run_id) if run_id else Union()
+    if not run_id:
+        return Union()
+    return own_delta_union(root, run_id)
 
 
 def _union_refused_reasons(union: "Union") -> dict:
@@ -5756,6 +5947,32 @@ def _standing_journal_images(root: Path, union: "Union", commit_set: Collection[
         return out
     except Exception:  # noqa: BLE001 -- an unreadable side keeps the baseline split
         return set()
+
+
+def _peer_claimed(root: Path, run_id: str, rel: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+
+
+def _printed_after_measure(root: Path, run_id: Optional[str], paths: Iterable[str]) -> list:
+    """The *paths* whose worktree bytes are the run's newest write print, logged after its measured-rev record
+    was written, with no other run claiming the path: a later own edit the measurement could not see."""
+    if not run_id or not safe_id(run_id):
+        return []
+    from coordinator_core.ops.dispatch_emit import kept_work, run_write_prints
+
+    try:
+        measured_at = measured_rev_record_path(root, run_id).stat().st_mtime
+        newest = {e["path"]: e for e in run_write_prints.print_log(root, run_id) if not e["dropped"]}
+        return [
+            p for p in paths
+            if (e := newest.get(p)) is not None and e["at"] is not None and e["at"] > measured_at
+            and (root / p).is_file() and kept_work.blob_sha((root / p).read_bytes()) == e["sha"]
+            and not _peer_claimed(root, run_id, p)
+        ]
+    except (OSError, ValueError):
+        return []
 
 
 def _union_split_blobs(root: Path, union: "Union", commit_set: Collection[str], settled: Mapping) -> dict:
@@ -5956,6 +6173,10 @@ def _measured_mismatch(
         and _worktree_blob(root, p) != blob
     }
     differing |= {p for p in removed if p not in gone and p in head}
+    # a catalog's landed blob is cut per entry from the current HEAD, so it differs from the record by design
+    from coordinator_core.contract.landing_render import GENERATED
+
+    differing = {p for p in differing if p in gone or p not in GENERATED}
     if own is not None:
         differing = {p for p in differing if not own.covers(p)}
     differing -= {p for p in differing & landing if _eof_only_delta(root, p, blobs.get(p), settled)}
@@ -6020,7 +6241,7 @@ def _own_bytes_now(root: Path, run_dir, session_id, run_id, inline_review, post_
         extra: dict = {}
         if post_measure and run_dir is not None and safe_id(Path(run_dir).name):
             extra = {
-                "agent_ids": drift_attribution.session_agent_ids(root, session_id),
+                "agent_ids": drift_attribution.session_agent_ids(root, session_id, paths),
                 "own_blobs": drift_attribution.run_recorded_blobs(record_dir(root, Path(run_dir).name), paths),
             }
         return drift_attribution.classify(
@@ -6194,7 +6415,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     from coordinator_core.ops.dispatch_emit.run_close import settle_run_stage
 
                     settle_run_stage(root, params.get("run_id"))
-                _requeue_close(root, params)
+                _requeue_close(root, params, criterion=_repeat_call_criterion(root, params))
             return answered
         token_state["claim"] = (root, params.get("run_id"), params["run_token"], script_path)
         from coordinator_core.ops.dispatch_emit import land_intent
@@ -6307,6 +6528,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         else ask_run_dir.name if ask_run_dir is not None
         else PurePosixPath(script_path.replace("\\", "/")).stem
     )
+    # Ahead of the run-artifact hashing: a later stamp would read as blob drift.
+    _stamp_committing_phase(root, sibling_run_id, ask_run_dir)
     _prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     _slice = _prep.get("slice_files") if isinstance(_prep, dict) else None
     if isinstance(_slice, list):
@@ -6442,6 +6665,17 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     objective_gate: Optional[dict] = None
     if not anchor_only:
         _derive_judge_status(inline_review)
+    # An anchor-only rerun can stamp the plan too, so it is not exempt.
+    engine_run: Optional[dict] = None
+    engine_run_id = ask_run_dir.name if ask_run_dir is not None else sibling_run_id
+    if engine_run_id and isinstance(inline_review.get("criterion"), dict):
+        from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+        engine_run = apply_engine_verdict(
+            root, engine_run_id, request.plan_path, inline_review,
+            _close_kind(plan_text) == ("xs-s-run", False),
+        )
+    if not anchor_only:
         objective_gate = _objective_gate(root, sibling_run_id, inline_review)
         if objective_gate is not None:
             _record_objective_outcome(root, sibling_run_id, inline_review, objective_gate)
@@ -6729,10 +6963,23 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             if _holder_hunk_uncarried(root, p, foreign_holders.get(p) or ()):
                 continue  # a kept hunk neither at HEAD nor in the tree: the holder's hold stands whole
             halted_clear[p] = (hunks, foreign_held.pop(p), partial)
+    released_clear: dict = {}
+    landing_as = art_run_id or sibling_run_id
+    if landing_as and measured is None and not auto_landed_holders and not _merge_in_progress(root):
+        released_clear = _released_holder_clear(
+            root, str(landing_as), [p for p in declared_changed if p not in foreign_held and p not in halted_clear],
+        )
+        halted_clear.update(released_clear)
     own_halt_reason = _withheld_of(root, params.get(TERMINAL_RESUME_LEDGER_PARAM) or {}) if inherited else {}
 
     def _own_inherited(p: str) -> bool:
         return p in inherited and p not in foreign_held
+
+    def _em_held(p: str) -> bool:
+        return p in em_withheld and em_withheld[p] not in SELF_APPLIED_WITHHOLDS and not (
+            _own_inherited(p) and inherited[p] == ORIGIN_PREDECESSOR_WITHHELD
+            and em_withheld[p] == own_halt_reason.get(p)
+        )
 
     engine_written = {
         *_run_record_paths(root, ask_run_dir, anchor_only),
@@ -6747,25 +6994,32 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     proof_union = refire_union if manifest is not None else None
 
     def _unproven_of(targets: Sequence[str], created: Optional[list] = None) -> set:
-        # trap: with no manifest no union image is staged, so the file would land whole.
-        return write_proof.unproven(
-            root, proof_run, targets, proof_union, whole=manifest is None,
-            own_bytes=_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review),
-            session_id=session_id, created_in_folder=created,
-        ) if not anchor_only else set()
+        # trap: with no manifest no union image is staged, so the file would land whole. A generated catalog is
+        # still cut to the run's own entries, and `_final_unproven` judges the bytes the cut leaves.
+        from coordinator_core.contract.landing_render import GENERATED
+
+        if anchor_only:
+            return set()
+        own_bytes = _own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review)
+        found: set = set()
+        for cut in (False, True):
+            part = [p for p in targets if (p in GENERATED) is cut]
+            if part:
+                found |= write_proof.unproven(
+                    root, proof_run, part, proof_union, whole=manifest is None and not cut,
+                    own_bytes=own_bytes, session_id=session_id, created_in_folder=created,
+                )
+        return found
 
     unproven = _unproven_of([p for p in declared_changed if p not in engine_written], created_in_folder)
     for p in declared_changed:
         if is_never_commit(p):
             withhold_reason[p] = "never-commit"
-        elif p in unproven and p not in foreign_held and p not in carried_paths:
+        elif p in unproven and p not in foreign_held and p not in carried_paths and not _em_held(p):
             withhold_reason[p] = NO_RECORD_OF_A_WRITE
         elif sibling_write(p, root) is not None:
             withhold_reason[p] = "sibling-repo"
-        elif p in em_withheld and em_withheld[p] not in SELF_APPLIED_WITHHOLDS and not (
-            _own_inherited(p) and inherited[p] == ORIGIN_PREDECESSOR_WITHHELD
-            and em_withheld[p] == own_halt_reason.get(p)
-        ):
+        elif _em_held(p):
             withhold_reason[p] = (
                 REVIEW_CARRIED_REASON if p in carried_paths
                 else f"{UPSTREAM_WITHHOLD_REASON}: {em_withheld[p]}" if p in upstream_held
@@ -6843,7 +7097,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     art_present = [
         p for p in (art_landable.present if art_landable else ()) if p not in candidates and p not in unproven
     ]
-    for p in _undeclared_unproven([p for p in art_present if p not in engine_written]):
+    for p in _undeclared_unproven([p for p in art_present if p not in engine_written and not _em_held(p)]):
         withhold_reason[p] = NO_RECORD_OF_A_WRITE
         unproven.add(p)
         art_present.remove(p)
@@ -7057,6 +7311,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
         if held_now:
             why += " Held: " + "; ".join(f"{p} by {who}" for p, who in sorted(held_now.items())) + "."
+        why += "".join(
+            f" {p} is {withhold_reason[p]}{call}."
+            for p in sorted({p for ps in gate_stranded.values() for p in ps})
+            if (call := _release_suffix(root, _withholder(withhold_reason.get(p)), p))
+        )
         return _error(
             f"no product chunk lands in this commit; stranded work stays uncommitted: {shown}.{why} "
             f"Credit one: workflow.revise run_id={sibling_run_id} credit_chunks=[{{chunk, evidence}}], "
@@ -7141,8 +7400,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             _exclude_withheld()
             return {
                 "committed": False, "nothing_to_commit": True, "holds": None,
-                **({ALREADY_LANDED_KEY: True} if declared and not unproven else {}),
-                **_unproven_keys(root, proof_run, unproven, withhold_reason, refuse=True, union=refire_union),
+                **({ALREADY_LANDED_KEY: True} if declared and not unproven and not foreign_held else {}),
+                **_nothing_landed_keys(
+                    _halted_held_not_landed(foreign_held, root) if foreign_held else {},
+                    _unproven_keys(root, proof_run, unproven, withhold_reason, refuse=True, union=refire_union),
+                ),
                 "run_artifacts": {"landed": [], "withheld": {**art_withheld, **art_dropped}},
                 "stranded": {c: sorted(ps) for c, ps in stranded.items()},
                 **_peer_held_left(peer_held),
@@ -7215,8 +7477,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     except land_deadline.LandDeadlineExceeded:
         _remove(root, receipt_paths)
         raise
+    from coordinator_core.contract.landing_render import GENERATED as _CATALOGS
+
     for p in sorted(deferred):
-        if p in settled_stage:
+        if p in settled_stage or p in _CATALOGS:
             peer_held.pop(p, None)
         elif p in paths:
             paths.remove(p)
@@ -7257,6 +7521,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     for f in findings:
         if f.reason != _phg.PEER_HUNKS_CO_DECLARED or f.path not in paths or f.path in settled_stage:
             continue
+        if f.path in _CATALOGS:  # cut per entry before the commit, so a co-declaring peer's entries never ride
+            continue
         if f.path in own_checkpointed:  # the run's own checkpoint landed it: the co-declaration stays provenance
             continue
         sibling = f.detail.partition(":")[0]
@@ -7272,6 +7538,14 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     for p, (hunks, holder, _partial) in list(halted_clear.items()):
         if p not in paths:
             continue
+        if p in settled_stage and p in released_clear:
+            both = [h for h in settled_stage[p] if any(
+                h.old_start == o.old_start and h.old_len == o.old_len and o.new_start <= h.new_start
+                and h.new_start + h.new_len <= o.new_start + o.new_len for o in hunks
+            )]
+            if both:
+                settled_stage[p] = both
+                continue
         if p in settled_stage:  # a second staging claim on the path: the holder's hold stands whole
             paths.remove(p)
             withhold_reason[p] = f"withheld by {holder}"
@@ -7389,7 +7663,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         return _error(
             f"landing refused {TEST_PRODUCT_EVICTED}: {first_test} lands but imports "
             f"{evicted_import[first_test].partition(': ')[2]}, a path of this run the landing leaves out; "
-            "land the evicted path with it or withhold the test, then re-fire",
+            "land the evicted path with it or withhold the test, then re-fire"
+            + "".join(_release_suffix(root, _withholder(withhold_reason.get(p)), p) for p in evicted),
             refused=TEST_PRODUCT_EVICTED, paths=evicted,
             integrity=[{"path": t, "reason": TEST_PRODUCT_EVICTED, "detail": v} for t, v in sorted(evicted_import.items())],
         )
@@ -7481,7 +7756,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             p: (
                 f"held chunk {', '.join(held_paths[p])}" if p in held_paths and why == "withheld"
                 else f"withheld by the EM: {em_withheld[p]}" if p in em_withheld and why == "withheld"
-                else why
+                else f"{why}{_release_suffix(root, _withholder(why), p)}"
             )
             for p, why in {
                 **{p: "withheld" for p in held_paths}, **art_withheld, **art_dropped, **recorded_reason,
@@ -7722,6 +7997,29 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
 
     settled_blobs: dict = {}
+    # A generated catalog is cut per entry here and skips every hunk step below; a merge lands it whole.
+    from coordinator_core.ops.dispatch_emit import hunk_provenance as _hp
+
+    catalog_paths = {p for p in commit_set if _hp.is_generated_catalog(p)}
+    catalog_blobs: dict = {}
+    catalog_held: dict = {}
+    catalog_partial: dict = {}
+    if merge_plan is None:
+        for p in sorted(catalog_paths):
+            cut = _hp.catalog_split(root, str(measured_run or sibling_run_id or rid), p)
+            if cut is None:
+                continue
+            if cut["blob"] is None or cut["blob"] == cut["head"]:
+                catalog_held[p] = cut["reason"]
+            else:
+                catalog_blobs[p] = cut["blob"]
+                catalog_partial[p] = cut["reason"]
+        if catalog_held:
+            commit_set = [p for p in commit_set if p not in catalog_held]
+            paths = [p for p in paths if p not in catalog_held]
+            expected = {p: h for p, h in expected.items() if p not in catalog_held}
+            named_out.update(catalog_held)
+    settled_stage = {p: h for p, h in settled_stage.items() if p not in catalog_paths}
     if settled_stage and merge_plan is not None:
         _remove(root, receipt_paths)
         return _error(
@@ -7751,7 +8049,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     journal_imaged = _standing_journal_images(root, refire_union, commit_set) if merge_plan is None else set()
     unclaimed_base = {
         p: b for p, b in (manifest.write_baseline if manifest is not None else {}).items()
-        if b is not None and p in commit_set and p not in settled_blobs and p not in journal_imaged and (root / p).is_file()
+        if b is not None and p in commit_set and p not in settled_blobs and p not in journal_imaged
+        and p not in catalog_paths and (root / p).is_file()
     }
     if unclaimed_base:
         from coordinator_core.ops.dispatch_emit import own_hunk_stage, unclaimed_dirt_stage
@@ -7797,7 +8096,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
         touched = [
             p for p in _mr.touched_paths(root, measured_run)
-            if p in commit_set and p not in settled_blobs and p not in journal_imaged and (root / p).is_file()
+            if p in commit_set and p not in settled_blobs and p not in journal_imaged and p not in catalog_paths
+            and (root / p).is_file()
         ]
         for p, e in (_uds.touched_own_split(root, measured_run, touched) if touched else {}).items():
             settled_blobs[p] = e["blob"]
@@ -7806,7 +8106,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         own_declared = {*_odl.declared_paths(root, measured_run), *declared}
         settled_blobs.update(_odl.peer_trimmed_blobs(
             root, measured_run,
-            [p for p in commit_set if p in own_declared and p not in settled_blobs and (root / p).is_file()],
+            [p for p in commit_set if p in own_declared and p not in settled_blobs and p not in catalog_paths
+             and (root / p).is_file()],
             own_declared,
         ))
     if measured is not None and merge_plan is None and not measured.get("unreadable"):
@@ -7818,6 +8119,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         }
         # A peer-split path's worktree equals the measured blob, so the filter above always drops it.
         for p, b in _measured_own_blobs(measured, commit_set).items():
+            if p in catalog_paths:
+                continue
             if staged_own.get(p, b) != b:
                 _remove(root, receipt_paths)
                 return _error(
@@ -7827,6 +8130,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             settled_blobs[p] = b
 
     union_staged: list = []
+    # Cut against current HEAD, so it outranks any measured or staged image and precedes the union.
+    settled_blobs.update(catalog_blobs)
+
     if merge_plan is None and refire_union.paths:
         from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
             credit_review_rewords,
@@ -7869,6 +8175,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     reach_dirt_overlay: dict = {}
     co_kept: dict = {}
     if measured is not None and merge_plan is None and not (anchor_only or request.review_only):
+        from coordinator_core.git.commit import checkin_blob_sha
+
+        # A print answers only for a landing of the whole file it hashed, never for a split of it.
         non_product = {*art_present, *receipt_paths, bookkeeping_path}
         differing = (
             ["measured-rev.json (unreadable)"] if measured.get("unreadable") else _measured_mismatch(
@@ -7876,7 +8185,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 [p for p in commit_deleted if p not in set(art_deleted)], settled_blobs,
                 own=_run_owned(root, art_run_id, sibling_run_id),
                 baseline=manifest.write_baseline if manifest is not None else None,
-                owned_now=_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review, post_measure=True),
+                owned_now=lambda paths: [
+                    *_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review, post_measure=True)(paths),
+                    *(
+                        p for p in _printed_after_measure(root, measured_run, paths)
+                        if settled_blobs.get(p) in (None, checkin_blob_sha(root, p))
+                    ),
+                ],
                 no_change=_run_made_no_change(
                     root, measured_run, manifest.write_baseline if manifest is not None else None,
                     _own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review),
@@ -8022,7 +8337,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     _overlay_refusal_text(
                         reach_dirt_foreign,
                         {**art_withheld, **art_dropped, **recorded_reason, **withhold_reason},
-                        overlay.verdict, overlay.detail, remedy,
+                        overlay.verdict, overlay.detail, remedy, root,
                     ) + ("" if overlay.red else f" [{VERIFY_OVERLAY_UNVERIFIED}]"),
                     refused=VERIFY_OVERLAY_RED if overlay.red else VERIFY_OVERLAY_UNVERIFIED,
                     reach_dirt_foreign=reach_dirt_foreign,
@@ -8036,9 +8351,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         judged = [p for p, b in manifest.write_baseline.items() if b is not None]
         accounted = {
             *art_present, *receipt_paths, bookkeeping_path, *art_withheld, *art_dropped,
-            *recorded_reason, *withhold_reason, *named_out,
+            *recorded_reason, *withhold_reason, *named_out, *(catalog_paths if merge_plan is None else ()),
         }
         owned_bytes = set(_own_bytes_now(root, ask_run_dir, session_id, sibling_run_id, inline_review)(judged))
+        owned_bytes |= set(_printed_after_measure(root, measured_run, [p for p in judged if p in commit_set]))
         if union_staged:
             # A union image that drops unclaimed content earns the worktree bytes no own-bytes skip of the hunk gate.
             from coordinator_core.ops.dispatch_emit.refire_own_delta_union import unclaimed_paths
@@ -8311,6 +8627,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     root, ask_run_dir, drift, declared, session_id, None, reviewed_bytes,
                     _own_record_dir(root, art_run_id, ask_run_dir), sibling_run_id,
                 )
+                later = set(_printed_after_measure(root, measured_run, real_drift))
+                own_now = {**own_now, **{d["path"]: d["actual"] for d in drift if d["path"] in later}}
                 if own_now:
                     expected = {**expected, **own_now}
                     continue
@@ -8373,7 +8691,11 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if gap_literals:
         try:
             gap_changed, gap_ignored, _gap_head = _dirty_among(root, gap_literals)
+            from coordinator_core.ops.dispatch_emit import write_proof
+
             gap_dirty = gap_changed - gap_ignored
+            # a shared file this commit carries stays dirty with a sibling's recorded lines; the run's own are landed
+            gap_dirty -= write_proof.peer_only_remainders(root, str(sibling_run_id or rid), gap_dirty & set(paths))
             review_gap = sorted(p for p in gap_dirty if p in set(review_code))
             declared_left = {
                 p: "declared write left dirty after the commit, neither landed nor withheld"
@@ -8569,6 +8891,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             reply, "unlanded_lines",
             lambda: unrecorded_listing(root, refire_union, measured_run, split, limit=20).strip(),
         )
+    if catalog_held:
+        reply["withheld"] = {**(reply.get("withheld") or {}), **catalog_held}
+    if catalog_partial:
+        reply["catalog_excluded"] = catalog_partial
     if union_refused:
         reply["withheld"] = {**(reply.get("withheld") or {}), **{p: r for p, r in union_refused.items() if p not in set(paths)}}
     if recorded_changed:
@@ -8593,6 +8919,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         reply["halted_auto_landed"] = {"holders": auto_landed_holders, **halted_auto_landed}
     if isinstance(criterion, dict) and criterion.get("status"):
         reply["criterion_status"] = criterion["status"]
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+
+    if engine_run_summary(engine_run):
+        reply["engine_falsifier"] = engine_run_summary(engine_run)
     if criterion_record_error is not None:
         reply["criterion_record_error"] = criterion_record_error
     if ledger_partial:
@@ -8794,6 +9124,18 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 "rows": [{"id": c.id, "paths": list(c.paths)} for c in request.chunks if c.id in set(request.review_open_rows)],
             }
         inputs["landed_paths"] = sorted({*paths, *deleted})
+        from coordinator_core.ops.dispatch_emit.completion_gate import recorded_engine_run
+
+        if "plan-reconciliation" not in presets and recorded_engine_run({"criterion": criterion}) is None:
+            job_engine = engine_run
+            if job_engine is None:
+                from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+                job_engine = apply_engine_verdict(
+                    root, engine_run_id, request.plan_path, {"criterion": {}},
+                    _close_kind(plan_text) == ("xs-s-run", False),
+                )
+            inputs["engine_run"] = job_engine
         blocked_rows: list = []
         if sibling_run_id and request.plan_path:
             try:
@@ -9104,21 +9446,21 @@ def _superseded(
     root: Path, run_id: str, sizing_rel: str, artifacts, run_token, cap_secs: Optional[float] = None,
 ) -> tuple:
     """``(superseded run ids, their changed record files)``: dirty record dirs of earlier runs bound to
-    ``sizing_rel``. A record-dir listing finds the earlier same-sizing dirs; one scoped in-process status
+    ``sizing_rel``. A record-dir listing and the sizing index find the earlier same-sizing dirs (a run with no
+    current row has its run.json read, and the row stored); one scoped in-process status
     runs over those only, for a run id that carries a stamp tail; a gap in that status skips the scan.
     Past ``cap_secs`` wall seconds (checked between run.json reads and before the status) it returns
     ``(), set()``; the one status read, once begun, is not interrupted.
     Trap: test_land_run_off_commit_path spies only on the two corpus scans it names, not on this one."""
     import os
 
-    from coordinator_core.ops.dispatch_emit import run_artifacts
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index, run_artifacts
 
     if not re.search(r"\d{8}T\d{6}-[0-9a-f]{6}$", run_id or ""):
         return (), set()
     from coordinator_core.git.scoped_worktree_status import scoped_worktree_status
 
     stop_at = None if cap_secs is None else land_deadline._now() + cap_secs
-    live = {str(r["run_id"]) for r in run_token.held_records(root) if isinstance(r.get("run_id"), str)}
     try:
         listing = [e.name for e in os.scandir(root / RECORD_DIR_ROOT) if e.is_dir()]
     except OSError:
@@ -9127,20 +9469,45 @@ def _superseded(
     needle = sizing_rel.replace("\\", "/").rsplit("/", 1)[-1].encode("utf-8")
     floor = _sizing_stamp_floor(needle.decode("utf-8", "replace"))
     candidates: list = []
+    matched: set = set()
     base = f"{root}{os.sep}{RECORD_DIR_ROOT}{os.sep}"
+    rows = halted_withheld_index.sizing_rows(root)
+    wanted = run_artifacts._norm_rel(sizing_rel)
+    unrowed: list = []
     for n in listing:
         tail = run_artifacts._STAMP_TAIL.search(n)
         if tail is None or tail.group(0) >= mine or tail.group(0) < floor:
             continue
         if stop_at is not None and land_deadline._now() >= stop_at:
+            halted_withheld_index.record_sizings(root, unrowed)
             return (), set()
-        try:
-            with open(f"{base}{n}{os.sep}run.json", "rb") as fh:
-                raw = fh.read()
-        except OSError:
+        run_json = f"{base}{n}{os.sep}run.json"
+        sig = halted_withheld_index.sizing_sig(run_json)
+        if sig is None:
             continue
-        if needle in raw or not needle.isascii():
-            candidates.append(f"{RECORD_DIR_ROOT}/{n}/run.json")
+        row = rows.get(n)
+        if row is not None and row[0] == sig:
+            if run_artifacts._norm_rel(row[1]) != wanted:
+                continue
+        else:
+            try:
+                with open(run_json, "rb") as fh:
+                    raw = fh.read()
+            except OSError:
+                continue
+            try:
+                bound_to = json.loads(raw).get("sizing_rel")
+                unrowed.append((n, sig, bound_to if isinstance(bound_to, str) else ""))
+            except (ValueError, AttributeError):
+                pass
+            if needle not in raw and needle.isascii():
+                continue
+        matched.add(n)
+        candidates.append(f"{RECORD_DIR_ROOT}/{n}/run.json")
+    halted_withheld_index.record_sizings(root, unrowed)
+    live = (
+        {str(r["run_id"]) for r in run_token.held_records_for(root, run_ids=frozenset(matched))} if matched else set()
+    )
     bound = run_artifacts.superseded_runs(root, run_id, sizing_rel, candidates, live_run_ids=live)
     if not bound or (stop_at is not None and land_deadline._now() >= stop_at):
         return (), set()
@@ -9245,14 +9612,16 @@ def _read_text_or_none(path: Path) -> Optional[str]:
 
 
 def _withhold_reasons(root: Path, artifacts, record_dir_rel: Optional[str]) -> dict:
-    """``{path: reason}`` the EM withheld through ``workflow.revise withhold_paths``, read from this
-    run's record dir and its superseded predecessors' (the run's own entries win)."""
+    """``{path: reason}`` the EM withheld through ``workflow.revise withhold_paths``, over the run's
+    lineage (``run_withhold.lineage_dirs``) and the same-sizing runs it supersedes
+    (``artifacts.record_dirs``); the run's own entries win. The run id is the last segment
+    of ``record_dir_rel``, else ``artifacts.run_id`` (a plan-launched run has no record dir of its own)."""
     from coordinator_core.ops.dispatch_emit import run_withhold
 
-    dirs = list(artifacts.record_dirs) if artifacts is not None else []
-    if record_dir_rel and record_dir_rel not in dirs:
-        dirs.insert(0, record_dir_rel)
-    return run_withhold.read(root / d for d in reversed(dirs))
+    run_id = Path(record_dir_rel).name if record_dir_rel else getattr(artifacts, "run_id", None)
+    superseded = [root / d for d in reversed(getattr(artifacts, "record_dirs", None) or ())]
+    lineage = run_withhold.lineage_dirs(root, run_id) if run_id else []
+    return run_withhold.read([*(d for d in superseded if d not in lineage), *lineage])
 
 
 def _land_merge_artifacts(root: Path, artifacts: dict, message: str, merge_sha: str) -> dict:
@@ -9368,12 +9737,19 @@ def _needed_path_gate(
 RELEASE_HALTED_PATH_OP = "dispatch.release_halted_path"
 
 
+def _withholder(reason: object) -> Optional[str]:
+    """The run id a ``withheld by <run>`` reason names, else None."""
+    text = str(reason or "")
+    return text[len("withheld by "):] if text.startswith("withheld by ") else None
+
+
 def _refusal_holders(
     root: Path, path: str, *, session_id=None, rid=None, script_path=None, plan_rel=None, run_base=None,
     minted_before=None, own_run_ids: Sequence = (), **_unused,
 ) -> list:
     """Each run or session keeping ``path`` out of the landing: ``{kind: "halted-run", run_id, release}``
-    for a halted run whose hold stands (``release`` the ``dispatch.release_halted_path`` call that frees it),
+    for a run whose withheld hold stands (``release``, the ``dispatch.release_halted_path`` call that frees
+    it, only when ``release_call`` names one),
     ``{kind: "live-run", run_id}`` for a live run declaring it, ``{kind: "session", session_id}`` for a
     live touch claim. Empty when none is found. Never raises."""
     out: list = []
@@ -9382,19 +9758,19 @@ def _refusal_holders(
     try:
         from coordinator_core.ops import warp_run_deliverable
         from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, path_holders
+        from coordinator_core.ops.dispatch_emit.release_halted_path import release_call
 
         truth = set(path_holders.held_by(root, [path], own_run_ids=own_run_ids).get(path, ()))
         halted = sorted(r for r, e in halted_withheld_index.entries(root).items() if path in e.paths and r not in own and r in truth)
         with halted_hold_release.release_scope():
             for run in halted:
                 if halted_hold_release.still_held_by_index(root, {path: run}, landing_run, plan_rel):
-                    out.append({
-                        "kind": "halted-run", "run_id": run,
-                        "release": {
-                            "op": RELEASE_HALTED_PATH_OP,
-                            "params": {"run_id": run, "path": path, "reason": "<why this halt no longer protects the path>"},
-                        },
-                    })
+                    holder = {"kind": "halted-run", "run_id": run}
+                    call = release_call(root, run, path)
+                    if call:
+                        op, _, params = call.partition(" ")
+                        holder["release"] = {"op": op, "params": json.loads(params)}
+                    out.append(holder)
         scan = warp_run_deliverable._live_claim_scan(
             root, [path], _submitter_session(root, rid), str(root), minted_before, rid if isinstance(rid, str) else None,
         ) or {}
@@ -9421,8 +9797,10 @@ def _holders_text(entry: Mapping) -> str:
     the reason, never as a holder id."""
     named = []
     for h in entry.get("holders") or ():
-        if h["kind"] == "halted-run":
+        if h["kind"] == "halted-run" and h.get("release"):
             named.append(f"{h['run_id']} (release: {RELEASE_HALTED_PATH_OP} {json.dumps(h['release']['params'])})")
+        elif h["kind"] == "halted-run":
+            named.append(f"{h['run_id']} (withholds it; no release call applies)")
         elif h["kind"] == "live-run":
             named.append(f"{h['run_id']} (live run; land after it)")
         else:

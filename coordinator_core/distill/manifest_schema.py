@@ -51,9 +51,6 @@ __all__ = [
     "VALID_VERDICTS",
     "VALID_MECHANICAL_FATES",
     "VALID_ADMISSION_REASONS",
-    "LOAD_RELAY_AGENTS",
-    "LOAD_RELAY_MINUTES",
-    "LOAD_RELAY_TOKENS",
     "SCAN_BATCH_AGENTS",
     "SCAN_BATCH_TOKENS",
     "SCAN_BATCH_MINUTES",
@@ -65,6 +62,10 @@ __all__ = [
     "SYNTHESIS_PER_CALL_MINUTES",
     "SYNTHESIS_CORPUS_FILES",
     "SYNTHESIS_CORPUS_TOPICS",
+    "RUN_RECORD_FILE_NAMES",
+    "RUN_RECORD_CORPUS_FILES",
+    "RUN_RECORD_CORPUS_PASSAGES",
+    "RUN_RECORD_CORPUS_CALLS",
     "PLAN_ADMISSION_MIN_BYTES",
     "GUIDE_BYTE_BUDGET",
     "ManifestSchemaError",
@@ -106,16 +107,11 @@ VALID_VERDICTS: frozenset[str] = frozenset({"pass", "block"})
 VALID_MECHANICAL_FATES: frozenset[str] = frozenset({"ephemeral"})
 
 #: Per-run cost model the distill.scope fit prices against `run_budget.load("distill")`. A batch
-#: is two dispatches (its relay agent, its scan agent); the load phase is one manifest relay
-#: agent plus one per slug shard, and the caller adds the shard agents. Tokens: a scan batch is
-#: (SCAN_BATCH_BYTE_BUDGET 400_000 + GUIDE_BYTE_BUDGET + the 12_000-byte relay) / 4 (bytes/4
-#: proxy, an upper bound); the load relay carries the manifest at 1_000 tokens. Minutes are
-#: wall-clock estimates pending the baseline measurement, not telemetry.
-LOAD_RELAY_AGENTS: int = 1
-LOAD_RELAY_TOKENS: int = 1_000
-LOAD_RELAY_MINUTES: int = 2
-SCAN_BATCH_AGENTS: int = 2
-SCAN_BATCH_TOKENS: int = 115_000
+#: is one dispatch, its scan agent; the run input arrives in the Workflow args. Tokens: a scan
+#: batch is (SCAN_BATCH_BYTE_BUDGET 400_000 + GUIDE_BYTE_BUDGET) / 4 (bytes/4 proxy, an upper
+#: bound). Minutes are wall-clock estimates pending the baseline measurement, not telemetry.
+SCAN_BATCH_AGENTS: int = 1
+SCAN_BATCH_TOKENS: int = 112_000
 SCAN_BATCH_MINUTES: int = 3
 
 #: Post-scan synthesis, priced as synth calls that each batch SYNTHESIS_TOPICS_PER_AGENT topics.
@@ -140,6 +136,14 @@ SYNTHESIS_PER_TOPIC_TOKENS: int = 93_713 // 26
 SYNTHESIS_PER_CALL_MINUTES: int = 2
 SYNTHESIS_CORPUS_FILES: int = 30
 SYNTHESIS_CORPUS_TOPICS: int = 26
+
+#: Run records under ``state/warp/<run>/`` with these names are settled by the lift step without a
+#: model: no scan agent reads them. Only their surviving passages reach synthesis, measured by DoE
+#: run 2026-12-23-15h20 (coordinator-content-repo 509a566729): 1,477 records left 18 passages in 5 synth calls.
+RUN_RECORD_FILE_NAMES: tuple[str, ...] = ("run-outcome.json", "halted.json", "run.json")
+RUN_RECORD_CORPUS_FILES: int = 1_477
+RUN_RECORD_CORPUS_PASSAGES: int = 18
+RUN_RECORD_CORPUS_CALLS: int = 5
 
 #: A plan/spec smaller than this is not admitted as a distill target.
 PLAN_ADMISSION_MIN_BYTES: int = 12_000

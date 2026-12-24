@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -17,6 +16,7 @@ from coordinator_core.git.commit import CommitRefused
 from coordinator_core.ops import distill_apply_disposal
 from coordinator_core.ops import warp_consumed_cleanup as wcc
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE, RUN_STAGE_FILE
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.testing.links import link_dir
 
@@ -27,7 +27,7 @@ PAGE = "docs/wiki/p.md"
 
 
 def _git(*args: str, cwd: Path) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

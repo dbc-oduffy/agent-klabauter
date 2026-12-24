@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core import environment
+from coordinator_core import environment, machine_profile
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.write_guards import bump_out_of_repo_tool_write as guard
 from coordinator_core.write_guards.tests.test_bump_out_of_repo_tool_write import (
@@ -84,7 +84,10 @@ def exploding_capability(monkeypatch: pytest.MonkeyPatch) -> None:
 def _anchored_foreign_edit(tmp_path, monkeypatch, session_id: str):
     """A payload that this guard, absent any stand-down, denies: an `Edit`
     into a real foreign git repo from a session with a real anchor record in
-    its own real repo. Returns `(payload, own_repo)`."""
+    its own real repo, on author mode (`out_of_repo_write_block` on, the only
+    mode that denies). Returns `(payload, own_repo)`."""
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
+    machine_profile.reset_cache()
     own = _init_repo(tmp_path, "own-repo-%s" % session_id)
     foreign = _init_repo(tmp_path, "foreign-repo-%s" % session_id)
     _isolate_home(monkeypatch, tmp_path / ("claude-home-%s" % session_id))
@@ -128,6 +131,12 @@ def test_stand_down_leaves_a_durable_audit_line_in_the_session_repo(tmp_path: Pa
         "the audit token is per-surface on purpose -- three guards standing "
         "down must leave three distinguishable records"
     )
+
+
+@pytest.fixture(autouse=True)
+def _out_of_repo_block_on(monkeypatch) -> None:
+    """The deny premise: an author box, where a cross-repo write is blocked."""
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
 
 
 def test_still_hard_denies_where_the_premise_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

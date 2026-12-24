@@ -35,6 +35,8 @@ Lister = Callable[[Path], Iterable[tuple]]
 
 _write_lock = threading.RLock()
 _reconciled: set = set()
+#: Roots last reconciled to no pointer file at all: nothing held, so nothing was written.
+_absent: set = set()
 _cache: dict = {}
 default_lister: Optional[Lister] = None
 
@@ -86,6 +88,7 @@ def _write_file(path: Path, entries: dict) -> None:
     # A plain os.replace loses the write on Windows while anything holds the target open.
     atomic_write_bytes(path, json.dumps({"schema": SCHEMA, "entries": entries}, sort_keys=True).encode("utf-8"), sweep=False)
     _cache.pop(str(path), None)
+    _absent.discard(str(path))
 
 
 def _prune(entries: dict, now: float) -> None:
@@ -162,7 +165,8 @@ def pointed(root: Union[str, Path]) -> set:
 def reconcile(root: Union[str, Path], lister: Lister) -> bool:
     """Rebuild from one listing: add each listed token the file lacks, never overwriting an entry a put already wrote.
 
-    Takes no lock and writes nothing when the file reads, holds every listed token and has no dirty marker."""
+    Takes no lock and writes nothing when there is no dirty marker and either the file reads and holds every listed
+    token, or there is no file and nothing to put in one."""
     path = pointer_path(root)
     if path is None:
         return False
@@ -171,11 +175,16 @@ def reconcile(root: Union[str, Path], lister: Lister) -> bool:
         return [(s, r, _clean_fields(f)) for s, r, f in lister(Path(root)) if s in STATES]
 
     try:
+        _absent.discard(str(path))
         named = pointed(root)
         listed = listing()
         current = _read_file(path)
         if current is not None and not _dirty_path(path).exists() and _merged(current, listed) == current:
             _reconciled.add(str(path))
+            return True
+        if not named and not path.exists() and not _dirty_path(path).exists() and _merged(_empty(), listed) == _empty():
+            _reconciled.add(str(path))
+            _absent.add(str(path))
             return True
         with _locked(path):
             entries = _read_file(path)
@@ -197,7 +206,8 @@ def held(root: Union[str, Path], states: Sequence[str] = STATES, *, lister: Opti
     """`[{run_id, state, **fields}]` of the pointers in `states`, sorted by run id.
 
     One stat, then the parsed copy while (mtime_ns, size) holds. The first read of a root in this process, a missing,
-    corrupt or other-schema file, or a dirty marker reconciles from one listing by `lister` (else `default_lister`)."""
+    corrupt or other-schema file, or a dirty marker reconciles from one listing by `lister` (else `default_lister`).
+    A file missing because the last reconcile held nothing is not listed again."""
     for state in states:
         _check_state(state)
     path = pointer_path(root)
@@ -209,9 +219,10 @@ def held(root: Union[str, Path], states: Sequence[str] = STATES, *, lister: Opti
     try:
         st = path.stat()
         sig: Optional[tuple] = (st.st_mtime_ns, st.st_size)
+        _absent.discard(key)
     except OSError:
         sig = None
-        needs = True
+        needs = needs or key not in _absent
     if needs and use is not None:
         reconcile(root, use)
         try:
@@ -225,7 +236,7 @@ def held(root: Union[str, Path], states: Sequence[str] = STATES, *, lister: Opti
     else:
         entries = _read_file(path) if sig is not None else None
         if entries is None:
-            if use is not None:
+            if use is not None and not (sig is None and key in _absent):
                 reconcile(root, use)
                 entries = _read_file(path)
             entries = entries or _empty()

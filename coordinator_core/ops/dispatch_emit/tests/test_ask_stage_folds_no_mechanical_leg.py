@@ -45,21 +45,42 @@ def test_the_blitz_stage_read_leg_composes_only_with_the_plan_blitz_fold(tmp_pat
         roadmap = recovers == 0 and "phase: 'roadmap-blitz'" in script
         if recovers == 0:
             assert (roadmap or f"stop_after: '{STOP_AFTER_PLAN}'" in script) and not has_fold
-        assert script.count(f"label: '{_BLITZ_LEG}'") == recovers + int(roadmap) + int(has_fold)
+        # The roadmap arm reads twice, each from its own sidecar: the disk stage and the review records.
+        # The XS verify verdict, the evicted-file restore and the red-fix scope read are relayed through this leg too.
+        relays = sum(f"/{_BLITZ_LEG}-{arm}/" in script for arm in ("xs", "restore-evicted"))
+        relays += f"'{_BLITZ_LEG}-fix-scope-'" in script
+        assert script.count(f"label: '{_BLITZ_LEG}'") == recovers + 2 * int(roadmap) + int(has_fold) + relays
+        if roadmap:
+            assert all(f"/{_BLITZ_LEG}-{arm}/" in script for arm in ("disk", "reviews"))
 
 
 def test_the_leg_is_called_only_when_readyop_never_ran(tmp_path: Path) -> None:
     for script in _ask_scripts(tmp_path):
-        for call in re.finditer(r"await _blitzStageRead\(\)", script):
-            lines = script[: call.end()].splitlines()
-            guard, parked, errored, branch = lines[-5], lines[-4], lines[-3], lines[-1]
+        lines = script.splitlines()
+        # A bound plan taken as is skips plan-blitz, so it has no readyOp and carries its own one-line guard.
+        bound = [line for line in lines if "await _blitzStageRead()" in line and "_gate.resume_plan" in line]
+        for line in bound:
+            assert "!_stagedManifest && !_stageRefusal && !_diskHalt && !_relayGap && !_parked" in line, line
+        guards = {
+            max(j for j in range(i) if lines[j].lstrip().startswith("if (") and "&& !_parked) {" in lines[j])
+            for i, line in enumerate(lines)
+            if "await _blitzStageRead()" in line and "_gate.resume_plan" not in line
+        }
+        for g in guards:
+            guard, parked, owed, errored, replied, unrun = lines[g : g + 6]
             assert "!_stagedManifest && !_stageRefusal && !_diskHalt && !_relayGap && !_parked" in guard, guard
             assert ".parked && !" in parked and "_parked = String(" in parked, parked
+            assert "readyOpReply?.error && !" in owed and "/owed by the EM/.test(String(" in owed, owed
+            assert "await _blitzStageRead()" in owed and owed.lstrip().startswith("else if"), owed
             assert "readyOpReply?.error && !" in errored and "_adoptStageReply(" in errored, errored
-            assert "readyOpReply != null" in lines[-2], lines[-2]
-            assert (
-                "readyOpError == null || /did not run/.test(String(" in branch and branch.lstrip().startswith("else if")
-            ), branch
+            assert "readyOpReply != null" in replied and "await _blitzStageRead()" in replied, replied
+            # The composer may share the repeated regex into an `_RXn` constant.
+            matched = re.search(r"readyOpError == null \|\| (/did not run\|owed by the EM/|_RX\d+)\.test\(String\(", unrun)
+            assert matched and unrun.lstrip().startswith("else if"), unrun
+            pattern = matched.group(1)
+            ready = "/did not run|owed by the EM/"
+            assert pattern == ready or f"{pattern} = {ready}" in script, unrun
+        assert sum(line.count("await _blitzStageRead()") for line in lines) == 3 * len(guards) + len(bound)
 
 
 def test_every_engine_owned_fold_site_returns_the_stage_reply_under_the_stage_reply_schema() -> None:
@@ -67,7 +88,9 @@ def test_every_engine_owned_fold_site_returns_the_stage_reply_under_the_stage_re
     assert set(schema_of["properties"]) == {
         "manifest_handle", "error", "owed_em_ids", "owed_plan", "parked", "plan_path",
         "already_staged", "stage_in_flight", "twin_path", "waiting", "remedy",
-        "family_routes", "warnings", "interpreter_pin_defect",
+        "family_routes", "warnings", "interpreter_pin_defect", "applied", "criterion_blocking_drops",
+        "em_owed", "gated_rows", "joint_land", "materialised", "owed_memo_rows", "park_source",
+        "plan_executing_stamp", "prompts_narrow_skipped", "research_belt", "set_aside_reports", "twin_sha256",
     }
     for schema in (ask_compose._GATE_STAGED_SCHEMA, ask_compose._REWORD_SCHEMA, ask_compose._REVISE_STAGED_SCHEMA,
                    ask_compose._SPINE_REVIEW_STAGED_SCHEMA, ask_compose._REPLAN_STAGED_SCHEMA,

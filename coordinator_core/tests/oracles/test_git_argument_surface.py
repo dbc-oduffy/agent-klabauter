@@ -22,13 +22,14 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -39,7 +40,7 @@ def _git(repo, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.fixture()
 def repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         capture_output=True,

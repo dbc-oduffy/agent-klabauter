@@ -18,7 +18,7 @@ def descriptions():
     result = {}
     for name in ("codex_runner.start", "codex_runner.result"):
         done = subprocess.run([sys.executable, "-B", "-m", "coordinator_core.invoke", name, "--describe"],
-                              cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10)
+                              cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert done.returncode == 0, done.stderr
         contract = json.loads(done.stdout)
         assert contract["name"] == name

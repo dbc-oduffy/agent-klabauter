@@ -43,6 +43,7 @@ produced no trace or telemetry row.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -58,7 +59,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-from coordinator_core.temp_layout import make_managed_temp_dir
+from coordinator_core.temp_layout import make_managed_temp_dir, mkdtemp_in
 from coordinator_core.warm import breadcrumb, client, skew
 from coordinator_core.warm import telemetry
 from coordinator_core.warm.telemetry import SPAWN_EPOCH_ENV
@@ -150,9 +151,13 @@ def build_engine_root(
         ignore=ignore,
         copy_function=shutil.copy2 if fresh_copy else _link_or_copy,
     )
-    (dest / "coordinator_core" / skew.ENGINE_STAMP_FILENAME).write_text(
-        "sha:boot-process-time\n", encoding="utf-8", newline="\n"
-    )
+    # trap: the stamp may be a hard link to the source's own; writing in place would restamp the source engine.
+    stamp = dest / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
+    stamp.unlink(missing_ok=True)
+    stamp.write_text("sha:boot-process-time\n", encoding="utf-8", newline="\n")
+    head = dest / "coordinator_core" / skew.ENGINE_SOURCE_HEAD_FILENAME
+    head.unlink(missing_ok=True)
+    head.write_text("sha:boot-process-time\n", encoding="utf-8", newline="\n")
     return dest
 
 
@@ -206,6 +211,11 @@ class Probe(threading.Thread):
             self.error = repr(exc)
         finally:
             self.done.set()
+
+
+def _not_ready(response: Optional[dict]) -> bool:
+    """True for the engine-skew reply a still-booting server gives every request: ask again."""
+    return ((response or {}).get("error") or {}).get("code") == client.ENGINE_SKEW
 
 
 def phase_deltas(marks: dict) -> dict:
@@ -309,9 +319,34 @@ def isolated_runtime(runtime_base: Path) -> Iterator[None]:
                 os.environ[key] = value
 
 
+@contextlib.contextmanager
+def _short_runtime_base() -> Iterator[Path]:
+    """A fresh runtime base, removed on exit. trap: the server's unix socket lives under it and `sun_path` caps
+    at 100 bytes, which the managed temp root overruns."""
+    base = mkdtemp_in("wpb-", None if sys.platform == "win32" else "/tmp")
+    try:
+        yield base
+    finally:
+        rmtree_or_raise(base, label="warm-pair-boot-runtime")
+
+
+@contextlib.contextmanager
+def _launched_from(engine_root: Path) -> Iterator[None]:
+    """Detached spawns lead `PYTHONPATH` with the launching engine: make that `engine_root`, so the booted
+    server imports the tmp tree and not this checkout."""
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    saved = detached_spawn._ENGINE_ROOT
+    detached_spawn._ENGINE_ROOT = str(engine_root)
+    try:
+        yield
+    finally:
+        detached_spawn._ENGINE_ROOT = saved
+
+
 def measure(engine_root: Path, runtime_base: Path) -> BootReport:
     """Spawn the server under `engine_root` and report its boot cost in process time."""
-    with isolated_runtime(runtime_base):
+    with isolated_runtime(runtime_base), _launched_from(engine_root):
         return _measure_in_runtime(engine_root, BootReport())
 
 
@@ -349,7 +384,9 @@ def _sample_milestones(proc: Any, pipe: str, token: str, t0: float, report: Boot
         accept_probe = Probe(pipe, REQUEST_STATUS_METHOD, token)
         accept_probe.start()
         accept = _answered(accept_probe, proc, t0, deadline)
-        if accept is not None or accept_probe.error is None or time.monotonic() > deadline:
+        if accept is not None or time.monotonic() > deadline:
+            break
+        if accept_probe.error is None and not _not_ready(accept_probe.response):
             break
         time.sleep(SAMPLE_INTERVAL_SECS)
     if accept is None:
@@ -387,11 +424,11 @@ def measure_handover(engine_root: Path, runtime_base: Path, *, old_pair: bool = 
 
     The successor is started by `round.start_successor_pair_in_hold` (one attempt, the production
     budget `NEW_PAIR_READY_BUDGET_SECS`) while the publish marker is held, as a klabauter publish
-    does after its copy. With `old_pair` an old generation is booted first and the stamp flipped to
+    does after its copy. With `old_pair` an old generation is booted first and the source head flipped to
     a new one, so the handover pins, spawns, waits and stops the old pair; without it the root has
     no pair and the successor is the only one. Phases are sampled on the successor's server process.
     """
-    with isolated_runtime(runtime_base):
+    with isolated_runtime(runtime_base), _launched_from(engine_root):
         return _measure_handover_in_runtime(engine_root, BootReport(), old_pair)
 
 
@@ -405,7 +442,8 @@ def _boot_old_pair(engine_root: Path, deadline: float) -> Optional[dict]:
     while crumb is not None and time.monotonic() < deadline:
         probe = Probe(crumb["pipe"], REQUEST_STATUS_METHOD, token)
         probe.start()
-        if probe.done.wait(max(0.0, deadline - time.monotonic())) and probe.response is not None:
+        answered = probe.done.wait(max(0.0, deadline - time.monotonic()))
+        if answered and probe.response is not None and not _not_ready(probe.response):
             return crumb
         time.sleep(SAMPLE_INTERVAL_SECS)
         crumb = breadcrumb.read_breadcrumb(engine_root)
@@ -422,15 +460,15 @@ def _measure_handover_in_runtime(engine_root: Path, report: BootReport, old_pair
     proc = None
     try:
         old_pid: Optional[int] = None
-        old_stamp: Optional[bytes] = None
+        old_head: Optional[bytes] = None
         if old_pair:
             old_crumb = _boot_old_pair(engine_root, time.monotonic() + MILESTONE_TIMEOUT_SECS)
             if old_crumb is None:
                 report.missing.append("old_pair")
                 return report
             old_pid = old_crumb["pid"]
-            old_stamp = skew.read_engine_stamp_bytes(engine_root)
-            skew.replace_engine_stamp_bytes(engine_root, b"sha:boot-process-time-successor\n")
+            old_head = skew.read_engine_source_head_bytes(engine_root)
+            skew.replace_engine_source_head_bytes(engine_root, b"sha:boot-process-time-successor\n")
         token = skew.compute_client_token(engine_root)
         outcome: dict = {}
         err = io.StringIO()
@@ -440,7 +478,7 @@ def _measure_handover_in_runtime(engine_root: Path, report: BootReport, old_pair
             try:
                 with breadcrumb.hold_publish_marker(engine_root, holder="warm-pair-boot-benchmark"):
                     outcome["ok"] = percolate_round.start_successor_pair_in_hold(
-                        engine_root, err=err, old_stamp=old_stamp
+                        engine_root, err=err, old_source_head=old_head
                     )
             except Exception as exc:  # noqa: BLE001 -- the report names the failure
                 outcome["ok"] = False
@@ -723,7 +761,7 @@ def run_boot_phases(
         root = build_engine_root(tmp / "engine", source, cold_pyc=cold_pyc)
         (root / TRACE_ENTRY_NAME).write_text(_TRACE_ENTRY_SOURCE, encoding="utf-8", newline="\n")
         out = []
-        with isolated_runtime(tmp / "runtime"):
+        with _short_runtime_base() as runtime, isolated_runtime(runtime), _launched_from(root):
             for index in range(runs):
                 out.append(_boot_with_trace(root, tmp / f"trace-{index}.json"))
         return out
@@ -745,9 +783,10 @@ def run(
     tmp = make_managed_temp_dir(prefix="warm-boot-process-time-")
     try:
         root = build_engine_root(tmp / "engine", source, cold_pyc=cold_pyc, fresh_copy=handover)
-        if handover:
-            return measure_handover(root, tmp / "runtime", old_pair=old_pair)
-        return measure(root, tmp / "runtime")
+        with _short_runtime_base() as runtime:
+            if handover:
+                return measure_handover(root, runtime, old_pair=old_pair)
+            return measure(root, runtime)
     finally:
         rmtree_or_raise(tmp, label="warm-pair-boot")
 
@@ -800,4 +839,7 @@ def main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

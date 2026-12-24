@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import ref_cas_retry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import checkpoint_stamp
 from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
     is_stamp_commit,
@@ -30,7 +31,7 @@ def _message(subject=SUBJECT, owed=None, plan=PLAN, stopped=None) -> str:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

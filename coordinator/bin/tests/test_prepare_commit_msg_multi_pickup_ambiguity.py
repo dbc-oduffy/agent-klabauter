@@ -27,6 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -58,7 +59,7 @@ def _load_module():
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

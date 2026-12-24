@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, own_edit_journal
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -28,7 +29,7 @@ def _text(edits: dict) -> bytes:
 
 def _git(repo: Path, *args: str) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

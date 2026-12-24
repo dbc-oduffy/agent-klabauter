@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import tree_spine
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -12,7 +13,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git_out(cwd, *args):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,
@@ -31,7 +32,7 @@ def test_absent_is_a_distinct_sentinel_object() -> None:
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_write_tree_level_matches_git_mktree(tmp_path: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=tmp_path,
         check=True,

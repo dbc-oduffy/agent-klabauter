@@ -9,6 +9,7 @@ from coordinator_core.ops.dispatch_emit import run_token, shipped_claims, termin
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.ask_contract import DELIVERY_NOTE_DIR, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (
+    assert_only_run_records_landed,
     _REVIEWED,
     _SID,
     DLV,
@@ -67,8 +68,8 @@ def test_a_retry_after_a_shipped_claim_refusal_lands_nothing(repo, halt_closed):
 
     assert out["committed"] is False
     assert out["refused"] == shipped_claims.SHIPPED_CLAIM_REFUSED
-    assert _git(repo, "rev-parse", "HEAD") == before
-    assert NOTE not in _git(repo, "ls-tree", "-r", "--name-only", "HEAD").split()
+    assert_only_run_records_landed(repo, before)
+    assert not {"a.py", "ghost.py", NOTE} & set(_git(repo, "ls-tree", "-r", "--name-only", "HEAD").split())
 
 
 def test_a_retry_whose_note_claims_are_all_backed_lands_the_whole_set(repo, halt_closed):  # noqa: F811

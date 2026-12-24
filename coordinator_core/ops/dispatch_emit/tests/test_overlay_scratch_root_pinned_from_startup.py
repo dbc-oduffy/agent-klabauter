@@ -77,7 +77,7 @@ def _spawn(root: Path, env: dict, out: Path, basetemp: Path | None) -> list:
     argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(root)]
     if basetemp is not None:
         argv += ["--basetemp", str(basetemp)]
-    done = subprocess.run([*argv, "t/test_probe.py"], cwd=root, env=env, capture_output=True, text=True)
+    done = subprocess.run([*argv, "t/test_probe.py"], cwd=root, env=env, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stdout + done.stderr
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert [r["stage"] for r in rows] == ["configure", "collection"], rows
@@ -178,7 +178,7 @@ def _spawn_in_repo(tmp_path: Path, env: dict) -> list:
     env = {**env, "PROBE_OUT": str(out), "PYTHONPATH": os.pathsep.join([str(plugins), str(_REPO_ROOT)])}
     argv = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
             "-p", "scratch_probe_plugin", "-c", str(_REPO_ROOT / "pyproject.toml"), "--rootdir", str(_REPO_ROOT), _REPO_TEST]
-    done = subprocess.run(argv, cwd=_REPO_ROOT, env=env, capture_output=True, text=True)
+    done = subprocess.run(argv, cwd=_REPO_ROOT, env=env, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stdout + done.stderr
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert [r["stage"] for r in rows] == ["configure", "collection"], rows

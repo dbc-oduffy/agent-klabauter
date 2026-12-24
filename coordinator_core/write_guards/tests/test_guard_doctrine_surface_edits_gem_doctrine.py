@@ -50,6 +50,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     b = Box(tmp_path)
     monkeypatch.setenv("HOME", str(b.home))
     monkeypatch.setenv("USERPROFILE", str(b.home))
+    monkeypatch.setattr("coordinator_core.machine_profile.doctrine_guard_level", lambda name: "strict")
     monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     guard._content_root_memo.clear()
     co._content_root_memo.clear()

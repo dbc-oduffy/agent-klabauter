@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_withheld_index as hwi
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
+from coordinator_core.ops.dispatch_emit import kept_work
 from coordinator_core.ops.dispatch_emit import run_artifact_ownership as rao
+from coordinator_core.ops.dispatch_emit.tests.test_cross_run_dirt_sweep_red import _store_under_git_sha
 from coordinator_core.ops.dispatch_emit.tests.test_hunk_provenance import (  # noqa: F401 -- `world` is the fixture
     ME,
     PATH,
@@ -34,11 +38,21 @@ def _withhold(world, run: str, text: bytes, *, sizing: str = SIZING) -> None:
     hwi.add_run(world.root, run, [PATH], sizing_rel=sizing, prints={PATH: world.store(text)}, at_ns=1)
 
 
+def _peer_dirt_at_baseline(world, monkeypatch) -> None:
+    """The first stage's `foreign_at_baseline` marker: the recorded evidence that line 2 had another writer."""
+    dirt = _text({2: "PRED"})
+    _store_under_git_sha(monkeypatch, dirt)
+    d = world.root / "state" / "warp" / ME
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "manifest.json").write_text(json.dumps({"foreign_at_baseline": {PATH: kept_work.blob_sha(dirt)}}), encoding="utf-8")
+
+
 def _predecessors(monkeypatch, *runs: str) -> None:
     monkeypatch.setattr(rao, "own_artifact_paths", lambda root, run: rao.OwnArtifacts(predecessors=tuple(runs)))
 
 
 def test_unattributed_without_a_predecessor_withheld_print(refire, monkeypatch):
+    _peer_dirt_at_baseline(refire, monkeypatch)
     _predecessors(monkeypatch, PRED)
     split, _ = hp.peer_split(refire.root, ME, [PATH])
     assert split[PATH]["owner"] == hp.UNKNOWN_OWNER and split[PATH]["lines"] == "2,1"
@@ -53,6 +67,7 @@ def test_same_sizing_predecessor_withheld_hunk_is_the_refires_own(refire, monkey
 
 
 def test_a_hunk_the_withheld_print_does_not_carry_stays_a_peer_finding(refire, monkeypatch):
+    _peer_dirt_at_baseline(refire, monkeypatch)
     _predecessors(monkeypatch, PRED)
     _withhold(refire, PRED, _text({2: "OTHER"}))
     split, _ = hp.peer_split(refire.root, ME, [PATH])
@@ -60,6 +75,7 @@ def test_a_hunk_the_withheld_print_does_not_carry_stays_a_peer_finding(refire, m
 
 
 def test_a_run_that_is_not_a_same_sizing_predecessor_is_not_credited(refire, monkeypatch):
+    _peer_dirt_at_baseline(refire, monkeypatch)
     _predecessors(monkeypatch)
     _withhold(refire, PRED, _text({2: "PRED"}), sizing="state/sizings/2026-11/other.yaml")
     split, _ = hp.peer_split(refire.root, ME, [PATH])

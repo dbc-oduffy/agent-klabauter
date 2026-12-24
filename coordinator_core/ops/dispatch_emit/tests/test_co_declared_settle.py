@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
 from coordinator_core.ops.dispatch_emit import co_declared_settle as cds
@@ -25,7 +26,7 @@ DELIVERY = "docs/delivery/shared.md"
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

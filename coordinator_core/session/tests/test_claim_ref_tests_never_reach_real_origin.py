@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -25,7 +26,7 @@ _FIXTURE_MARKERS = ("--bare", "_claim_path_never_reaches_real_origin")
 
 
 def _git(cwd, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args],
         cwd=str(cwd),
         check=True,

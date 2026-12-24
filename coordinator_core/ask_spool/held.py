@@ -515,16 +515,21 @@ def owner_outlives_marker(root: Path, run_id: str) -> bool:
     return activity > transition
 
 
-def _owner_halted(root: Path, blocker: dict) -> bool:
-    """True when a `run_end` blocker's run holds a terminal marker (halted, superseded, landed or closed): a terminal run holds nothing, so the entry behind it releases. Only `resumed` holds. A live fire holds, and so does an owner that stamped the run after the marker."""
+def _terminal_release(root: Path, blocker: dict) -> Optional[bool]:
+    """None when the blocker is not a `run_end` over a terminal marker; else whether that run has let go: False while a fire is live or the owner stamped the run after the marker."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     ref = str(blocker.get("ref") or "")
     if blocker.get("kind", "run_end") != "run_end" or not ref or ref.startswith(blocker_check.SPOOL_REF_PREFIX):
-        return False
+        return None
     if _terminal_marker(root, ref) is None:
-        return False
+        return None
     return not (halted_run.fire_live(root, ref) or owner_outlives_marker(root, ref))
+
+
+def _owner_halted(root: Path, blocker: dict) -> bool:
+    """True when a `run_end` blocker's run holds a terminal marker (halted, superseded, landed or closed): a terminal run holds nothing, so the entry behind it releases. Only `resumed` holds. A live fire holds, and so does an owner that stamped the run after the marker."""
+    return _terminal_release(root, blocker) is True
 
 
 def evaluate(root: object, header: dict) -> str:
@@ -537,10 +542,14 @@ def evaluate(root: object, header: dict) -> str:
     waiting = False
     for blocker in stage_wait.typed_blockers(header):
         try:
-            released = _owner_halted(base, blocker)
+            released = _terminal_release(base, blocker)
         except Exception:  # noqa: BLE001 -- an unreadable terminal marker falls through to the blocker check
-            released = False
+            released = None
         if released:
+            continue
+        if released is False:
+            # trap: the blocker check reads a driven-but-terminal run as ended, which would fire the entry.
+            waiting = True
             continue
         try:
             verdict = blocker_check.evaluate(base, blocker)

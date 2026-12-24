@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -69,7 +70,7 @@ subprocess.Popen = _popen
 
 
 def _git(args, cwd, **kw):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=str(cwd),
         capture_output=True,

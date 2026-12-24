@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
+from coordinator_core.testing import git_setup
 """
 test_isolation_root_not_honoured_outside_tests.py — regression net for the
 inherited-test-knob misroute.
@@ -96,7 +97,7 @@ def test_inherited_override_does_not_capture_a_real_write(stamped_engine_env: st
     override_root = tempfile.mkdtemp(prefix="inherited-knob-")
     repo_dir = tempfile.mkdtemp(prefix="inherited-knob-repo-")
     try:
-        subprocess.run(
+        git_setup.run(
             ["git", "init", "-q"], cwd=repo_dir, capture_output=True, text=True, timeout=10
         )
         env = dict(os.environ)

@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: `TestResolveTargetRoot`'s two cases spawn a real
 # `git init` because the property under test is `resolve-target-root`'s
@@ -101,7 +102,7 @@ class TestDeriveRepoKey(unittest.TestCase):
 class TestResolveTargetRoot(unittest.TestCase):
     def test_defaults_to_cwd_when_no_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "init", "-q", tmp], check=True)
+            git_setup.run(["git", "init", "-q", tmp], check=True)
             parser = _cli.build_parser()
             args = parser.parse_args(["resolve-target-root", "--arguments", "", "--cwd", tmp])
             buf = []
@@ -112,7 +113,7 @@ class TestResolveTargetRoot(unittest.TestCase):
 
     def test_uses_explicit_root_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "init", "-q", tmp], check=True)
+            git_setup.run(["git", "init", "-q", tmp], check=True)
             parser = _cli.build_parser()
             args = parser.parse_args(
                 ["resolve-target-root", "--arguments", f"--root {tmp}", "--cwd", "/tmp"]

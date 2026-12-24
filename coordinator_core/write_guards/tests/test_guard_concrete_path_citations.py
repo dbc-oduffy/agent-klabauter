@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.write_guards.guard_concrete_path_citations import CLASS, check
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [
@@ -49,7 +50,7 @@ def tmp_target():
 @pytest.fixture()
 def repo_root():
     with tempfile.TemporaryDirectory() as d:
-        subprocess.run(["git", "init", "-q", d], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q", d], check=True, **no_console_passthrough_kwargs())
         yield Path(d)
 
 

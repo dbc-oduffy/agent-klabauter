@@ -32,6 +32,7 @@ from typing import Any, Optional
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import post_commit_tail as m
 from coordinator_core.ops.ceremony.push import PUSH_MODE_NONE, PUSH_MODE_SYNC, PushOutcome
 from ._ceremony_lock_guard import assert_no_ceremony_lock_reintroduction
@@ -457,7 +458,7 @@ def _git_run(repo: Path, *args: str) -> None:
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags()
     )
 
@@ -518,20 +519,20 @@ def test_origin_stub_close_survives_merge_retry_and_keeps_the_follow_up_sha(
         ["git", "clone", "-q", "--branch", "work/rebase-retry", str(origin), str(peer)],
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "peer@t.example"],
         cwd=str(peer), capture_output=True, text=True, check=True, **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "peer"],
         cwd=str(peer), capture_output=True, text=True, check=True, **no_console_creationflags(),
     )
     (peer / "peer.txt").write_text("peer\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "-A"],
         cwd=str(peer), capture_output=True, text=True, check=True, **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "peer commit"],
         cwd=str(peer), capture_output=True, text=True, check=True, **no_console_creationflags(),
     )

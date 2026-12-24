@@ -45,7 +45,7 @@ def _run(profile, verify, *, declared=("docs/audits/dated-record.md",), fix=()):
         if kind == "refute-close":
             return {"confirmed": [{"row": "r0", "new_path": "archive/r0.md"}]}
         if kind == "commit":
-            return {"committed": True, "sha": "0" * 40}
+            return {"committed": True, "sha": "0" * 40, "rows": [{"row_id": "r0", "sha": "0" * 40, "outcome": "closed"}]}
         return {}
 
     result = gc.run_admission(

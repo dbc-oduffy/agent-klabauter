@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,7 +84,7 @@ def _bound(reply: str) -> str:
         + _RAG_BOUND_JS
         + f"\nprocess.stdout.write(JSON.stringify(_ragBound({json.dumps(reply)})));"
     )
-    return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout)
+    return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout)
 
 
 @pytest.mark.parametrize("reply", ["BLOCKED: the corpus is down", "e.g. nothing found. end.Next steps follow."])

@@ -24,17 +24,22 @@ REC = f"state/warp/{RUN_A}"
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel in (A_FILE, B_FILE):
         (root / rel).write_text("X = 0\n", encoding="utf-8")
-    subprocess.run(["git", "add", A_FILE, B_FILE], cwd=root, check=True)
+    subprocess.run(["git", "add", A_FILE, B_FILE], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     (root / A_FILE).write_text("X = 1\n", encoding="utf-8")
     (root / B_FILE).write_text("X = 2\n", encoding="utf-8")
+    seed_blob = subprocess.run(
+        ["git", "rev-parse", f"HEAD:{A_FILE}"], cwd=root, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
     (root / REC / "manifest.json").write_text(
-        json.dumps({"rows": [], "write_baseline": {A_FILE: None}}), encoding="utf-8"
+        json.dumps({"rows": [], "write_baseline": {A_FILE: seed_blob}}), encoding="utf-8"
     )
     hub = tmp_path / "hub"
     monkeypatch.setattr(core, "sessions_dir", lambda *_a, **_k: str(hub))

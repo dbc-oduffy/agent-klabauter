@@ -1132,69 +1132,10 @@ def _needs_base_attribution(tests: Any) -> bool:
     return any(isinstance(i, str) and i for i in tests.get("failing") or [])
 
 
-def attribute_null_baseline(tests: Any, measure: Any = None, base_sha: Optional[str] = None) -> Any:
-    """`tests` with each failing id attributed at the run base, when its leg failed and recorded no baseline method.
-
-    `measure(ids)` returns `(present, failed)` (the ids collectable at the base and those red there) or None
-    when unmeasured; None, a raise, or no `measure` leaves every id `unverified`. An id red at the base is
-    `pre_existing`; one green or absent there is `caused`. The result carries the export-method `baseline`
-    shape, so `charged_status` charges only `caused` and `unverified` ids. Any other `tests` returns unchanged."""
-    if not _needs_base_attribution(tests):
-        return tests
-    ids = list(dict.fromkeys(i for i in tests["failing"] if isinstance(i, str) and i))
-    measured = None
-    reason = "no base measurement available"
-    if measure is not None:
-        try:
-            measured = measure(ids)
-        except Exception as exc:  # noqa: BLE001 -- a mirror-busy or export fault leaves the ids unverified, never pre_existing
-            reason = f"base measurement failed: {exc}"
-    if measured is None:
-        baseline = {"pre_existing": [], "caused": [], "unverified": [{"id": i, "reason": reason} for i in ids]}
-    else:
-        _, red = measured
-        baseline = {
-            "pre_existing": [i for i in ids if i in red],
-            "caused": [i for i in ids if i not in red],
-            "unverified": [],
-        }
-    baseline = {"method": NULL_BASELINE_METHOD, "base_sha": base_sha, **baseline}
-    log = getattr(measure, "base_log", None)
-    if measured is not None and baseline["pre_existing"] and isinstance(log, str) and Path(log).is_file():
-        # `completion_receipts.verdict.baseline_clears` and the digest read this evidence off the named base log.
-        baseline["evidence"] = list(baseline["pre_existing"])
-        baseline["base_log"] = log
-        baseline["base_root"] = getattr(measure, "base_root", None)
-    return {**tests, "baseline_method": "export", "baseline": baseline}
-
-
-def _base_export_measure(repo_root: Path, run_key: str, base_sha: str) -> Any:
-    """The `measure` callable that re-runs ids once in a clean export of `base_sha` under the run's scratch dir."""
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-
-    def measure(ids: List[str]) -> Any:
-        import time
-
-        from coordinator_core.ops.dispatch_emit import retest_targeted as rt
-        from coordinator_core.testing import baseline_export
-
-        export_root = le.run_export_root(repo_root, run_key).with_name("export-null-baseline")
-        try:
-            le.build_head_export(repo_root, export_root, [], base_sha)
-            return rt._measure(
-                rt._run_argv, export_root, ids, export_root.with_name("null-baseline.log"),
-                time.monotonic() + rt.RETEST_CHILD_TIMEOUT_SECS,
-            )
-        finally:
-            baseline_export.remove(export_root)
-
-    measure.base_log = str(le.run_export_root(repo_root, run_key).with_name("null-baseline.log"))
-    measure.base_root = str(le.run_export_root(repo_root, run_key).with_name("export-null-baseline"))
-    return measure
-
-
 def attribute_at_run_base(repo_root: Path, run_key: Optional[str], tests: Any) -> Any:
-    """`attribute_null_baseline` over the run's recorded base sha, measured through the clean export route."""
+    """`tests` with each failing id recorded `unverified` at the run base, when its leg failed and recorded no baseline
+    method: nothing re-runs the base (no clone or export to verify), so no id is ever `pre_existing`. The result carries
+    the export-method `baseline` shape `charged_status` reads. Any other `tests` returns unchanged."""
     if not _needs_base_attribution(tests):
         return tests
     base = None
@@ -1203,10 +1144,12 @@ def attribute_at_run_base(repo_root: Path, run_key: Optional[str], tests: Any) -
             from coordinator_core.ops.dispatch_emit import landing_retest
 
             base = landing_retest.run_base_for(Path(repo_root), run_key, {})
-        except Exception:  # noqa: BLE001 -- an unreadable base measures nothing: the ids stay unverified
+        except Exception:  # noqa: BLE001 -- an unreadable base only leaves `base_sha` unrecorded
             base = None
-    measure = _base_export_measure(Path(repo_root), run_key, base) if base else None
-    return attribute_null_baseline(tests, measure, base)
+    reason = "not re-run at the run base: verification never runs in a clone or export of it"
+    unverified = [{"id": i, "reason": reason} for i in dict.fromkeys(tests["failing"]) if isinstance(i, str) and i]
+    baseline = {"method": NULL_BASELINE_METHOD, "base_sha": base, "pre_existing": [], "caused": [], "unverified": unverified}
+    return {**tests, "baseline_method": "export", "baseline": baseline}
 
 
 def wiring_downgrade(
@@ -1913,7 +1856,7 @@ def _refuse_open_rows(plan_path: str) -> None:
         str(r.get("id")) for r in rows
         if isinstance(r, dict) and r.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS
     ]
-    open_ids = drop_em_discharged(plan_path, text, result.rows, open_ids)
+    open_ids = drop_em_discharged(plan_path, text, rows, open_ids)
     if not rows or open_ids:
         named = ", ".join(open_ids) if open_ids else "no spine rows"
         raise ReverifyRefused(f"rejudge: {plan_path} has rows not coded: {named}")
@@ -2050,7 +1993,7 @@ def emit_rejudge(
     review_record: Optional[str] = None,
 ) -> dict:
     """Emit the judge-only script for a plan whose `review_stamp` records an unmet criterion,
-    whose delivery verdict records one, or that carries no `review_stamp` and has every row coded."""
+    whose delivery verdict records one, or that carries no `review_stamp` and passes `_refuse_open_rows`."""
     from coordinator_core.ops.dispatch_emit.emit import _AGENT_TYPE_HOST_DEGRADED
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs, _write_emission_receipt
     from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN

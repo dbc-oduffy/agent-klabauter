@@ -1,4 +1,4 @@
-"""A composed ask under a host `engineOp` consumes the engine's gate result directly; without one it keeps the scoped relay.
+"""A composed ask under a host `engineOp` consumes the engine's gate result directly; without one it spawns no gate worker.
 
 The whole composed script runs under node at default workflow options, once with an `engineOp` and once without,
 over a presized ask and a raw ask. The archived worker outputs below are the two recorded transcription failures."""
@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 
@@ -16,13 +15,11 @@ import pytest
 from coordinator_core.codex_runner import workflow as codex_workflow
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import OP_ASK_GATE, compose_ask_script
-from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
+from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home, resolved_launcher_path
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.win_portability import no_console_creationflags
-
-_INVOKE = ask_compose._INVOKE
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -135,18 +132,24 @@ def _gate_ops(out: dict) -> list[dict]:
     return [o for o in out["ops"] if o["op"] != "dispatch.stage_rag_gate"]
 
 
-def _relay_params(prompt: str) -> dict:
-    """The JSON object the relay prompt tells the worker to pass to `dispatch.ask_gate`, quote-escapes undone."""
-    m = re.search(r"dispatch\.ask_gate '(\{.*?\})'(?: --repo|` )", prompt, re.S)
-    assert m, prompt[:400]
-    return json.loads(m.group(1).replace("'\"'\"'", "'"))
-
-
 def _halt_reason(out: dict) -> str:
     return out["result"]["halted_by"]["reason"]
 
 
 KINDS = ["presized", "raw"]
+
+
+def _allow_rules() -> list[str]:
+    # `ask_compose._INVOKE` follows the settings home of the calling test, so it is read per call.
+    launcher = resolved_launcher_path()
+    forms = ["coordinator-invoke", ask_compose._INVOKE, launcher, bind_settings_home(ask_compose._INVOKE)]
+    shell_forms = list(forms)
+    if os.name == "nt":
+        backslashed = launcher.replace("/", "\\")
+        shell_forms += ["coordinator-invoke.exe", f"{launcher}.exe", backslashed, f"{backslashed}.exe"]
+    return [f"Bash({form} {OP_ASK_GATE}:*)" for form in forms] + [
+        f"PowerShell({form} {OP_ASK_GATE}:*)" for form in shell_forms
+    ]
 
 
 def test_the_archived_worker_outputs_are_the_recorded_transcription_failures() -> None:
@@ -174,18 +177,14 @@ def test_a_host_engine_op_gets_the_gate_with_no_gate_worker(kind: str, monkeypat
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_without_engine_op_the_scoped_relay_runs_with_the_same_params_and_operation_identity(
-    kind: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    script = _script(kind, monkeypatch)
-    host = _run(script, host=[_M_PLUS_ENGINE_RESULT], replies=_replies(kind))
-    relay = _run(script, host=None, replies=_replies(kind, _M_PLUS_ENGINE_RESULT))
-    assert _gate_ops(relay) == []
-    gate = _gate_agents(relay)
-    assert len(gate) == 1
-    assert gate[0]["options"]["op_id"] == OP_ASK_GATE
-    assert "--repo REPO" in gate[0]["prompt"]
-    assert _relay_params(gate[0]["prompt"]) == _gate_ops(host)[0]["params"]
+def test_without_engine_op_no_gate_worker_relays_the_gate(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = _run(_script(kind, monkeypatch), host=None, replies=_replies(kind, _M_PLUS_ENGINE_RESULT))
+    assert out["ops"] == []
+    assert _gate_agents(out) == []
+    assert "gate-reply-invalid" not in json.dumps(out["result"])
+    # "REPO" is no repository, so a presized ask's compose-time gate fails rather than reaching the unbound halt.
+    expected = {"presized": "the gate failed at compose time", "raw": "no engine op bound"}[kind]
+    assert expected in _halt_reason(out)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -239,13 +238,9 @@ def test_a_32004_is_rerun_once_then_halts_naming_it(kind: str, monkeypatch: pyte
     assert "-32004" in _halt_reason(out)
 
 
-@pytest.mark.parametrize("kind", KINDS)
-def test_the_fallback_relay_runs_a_claude_child_scoped_to_the_declared_operation(
-    kind: str, monkeypatch: pytest.MonkeyPatch, tmp_path
+def test_a_claude_child_run_carries_its_declared_operation_allow_rules(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    script = _script(kind, monkeypatch)
-    out = _run(script, host=None, replies=_replies(kind, _M_PLUS_ENGINE_RESULT))
-    options = _gate_agents(out)[0]["options"]
     seen: list[list[str]] = []
 
     def fake_run(argv, prompt, *, stdout, **_kw):
@@ -256,12 +251,12 @@ def test_the_fallback_relay_runs_a_claude_child_scoped_to_the_declared_operation
     monkeypatch.setattr(codex_workflow, "_run_admitted", fake_run)
     monkeypatch.setattr(codex_workflow, "_save_process", lambda *a, **k: {})
     monkeypatch.setattr(codex_workflow.shutil, "which", lambda *_a, **_k: "claude")
-    agent_options = {k: v for k, v in options.items() if k != "agentType"}
-    codex_workflow.run_agent("p", agent_options, repo_root=tmp_path, artifact_dir=tmp_path / "a", backend="claude")
+    codex_workflow.run_agent(
+        "p", {"label": "x", "op_id": OP_ASK_GATE}, repo_root=tmp_path, artifact_dir=tmp_path / "a", backend="claude",
+    )
     argv = seen[0]
     allowed = [argv[i + 1] for i, a in enumerate(argv) if a == "--allowedTools"]
-    assert allowed == [f"Bash(coordinator-invoke {OP_ASK_GATE}:*)", f"Bash({_INVOKE} {OP_ASK_GATE}:*)",
-                       f"Bash({resolved_launcher_path()} {OP_ASK_GATE}:*)"]
+    assert allowed == _allow_rules()
 
 
 def test_a_claude_child_with_no_declared_operation_gets_no_allowed_tools_rule() -> None:
@@ -269,11 +264,10 @@ def test_a_claude_child_with_no_declared_operation_gets_no_allowed_tools_rule() 
 
 
 def test_the_claude_child_for_the_declared_operation_carries_only_its_allowed_tools_rule() -> None:
-    assert codex_workflow._operation_allow({"op_id": OP_ASK_GATE}) == [
-        "--allowedTools", f"Bash(coordinator-invoke {OP_ASK_GATE}:*)",
-        "--allowedTools", f"Bash({_INVOKE} {OP_ASK_GATE}:*)",
-        "--allowedTools", f"Bash({resolved_launcher_path()} {OP_ASK_GATE}:*)",
-    ]
+    argv = codex_workflow._operation_allow({"op_id": OP_ASK_GATE})
+    assert argv[::2] == ["--allowedTools"] * (len(argv) // 2)
+    rules = argv[1::2]
+    assert rules == _allow_rules()
     assert codex_workflow._operation_allow({}) == []
     with pytest.raises(codex_workflow.AgentFailed):
         codex_workflow._operation_allow({"op_id": "dispatch.ask_gate:* Bash"})

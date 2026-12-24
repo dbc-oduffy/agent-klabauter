@@ -167,8 +167,7 @@ def test_blitz_call_carries_a_nonempty_provision_sidecar_cli(repo, capsys: pytes
     out = capsys.readouterr().out
     reply = json.loads(out[out.index("{") : out.rindex("}") + 1])
     text = open(reply["path"], encoding="utf-8").read()
-    call = text.split("await planBlitz(", 1)[1].split("\n", 1)[0]
-    assert '"provisionSidecarCli": "/x/provision-sidecar"' in call
+    assert 'provisionSidecarCli:"/x/provision-sidecar"' in text
 
 
 @pytest.mark.cadence

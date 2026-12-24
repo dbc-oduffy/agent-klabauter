@@ -127,6 +127,8 @@ def test_classifier_docs_only() -> None:
 def test_failed_ids_parse() -> None:
     text = "FAILED a/t.py::test_x - boom\nPASSED b\nFAILED a/t.py::test_y[1]\n"
     assert srr.parse_failed_ids(text) == ["a/t.py::test_x", "a/t.py::test_y[1]"]
+    spaced = "FAILED a/t.py::test_x[rm -rf ./a] - assert [1] == [2]\nFAILED a/t.py::test_x[b c]\nFAILED a/t.py::test_x[d[0] e] - E [z]\n"
+    assert srr.parse_failed_ids(spaced) == ["a/t.py::test_x[rm -rf ./a]", "a/t.py::test_x[b c]", "a/t.py::test_x[d[0] e]"]
     assert srr.parse_failed_ids("all good\n") is None
 
 

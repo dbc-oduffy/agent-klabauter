@@ -527,6 +527,10 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     # re-emit the retired-name advisory into these tests' captured stderr.
     monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
+    # An unstamped root is not an engine: run() refuses it and falls to the registry.
+    (agent_klabauter_root / "coordinator_core").mkdir(parents=True)
+    for stamp in ("_engine_stamp", "_engine_source_head"):
+        (agent_klabauter_root / "coordinator_core" / stamp).write_text("0" * 40 + "\n", encoding="utf-8")
 
     agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib"
     ch_bin = agent_klabauter_lib / "claude-home"
@@ -1071,6 +1075,8 @@ def test_resolve_coordinator_root_content_root_pointer_rung_uses_userprofile(tmp
     userprofile_home.mkdir()
     monkeypatch.setenv("USERPROFILE", str(userprofile_home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home-absent"))
+    # POSIX Path.home() ignores USERPROFILE, so without this the registry rung reads the real home.
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry-absent"))
 
     coordinator_dir = userprofile_home / "coordinator"
     coordinator_dir.mkdir()

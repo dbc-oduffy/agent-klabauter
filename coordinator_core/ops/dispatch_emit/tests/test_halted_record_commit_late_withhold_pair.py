@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_commit_halt_keeps_own_
 from coordinator_core.ops.dispatch_emit.tests.test_commit_halt_keeps_own_files_in_tree import (  # noqa: F401
     repo as kept_repo,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -188,22 +189,22 @@ def test_a_head_that_moves_under_a_cas_retry_restamps_evicted_heads_from_the_com
 
     out = hrc.commit_halted_record(kept_repo, kept_repo, params)
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert out.get("evicted_head_restamped") == [kept.OWN_PY], out
     heads = _stamped_heads(kept_repo, kept.REC)
     for rel in (kept.OWN_PY, kept.OWN_MD):
-        assert heads[rel] == _tree_blob(kept_repo, out["sha"], rel), (rel, heads)
-    assert f"{kept.REC}/evicted.json" not in _git(["ls-tree", "-r", "--name-only", out["sha"]], kept_repo)
-    assert _git(["rev-parse", "HEAD"], kept_repo).strip() == out["sha"], "the restamp lands no second commit"
+        assert heads[rel] == _tree_blob(kept_repo, sha, rel), (rel, heads)
+    assert f"{kept.REC}/evicted.json" not in _git(["ls-tree", "-r", "--name-only", sha], kept_repo)
+    assert _git(["rev-parse", "HEAD"], kept_repo).strip() == sha, "the restamp lands no second commit"
 
 
 def test_an_unmoved_head_restamps_nothing(kept_repo, monkeypatch) -> None:
     monkeypatch.setattr(hrc, "_run_written", lambda *_a, **_k: [kept.OWN_PY, kept.OWN_MD])
     out = hrc.commit_halted_record(kept_repo, kept_repo, kept._stage_run(kept_repo))
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert "evicted_head_restamped" not in out
     heads = _stamped_heads(kept_repo, kept.REC)
     for rel in (kept.OWN_PY, kept.OWN_MD):
-        assert heads[rel] == _tree_blob(kept_repo, out["sha"], rel)
+        assert heads[rel] == _tree_blob(kept_repo, sha, rel)
 

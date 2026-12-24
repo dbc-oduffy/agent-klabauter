@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.research_close import _handler
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -24,7 +25,7 @@ SCOUT = "coordinator:research-scout"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     ).stdout.strip()
@@ -146,26 +147,30 @@ def test_mixed_run_commits_with_a_roles_file_under_an_installed_root(env, tmp_pa
     assert _excused(out) == {"specialist:2": "halted_segment", "scout:1": "rescout"}
 
 
+def _flagged(out: dict) -> list[str]:
+    assert out["committed"] is True and "halted" not in out, out
+    assert out["rag_use"]["verdict"] == rag_use.RAG_NOT_USED
+    return [w["agent_id"] for w in out["rag_use"]["per_worker"] if w["verdict"] == "fail"]
+
+
 @pytest.mark.parametrize("with_file", [False, True])
-def test_a_live_silent_claim_role_still_refuses_and_names_only_that_agent(env, tmp_path, with_file):
+def test_a_live_silent_claim_role_is_flagged_and_names_only_that_agent(env, tmp_path, with_file):
     if with_file:
         _install_roles_file(tmp_path, env)
     _mixed_run(env)
     env.add("specialist:3", SPECIALIST, 0)
-    head = _git(env.repo, "rev-parse", "HEAD")
     out = env.close()
-    assert out["exit_code"] == 0 and out["committed"] is False
-    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a7"]
-    assert _git(env.repo, "rev-parse", "HEAD") == head
+    assert out["exit_code"] == 0
+    assert _flagged(out) == ["a7"]
 
 
 def test_halted_segment_agent_is_not_excused_without_the_halted_segments_param(env):
     env.add("specialist:1", SPECIALIST, 3)
     env.add("specialist:2", SPECIALIST, 0, "seg-halt")
+    (env.repo.parent / "scratch-run" / "seg-halt").mkdir()
+    (env.repo.parent / "scratch-run" / "seg-halt" / "late.md").write_text("late output\n")
     out = env.close(halted_segments=[])
-    assert out["committed"] is False
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a2"]
+    assert _flagged(out) == ["a2"]
 
 
 def test_a_scouts_tier_close_still_excuses_by_the_callers_segment_dirs(env):
@@ -192,44 +197,46 @@ def test_a_web_only_run_in_a_ue_repo_commits_with_silent_workers(env, scratch, m
 
 
 @pytest.mark.parametrize("line", ["Target: repo `/some/repo`", "1. Target: unreal", "## Research\n\nrepo target: /r"])
-def test_a_run_whose_ask_names_the_repo_or_corpus_still_halts_in_a_ue_repo(env, scratch, monkeypatch, line):
+def test_a_run_whose_ask_names_the_repo_or_corpus_is_still_gated_in_a_ue_repo(env, scratch, monkeypatch, line):
     _ue_tier(monkeypatch)
     (scratch / "ask.md").write_text(f"{line}\nHow is X read?\n")
     env.add("specialist:1", SPECIALIST, 0)
-    out = env.close(halted_segments=[])
-    assert out["committed"] is False
-    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    out = env.close(halted_segments=[], segment_dirs=["seg-live"])
+    assert _flagged(out) == ["a1"]
 
 
-def test_an_ask_without_a_target_line_still_halts_in_a_ue_repo(env, scratch, monkeypatch):
+def test_an_ask_without_a_target_line_is_still_gated_in_a_ue_repo(env, scratch, monkeypatch):
     _ue_tier(monkeypatch)
     (scratch / "ask.md").write_text("How is eye colour read from ordinary photos?\n")
     env.add("specialist:1", SPECIALIST, 0)
-    out = env.close(halted_segments=[])
-    assert out["committed"] is False
-    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    out = env.close(halted_segments=[], segment_dirs=["seg-live"])
+    assert _flagged(out) == ["a1"]
 
 
-def test_a_run_with_no_source_record_still_halts_in_a_ue_repo(env, monkeypatch):
+def test_a_run_with_no_source_record_is_still_gated_in_a_ue_repo(env, monkeypatch):
     _ue_tier(monkeypatch)
     env.add("specialist:1", SPECIALIST, 0)
-    out = env.close(halted_segments=[])
-    assert out["committed"] is False
-    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    out = env.close(halted_segments=[], segment_dirs=["seg-live"])
+    assert _flagged(out) == ["a1"]
 
 
-@pytest.mark.parametrize(("research", "halts"), [
+@pytest.mark.parametrize(("research", "gated"), [
     ("value_class: scouts\n  appetite: medium\n  sources: [web]\n", False),
     ("value_class: scouts\n  appetite: medium\n", False),
     ("value_class: corpus\n  appetite: medium\n  sources: [web, repo]\n", True),
     ("value_class: scouts\n  appetite: medium\n  sources: [web]\n  targets: [{source: repo, ref: .}]\n", True),
     ("value_class: scouts\n  appetite: medium\n  seeds: [{kind: repo, url: x}]\n", True),
 ])
-def test_the_sizing_research_block_decides_whether_the_repo_is_a_source(env, monkeypatch, research, halts):
+def test_the_sizing_research_block_decides_whether_the_repo_is_a_source(env, monkeypatch, research, gated):
     _ue_tier(monkeypatch)
-    (env.repo / "sizing.yaml").write_text(f"intent: x\nresearch:\n  {research}")
-    _git(env.repo, "add", "sizing.yaml")
+    rel = "state/sizings/sizing.yaml"
+    (env.repo / rel).parent.mkdir(parents=True)
+    (env.repo / rel).write_text(f"intent: x\nresearch:\n  {research}")
+    _git(env.repo, "add", rel)
     _git(env.repo, "commit", "-q", "-m", "sizing")
     env.add("specialist:1", SPECIALIST, 0)
-    out = env.close(halted_segments=[], sizing="sizing.yaml")
-    assert out.get("halted") == (rag_use.HALT_PROJECT_RAG_UNUSED if halts else None), out
+    out = env.close(halted_segments=[], segment_dirs=["seg-live"], sizing=rel)
+    if gated:
+        assert _flagged(out) == ["a1"]
+    else:
+        assert out["committed"] is True and "rag_use" not in out, out

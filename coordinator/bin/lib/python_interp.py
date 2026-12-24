@@ -62,7 +62,7 @@ def unimatrix_python(
     if pin_value:
         return pin_value
     if (platform or sys.platform) == "darwin":
-        check = is_executable or (lambda p: os.path.isfile(p) and os.access(p, os.X_OK))
+        check = is_executable or (lambda p: os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK)))
         for cand in homebrew:
             if check(cand):
                 return cand

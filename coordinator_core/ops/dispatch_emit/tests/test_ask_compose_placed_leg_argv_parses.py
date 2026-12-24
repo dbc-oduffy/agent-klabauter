@@ -65,7 +65,7 @@ def script_without_residual_staging() -> str:
     return _compose(residual=False)
 
 
-_CONST_LINE = re.compile(r"^const (?:_PFC?\d+|_RX0|_readStagedPrompt) = .*;$", re.MULTILINE)
+_CONST_LINE = re.compile(r"^const (?:_PFC?\d+|_RX0|_readStagedPrompt|_placeRunRules|_placeOutcome) = .*;$", re.MULTILINE)
 
 
 def _prefix(script: str, leg: str, extra: str, row: dict) -> str:

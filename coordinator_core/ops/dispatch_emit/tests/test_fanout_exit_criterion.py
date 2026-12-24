@@ -22,7 +22,7 @@ from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from coordinator_core.ops.dispatch_emit.fanout_cost import BASES, STARTUP_TOKENS_PER_AGENT, read_fanout
 from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, literal_pool_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -204,6 +204,9 @@ _HARNESS = """
 const calls = [];
 const log = () => {};
 const REPO_ROOT = 'REPO';
+const _gate = {};
+let _execLaunched = 0;
+const _widenOf = {};
 const _manifest = %(manifest)s;
 const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => '';
 const _rowSidecar = () => '';
@@ -249,6 +252,7 @@ def test_ask_six_same_wave_rows_stage_into_fewer_groups_and_the_script_runs_one_
     marker = "await _commitWave(w, _waveIds);"
     block = script[start:script.index(marker, start) + len(marker)] + "\n  }"
     reply = "\n".join(f"{r.id}: DONE ok" for r in rows)
+    block = literal_pool_decls(script) + "\n" + block
     program = _HARNESS % {
         "manifest": json.dumps({**manifest.to_json(), "error": None}), "reply": json.dumps(reply), "block": block,
     }

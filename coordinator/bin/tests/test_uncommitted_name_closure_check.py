@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 SCRIPT = Path(__file__).resolve().parents[1] / "uncommitted-name-closure-check.py"
 _NOCONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -16,7 +17,7 @@ _ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_CO
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=_ENV, creationflags=_NOCONSOLE)
+    r = git_setup.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=_ENV, creationflags=_NOCONSOLE)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
 

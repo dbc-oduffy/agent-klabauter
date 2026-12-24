@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ipc as ipc
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.push_outstanding as po
 from coordinator_core.ops.ceremony import push_ceiling
 from coordinator_core.ops.ceremony.push import PUSH_RETRY_BUDGET_SECS, PushOutcome
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

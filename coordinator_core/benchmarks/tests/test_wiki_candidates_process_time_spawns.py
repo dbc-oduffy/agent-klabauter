@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import wiki_candidates_process_time as bench
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -16,7 +17,7 @@ _OP = f"ceremony.{_SUFFIX}"
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

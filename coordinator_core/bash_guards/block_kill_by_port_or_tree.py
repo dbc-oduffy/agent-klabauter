@@ -824,10 +824,10 @@ def _deny_record(label: str, where: str) -> Any:
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer
 
     place = f" in script {where}" if where else ""
+    offer = "coordinator-invoke proc.stop_own_child '{\"pid\":<pid>}'"
     text = (
-        f"BLOCKED: {label}{place}. A kill chosen by port, name or process tree reaches jobs this "
-        f"session never spawned. {ANCHOR}. "
-        f"Instead: `coordinator-invoke proc.stop_own_child '{{\"pid\":<pid>}}'` (any pid in your own process tree: a descendant of your agent session)."
+        f"BLOCKED: {label}{place} can reach other sessions' jobs. {ANCHOR}. "
+        f"Instead: `{offer}` (your own process tree)."
     )
     return _build(
         GUARD_NAME,
@@ -835,7 +835,7 @@ def _deny_record(label: str, where: str) -> Any:
         em_text=text,
         members=(
             AdaptableOffer(
-                template="kill <pid> (taskkill /PID <pid>, Stop-Process -Id <pid>) with no /T",
+                template=offer,
                 what_to_adapt="<pid>, a pid recorded at spawn (`$!`, `Start-Process -PassThru`, Popen `.pid`)",
             ),
         ),

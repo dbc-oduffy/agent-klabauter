@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -87,7 +88,7 @@ def _make_git_repo(base: Path) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, **_GIT_ENV_BASE}
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", str(base)],
         check=True,
         capture_output=True,
@@ -96,7 +97,7 @@ def _make_git_repo(base: Path) -> Path:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     # checkout -b to avoid relying on init.defaultBranch config variation.
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(base), "checkout", "-b", "main"],
         check=True,
         capture_output=True,
@@ -104,7 +105,7 @@ def _make_git_repo(base: Path) -> Path:
         env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    subprocess.run(
+    git_setup.run(
         [
             "git", "-C", str(base),
             "commit", "--allow-empty", "-m", "initial: invoke-smoke test setup",
@@ -524,12 +525,12 @@ class TestReviewTrailWriteInvoke:
         env = {**os.environ, **_GIT_ENV_BASE}
         smoke_session_id = "smoke-review-sess-01234567"
         (repo / "smoke-file.txt").write_text("first\n", encoding="utf-8")
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), "add", "smoke-file.txt"],
             check=True, capture_output=True, text=True, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        subprocess.run(
+        git_setup.run(
             [
                 "git", "-C", str(repo), "commit", "-m",
                 f"smoke: first commit\n\nSession-Id: {smoke_session_id}",
@@ -544,12 +545,12 @@ class TestReviewTrailWriteInvoke:
         ).stdout.strip()
 
         (repo / "smoke-file.txt").write_text("second\n", encoding="utf-8")
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), "add", "smoke-file.txt"],
             check=True, capture_output=True, text=True, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        subprocess.run(
+        git_setup.run(
             [
                 "git", "-C", str(repo), "commit", "-m",
                 f"smoke: second commit\n\nSession-Id: {smoke_session_id}",

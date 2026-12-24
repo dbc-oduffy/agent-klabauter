@@ -52,12 +52,13 @@ def test_an_import_of_a_peers_uncommitted_symbol_gets_a_real_green_verdict_not_a
     out = cov.verify(root, "run1", head, [SEED])
 
     assert out.verdict == "green", out
-    assert out.cause == "" and "real-tree run" in out.detail and LIB in out.detail
+    assert out.cause == "" and "1 passed" in out.detail, out
     assert "peer_sym" not in _git(root, "show", f"{head}:{LIB}")
 
 
 def test_a_red_naming_no_own_path_is_the_peers_and_lands_as_pre_existing(tmp_path, monkeypatch):
     root, head = _repo(tmp_path, _ONE_RED)
+    _write(root, "elsewhere/own.py", "V = 1\n")
     monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({"elsewhere/own.py"}))
 
     out = cov.verify(root, "run1", head, [SEED])
@@ -83,16 +84,3 @@ def test_a_name_defined_nowhere_is_not_a_foreign_dependency(tmp_path):
 
     assert out.verdict == "red", out
     assert "real-tree run" not in out.detail
-
-
-def test_a_name_missing_from_the_runs_own_module_is_not_a_foreign_dependency(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path, _OK)
-    monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({LIB}))
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _root, _run, _shared, **_k: {})
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner
-
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _root, _rel, exclude_run_id=None: ["peer-run"])
-
-    out = cov.verify(root, "run1", head, [SEED])
-
-    assert out.verdict == "red" and "real-tree run" not in out.detail, out

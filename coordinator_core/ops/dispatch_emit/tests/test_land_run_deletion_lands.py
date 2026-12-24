@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run
-from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit import hand_edit_record, land_run
+from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path, record_dir
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import RUN_DIRT_UNCOMMITTED, _withhold_run_dirt
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
     RUN,
@@ -35,6 +35,7 @@ def _delete_declared_a(root):
     _git(root, "add", "a.py")
     _git(root, "commit", "-q", "-m", "track a.py")
     (root / "a.py").unlink()
+    hand_edit_record.record_deletion(record_dir(root, RUN), "a.py")
 
 
 def test_a_declared_deletion_the_record_removes_lands_in_one_commit(repo):  # noqa: F811

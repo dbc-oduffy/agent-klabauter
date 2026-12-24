@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.tests.conftest import stub_own_write_claims
 from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot as snap
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -31,7 +32,7 @@ PEERS = [f"peer/dir_{i % 5}/file_{i}.txt" for i in range(50)]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

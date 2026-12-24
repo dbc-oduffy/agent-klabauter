@@ -236,7 +236,7 @@ def test_windows_vibe_hands_only_redirected_streams_to_the_child(monkeypatch):
     monkeypatch.setattr(vc.subprocess, "run",
                         lambda argv, **kw: calls.append(kw) or type("R", (), {"returncode": 5})())
     assert vc.exec_vibe(["vibe"]) == 5
-    assert calls == [{"stdout": out}]
+    assert calls == [{"stdout": out, "creationflags": 0}]
 
 
 def test_the_thinking_level_is_exported_for_the_status_companion_and_absent_when_unset(monkeypatch):

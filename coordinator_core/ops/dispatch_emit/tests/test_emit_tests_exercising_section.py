@@ -1,11 +1,13 @@
 """`emit_script` renders the tests-exercising section into row briefs through the one widening grep."""
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import dispatch_row_lint, test_import_table
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.emit import emit_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from pathlib import Path
@@ -17,7 +19,7 @@ OUTSIDE = "Outside your writes: run, do not edit:"
 
 
 def _git(repo, *args) -> None:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args],
         cwd=repo,
         capture_output=True,
@@ -52,10 +54,23 @@ def _repo(tmp_path, files, rows):
     return repo
 
 
+def _row_bodies(repo, script) -> str:
+    """The row bodies the script reads at run time, from the stage readers it names by path."""
+    texts = []
+    for reader in sorted((repo / "scratch" / "stage-readers").glob("*.js")):
+        if reader.name not in script:
+            continue
+        literal = reader.read_text(encoding="utf-8").split("\nreturn ", 1)[1].rstrip().rstrip(";")
+        texts.extend(text for _, _, text in json.loads(json.loads(literal))["rows"])
+    assert texts, "the script names no row-body reader"
+    return "\n".join(texts)
+
+
 def _emit(repo) -> str:
-    """The script text with the JS string escapes of newline and quote undone."""
+    """The script text with the JS string escapes of newline and quote undone, then its run-time row bodies."""
     text = emit_script(repo / "p.md", repo_root=repo, **REVIEW_KW)
-    return text.replace("\\n", "\n").replace("\\'", "'").replace("\\\\", "\\")
+    unescaped = text.replace("\\n", "\n").replace("\\'", "'").replace("\\\\", "\\")
+    return f"{unescaped}\n{_row_bodies(repo, text)}"
 
 
 def test_section_appears_for_py_write_a_test_imports(tmp_path: Path) -> None:

@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, List, Mapping, Optional
 
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
+
 LIVE_MEASURE_REASON = "live-measure"
 
 _RESTART = re.compile(
@@ -56,7 +58,7 @@ def classify_live_leg(raw: Mapping[str, Any]) -> Optional[LiveLeg]:
         return None
     if raw.get("em_run") is not True and raw.get("needs_slot") is not True:
         return None
-    acceptance = _text(raw.get("acceptance"))
+    acceptance = strip_glued_pointers(_text(raw.get("acceptance")))
     text = "\n".join(t for t in (_text(raw.get("body")), acceptance) if t)
     restart: Optional[str] = None
     measure: Optional[str] = None

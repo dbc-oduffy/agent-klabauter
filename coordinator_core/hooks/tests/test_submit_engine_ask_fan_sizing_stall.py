@@ -1,4 +1,4 @@
-"""A multi-ask child whose sizing read stalls defers its emit to the launcher; a retry reuses the minted parent."""
+"""A multi-ask child whose sizing read stalls is still emitted into the launcher; a retry reuses the minted parent."""
 
 from __future__ import annotations
 
@@ -47,23 +47,26 @@ def _sizing_files(root: Path) -> set:
     return {p.name for p in (root / "state" / "sizings").glob("*.yaml")}
 
 
-def test_a_stalled_child_sizing_read_defers_its_emit_and_still_writes_the_launcher(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stalled_child_sizing_read_still_hands_each_child_off(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     emitted: list = []
-    inner = mod._default_emit
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: emitted.append(params["reserved_run_id"]) or inner(params, root))
+    handed: list = []
+    monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: launch is None)
+    monkeypatch.setattr(mod, "_default_emit", lambda params, root: emitted.append(params))
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((run_id, params)) or True)
     stalled = _stall_first_child(monkeypatch)
 
     env = _submit(repo, _asks())
 
-    script = _script(env)
     assert "Re-submit once" not in json.dumps(env)
-    assert Path(script).is_file()
-    text = Path(script).read_text(encoding="utf-8")
+    assert Path(_script(env)).is_file()
     runs = _runs(repo, _parents(repo)[0])
     assert stalled and emitted == []
-    deferred = [e for e in json.loads(text.split("const EMITTED = ")[1].split(";\n")[0]) if e.get("deferred")]
-    assert sorted(e["run_id"] for e in deferred) == sorted(runs)
-    assert all((repo / e["path"]).is_file() for e in deferred)
+    assert sorted(run_id for run_id, _ in handed) == sorted(runs)
+    assert not any(mod._DEFER_EMIT_KEY in params for _, params in handed)
+    from coordinator_core.hooks.tests import test_submit_engine_ask_minted_parent_reuse as reuse
+
+    reuse.assert_complete_hand_offs(repo, handed, reuse.SID, [w for a in _asks() for w in a["writes"]])
+    reuse.assert_child_writes_script(repo, *handed[0])
 
 
 def test_a_deferred_child_params_never_carry_the_defer_marker(repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,8 +154,10 @@ def _one_ready_run_with_a_hung_sizing_read(monkeypatch) -> Event:
 def test_a_hung_slice_sizing_read_on_the_asks_path_proceeds_on_the_fan_out_run_id(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     release = _one_ready_run_with_a_hung_sizing_read(monkeypatch)
     emitted: list = []
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: emitted.append(params["reserved_run_id"]) or {
-        "path": f"scratch/warp/{params['reserved_run_id']}.workflow.mjs", "run_id": params["reserved_run_id"], "fire_args": {}})
+    handed: list = []
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((run_id, params)) or True)
+    monkeypatch.setattr(mod, "_mint_run", lambda params, root: emitted.append(params["reserved_run_id"]) or {
+        "ok": True, "run_id": params["reserved_run_id"]})
     try:
         env = _submit(repo, _asks())
     finally:
@@ -161,6 +166,12 @@ def test_a_hung_slice_sizing_read_on_the_asks_path_proceeds_on_the_fan_out_run_i
     assert "Re-submit once" not in json.dumps(env)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert emitted == [_runs(repo, _parents(repo)[0])[0]]
+    from coordinator_core.hooks.tests.test_submit_engine_ask_minted_parent_reuse import SID
+
+    ((run_id, params),) = handed
+    assert run_id == emitted[0] == params["reserved_run_id"], params
+    assert params["ask"] is True and (repo / params["sizing_path"]).is_file(), params
+    assert params["session_id"] == SID, params
 
 
 def test_a_resubmit_over_the_still_in_flight_first_read_is_not_the_dead_end_refusal(repo, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,11 +7,14 @@ never writes a pid; the runner child writes pid/pid_start and state=running as i
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import contextlib
+import contextvars
 import json
 import os
 import time
 from pathlib import Path
-from typing import Callable, Optional, TypedDict, Union
+from typing import Callable, Iterator, Optional, TypedDict, Union
 
 from coordinator_core.ops.ceremony.push import (  # noqa: F401 -- re-exported budget constants
     CADENCE_PUSH_ATTEMPT_BUDGET_SECS,
@@ -156,11 +159,54 @@ def branch_block_reason(root: Path, branch: str) -> Optional[str]:
     return reason
 
 
+#: The repos of the `one_process` block being run, or None outside one.
+_batch: contextvars.ContextVar = contextvars.ContextVar("push_job_batch", default=None)
+
+
+def _spawn(roots: list) -> bool:
+    from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+
+    return bool(spawn_detached(_ENGINE_ROOT, JOB_SCRIPT, [arg for root in roots for arg in ("--repo", str(root))]))
+
+
+def _spawn_failed(root: Path, record: dict) -> None:
+    record["state"] = STATE_QUEUED
+    record["last_stderr"] = "spawn failed"
+    _write_job(root, record)
+
+
+@contextlib.contextmanager
+def one_process() -> Iterator[list]:
+    """Every `launch_push_job` inside the block shares one runner process, started when the block ends.
+
+    A worker thread takes part when it runs in a copy of this context. Each repo keeps its own job file; one
+    that another sweep launched anew meanwhile is left to it. Yields a list that holds, after the block, the
+    repos whose start failed; each is state=queued, as with a single launch. Never raises."""
+    batch: list = []
+    failed: list = []
+    token = _batch.set(batch)
+    try:
+        yield failed
+    finally:
+        _batch.reset(token)
+        batch = [(root, record) for root, record in batch
+                 if (read_push_job(root) or record).get("launched_at") == record["launched_at"]]
+        if batch:
+            try:
+                started = _spawn([root for root, _record in batch])
+            except Exception:  # noqa: BLE001 -- the sweep must never see a raise from the launcher
+                started = False
+            for root, record in batch if not started else ():
+                failed.append(root)
+                with contextlib.suppress(Exception):
+                    _spawn_failed(root, record)
+
+
 def launch_push_job(root: Union[Path, str]) -> str:
     """Spawn the detached push job for the repo at *root*. Returns "in_flight" when a live job (a running
     record with a live pid, or a launching record inside PUSH_JOB_LAUNCH_GRACE_SECS) already exists,
     "failed" when the spawn failed (the record becomes state=queued, last_stderr "spawn failed"), else
-    "launching". Never raises."""
+    "launching". Inside `one_process` the spawn waits for the end of the block. Never raises."""
     try:
         root_path = Path(root)
         job = read_push_job(root_path)
@@ -182,12 +228,11 @@ def launch_push_job(root: Union[Path, str]) -> str:
             "launched_sha": sha,
         }
         _write_job(root_path, record)
-        from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
-
-        if not spawn_detached(_ENGINE_ROOT, JOB_SCRIPT, ["--repo", str(root_path)]):
-            record["state"] = STATE_QUEUED
-            record["last_stderr"] = "spawn failed"
-            _write_job(root_path, record)
+        batch = _batch.get()
+        if batch is not None:
+            batch.append((root_path, record))
+        elif not _spawn([root_path]):
+            _spawn_failed(root_path, record)
             return LAUNCH_FAILED
         return STATE_LAUNCHING
     except Exception:  # noqa: BLE001 -- the sweep must never see a raise from the launcher
@@ -319,12 +364,29 @@ def run_job(root: Union[Path, str]) -> int:
     return 0
 
 
+def _run_beside_others(root: str) -> int:
+    """`run_job` for one repo of several. A crash must not leave state=running under a pid that lives on for the
+    other repos, so it becomes state=queued with the error."""
+    try:
+        return run_job(root)
+    except Exception as exc:  # noqa: BLE001 -- the other repos go on
+        record = read_push_job(root) or {}
+        record.update(state=STATE_QUEUED, last_stderr=f"{type(exc).__name__}: {exc}"[-_MAX_STDERR_CHARS:])
+        with contextlib.suppress(Exception):
+            _write_job(root, record)
+        return 1
+
+
 def main(argv: Optional[list] = None) -> int:
-    """Runner entry: push the repo named by `--repo` with retry and backoff, recording state in the job file."""
+    """Runner entry: push each repo named by a `--repo` with retry and backoff, recording state in its own job
+    file. Several repos run side by side, so a slow remote holds up no other repo. Exit 1 when one failed."""
     parser = argparse.ArgumentParser(description="Detached cadence push job")
-    parser.add_argument("--repo", required=True)
-    args = parser.parse_args(argv)
-    return run_job(args.repo)
+    parser.add_argument("--repo", required=True, action="append")
+    repos = parser.parse_args(argv).repo
+    if len(repos) == 1:
+        return run_job(repos[0])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(repos), thread_name_prefix="push-job") as pool:
+        return max(pool.map(_run_beside_others, repos))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,15 @@ from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT
 from coordinator_core.win_portability import no_console_creationflags
 
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The composed script is asserted as formatted text, so the overflow minifier and the runner cap are lifted."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _GUARD_OPEN = "  if (!_halted && (!_reviewPrep ||"
 _SHA = "818bc8a55f"

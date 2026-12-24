@@ -54,6 +54,7 @@ _KEYS = {
     "plan.stamp_prepped": "by plan plan_path",
     "plan.status_done": "plan",
     "plan.tasks.mutate": "action actor added_scope admit_run_id case_against chunk command commit condition delivered_via disposition disposition_detail disposition_ref evidence gate_index gate_kind host id measured_sha measured_tree met note observation_id output owner_repo plan_path reason ref resolves task text ue_report updates verb verdict writes",
+    "requirement_register.stall_report": "jp_id today",
     "roadmap.baton_backfill": "batons dry_run met_by",
     "roadmap.blitz_land": "branch limit shipped_in wave_result",
     "roadmap.blitz_stage": "approval branch commit edges_path interaction_mode read_gate_report read_staged roadmap trail_dir",

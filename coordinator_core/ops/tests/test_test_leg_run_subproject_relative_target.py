@@ -8,7 +8,10 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
+from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 RUN = "run-subproject-relative"
 SUB = "tools/likeness-prototype"
@@ -24,12 +27,12 @@ def _write(path: Path, text: str) -> None:
 def _repo(tmp_path: Path, declared: list[str]) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    init_repo_from_template(repo)
     _write(repo / SUB / "pyproject.toml", "[tool.pytest.ini_options]\n")
     _write(repo / SUB / "src" / "driver.py", "VALUE = 1\n")
     _write(repo / SUB / BARE, "def test_driver():\n    assert True\n")
-    subprocess.run([*GIT, "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True)
+    git_setup.run([*GIT, "-C", str(repo), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _write(repo / "state" / "warp" / RUN / "manifest.json", json.dumps({
         "declared_test_targets": declared,
         "rows": [{"id": "C1", "writes": [f"{SUB}/src/driver.py"]}],
@@ -52,8 +55,8 @@ def test_a_declared_subproject_relative_target_runs_with_no_missing_target(tmp_p
 
 def test_a_declared_untracked_subproject_test_the_run_wrote_runs_with_no_missing_target(tmp_path):
     repo = _repo(tmp_path, [BARE])
-    subprocess.run([*GIT, "-C", str(repo), "rm", "-q", "--cached", f"{SUB}/{BARE}"], check=True)
-    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", "untrack"], check=True)
+    subprocess.run([*GIT, "-C", str(repo), "rm", "-q", "--cached", f"{SUB}/{BARE}"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "-C", str(repo), "commit", "-qm", "untrack"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     manifest = repo / "state" / "warp" / RUN / "manifest.json"
     doc = json.loads(manifest.read_text(encoding="utf-8"))
     doc["rows"][0]["writes"].append(f"{SUB}/{BARE}")
@@ -64,10 +67,11 @@ def test_a_declared_untracked_subproject_test_the_run_wrote_runs_with_no_missing
     assert data["targets_run"] == [f"{SUB}/{BARE}"]
 
 
-def test_a_declared_target_that_exists_nowhere_stays_selected_test_missing(tmp_path):
+def test_a_selected_target_that_exists_nowhere_and_no_row_writes_is_an_undeclared_run_write(tmp_path):
     repo = _repo(tmp_path, ["tests/test_nowhere.py"])
     data = _leg(repo, tmp_path / "leg.json", "tests/test_nowhere.py")
     assert data["tests_run"] == 0
     assert data["status_after"] == "indeterminate"
-    assert data[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_SELECTED_TEST_MISSING
+    assert data[ltt.ZERO_RUN_CAUSE_KEY] == cov.OVERLAY_INCOMPLETE
+    assert "undeclared run write: tests/test_nowhere.py" in data["summary"]
     assert data["missing_targets"] == ["tests/test_nowhere.py"]

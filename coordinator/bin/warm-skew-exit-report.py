@@ -45,8 +45,10 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="emit the skew_exit_summary dict as JSON")
     args = parser.parse_args(argv)
 
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
     from coordinator_core.warm import telemetry
 
     root = Path(args.engine_root) if args.engine_root else _REPO_ROOT

@@ -149,7 +149,7 @@ def _repo_py_files_pruned() -> List[Path]:
     level (rglob descends into scratch/ and .coordinator-local/ before any filter runs)."""
     import os
 
-    skip = {".git", "state", "archive", "scratch", ".coordinator-local", ".project-rag", "node_modules", ".venv", "__pycache__"}
+    skip = {".git", "build", "state", "archive", "scratch", ".coordinator-local", ".project-rag", "node_modules", ".venv", "__pycache__"}
     out: List[Path] = []
     for dirpath, dirnames, filenames in os.walk(_REPO_ROOT):
         dirnames[:] = sorted(d for d in dirnames if d not in skip)

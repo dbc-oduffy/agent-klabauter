@@ -50,7 +50,7 @@ def test_landed_flip_is_committed_in_one_scoped_commit_naming_the_run(halted_rep
     assert RUN in _git(root, "log", "-1", "--format=%B")
     rel = rd.relative_to(root).as_posix()
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert changed == {f"{rel}/halted.json"}
+    assert changed == {f"{rel}/halted.json", f"{rel}/run-outcome.json"}
     assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
 
 
@@ -66,7 +66,7 @@ def test_landed_commit_leaves_prompts_and_a_rewritten_resume_json_local(halted_r
     out = op._handler({"run_id": RUN, "sha": first}, root)
     assert out["ok"] and out["records_commit"] == _git(root, "rev-parse", "HEAD")
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert changed == {f"{rel}/halted.json"}
+    assert changed == {f"{rel}/halted.json", f"{rel}/run-outcome.json"}
     assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
     left = _git(root, "status", "--porcelain", "-uall", "--", rel)
     assert f"{rel}/resume.json" in left and f"{rel}/prompts/sub/p.md" in left

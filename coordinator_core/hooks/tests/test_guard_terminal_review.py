@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import guard_terminal_review as m
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks._envelope import post_advisory
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -22,7 +23,7 @@ def _iso(minutes: int) -> str:
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo,
         check=True,
@@ -46,7 +47,7 @@ def _commit_env(repo, args, minutes: int):
     iso = _iso(minutes)
     env["GIT_AUTHOR_DATE"] = iso
     env["GIT_COMMITTER_DATE"] = iso
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=repo,
         check=True,

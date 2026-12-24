@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_state import IndexParseError, UnmergedIndexEntryError, read_index
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import workday_start_step0_reconcile as mod
 
 
@@ -187,7 +188,7 @@ def test_unmerged_entry_conflict_prints_no_splitindex_caveat(monkeypatch, tmp_pa
 @pytest.mark.cadence
 def test_real_conflicted_repo_raises_unmerged_subclass(tmp_path):
     def git(*args, check=True):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args],
             cwd=tmp_path,
             capture_output=True,

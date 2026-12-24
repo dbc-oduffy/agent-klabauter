@@ -65,6 +65,70 @@ def test_sizing_register_row_text_supplies_the_memo(monkeypatch: pytest.MonkeyPa
     assert f"`source_memo: {_MEMO}`" in ask_compose._source_memo_clause("REPO", None, "state/sizings/x.yaml")
 
 
+def _write_memo(root, body: str, fields: str = "") -> None:
+    path = root / _MEMO
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nstatus: open\n{fields}---\n{body}", encoding="utf-8")
+
+
+def test_composed_script_asks_for_items_and_lists_the_memo_on_disk(tmp_path) -> None:
+    _write_memo(tmp_path, "| id | ask |\n|---|---|\n| F28 | a |\n| F33 | b |\n")
+    script = compose_ask_script(
+        repo_root=str(tmp_path),
+        prompt=f"Fix {_MEMO}",
+        sizing_rel=None,
+        run_id="run-1",
+        session_id=None,
+        ask_source="relayed",
+        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
+        plan_blitz_text="stub",
+        script_path="x.mjs",
+        in_run_commit=True,
+        **REVIEW_KW,
+    )
+    line = _prefix_line(script)
+    assert "source_memo_items: {covered: [...], open: [...]}" in line
+    assert "F28" in line and "F33" in line
+
+
+def test_listed_items_drop_covered_and_keep_recorded_outstanding(tmp_path) -> None:
+    _write_memo(
+        tmp_path,
+        "### F33: done already\n\n### F46: still owed\n",
+        'covered_items: ["F33"]\noutstanding_items: ["found in prose"]\n',
+    )
+    clause = ask_compose._source_memo_clause(str(tmp_path), _MEMO, None)
+    listed = clause.split("Memo items not yet covered: ", 1)[1]
+    assert '"F46", "found in prose"' in listed
+    assert "F33" not in listed
+
+
+def test_item_list_is_capped_with_a_tail(tmp_path) -> None:
+    cap = ask_compose._SOURCE_MEMO_ITEM_CAP
+    _write_memo(tmp_path, "".join(f"- F{n} ask\n" for n in range(1, cap + 3)))
+    clause = ask_compose._source_memo_clause(str(tmp_path), _MEMO, None)
+    assert f'"F{cap}"' in clause and f'"F{cap + 1}"' not in clause
+    assert "2 more; read the memo for the rest" in clause
+
+
+@pytest.mark.parametrize("content", [None, "---\nstatus: [\n---\n- F1 a\n- F2 b\n"])
+def test_unreadable_memo_still_gives_the_instruction_without_a_list(tmp_path, content) -> None:
+    if content is not None:
+        path = tmp_path / _MEMO
+        path.parent.mkdir(parents=True)
+        path.write_text(content, encoding="utf-8")
+    clause = ask_compose._source_memo_clause(str(tmp_path), _MEMO, None)
+    assert "source_memo_items" in clause
+    assert "Memo items not yet covered" not in clause
+
+
+def test_several_memos_carry_the_instruction_and_list_the_first(tmp_path) -> None:
+    _write_memo(tmp_path, "- F1 a\n- F2 b\n")
+    clause = ask_compose._source_memo_clause(str(tmp_path), f"{_MEMO} state/cross-repo/inbox/b.md", None)
+    assert "source_memo_items" in clause
+    assert '"F1", "F2"' in clause
+
+
 def test_unreadable_sizing_yields_no_clause(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*_):
         raise OSError("gone")

@@ -8,6 +8,8 @@ Purpose: enforces that a fixed set of small cross-cutting helpers
 resolve-coordinator-clone) stay byte-identical between the live install copy
 (settings-home/bin/, falling back to the pre-migration ~/.claude/bin/) and
 the source-of-truth template copy shipped under coordinator/templates/bin/
+(`_machine_local.py` alone is compared against the engine tree's own copy,
+`ENGINE_MACHINE_LOCAL_PY`, never the plugin's)
 — so `coordinator/bin/publish.py` ships an up-to-date mirror to consumer
 projects, and so a live install never silently drifts from the fix DoE
 shipped in the template. See coordinator-content-repo coordinator/docs/wiki/portability/portable-code-substrate.md and
@@ -74,11 +76,9 @@ Negative-spec:
       two; the settings-home primary path has its own resolver
       (`coordinator_core._settings_home.settings_home`) with no
       CLAUDE_HOME-appends-.claude behaviour at all.
-    - Template is canonical for EVERY pair, including `_machine_local.py`.
-      There is no longer a live-canonical special case: the retired
-      bash oracle's non-enforced live->template polarity for this one pair
-      is moot now that the direction is reversed for all pairs uniformly —
-      `--fix` copies template->live here exactly like every other pair.
+    - Template is canonical for EVERY pair: `--fix` copies template->live.
+      For `_machine_local.py` the template is the engine's own copy, so the
+      plugin's copy is never compared or installed.
     - `resolve-coordinator-clone` is documented as authored identical on
       both sides by convention (position-independent shim); this module
       does not verify that invariant beyond the same byte-diff check applied
@@ -116,15 +116,13 @@ from pathlib import Path
 from typing import List, Tuple
 
 from coordinator_core._settings_home import settings_home
+from coordinator_core.install._shared import ENGINE_MACHINE_LOCAL_PY
 from coordinator_core.session.declared_writes import declare_write
 
 _PAIRS: List[Tuple[str, str]] = [
     ("claude_machine_local.py", "claude_machine_local.py"),
     ("claude-machine-local.sh", "claude-machine-local.sh"),
     ("claude-machine-local.ps1", "claude-machine-local.ps1"),
-    # _machine_local.py's canonical source is the TEMPLATE, same as every
-    # other pair now that --fix copies template -> live uniformly -- see
-    # module negative-spec (the old live-canonical special case is retired).
     ("_machine_local.py", "_machine_local.py"),
     # resolve-coordinator-clone: position-independent shim, byte-identical
     # live<->template by design (it never reads its own BASH_SOURCE). Both
@@ -209,6 +207,11 @@ def main(argv: List[str]) -> int:
     for live_name, tmpl_name in _PAIRS:
         live_path = os.path.join(live_bin, live_name)
         tmpl_path = os.path.join(templates_bin, tmpl_name)
+        tmpl_label = f"templates/bin/{tmpl_name}"
+        in_use = os.path.isfile(live_path) or os.path.isfile(tmpl_path)
+        if tmpl_name == ENGINE_MACHINE_LOCAL_PY.name and in_use:
+            tmpl_path = str(ENGINE_MACHINE_LOCAL_PY)
+            tmpl_label = f"engine coordinator/templates/bin/{tmpl_name}"
 
         live_exists = os.path.isfile(live_path)
         tmpl_exists = os.path.isfile(tmpl_path)
@@ -232,7 +235,7 @@ def main(argv: List[str]) -> int:
                 # append-integrator-dispositions reference — a report of
                 # what was ACTUALLY written, not an intended surface.
                 declare_write(live_path)
-                print(f"INSTALLED    {live_name} ← templates/bin/{tmpl_name}")
+                print(f"INSTALLED    {live_name} ← {tmpl_label}")
                 any_checked = True
             else:
                 print(f"LIVE_MISSING {live_name} (template exists but live copy absent at {live_path})")
@@ -253,7 +256,7 @@ def main(argv: List[str]) -> int:
             if mode == "--fix":
                 shutil.copyfile(tmpl_path, live_path)
                 declare_write(live_path)
-                print(f"FIXED        {live_name} ← templates/bin/{tmpl_name}")
+                print(f"FIXED        {live_name} ← {tmpl_label}")
             else:
                 print(f"MISMATCH     {live_name}")
                 exit_code = 1

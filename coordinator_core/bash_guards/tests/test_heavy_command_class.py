@@ -430,6 +430,7 @@ def test_a_package_typecheck_without_a_package_json_is_not_noemit(tmp_path):
 # --- admit_before_spawn: the shared admit-before-spawn chokepoint -------------------------------
 
 import contextlib
+import dataclasses
 import re
 import types
 from pathlib import Path
@@ -786,7 +787,7 @@ def test_the_ratchet_still_sees_its_known_sites_and_the_unrouted_list_has_no_sta
 # routed through admit_before_spawn, supervised by a routed sequencer, or named here with why it
 # is not a heavy-memory launch. A new spawn site fails until it lands in one of the three.
 _ANY_SPAWN = re.compile(
-    r"Popen\(|start_new_session|CREATE_NEW_PROCESS_GROUP|DETACHED_PROCESS|_windows_detached_flags"
+    r"Popen\(|start_new_session|CREATE_NEW_PROCESS_GROUP|DETACHED_PROCESS|_windows_detached_flags|spawn_recorded\b"
 )
 #: A detached launcher whose child is a routed sequencer: launcher -> sequencer that admits,
 #: leases and binds the heavy child to itself.
@@ -797,6 +798,10 @@ _NOT_HEAVY = {
     "coordinator_core/ops/agent_pipe.py": "detached relay worker over one vendor CLI (agy or codex), network-bound, not a memory-heavy job",
     "coordinator_core/ops/codex_runner.py": "detached worker over one codex or agy CLI run, network-bound, not a memory-heavy job",
     "coordinator_core/ops/app_session.py": "app launch, not a memory-heavy job",
+    "coordinator_core/ops/dispatch_test_leg.py": "scoped test leg over a plan's named targets, one live child per plan by receipt or measure lock",
+    "coordinator_core/ops/engine_children.py": "ledger-recording spawn helper; the caller owns the admission of what it spawns",
+    "coordinator_core/ops/updatedocs_gates.py": "detached repomap refresh CLI, single-flight per key within one process",
+    "coordinator_core/ops/warp_state_untrack.py": "git cat-file --batch subprocess",
     "coordinator_core/ops/_app_session_validate_run.py": "app launch, not a memory-heavy job",
     "coordinator_core/ops/ceremony/detached_spawn.py": "light housekeeping scripts",
     "coordinator_core/ops/ceremony/git_native.py": "git subprocess",
@@ -806,15 +811,21 @@ _NOT_HEAVY = {
     "coordinator_core/ops/session/safe_commit_offer.py": "light detached offer",
     "coordinator_core/ops/workflow_fire/fire.py": "workflow runner launch, admitted by the fire op",
     "coordinator/bin/lib/claude_author_control/relay_posix.py": "relay shim",
+    "coordinator/bin/lib/pinned_source.py": "git cat-file --batch subprocess",
     "coordinator/bin/lib/session_detach.py": "detach helper, spawns nothing itself",
     "coordinator/bin/lib/unimatrix_box_mux.py": "ssh relay channel and broker, network-bound, not a memory-heavy job",
+    "coordinator/bin/hook-run.py": "the hook scripts of one event, attached and waited for, not a memory-heavy job",
+    "coordinator/bin/publish-timed.py": "foreground timing wrapper over one percolate-round; adds no load beyond the round it times",
     "coordinator/bin/refresh-plugin-live-install.py": "file-sync tooling",
+    "coordinator/bin/safe-commit-kill-drill.py": "operator drill over a scratch repo, spawns one safe-commit and git",
+    "coordinator/bin/safe-commit-stall-drill.py": "operator drill over a scratch repo, spawns one safe-commit",
     "coordinator/bin/structural-index-refresh.py": "admitted upstream by close_background post_close_admission",
     "coordinator/bin/unimatrix-agy-hook-launch.py": "detached agy relay leg, network-bound, not a memory-heavy job",
     "coordinator/bin/unimatrix-autolink.py": "detached ssh bridge supervisors, network-bound, not a memory-heavy job",
     "coordinator/bin/unimatrix-codex-launch.py": "codex app-server daemon launch, not a memory-heavy job",
     "coordinator/bin/unimatrix-file.py": "ssh relay file leg, network-bound, not a memory-heavy job",
     "coordinator/bin/unimatrix-install.py": "claude --version probe, light",
+    "coordinator/bin/unimatrix-relay.py": "ssh relay restarting itself as one attached child, network-bound, not a memory-heavy job",
     "coordinator/bin/unimatrix-roster.py": "ssh bridge supervisor, network-bound, not a memory-heavy job",
     "coordinator/bin/validate-fast-and-packageability.py": "wall-budgeted gate (gate_budget)",
     "coordinator/bin/workday-complete-step1-validate.py": "wall-budgeted gate (gate_budget)",
@@ -851,6 +862,7 @@ def test_the_widened_ratchet_refuses_an_unrouted_detached_spawn():
     assert _unaccounted(fake) == ["coordinator/bin/new-launcher.py"]
     fake["coordinator/bin/new-launcher.py"] += "\nadmit_before_spawn(k, 4.0)"
     assert _unaccounted(fake) == []
+    assert _ANY_SPAWN.search("engine_children.spawn_recorded(argv, owner)")
 
 
 def test_a_supervised_launcher_names_a_sequencer_that_admits_and_leases():
@@ -990,7 +1002,7 @@ def test_a_commit_only_hold_does_not_trim():
     assert not _hcc.admit_before_spawn("k", 4.0, host=host).admitted and trims == []
 
 
-def test_admit_before_spawn_forwards_declared_cores_to_the_engine_only_when_declared(monkeypatch):
+def test_admit_before_spawn_never_sends_cores_to_the_engine(monkeypatch):
     local, _ = _fake_host(avail_gib=99)
     local.read_memory_status = _denied
     sent = []
@@ -1002,7 +1014,7 @@ def test_admit_before_spawn_forwards_declared_cores_to_the_engine_only_when_decl
     monkeypatch.setattr("coordinator_core.warm.client.try_warm_dispatch", dispatch)
     _hcc.admit_before_spawn("k", 1.0, host=local, register_pid=9, cores=3)
     _hcc.admit_before_spawn("k", 1.0, host=local, register_pid=9)
-    assert sent[0]["cores"] == 3 and "cores" not in sent[1]
+    assert all("cores" not in p for p in sent)  # the op refuses an unknown `cores`; cores never refuse an admit
 
 
 def test_local_admit_never_holds_on_cores_and_names_them_only_as_an_advisory():
@@ -1126,7 +1138,7 @@ def _ancestor_host(tmp_path, monkeypatch, row_key, chain):
         "phase": "START", "session_id": "s", "run": f"{row_key}:67952", "pids": [67952],
         "declared_peak_mb": int(22.74 * 1024), "create_time": 990.0, "ts": 1000.0, "command": "python.exe"}) + "\n",
         encoding="utf-8")
-    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
+    kw = dict(rss_fn=lambda p: 22.74 * 1024, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
               create_time_fn=lambda p: 990.0, now_fn=lambda: 1010.0)
     host, _ = _fake_host(avail_gib=40.0)
     host.admission_file = lambda: adm
@@ -1167,6 +1179,26 @@ def test_an_ancestor_reservation_is_not_counted_as_foreign_cpu_load(tmp_path, mo
     host.reserved_cores = lambda path, **kw: seen.append(real_cores(path, **kw)) or seen[-1]
     assert _hcc.admit_before_spawn("k", 23.06, host=host).admitted
     assert seen == [0]
+
+
+def test_the_refusal_readback_classes_only_the_callers_grant_as_own(monkeypatch):
+    _authenticate(monkeypatch, "goalnet-em")
+    real = _hcc._load_box_memory_host()
+    run = "GoalNet-Visual-CloseCamera-237"
+    host = _own_grant_host("goalnet-em")
+    host.read_memory_status = _fake_host(avail_gib=40.0)[0].read_memory_status
+    host.decision_reserved_bytes = lambda path: 44 * _GIB
+    host._holdings = lambda *a: [
+        {"session_id": sid, "run": run, "pid": None, "bytes": 22 * _GIB, "grant_issuer_session_id": "gem-169"}
+        for sid in ("goalnet-em", "peer-em")
+    ]
+    host.build_readback = real.build_readback
+    verdict_type = dataclasses.make_dataclass("Verdict", ["admit", "need_avail", ("readback", object, None)])
+    host.admit = lambda peak, st: verdict_type(peak * 1.25 <= st.avail_phys, peak * 1.25)
+    verdict = _hcc.admit_before_spawn(run, 22.0, host=host)
+    assert not verdict.admitted
+    assert {c["source"].split()[0]: c["class"] for c in verdict.readback["contributors"]} == {
+        "goalnet-em": "own", "peer-em": "foreign"}
 
 
 def test_an_unauthenticated_caller_gets_no_credit(monkeypatch):

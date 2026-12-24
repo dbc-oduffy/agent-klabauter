@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -220,6 +222,52 @@ def compose_bytes(compose) -> dict:
     return {"total": len(ask_staged_prompts.deliver_script(script).encode("utf-8")), "refused": False}
 
 
+def _roadmap_assets(plugin_root: str | None) -> dict:
+    """The compose inputs dispatch.emit passes a roadmap ask, read from the installed plugin."""
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+
+    fragment, schemas = _load_review_inputs("plan")
+    return dict(
+        plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root),
+        roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
+        review_roster_fragment=fragment,
+        review_stage_schemas=schemas,
+        run_base_sha="a" * 40,
+    )
+
+
+@contextlib.contextmanager
+def fixed_rag_state() -> Iterator[None]:
+    """example-retrieval-repo reads as serving and healthy, whatever this box's server does.
+
+    trap: a compose reads that state live. Served text takes the script over the runner cap and through the spill pass, unserved
+    text stays just under it, so the same input composes to two sizes and two sets of staged prompts."""
+    from coordinator_core.bash_guards import _rag_serving
+    from coordinator_core.ops.dispatch_emit import rag_health
+
+    with (
+        mock.patch.object(_rag_serving, "serves_repo", lambda *_: True),
+        mock.patch.object(_rag_serving, "rag_repo_key", lambda *_: "repos.probe"),
+        mock.patch.object(rag_health, "repo_verdict", lambda *_, **__: None),
+    ):
+        yield
+
+
+def compose_roadmap_in_run(repo_root: str, **extra: Any) -> str:
+    """The in-run M+ roadmap ask with production assets, hoisting on and the live cap in force; pass `staged_out` for the staged shape dispatch.emit writes."""
+    plugin_root = resolve_caller_context().plugin_root
+    with (
+        mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
+        mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
+        mock.patch.object(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS),
+        fixed_rag_state(),
+    ):
+        return ask_compose.compose_ask_script(
+            repo_root=repo_root, prompt="add a thing", sizing_rel=None,
+            run_id="probe-2", session_id=None, in_run_commit=True, **{**_roadmap_assets(plugin_root), **extra},
+        )
+
+
 def measure_roadmap_fanout(repo_root: str) -> dict:
     """Standalone roadmap-fanout and in-run M+ re-fire composed with production assets and the real cap.
 
@@ -230,18 +278,10 @@ def measure_roadmap_fanout(repo_root: str) -> dict:
 
     import yaml
 
-    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.temp_layout import managed_temp_dir
 
     plugin_root = resolve_caller_context().plugin_root
-    fragment, schemas = _load_review_inputs("plan")
-    assets = dict(
-        plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root),
-        roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
-        review_roster_fragment=fragment,
-        review_stage_schemas=schemas,
-        run_base_sha="a" * 40,
-    )
+    assets = _roadmap_assets(plugin_root)
     doc = {
         "schema": "sizing-object", "name": "rm", "intent": "an XL job",
         "estimate": {"tshirt": "XL", "provisional": True}, "route": "roadmap",
@@ -267,13 +307,7 @@ def measure_roadmap_fanout(repo_root: str) -> dict:
                         run_id="probe-1", session_id=None, **assets,
                     )
                 )
-                with mock.patch.object(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS):
-                    in_run = compose_bytes(
-                        lambda: ask_compose.compose_ask_script(
-                            repo_root=repo_root, prompt="add a thing", sizing_rel=None,
-                            run_id="probe-2", session_id=None, in_run_commit=True, **assets,
-                        )
-                    )
+                in_run = compose_bytes(lambda: compose_roadmap_in_run(repo_root))
         finally:
             os.chdir(cwd)
     cap = emit._WORKFLOW_SCRIPT_BYTE_CAP
@@ -363,7 +397,7 @@ def _pool_top(body: tuple | None, n: int = 8) -> list[dict]:
 
 
 def _bare_pool_bytes(plugin_root: str | None, repo_root: str) -> int | None:
-    """Bytes of the `other body lines` pool of a bare prompt ask with no sizing: the pool a composition carries whatever the plan, None when it cannot compose."""
+    """Bytes of the `other body lines` pool of a bare prompt ask with no sizing, None when it cannot compose. An upper reference, not a like-for-like baseline: the bare arm pools sizing-scout intake lines a refire never composes."""
     from pathlib import Path
 
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs

@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -45,6 +46,7 @@ def _halted_dependent(root, baseline: str, halted: str = "dependents_unstarted")
 
 
 def _land_predecessor(root, own_baseline: str) -> dict:
+    journaled_write(root, PREDECESSOR, PATH, "x = 1\n")
     prod._author(root, PATH, "x = 1\n")
     prod._declare(root, PATH)
     prod._record_dir(root)

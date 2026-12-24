@@ -248,6 +248,8 @@ def diagnostic_spawn(directory, argv, env, *, serve_submit=None, before_spawn=No
     import subprocess
     import threading
 
+    from coordinator_core.win_portability import no_console_creationflags
+
     with ExitStack() as stack:
         try:
             if serve_submit is None:

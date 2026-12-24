@@ -17,6 +17,7 @@ _DENY_SITE = re.compile(r'(?<![A-Za-z0-9_])deny\(|"permissionDecision":\s*"deny"
 
 #: Hook modules that compose a deny without resolving it themselves, each with its reason.
 ALLOWLIST = {
+    "hooks/preuse_workflow_dispatch.py": "denies only an engine submission that emitted no run; a lowered deny would let the empty stub run",
     "hooks/preuse_bash_dispatch.py": "import-failure fallback; stdlib-only irreversible-harm deny that fires only when the guard chain cannot import, so it cannot import the policy point and every command it denies is floor-class",
     "hooks/stop_dispatch.py": "aggregate of Stop legs, each resolved at the policy point in its own module",
     "hooks/support/message_envelope.py": "envelope builder; the calling hook resolves the level",
@@ -69,6 +70,8 @@ def test_floor_guards_name_only_existing_guards():
         for p in (ROOT / "hooks").glob("*.py")
         if p.name != "__init__.py"
     }
-    registered = bash_names | write_modules | hook_modules
+    from coordinator_core.host_hooks import branch_creation  # Codex-host shim deny, outside both planes
+
+    registered = bash_names | write_modules | hook_modules | {branch_creation.GUARD}
     unknown = sorted(n for n in mp.FLOOR_GUARDS if n not in registered)
     assert not unknown, f"FLOOR_GUARDS names no registered guard: {unknown}"

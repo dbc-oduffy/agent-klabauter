@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.sizing_discharge_surfaced as discharge_mod
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: this file spawns a real process (git) because the op
 # resolves its worktree root through git, which no fixture stands in for.
@@ -41,7 +42,7 @@ _ITEM = "Should the mirror be public before the OSS release, or after?"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env={**os.environ, **_GIT_ENV},
         timeout=15, stdin=subprocess.DEVNULL,

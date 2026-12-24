@@ -15,7 +15,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, literal_pool_decls
 from coordinator_core.ops.dispatch_emit.tests.test_refire_after_partial_ledger_halt_e2e import (  # noqa: F401
     PLAN,
     SIZING,
@@ -31,7 +31,7 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _LINES = (
     "let _ledgerExec = false;", "let _xsTail = false;", "let _ledgerAdded = [];",
     "const _resumeLedger = ", "const _ledgerUnlanded = ", "const _ledgerDerived = ", "const _ledgerUnserved = ",
-    "const _ledgerOwes = ", "if (_resumeLedger) { _planRel = ", "if (_ledgerOwes && !_stageRefusal) {",
+    "const _pivotResume = ", "const _ledgerOwes = ", "if (_resumeLedger) { _planRel = ", "if (_ledgerOwes && !_stageRefusal) {",
 )
 _HARNESS = """
 let _halted = null, _stagedManifest = null, _relayGap = null, _diskHalt = null, _stageRefusal = null;
@@ -72,7 +72,7 @@ def _drive(monkeypatch, arm: str, resume_ledger: dict, replies: list) -> dict:
     program = _HARNESS % {
         "gate": json.dumps({"arm": arm, "resume_ledger": resume_ledger}),
         "replies": json.dumps(replies),
-        "consts": "\n".join(f"const {n} = '';" for n in names),
+        "consts": "\n".join([*(f"const {n} = '';" for n in names), literal_pool_decls("\n".join(lines))]),
         "body": body,
     }
     done = subprocess.run(
@@ -108,7 +108,7 @@ def test_a_replan_that_adds_no_row_halts_on_the_unclaimed_row_and_never_executes
     out = _drive(monkeypatch, arm, _ledger(), [])
     assert out["calls"] == ["ledger-replan", "ledger-replan"]
     assert out["added"] == [] and out["halted"] is not None
-    assert "R2" in out["halted"]["reason"]
+    assert "R2" in out["halted"]["reason"] and "the re-plan leg added no row" in out["halted"]["reason"]
 
 
 @needs_node

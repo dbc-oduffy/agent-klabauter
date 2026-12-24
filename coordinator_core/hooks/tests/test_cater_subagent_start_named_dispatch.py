@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox import engine
 from coordinator_core.hooks.cater_subagent_start import (
     NAMED_DISPATCH_ROW_RESOLVED_MARKER,
@@ -32,9 +33,9 @@ def _canonical_key(raw_agent_id: str, payload_session_id: str) -> str:
 
 @pytest.fixture
 def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "coordinator" / "snippets").mkdir(parents=True)
     # `resolve_plugin_root()` (provision_report.py) resolves the
     # coordinator-claude plugin's CONTENT root independently of this

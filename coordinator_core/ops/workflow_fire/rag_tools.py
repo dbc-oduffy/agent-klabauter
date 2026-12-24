@@ -6,6 +6,10 @@ import re
 import warnings
 from pathlib import Path
 
+# trap: the publish scrub renames these names inside a longer string; only a string that is the bare name survives.
+RAG_SERVER = "project-rag"
+_RAG_MODULE = "project_rag"
+
 # external-constraint: `claude -p` refuses an MCP tool absent from --allowedTools; codex takes no such grant.
 # invariant: lookups only; a tool that starts, cancels or changes an index never joins this list.
 CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
@@ -22,17 +26,18 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
     )
 )
 
-_SETTING = "workflow_project_rag"
+SETTING = f"workflow_{_RAG_MODULE}"
+WITHHELD = f"this repo withholds {RAG_SERVER} from workers"
 _LOCAL_MD = "coordinator.local.md"
 # invariant: fails closed. The key counts wherever it opens a line, however spaced or quoted; only a comment is skipped.
-_SETTING_LINE = re.compile(r"^[\s>*`-]*[\"']?" + _SETTING + r"\b[\"'`]?[\s:=]*(.*)$", re.IGNORECASE)
+_SETTING_LINE = re.compile(r"^[\s>*`-]*[\"']?" + SETTING + r"\b[\"'`]?[\s:=]*(.*)$", re.IGNORECASE)
 
 #: Deny rules for a repo that opts out. A permissive permission mode lets an ungranted tool through, so each
 #: server spelling is denied whole. A shell rule matches the start of a command only.
-RAG_DENY_RULES: tuple[str, ...] = ("mcp__project-rag", "mcp__project_rag") + tuple(
+RAG_DENY_RULES: tuple[str, ...] = (f"mcp__{RAG_SERVER}", f"mcp__{_RAG_MODULE}") + tuple(
     f"{tool}({command})"
     for tool in ("Bash", "PowerShell")
-    for command in ("project-rag:*", "project-rag-cli:*", "python -m project_rag*", "python3 -m project_rag*")
+    for command in (f"{RAG_SERVER}:*", f"{RAG_SERVER}-cli:*", f"python -m {_RAG_MODULE}*", f"python3 -m {_RAG_MODULE}*")
 )
 
 
@@ -93,10 +98,10 @@ def repo_opts_out(repo_root: Path | str | None) -> bool:
                     if value in ("on", "true", "yes"):
                         continue
                     if value not in ("off", "false", "no"):
-                        warnings.warn(f"{path}: {_SETTING} is {value!r}, not on or off; workers get no example-retrieval-repo",
+                        warnings.warn(f"{path}: {SETTING} is {value!r}, not on or off; workers get no {RAG_SERVER}",
                                       stacklevel=2)
                     return True
     except (OSError, ValueError) as exc:
-        warnings.warn(f"{_LOCAL_MD} cannot be read ({exc}); workers get no example-retrieval-repo", stacklevel=2)
+        warnings.warn(f"{_LOCAL_MD} cannot be read ({exc}); workers get no {RAG_SERVER}", stacklevel=2)
         return True
     return False

@@ -417,6 +417,7 @@ def test_closure(
     for rel in list(paths):
         paths |= test_reach._package_inits(rel, tracked)
     data, unproven = _data_reach(root, reachable, tracked)
+    test_reach.flush_record_cache(root)
     note = ""
     if unproven:
         note = f"{unproven} enumerates files relative to its source tree; closure unproven, full fill"

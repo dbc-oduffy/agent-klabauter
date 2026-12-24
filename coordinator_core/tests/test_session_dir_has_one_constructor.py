@@ -110,6 +110,9 @@ _EXEMPT_SITES = {
     # throwaway repo `_scratch_git_repo()` yields, never the live hub; its
     # `git_root` argument is that scratch repo (call site, `_trigger_*`).
     "coordinator_core/bash_guards/_alternative_liveness.py::_make_backpointer",
+    # 2026-12-23 — benchmark fixture. Adds idle agents under a session of the
+    # throwaway repo copy the scaling benchmark lands in, never the live hub.
+    "coordinator_core/benchmarks/land_run_run_count_scaling.py::add_session_agents",
 }
 
 

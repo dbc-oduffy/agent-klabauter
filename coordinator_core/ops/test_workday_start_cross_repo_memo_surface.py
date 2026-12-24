@@ -18,6 +18,7 @@ from contextlib import redirect_stdout
 import pytest
 
 import coordinator_core.ops.workday_start_cross_repo_memo_surface as surface_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.workday_start_cross_repo_memo_surface import main
 from coordinator_core.win_portability import (
     no_console_creationflags,
@@ -399,14 +400,14 @@ def test_main_performs_no_archival_in_a_real_git_worktree(tmp_path: Path, monkey
     fires on the git-root-resolved path."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     inbox = repo / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
     (repo / "README.md").write_text("placeholder\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
     _write_memo(
         inbox,
@@ -438,7 +439,7 @@ def test_open_memo_only_on_fetched_sibling_work_ref_is_surfaced_unread(
     inbox.mkdir(parents=True)
 
     def git(*a: str) -> None:
-        subprocess.run(["git", "-C", str(repo), *a], check=True,
+        git_setup.run(["git", "-C", str(repo), *a], check=True,
                        **no_console_passthrough_kwargs())
 
     git("init", "-b", "work/me/2026-11-22")

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import apply as ws_apply
 from coordinator_core.workstream_complete import completion_verdict as cv
 
@@ -18,7 +19,7 @@ GATES = {name: {"verdict": "indeterminate"} for name in PLAN_GATES}
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

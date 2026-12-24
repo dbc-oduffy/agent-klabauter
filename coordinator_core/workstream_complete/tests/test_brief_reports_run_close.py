@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.contract.decision_object.judgment import build_disposition, build_judgment_point
 from coordinator_core.ops.ceremony.wsc_disposition import SINGLE_SESSION
@@ -29,7 +30,7 @@ REVIEW = ("d-run-review-brightline-gate", "d-close-coverage-advisory")
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

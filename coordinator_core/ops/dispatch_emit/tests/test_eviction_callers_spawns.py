@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.eviction_callers import UNJUDGEABLE, stranded_callers
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -19,7 +20,7 @@ MAIN_REL = b"from . import base\n\nprint(base.shading_exempt())\n"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

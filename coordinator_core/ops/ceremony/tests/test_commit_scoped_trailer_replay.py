@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import json
 import stat
@@ -51,7 +52,7 @@ def _install_real_prepare_commit_msg_hook(repo: Path) -> None:
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

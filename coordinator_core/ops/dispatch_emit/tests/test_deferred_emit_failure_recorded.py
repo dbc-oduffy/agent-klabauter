@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 
 import pytest
@@ -136,7 +137,7 @@ def _detached(root, emit):
 
     from coordinator_core.ops.dispatch_emit import detached_emit
 
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     gone.wait()
     params = root / "params.json"
     params.write_text(json.dumps({"ask": True, "sizing_path": SIZING, "target_root": str(root)}), encoding="utf-8")

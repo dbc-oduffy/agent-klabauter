@@ -159,6 +159,7 @@ def codex(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(mod, "_spawn_recompose", lambda root, run_id: True)
     monkeypatch.setattr(mod, "_default_emit", emit)
+    monkeypatch.setattr(mod, "_mint_run", emit)
     monkeypatch.setattr(
         fire_op, "_workflow_fire", lambda params, cwd: fired.append(params) or {"fire_id": "f1", "run_id": params.get("run_id")}
     )

@@ -2,6 +2,7 @@
 import pytest
 
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -19,7 +20,7 @@ def test_real_git_hook_attributes_codex_preserves_human(tmp_path: Path, monkeypa
                GIT_AUTHOR_NAME="Human Operator", GIT_AUTHOR_EMAIL="human@example.com",
                GIT_COMMITTER_NAME="Human Operator", GIT_COMMITTER_EMAIL="human@example.com")
     def git(*args):
-        return subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True,
+        return git_setup.run(["git", *args], cwd=tmp_path, env=env, check=True,
                               capture_output=True, text=True, **no_console_creationflags()).stdout
 
     git("init", "-q")

@@ -1,5 +1,6 @@
 """The fired runner's Claude worker launches on the EM's approval default, or is refused before it spawns."""
 import json
+import os
 import subprocess
 import sys
 
@@ -10,13 +11,14 @@ from coordinator_core.codex_runner import workflow
 
 @pytest.fixture
 def launch(monkeypatch, tmp_path):
-    seen = []
+    seen, envs = [], []
 
-    def spawn(argv, prompt, *, stdout, **_kw):
+    def spawn(argv, prompt, *, stdout, env, **_kw):
         seen.append(list(argv))
+        envs.append(dict(env))
         stdout.write(json.dumps({"result": "ok", "is_error": False}).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -33,12 +35,21 @@ def launch(monkeypatch, tmp_path):
                            artifact_dir=tmp_path / "art", backend="claude", parent_session_id="sid")
         return seen[-1]
 
-    run.seen = seen
+    run.seen, run.envs = seen, envs
     return run
 
 
 def _mode(argv):
     return argv[argv.index("--permission-mode") + 1] if "--permission-mode" in argv else None
+
+
+def test_a_worker_finds_the_settings_bin_when_the_engine_path_lacks_it(launch, monkeypatch, tmp_path):
+    settings_bin = tmp_path / "settings" / "bin"
+    settings_bin.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
+    monkeypatch.setenv("PATH", "base")
+    launch("author")
+    assert launch.envs[-1]["PATH"].split(os.pathsep)[-2:] == ["base", str(settings_bin)]
 
 
 def test_a_maker_box_worker_runs_on_bypass(launch):

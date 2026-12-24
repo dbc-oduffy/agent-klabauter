@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -10,7 +11,8 @@ import pytest
 
 from coordinator_core.session import worktree_owner as wo
 
-T0 = 1_790_000_000.0
+# invariant: a lock-reason `start` older than 90 days is rejected as out of band.
+T0 = float(int(time.time()) - 3600)
 
 
 def _proc(create_time):

@@ -127,7 +127,7 @@ def _oracle_derive_key(repo_base: str) -> str:
     "repo_base",
     [
         "agent-klabauter",
-        "DoE-claude",
+        "coordinator-content-repo",
         "example_retrieval_repo-ue-addon",
         "My.Weird--Repo!!Name",
         "_leading_underscore",
@@ -147,13 +147,13 @@ def test_derive_repo_key_matches_oracle_shell_pipeline(repo_base):
 
 def _all_missing_env() -> fr._Env:
     env = fr._Env()
-    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.brew_ok = False
+    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.rg_ok = env.brew_ok = False
     return env
 
 
 def _all_present_env() -> fr._Env:
     env = fr._Env()
-    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.brew_ok = True
+    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.rg_ok = env.brew_ok = True
     return env
 
 
@@ -168,6 +168,7 @@ def test_build_plan_all_missing_lists_every_install_step(monkeypatch):
     assert "brew install python@3.12  (Python 3.11+ required)" in steps
     assert "brew install node" in steps
     assert "brew install uv" in steps
+    assert "brew install ripgrep" in steps
     assert not any("lfs" in s for s in steps)
     assert steps[-1] == "tell you to /reload-plugins"
     assert "seed machine-local registry  (post-toolchain, C1b, Step 3)" in steps

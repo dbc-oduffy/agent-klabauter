@@ -525,7 +525,7 @@ def _self_owner() -> dict:
 
 
 def _spent_pid() -> int:
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p.wait()
     return p.pid
 

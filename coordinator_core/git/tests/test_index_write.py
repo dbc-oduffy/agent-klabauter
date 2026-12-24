@@ -6,6 +6,7 @@ import time
 import pytest
 
 from coordinator_core.git import index_write
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import write_object
 from pathlib import Path
 
@@ -16,8 +17,8 @@ _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
+    return git_setup.real_git(
+        ["git", *args], reason="git's own index bytes are under test", cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 
 

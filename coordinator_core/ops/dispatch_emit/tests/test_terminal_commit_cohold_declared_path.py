@@ -14,6 +14,7 @@ from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit import cohold_refusal, run_token, shipped_claims, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import DELIVERY_NOTE_DIR, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (
     _REVIEWED,
     DLV,
@@ -37,7 +38,7 @@ HOLDER = f"ask-{time.strftime('%Y%m%dT%H%M%S', time.gmtime(time.time() - 300))}-
 def _call(root, token=None) -> dict:
     params = {
         "script_path": "run.mjs", "incomplete_chunks": ["C9"], "inline_review": _REVIEWED,
-        "session_id": _SID, "ledger_verdict": _verdict({"essential": False}), "run_id": RUN,
+        "session_id": _SID, "ledger_verdict": _verdict({"status": "met", "wired": True, "evidence": "a.py"}), "run_id": RUN,
     }
     if token:
         params["run_token"] = token
@@ -66,7 +67,7 @@ def _stage_landing(root) -> None:
     _write(root, "m.py", HEAD_TEXT)
     _git(root, "add", "m.py")
     _git(root, "commit", "-q", "-m", "m at head")
-    _write(root, "m.py", NEW_TEXT)
+    journaled_write(root, RUN, "m.py", NEW_TEXT)
     request = CommitRequest(
         chunks=(ChunkCommit(id="C1", title="t", paths=("a.py", "m.py")),), deliverable_id=DLV, plan_path=PLAN,
     )
@@ -89,7 +90,7 @@ def test_a_declared_path_a_halted_hold_still_withholds_refuses_naming_the_holder
     assert out["committed"] is False, out
     assert out["refused"] == cohold_refusal.REFUSED_COHOLD
     assert HOLDER in out["error"] and "`m.py`" in out["error"] and "release:" in out["error"]
-    assert _git(repo, "rev-parse", "HEAD") == before
+    assert head_before_record_commits(repo) == before.strip()
     assert run_token.admits(repo, RUN, token, "run.mjs") is True
 
 

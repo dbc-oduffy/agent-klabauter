@@ -96,15 +96,13 @@ def __getattr__(name: str) -> Path:
     stable for the lifetime of a process, so the value is unchanged; only
     the moment of resolution moves.
 
-    Negative-spec: this is NOT a lazy-import convenience. `compose_machine_id()`
-    calls `platform.system()`, whose first call costs ~55-88ms on Windows, and
-    this module is dragged into `coordinator_core.ops`'s eager registration by
-    `ops/gate_dimension_latency.py`. Computing a default-argument constant at
-    import time therefore charged that cost to every eager `import
-    coordinator_core.ops` -- ~283 ops paying a benchmark store's hostname
-    lookup. Do not restore a module-level `DEFAULT_STORE_PATH = runs_path()`.
-    PEP 562 keeps the read API (and `monkeypatch.setattr`, which the
-    gate_dimension_latency tests rely on) working unchanged.
+    Invariant: the default path stays lazy. This module is
+    dragged into `coordinator_core.ops`'s eager registration by
+    `ops/gate_dimension_latency.py`, so an import-time default would charge a
+    hostname lookup to every eager `import coordinator_core.ops`. Do not
+    restore a module-level `DEFAULT_STORE_PATH = runs_path()`. PEP 562 keeps
+    the read API (and `monkeypatch.setattr`, which the gate_dimension_latency
+    tests rely on) working unchanged.
     """
     if name == "DEFAULT_STORE_PATH":
         global _DEFAULT_STORE_PATH_CACHE

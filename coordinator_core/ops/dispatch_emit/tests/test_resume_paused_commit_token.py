@@ -117,13 +117,16 @@ def test_an_escrow_minted_before_the_halt_marker_is_reminted_for_the_resume_scri
     token = _resume(repo)
     assert token != original
     assert run_token.escrowed(repo, RUN) == token
-    assert _commit_leg(repo, original, _RESUME) is not None
+    # The guard still admits a run's own halted token (the halt-record commit); the product-commit gate does not.
+    assert not run_token.admits(repo, RUN, original, _RESUME)
 
 
 def test_the_resume_token_presented_with_a_script_it_was_not_minted_for_is_refused(repo: Path) -> None:
     _halt(repo)
     token = _resume(repo)
-    assert _commit_leg(repo, token, _ORIGINAL) is not None
+    # The guard also admits the run's own scratch-script spelling (`halt_own_token`); the product-commit gate does not.
+    assert not run_token.admits(repo, RUN, token, _ORIGINAL)
+    assert _commit_leg(repo, token, f"{RUN_DIR_ROOT}/another-run.workflow.mjs") is not None
     assert _commit_leg(repo, "f" * 32, _RESUME) is not None
 
 

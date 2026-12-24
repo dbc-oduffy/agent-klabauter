@@ -192,6 +192,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.guard_agent_route_admission":      "none",
     "hooks.guard_ue_specialist_advisory":     "none",
     "hooks.guard_brief_prescribed_method":    "none",
+    "hooks.guard_engine_corpus_only":         "none",
     "hooks.nudge_em_agent_dispatch":          "none",
     "hooks.guard_editor_python_direct":       "none",
     "hooks.block_workflow_unmodeled_agent":   "none",
@@ -276,11 +277,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # _origin_worktree — every handler ignores the repo_root argument entirely and
     # resolves solely from the caller-supplied target_root param (path-guarded).
     # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
-    "cartography.tree":                      "none",
     "cartography.file_index":                "none",
     "cartography.symbols":                   "none",
-    "cartography.edges":                     "none",
-    "cartography.op_edges":                  "none",
     "docindex.emit":                         "none",
     # goals.reassess_krs — no repo_root-derived state access, all paths (goals_dir,
     # bin_dir, signal_repo_root) are explicit caller-supplied params from the DoE-side
@@ -506,15 +504,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # COMPUTE_ONLY — a resolved write target is mandatory).
     # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C16
     "memo.fate_partition":                    "common_dir",
-    # memo.fate_backfill (2026-08-06, cross-repo ask item 1(a)) — keyed on
-    # git_common_dir: handler resolves the caller's worktree via
-    # main_worktree_root(repo_root) and reads main-worktree-rooted
-    # cross-repo/archive/*.md, same read surface as memo.fate_partition.
-    # COMPUTE_ONLY (no shard write, no memo.transition call) — without this
-    # entry dispatch resolves repo_root=None and the handler returns the
-    # all-zero empty outcome rather than reading the caller's actual corpus.
-    # Spec: cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-fate-coverage-and-legacy-log-reader.md § 1(a)
-    "memo.fate_backfill":                      "common_dir",
     "distill.curation_status":                "common_dir",
     "distill.assemble_disposal_manifest":     "common_dir",
     "distill.stamp_disposal":                  "common_dir",
@@ -834,7 +823,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "run.hold":                               "show_top",
     # run.false_finished_sweep — "none": reads the caller-named repo_roots, not the calling worktree.
     "run.false_finished_sweep":               "none",
-    "cartography.count_references":           "none",
     "doctrine.assert_cross_reference_counts": "common_dir",
     "percolate.check_inverse_drift":          "none",
     "percolate.build_token_index":            "none",
@@ -851,7 +839,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dependency.detect_changed_manifests":    "show_top",
     "detect.plugin_layout":                   "none",
     "detect.primary_languages":                "none",
-    "cartography.stack":                       "none",
     # cartography.chunk_table — "none": same cartography.* target-resolution
     # model as its siblings above (explicit target_root wire param, any repo,
     # NOT the caller's own dispatching tree); repo_root is ignored entirely.
@@ -1015,6 +1002,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.stage_wait_status":               "common_dir",
     "dispatch.test_result_reuse":               "common_dir",
     "dispatch.xs_verify_verdict":               "common_dir",
+    # dispatch.record_falsifier — runs the command in, and writes one record under, the caller's own worktree.
+    "dispatch.record_falsifier":                "show_top",
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.
     "dispatch.minted_run":                      "common_dir",

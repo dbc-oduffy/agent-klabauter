@@ -17,6 +17,7 @@ def _git(clone, *a):
     done = subprocess.run(
         ["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t", *a],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return done.stdout.strip()
 

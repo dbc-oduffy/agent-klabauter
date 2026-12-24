@@ -182,7 +182,7 @@ ROWS_PREFIX = """\
 
 def test_writes_under_prefix_is_in_the_union(tmp_path) -> None:
     with pytest.raises(tool.DirtyWriteSetError, match=re.escape(Path(record_path(".", "audits", "x.md")).as_posix())):
-        _guard(_plan(tmp_path, ROWS_PREFIX), tmp_path, FakeRun("?? state/audits/x.md\n"))
+        _guard(_plan(tmp_path, ROWS_PREFIX), tmp_path, FakeRun(f"?? {Path(record_path('.', 'audits', 'x.md')).as_posix()}\n"))
 
 
 ROWS_WITHHELD = """\

@@ -137,8 +137,9 @@ def test_the_xs_script_carries_its_one_code_reviewer_beside_the_executor(monkeyp
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs",
-        in_run_commit=True, **REVIEW_KW,
+        in_run_commit=True, writes=["pkg/foo.py"], **REVIEW_KW,
     )
-    assert len(AGENT_CALL_RE.findall(script)) == 2
+    # executor, reviewer, and the conditional legs: stage read, ledger replan, verdict relay, halt commit
+    assert len(AGENT_CALL_RE.findall(script)) == 6
     assert script.count("agentType:'coordinator:code-reviewer'") + script.count("agentType: 'coordinator:code-reviewer'") == 1
     assert "engineOp('verify.host_test_leg', { ..." in script

@@ -9,6 +9,7 @@ instrument gets its can-report-red JSON written beside the record.
 from __future__ import annotations
 
 import json
+import re
 import textwrap
 from pathlib import Path
 
@@ -74,7 +75,15 @@ def _lanes(inv: Path, root: Path, **extra) -> dict:
     return op._dispatch_emit({"inventory_path": str(inv), "lanes": True, **extra}, root)
 
 
-def test_three_lane_inventory_writes_map_sub_inventories_and_scripts(tmp_path):
+@pytest.fixture
+def source_spelling(monkeypatch):
+    """Scripts written with the composer's own names and spacing, for a test that reads them."""
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts
+
+    monkeypatch.setattr(ask_staged_prompts, "compact_delivered", lambda script: script)
+
+
+def test_three_lane_inventory_writes_map_sub_inventories_and_scripts(tmp_path, source_spelling):
     inv = _write_master(
         tmp_path,
         _inventory(
@@ -182,7 +191,7 @@ def test_a_changed_row_set_refuses_against_the_pinned_map(tmp_path):
         _lanes(inv, tmp_path)
 
 
-def test_a_falsifier_plan_with_a_py_instrument_gets_its_can_report_red_json(tmp_path):
+def test_a_falsifier_plan_with_a_py_instrument_gets_its_can_report_red_json(tmp_path, source_spelling):
     plan = tmp_path / "docs" / "plans" / "fixture.md"
     plan.parent.mkdir(parents=True)
     instrument = tmp_path / "scripts" / "probe.py"
@@ -229,7 +238,7 @@ def test_a_falsifier_plan_with_a_py_instrument_gets_its_can_report_red_json(tmp_
     assert "_reviewPlans = ['docs/plans/fixture.md']" in script
 
 
-def test_a_part_the_estimate_cannot_shrink_is_refused_after_three_headroom_reductions_and_leaves_no_files(
+def test_a_part_the_estimate_cannot_shrink_is_refused_at_the_headroom_floor_and_leaves_no_files(
     tmp_path, monkeypatch
 ):
     from coordinator_core.ops.dispatch_emit import emit
@@ -253,7 +262,7 @@ def test_a_part_the_estimate_cannot_shrink_is_refused_after_three_headroom_reduc
         op, "_cost_model", lambda chunk_rows, **kw: ({op._strip_backtick(r["id"]): 1 for r in chunk_rows}, 0, {})
     )
 
-    with pytest.raises(lanes.RowOverBudgetError, match="3 headroom reductions"):
+    with pytest.raises(lanes.RowOverBudgetError, match=rf"headroom reductions to the {op._HEADROOM_FLOOR} floor"):
         _lanes(inv, root, hot_files=0)
 
     leftovers = sorted(p.name for p in inv.parent.iterdir())

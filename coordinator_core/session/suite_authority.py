@@ -41,6 +41,7 @@ __all__ = [
     "BASIS_GROUP_EM",
     "SuiteAuthority",
     "cloud_box_basis",
+    "group_em_authority",
     "suite_authority",
 ]
 
@@ -88,6 +89,17 @@ def suite_authority(
         return SuiteAuthority(True, BASIS_GRANT, record)
     try:
         granted, record = suite_grant.check_group_em_suite_grant(cwd, session_id=session_id)
+    except Exception:
+        return SuiteAuthority(False, None, None)
+    if granted:
+        return SuiteAuthority(True, BASIS_GROUP_EM, record)
+    return SuiteAuthority(False, None, None)
+
+
+def group_em_authority(cwd: Optional[str], *, repo_root: Optional[str] = None) -> SuiteAuthority:
+    """The Group EM basis alone, for a gate that has already refused the grant file. Fails closed."""
+    try:
+        granted, record = suite_grant.check_group_em_suite_grant(cwd, repo_root=repo_root)
     except Exception:
         return SuiteAuthority(False, None, None)
     if granted:

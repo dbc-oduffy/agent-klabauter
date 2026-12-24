@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.process_time import batched_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.canvas_harvest import api, model
 from coordinator_core.canvas_harvest.tests.test_fixture_round_trip import (
@@ -56,7 +57,7 @@ _GIT_ENV = dict(
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

@@ -9,7 +9,7 @@ _ROUTE = "src/app/(ddct)/ddct/e/[type]/[id]/page.tsx"
 
 
 def _git(root, *args):
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 @pytest.fixture

@@ -45,7 +45,8 @@ def test_an_untracked_shipped_file_lands_the_rest_and_is_dropped_foreign_not_ref
     assert out["shipped_claims"]["unbacked"] == [], out
     assert out["shipped_claims"]["dropped_foreign"] == [_STRAY], out
     assert prod._git(["rev-parse", "HEAD"], repo).strip() != head
-    assert _LANDING in prod._tree(repo) and _STRAY not in prod._tree(repo)
+    assert _LANDING in prod._tree(repo, out["sha"])
+    assert _STRAY not in prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split()
 
 
 def test_the_landed_twin_lands_and_reports_checked(repo):  # noqa: F811
@@ -83,7 +84,7 @@ def test_a_halt_record_only_withhold_on_a_met_runs_product_lands_it(repo):  # no
 
     assert out["committed"] is True, out
     assert out["shipped_claims"]["unbacked"] == []
-    assert _LANDING in prod._tree(repo)
+    assert _LANDING in prod._tree(repo, out["sha"])
 
 
 def test_a_content_withhold_on_a_shipped_path_records_the_unbacked_claim_as_provenance(repo):  # noqa: F811
@@ -91,7 +92,8 @@ def test_a_content_withhold_on_a_shipped_path_records_the_unbacked_claim_as_prov
 
     out = prod._land(repo, withhold_paths=[{"path": _LANDING, "reason": "peer owns this"}])
 
-    assert out["refused"] is None, out
-    assert _LANDING not in prod._tree(repo)
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert out["unlanded_paths"] == [_LANDING], out
+    assert _LANDING not in prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split()
     entries = _recorded(out, SHIPPED_CLAIM_REFUSED)
     assert len(entries) == 1 and "peer owns this" in entries[0]["detail"], out

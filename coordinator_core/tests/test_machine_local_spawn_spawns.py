@@ -105,6 +105,7 @@ def test_concurrent_processes_start_exactly_one_child(env, monkeypatch):
             stdout=subprocess.PIPE,
             text=True,
             env=dict(os.environ),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         for _ in range(3)
     ]
@@ -148,6 +149,7 @@ def test_processes_never_exceed_the_box_wide_cap_and_leave_no_survivors(env, mon
             stdout=subprocess.PIPE,
             text=True,
             env=dict(os.environ),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         for _ in range(4)
     ]
@@ -168,6 +170,7 @@ def test_a_killed_caller_leaves_no_surviving_stub_child(env, monkeypatch):
         stdout=subprocess.PIPE,
         text=True,
         env=dict(os.environ),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     pids = _wait_for(env["pidfile"])
     assert pids

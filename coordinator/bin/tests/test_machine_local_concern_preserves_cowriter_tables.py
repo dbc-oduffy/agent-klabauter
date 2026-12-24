@@ -1,5 +1,5 @@
 """`set --concern` / `unset --concern` edit one key in place: every table and comment the
-concern file's co-writer owns (example-retrieval-repo-cli's top-level scalars, [env], [provenance], [bin])
+concern file's co-writer owns (project-rag-cli's top-level scalars, [env], [provenance], [bin])
 stays byte-identical. The example-retrieval-repo serve reads only data["env"]; nesting [env] under
 [example_retrieval_repo.env] unset its band env and took every engine band down."""
 
@@ -19,7 +19,7 @@ _IMPL = Path(__file__).resolve().parents[2] / "templates" / "bin" / "_machine_lo
 
 _REGISTRY = "schema = 1\nconcerns = ['project_rag']\n"
 
-# The example-retrieval-repo-cli layout, as written on the box before the 2026-11-15 nesting.
+# The project-rag-cli layout, as written on the box before the 2026-11-15 nesting.
 _COWRITTEN = """\
 schema = 1
 generated_at = "2026-10-30T00:00:00Z"
@@ -27,7 +27,7 @@ generated_at = "2026-10-30T00:00:00Z"
 bulk_output_root = "D:/bulk"
 
 [env]
-# Managed by `example-retrieval-repo-cli wire`. Do not hand-edit [env]/[provenance].
+# Managed by `project-rag-cli wire`. Do not hand-edit [env]/[provenance].
 EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX = "D:/idx/structural"
 EXAMPLE_RETRIEVAL_REPO_UE_ADDON_SERVED_VERSIONS = "5.8"
 
@@ -37,7 +37,7 @@ EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX = {source = "addon", at = "2026-10-30"}
 EXAMPLE_RETRIEVAL_REPO_UE_ADDON_SERVED_VERSIONS = {source = "addon", at = "2026-10-30"}
 
 [bin]
-project_rag_cli = "C:/bin/example-retrieval-repo-cli.exe"
+project_rag_cli = "C:/bin/project-rag-cli.exe"
 recorded_at = "2026-10-30T00:00:00Z"
 """
 

@@ -4,12 +4,12 @@ Only `failed_fire_halt._commit` (the halt's git commit) is stubbed; the fire rec
 halt writer, marker and `dispatch.emit abandon_run` all run for real.
 """
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 RUN = "warp-2026-12-11-never-staged-0a1b2c-20261211T000000-aaaaaa"
 SIZING = "state/sizings/2026-12/never-staged.yaml"
@@ -21,8 +21,7 @@ FAILED = '{"type":"result","subtype":"error_during_execution","is_error":true}\n
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    init_repo_from_template(root)
     monkeypatch.chdir(root)
     return root
 

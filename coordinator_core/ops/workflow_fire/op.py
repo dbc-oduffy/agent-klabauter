@@ -197,6 +197,15 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
     from coordinator_core.ops.workflow_fire.authority import require_fire_authority
 
     plan = _fire_plan(params, repo_root)
+    if params.get("executor") == "claude":
+        from coordinator_core.ops.workflow_fire.issued_deadline import (
+            DeadlineRefused, current_issued_deadline, issued_run_binding,
+        )
+
+        # Before route selection, which would otherwise answer a downgrade with routing-unresolved.
+        if (current_issued_deadline() is not None
+                or issued_run_binding(repo_root, run_id=plan["run_id"], script_path=plan["script_path"]) is not None):
+            raise DeadlineRefused("invalid-fire-binding")
     principal = None
     try:
         takeover = None
@@ -606,7 +615,8 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
                                  "repeat workflow.fire with refire: true to start a new one"
                                  if record.get("state") == "exited" else
                                  "no new fire started: this script's earlier fire is still live (already_fired)"}
-    if notify_to is not None and not record.get("notify_to"):
+    # A refusal before reservation (backend preflight) has no fire_id and no record to annotate.
+    if notify_to is not None and record.get("fire_id") and not record.get("notify_to"):
         already_fired = record.get("already_fired")
         record = {**record, "notify_to": notify_to.strip()}
         try:

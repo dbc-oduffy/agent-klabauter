@@ -65,9 +65,26 @@ def _mint(root: Path) -> str:
     return op._dispatch_emit({"ask": True, "sizing_path": REL}, repo_root=root)["run_id"]
 
 
+_HANDED_SCRIPTS: list = []
+
+
+@pytest.fixture(autouse=True)
+def _emit_at_the_hand_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sizing's emit leaves the hook; run it in place and keep the script it wrote."""
+    _HANDED_SCRIPTS.clear()
+
+    def emit(root, params, run_id):
+        _HANDED_SCRIPTS.append(mod._default_emit({**params, "preminted_run_id": run_id}, root)["path"])
+        return True
+
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", emit)
+
+
 def _started(out: dict) -> Path:
-    """The script the refire's allow envelope starts."""
-    return Path(_hso(out)["updatedInput"]["scriptPath"])
+    """The script the run starts from: the handed-off emit's, else the one the allow envelope names."""
+    named = Path(_hso(out)["updatedInput"]["scriptPath"])
+    assert _HANDED_SCRIPTS or not named.name.startswith("minted-notice-"), _hso(out)
+    return Path(_HANDED_SCRIPTS[-1]) if named.name.startswith("minted-notice-") else named
 
 
 def _run_of(script: Path) -> str:

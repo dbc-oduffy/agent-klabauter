@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.research_promote_out import _handler
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ _RECEIPT = "docs/review/receipt.md"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )
@@ -289,12 +290,12 @@ def test_a_trail_with_no_audience_is_refused(repo):
     assert _head(repo) == head and not (repo / "docs/reference").exists()
 
 
-def test_a_legacy_string_permanent_root_is_refused(repo):
+def test_a_legacy_string_permanent_root_serves_every_audience(repo):
     _write(repo, ".coordinator/research-roots.json",
            json.dumps({"working_root": "docs/research", "permanent_root": "docs/reference/research"}))
     out = _promote(repo)
-    assert out["exit_code"] == 1 and "permanent_root" in out["error"] and "{client, internal}" in out["error"]
-    assert not (repo / "docs/reference").exists()
+    assert out["exit_code"] == 0, out
+    assert (repo / "docs/reference/research").is_dir()
 
 
 def test_a_permanent_root_equal_to_the_working_root_writes_provenance_in_place(repo):

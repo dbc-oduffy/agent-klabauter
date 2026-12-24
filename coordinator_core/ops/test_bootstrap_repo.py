@@ -33,6 +33,7 @@ from coordinator_core.ops.bootstrap_repo import (
 )
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: this file spawns a real git process because
 # `_validate_target_root_is_git_repo` under test validates a real target
@@ -46,17 +47,17 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _init_git(root: str) -> None:
-    subprocess.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "user.email", "test@test"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "user.name", "Test"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "commit.gpgsign", "false"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "user.email", "test@test"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "user.name", "Test"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "commit.gpgsign", "false"], check=True, timeout=30, **no_console_passthrough_kwargs())
 
 
 def _baseline_commit(root: str) -> None:
     with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
         fh.write("# baseline\n")
-    subprocess.run(["git", "-C", root, "add", "--", "README.md"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", root, "add", "--", "README.md"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", root, "commit", "--quiet", "--no-verify", "-m", "chore: baseline"],
         check=True,
         timeout=30, **no_console_passthrough_kwargs(),
@@ -417,7 +418,7 @@ def test_forced_dirty_tree_commit_does_not_absorb_unrelated_staged_file(tmp_path
 
     with open(target / "unrelated.txt", "w", encoding="utf-8") as fh:
         fh.write("someone else's staged work\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(target), "add", "--", "unrelated.txt"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )
@@ -464,8 +465,8 @@ def test_conflict_warn_gate_fires_exit_four(tmp_path: Path, monkeypatch: pytest.
     _baseline_commit(str(target))
     with open(target / "version.txt", "w", encoding="utf-8") as fh:
         fh.write("deadbeef\n")
-    subprocess.run(["git", "-C", str(target), "add", "--", "version.txt"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(target), "add", "--", "version.txt"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(target), "commit", "--quiet", "--no-verify", "-m", "chore: add version.txt"],
         check=True,
         timeout=30, **no_console_passthrough_kwargs(),
@@ -811,7 +812,7 @@ def _pointer_home(tmp_path, monkeypatch, content_root) -> str:
 def test_pointer_rung_resolves_the_private_authoring_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.bootstrap_repo import _content_root_rungs_2_to_4
 
-    content_root = tmp_path / "DoE-claude"
+    content_root = tmp_path / "coordinator-content-repo"
     (content_root / "coordinator").mkdir(parents=True)
     claude_home = _pointer_home(tmp_path, monkeypatch, content_root)
 

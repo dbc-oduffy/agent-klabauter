@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.ceremony.wiki_candidates as wc
+from coordinator_core.testing import git_setup
 from coordinator_core import plan_completion_ledger as ledger
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -24,7 +25,7 @@ _NOW = datetime.now(timezone.utc)
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -347,6 +348,48 @@ def test_empty_reason_ledger_empty_in_window(repo) -> None:
     _row(repo, "docs/plans/2026-11/old.md", text, "a" * 40, writes=["src/a.py"], at=old)
     out = _run(repo)
     assert out["pages"] == [] and out["empty_reason"] == "ledger_empty_in_window"
+
+
+def _old_row(repo: Path) -> None:
+    text = "---\nstatus: landed\n---\n\nx\n"
+    _row(repo, "docs/plans/2026-11/old.md", text, "a" * 40, writes=["src/a.py"], at=_NOW - timedelta(days=30))
+
+
+def test_empty_reason_ledger_stopped_when_a_completed_plan_has_no_row(repo) -> None:
+    _wiki(repo, "alpha", "src/a.py")
+    _old_row(repo)
+    _scan_plan(repo, "unrecorded")
+    out = _run(repo)
+    assert out["pages"] == [] and out["empty_reason"] == "ledger_stopped"
+
+
+@pytest.mark.parametrize("plan", [{"status": "draft"}, {"day": _NOW - timedelta(days=60)}], ids=["draft", "old-dated"])
+def test_no_completed_plan_in_the_window_is_not_a_stopped_ledger(repo, plan) -> None:
+    _wiki(repo, "alpha", "src/a.py")
+    _old_row(repo)
+    _scan_plan(repo, "other", **plan)
+    assert _run(repo)["empty_reason"] == "ledger_empty_in_window"
+
+
+def test_a_plan_recorded_before_the_since_sha_is_not_a_stopped_ledger(repo) -> None:
+    _wiki(repo, "alpha", "src/a.py")
+    rel = _scan_plan(repo, "recorded")
+    sha = _git(repo, "rev-parse", "HEAD")
+    _row(repo, rel, (repo / rel).read_text(encoding="utf-8"), sha, writes=["src/a.py"])
+    out = _run(repo, {"since": sha})
+    assert out["window"]["source"] == "since-param"
+    assert out["empty_reason"] == "ledger_empty_in_window"
+
+
+def test_a_non_empty_reply_never_scans_for_unrecorded_plans(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wiki(repo, "alpha", "src/a.py")
+    _plan(repo, "p1")
+    _scan_plan(repo, "unrecorded")
+    seen = []
+    real = wc.run_git
+    monkeypatch.setattr(wc, "run_git", lambda args, **kw: (seen.append(args[0]), real(args, **kw))[1])
+    assert _run(repo)["empty_reason"] is None
+    assert sorted(seen) == ["cat-file", "rev-parse"]
 
 
 def test_empty_reason_no_citing_page(repo) -> None:

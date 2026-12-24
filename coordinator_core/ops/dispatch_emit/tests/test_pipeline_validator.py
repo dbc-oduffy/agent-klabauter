@@ -11,6 +11,7 @@ from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
+from coordinator_core.ops.dispatch_emit.tests.pipeline_graph import json_literal
 
 _MANIFEST = """\
 schema_version: 1
@@ -80,7 +81,7 @@ def _script(reply):
 def _common(reply):
     """Roster fan-outs carry one shared prompt plus per-item slugs (75b08994b6), not N filled prompts."""
     body = _script(reply).split("const common = ", 1)[1].split("\n};", 1)[0] + "\n}"
-    return json.loads(body)
+    return json.loads(json_literal(body))
 
 
 def _slugs(common, stage):

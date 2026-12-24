@@ -154,11 +154,16 @@ def test_git_grep_pattern_finds_referencers_in_a_real_repo(tmp_path: Path) -> No
     assert waves[0][0].writes == [MOD, "pkg/tests/test_a.py"]
 
 
-def test_no_table_widens_nothing_and_schedules_a_rebuild(tmp_path: Path, monkeypatch) -> None:
+def test_no_table_asks_git_once_and_schedules_a_build(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.git import run as git_run
     from coordinator_core.ops.dispatch_emit import test_import_table
 
-    scheduled = []
+    scheduled, asked = [], []
     monkeypatch.setattr(test_import_table, "schedule_refresh", lambda root: scheduled.append(root))
-    waves = [[_row("A", [MOD])]]
-    assert emit._widen_waves_with_test_referencers(waves, tmp_path) == waves
-    assert scheduled == [tmp_path]
+    hit = SimpleNamespace(timed_out=False, returncode=0, stdout="pkg/tests/test_a.py:from pkg.sub.mod import x\n")
+    monkeypatch.setattr(git_run, "run_git", lambda argv, **kw: asked.append(argv[0]) or hit)
+    waves = emit._widen_waves_with_test_referencers([[_row("A", [MOD])]], tmp_path)
+    assert waves[0][0].writes == [MOD, "pkg/tests/test_a.py"]
+    assert asked == ["grep"] and scheduled == [tmp_path]

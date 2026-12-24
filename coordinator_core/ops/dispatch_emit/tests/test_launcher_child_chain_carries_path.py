@@ -16,7 +16,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, patch_readable_compose
 from coordinator_core.ops.dispatch_emit.tests import test_launcher_child_m_plus_chains_incident as launcher
 from pathlib import Path
 
@@ -28,10 +28,12 @@ _RETRY_LINE = re.compile(r"const _retry = await agent\(.*?\n(?=\s*if \(_good\(_r
 
 @functools.lru_cache(maxsize=1)
 def _composed() -> tuple[str, tuple[str, ...]]:
-    script = compose_ask_script(
-        repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
-        wrap_stage=lambda text: ("", []), plan_blitz_text="stub", launcher_child=True, **REVIEW_KW,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch_readable_compose(patch)
+        script = compose_ask_script(
+            repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
+            wrap_stage=lambda text: ("", []), plan_blitz_text="stub", launcher_child=True, **REVIEW_KW,
+        )
     decl = re.search(r"const _launcherRelayTail = async \(\) => \{.*?return \{ emit_error: [^\n]*\n\s*\};\n", script, re.DOTALL)
     assert decl, "launcher child composed no relay tail"
     retry = _RETRY_LINE.search(decl.group(0))

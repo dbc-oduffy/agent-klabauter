@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -49,11 +50,17 @@ def _compose(repo, base):
     )
 
 
+def _batch_targets(script: str) -> list[list[str]]:
+    """Per emitted batch command, the arguments pytest is given ahead of its options."""
+    commands = re.findall(r"`([^`]*--basetemp [^`]*/reverify-\d+)`", script)
+    return [c.split(" -- ", 1)[1].split(" -q ", 1)[0].split() for c in commands]
+
+
 def test_a_one_test_file_run_names_that_file_alone(tmp_path):
     repo, base = _one_test_file_repo(tmp_path)
     script = _compose(repo, base)
 
-    assert "only these; never a directory, tier or the full suite: pkg/tests/test_a.py." in script
+    assert _batch_targets(script) == [["pkg/tests/test_a.py"]]
     assert "pre_existing" in script
 
 
@@ -116,7 +123,10 @@ def test_a_narrowed_selection_states_the_notice_in_the_script(tmp_path):
     script = _compose(repo, base)
 
     assert "Scope notice: reverify selection narrowed" in script
-    assert script.count("pkg/tests/test_owner_") == _SUITE_BOUND
+    targets = [t for batch in _batch_targets(script) for t in batch]
+    assert len(targets) == len(set(targets)) == _SUITE_BOUND
+    assert all(t.startswith("pkg/tests/test_owner_") for t in targets)
+    assert set(re.findall(r"pkg/tests/test_owner_\d+\.py", script)) == set(targets)
 
 
 def test_an_unnarrowed_selection_carries_no_notice(tmp_path):

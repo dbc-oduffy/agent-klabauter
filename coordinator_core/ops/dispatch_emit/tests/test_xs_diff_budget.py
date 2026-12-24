@@ -19,6 +19,16 @@ def test_boundary_exact_is_in_budget():
     assert m.verdict([(30, 0, "a"), (0, 0, "b")]) is None
 
 
+def test_engine_limit_does_not_follow_the_em_hand_budget(monkeypatch):
+    from coordinator_core.session import xs_lane_budget
+
+    monkeypatch.setattr(xs_lane_budget, "BUDGET_FILES", 3)
+    monkeypatch.setattr(xs_lane_budget, "BUDGET_LINES", 150)
+    assert m.verdict([(74, 0, "a")])["budget_lines"] == 30
+    assert m.verdict([(1, 0, "a"), (1, 0, "b"), (1, 0, "c")])["budget_files"] == 2
+    assert not hasattr(m, "BUDGET_FILES") and not hasattr(m, "BUDGET_LINES")
+
+
 def test_binary_row_counts_as_file():
     rows = m.parse_numstat("-\t-\timg.png\n1\t1\ta\n2\t2\tb\n")
     assert rows[0] == (0, 0, "img.png")

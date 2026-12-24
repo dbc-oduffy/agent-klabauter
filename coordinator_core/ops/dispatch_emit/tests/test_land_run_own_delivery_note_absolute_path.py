@@ -27,6 +27,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_met_over_footprint_b
     LANE_TEST,
 )
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_remaining_leg_footprint_fence import _terminal_with
+from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -63,4 +64,4 @@ def test_foreign_path_changed_after_measure_is_still_refused(halted):  # noqa: F
 
     assert out["committed"] is False and out["refused"] == land_run.LANDING_TREE_DIFFERS, out
     assert LANE in out["paths"]
-    assert _git(halted, "rev-parse", "HEAD") == head
+    assert_no_product_landed(halted, head)

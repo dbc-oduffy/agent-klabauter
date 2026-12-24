@@ -10,6 +10,7 @@ import jsonschema
 import pytest
 
 from coordinator_core.bug_blitz import targeted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.bug_blitz.contract import EXIT_CODES, record_schema_path
 from coordinator_core.bug_blitz.tests.test_runner_shapes_admitted import ADMITTED_HEADS
 from pathlib import Path
@@ -289,9 +290,10 @@ def test_provision_mode_is_gone_and_exits_usage(repo, capsys) -> None:
 
 def _commit_all(repo: Path) -> str:
     for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
-        subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
+        git_setup.run(["git", *cmd], cwd=repo, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 

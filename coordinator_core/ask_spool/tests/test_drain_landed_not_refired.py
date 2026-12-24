@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, notice, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ask_spool.tests.test_drain_one_listing import _plain_owed_entry
 from coordinator_core.ask_spool.tests.test_drain_refire_spool_fires_once import RUN as RESUME_RUN, _resume_child
 from coordinator_core.benchmarks import predecessor_never_cleared_replay as pending_replay
@@ -33,7 +34,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root: Path, *args: str) -> str:
-    out = subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags())
+    out = git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags())
     return out.stdout.strip()
 
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
 import yaml
 
 from coordinator_core.ops.cutover_gate import _cutover_gate

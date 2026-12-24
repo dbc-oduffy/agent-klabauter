@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import cli_entry
+from coordinator_core.testing import git_setup
 from coordinator_core.session import core
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.write_guards import validate_frontmatter_schema_deny as guard
@@ -19,14 +20,14 @@ _SESSION_ENV_VAR = "COORDINATOR_SESSION_ID"
 def _make_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, **no_console_creationflags()
     )
-    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_creationflags())
     (repo / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=repo, check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "."], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_creationflags())
     return repo
 
 

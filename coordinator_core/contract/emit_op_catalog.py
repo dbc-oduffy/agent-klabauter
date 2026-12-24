@@ -107,22 +107,62 @@ def drifted(rendered: Dict[str, str]) -> List[str]:
     return [k for k, text in rendered.items() if _disk(OUTPUTS[k]) != text]
 
 
+def outputs_for(repo: Path) -> Dict[str, Path]:
+    """Return the three generated-file paths under `repo`."""
+    return {
+        "op-catalog.json": repo / "coordinator_core" / "contract" / "op-catalog.json",
+        "mcp-tools.json": repo / "coordinator_core" / "contract" / "mcp-tools.json",
+        "op-catalog.md": repo / "docs" / "reference" / "op-catalog.md",
+    }
+
+
+def find_git_top(start: Path) -> Path | None:
+    """Return the first ancestor of `start` (itself included) holding `.git`, else None.
+
+    Walks the filesystem; never spawns git.
+    """
+    start = start.resolve()
+    for cand in (start, *start.parents):
+        if (cand / ".git").exists():
+            return cand
+    return None
+
+
 def main(argv: List[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="emit_op_catalog")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--check", action="store_true")
+    ap.add_argument(
+        "--repo",
+        type=Path,
+        default=None,
+        help="repo to write into (default: the git top-level of the cwd)",
+    )
     args = ap.parse_args(argv)
-    rendered = render_all()
     if args.write:
+        target = args.repo.resolve() if args.repo is not None else find_git_top(Path.cwd())
+        if target is None:
+            print("emit_op_catalog: cwd is not inside a git repo; pass --repo PATH", file=sys.stderr)
+            return 2
+        if (target / "coordinator_core" / "_engine_stamp").exists():
+            print(
+                f"emit_op_catalog: refusing to write into installed engine clone {target}",
+                file=sys.stderr,
+            )
+            return 2
+        outputs = outputs_for(target)
+        rendered = render_all()
         for key, text in rendered.items():
-            OUTPUTS[key].parent.mkdir(parents=True, exist_ok=True)
-            with open(OUTPUTS[key], "w", encoding="utf-8", newline="\n") as fh:
+            outputs[key].parent.mkdir(parents=True, exist_ok=True)
+            with open(outputs[key], "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(text)
         return 0
-    bad = drifted(rendered)
+    outputs = outputs_for(args.repo.resolve()) if args.repo is not None else OUTPUTS
+    rendered = render_all()
+    bad = [k for k, text in rendered.items() if _disk(outputs[k]) != text]
     for key in bad:
-        print(f"drift: {OUTPUTS[key]}", file=sys.stderr)
+        print(f"drift: {outputs[key]}", file=sys.stderr)
     return 1 if bad else 0
 
 

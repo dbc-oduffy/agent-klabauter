@@ -20,10 +20,13 @@ share: the further staged paths that must leave because a withheld path's defini
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
@@ -64,6 +67,36 @@ def import_pattern(stem: str) -> "re.Pattern[str]":
 HELPER_IMPORT_HOPS = 3
 
 
+_IMPORT_PARSES: ContextVar[Optional[dict]] = ContextVar("own_hunk_import_parses", default=None)
+
+
+@contextmanager
+def shared_imports() -> Iterator[None]:
+    """Within this scope each distinct source text is scanned for imports once; a nested entry reuses the outer
+    scope. Keyed by text digest, so a rewritten file is scanned again; nothing outlives the outermost exit."""
+    if _IMPORT_PARSES.get() is not None:
+        yield
+        return
+    token = _IMPORT_PARSES.set({})
+    try:
+        yield
+    finally:
+        _IMPORT_PARSES.reset(token)
+
+
+def _import_statements(text: str) -> list:
+    """The import records of `text` by line scan; depends on the text alone. The list is shared, read-only."""
+    from coordinator_core.ops.dispatch_emit.landing_reach import _scan_imports
+
+    held = _IMPORT_PARSES.get()
+    if held is None:
+        return _scan_imports(text.replace("\\\n", " "))
+    key = hashlib.sha1(text.encode("utf-8", "surrogatepass")).digest()
+    if key not in held:
+        held[key] = _scan_imports(text.replace("\\\n", " "))
+    return held[key]
+
+
 def _imported_files(root: Path, rel: str, text: str) -> list:
     """Repo-local `.py` paths (posix, relative to `root`) that the import statements of `text`, the source of
     `rel`, name; an import with no file under `root` contributes nothing. Line scan, no AST: it also sees
@@ -75,11 +108,9 @@ def _imported_files(root: Path, rel: str, text: str) -> list:
 
 
 def _scan_imported_files(root: Path, rel: str, text: str) -> list:
-    from coordinator_core.ops.dispatch_emit.landing_reach import _scan_imports
-
     pkg = rel.split("/")[:-1]
     names: set = set()
-    for rec in _scan_imports(text.replace("\\\n", " ")):
+    for rec in _import_statements(text):
         base = [part for part in rec.module.split(".") if part]
         if rec.level:
             keep = len(pkg) - (rec.level - 1)
@@ -705,6 +736,13 @@ def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict
 _RUN_STAMP = re.compile(r"(\d{8}T\d{6})")
 
 
+def _gave_up(root: Path, run_id: str, path: str) -> bool:
+    """True when `run_id`'s marker released `path` or the run is superseded; an unreadable marker is False."""
+    from coordinator_core.ops.dispatch_emit import halted_hold_release as hhr
+
+    return not hhr.without_released_paths(root, [(path, run_id)]) or hhr.supersession_reason(root, run_id) is not None
+
+
 def _recent(rdir) -> bool:
     """True while the peer run is younger than `LONE_LINE_PEER_AGE_S`, read from the UTC stamp its run id carries.
     trap: never the dir's mtime: a sweep or a cross-box import touches old record dirs (Mac c7b973's November peers)."""
@@ -1026,12 +1064,12 @@ def _whole_file_own(
         if _holds_nothing(rdir):
             dead_lines += [lines for sha in sorted(shas) if (lines := _stripped(root, common, path, sha)) is not None]
             continue
-        unreadable = 0
+        unreadable: list = []
         blobs: list = []
         for sha in sorted(shas):
             lines = _stripped(root, common, path, sha)
             if lines is None:
-                unreadable += 1
+                unreadable.append(sha)
             else:
                 blobs.append(lines)
         candidates.append((name, unreadable, blobs, rdir))
@@ -1039,11 +1077,17 @@ def _whole_file_own(
     for _name, _bad, blobs, _dir in candidates:
         for line in {ln for lines in blobs for ln in lines} & tree_added:
             holders[line] = holders.get(line, 0) + 1
+    missing: dict = {}
     for name, unreadable, blobs, rdir in candidates:
         recent = _recent(rdir)
-        # invariant: an unreadable blob is a claim only while its run is young; a weeks-old record whose object is
-        # gone (gc'd, or recorded on another box) proves nothing about this tree (Mac c7b973: 12 November peers).
-        shared = (unreadable if recent else 0) + sum(
+        # invariant: an unreadable blob is a claim only while its run is young and has not given `path` up; a
+        # weeks-old record whose object is gone (gc'd, or recorded on another box) proves nothing about this tree
+        # (Mac c7b973: 12 November peers). A released run's readable lines still count.
+        if unreadable and (not recent or _gave_up(root, name, path)):
+            unreadable = []
+        if unreadable:
+            missing[name] = [sha[:12] for sha in unreadable]
+        shared = len(unreadable) + sum(
             _real_matches(tree_lines, tree_added - explained, lines, holders) for lines in blobs
         )
         if shared == 1 and not recent:
@@ -1053,7 +1097,7 @@ def _whole_file_own(
     if differing:
         return {
             "refused": COARSE, "lines": "all", "owner": ",".join(sorted(differing)), "foreign": [],
-            "peers": differing,
+            "peers": differing, **({"missing": missing} if missing else {}),
         }
     # A line the run recorded as its own is in `explained`; what is left here only a dead run wrote.
     if dropped and tree_added - explained:
@@ -1142,7 +1186,29 @@ def _sibling_blob_split(
     return sibling_blob_split.split(head, tree, peer_blobs) if peer_blobs else None
 
 
+UNSPLITTABLE = "unsplittable"
+
+
+def is_catalog(path: str) -> bool:
+    """True for a generated op catalog, which is attributed per op entry and never by line diff."""
+    from coordinator_core.contract.landing_render import GENERATED
+
+    return _norm(path) in GENERATED
+
+
+def _catalog_candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> dict:
+    from coordinator_core.contract import catalog_entry_split as ces
+
+    rel = _norm(path)
+    try:
+        return ces.own_image(root, run_id, rel, {rel: head}, {rel: tree})
+    except ces.CatalogUnsplittable as exc:
+        return {"refused": UNSPLITTABLE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [], "error": str(exc)}
+
+
 def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, declared: Optional[bool]) -> dict:
+    if is_catalog(path):
+        return _catalog_candidate(root, run_id, path, head, tree)
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.ops.dispatch_emit import kept_work, run_hunk_claims as rhc

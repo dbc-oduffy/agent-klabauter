@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 def _repo(tmp_path):

@@ -125,13 +125,32 @@ def test_write_sidecar_records_the_owner_sid_beside_the_exe(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the owner-SID record is a Windows pipe-name input")
-def test_write_sidecar_replaces_a_stale_owner_sid_record_and_leaves_no_temp(tmp_path: Path) -> None:
+def test_write_sidecar_refuses_another_accounts_owner_record_and_writes_nothing(tmp_path: Path) -> None:
     from coordinator_core.warm import election
+    from coordinator_core.warm.door.sidecar_guard import DoorSidecarRefused
 
     record = tmp_path / election.OWNER_SID_RECORD_NAME
     record.write_text("S-1-5-21-9-9-9-1001\n", encoding="utf-8")
 
-    door_build.write_sidecar(tmp_path / "door.exe", tmp_path)
+    with pytest.raises(DoorSidecarRefused, match="S-1-5-21-9-9-9-1001") as refused:
+        door_build.write_sidecar(tmp_path / "door.exe", tmp_path)
+
+    assert str(record) in str(refused.value) and "--replace-owner" in str(refused.value)
+    assert record.read_text(encoding="utf-8") == "S-1-5-21-9-9-9-1001\n"
+    assert [p.name for p in tmp_path.iterdir()] == [record.name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the owner-SID record is a Windows pipe-name input")
+@pytest.mark.parametrize(
+    "stale, replace", [("S-1-5-21-9-9-9-1001\n", True), ("not-a-sid\n", False)], ids=["told-to", "malformed"]
+)
+def test_write_sidecar_replaces_an_owner_record_and_leaves_no_temp(tmp_path: Path, stale: str, replace: bool) -> None:
+    from coordinator_core.warm import election
+
+    record = tmp_path / election.OWNER_SID_RECORD_NAME
+    record.write_text(stale, encoding="utf-8")
+
+    door_build.write_sidecar(tmp_path / "door.exe", tmp_path, replace_owner=replace)
 
     assert record.read_text(encoding="utf-8").strip() == election.current_user_sid()
     assert not list(tmp_path.glob("*.tmp"))

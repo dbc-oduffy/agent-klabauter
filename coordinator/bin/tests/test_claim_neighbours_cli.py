@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import os
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import subprocess
 import sys
 from datetime import datetime
@@ -36,7 +37,7 @@ def _load_cli_module():
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     )
     return result.stdout

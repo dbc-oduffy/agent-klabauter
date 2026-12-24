@@ -112,7 +112,7 @@ def test_a_rename_the_far_session_id_vouches_for_still_follows_and_is_not_crosse
     row = far_row("new-name", 55, PIPE_A, SID_A)
     roster.sync({PIPE_A: FakeProc(60)}, {PIPE_A: row}, cfg, lambda m: None)
     d = json.loads((sessions / "60.json").read_text())
-    assert killed == [] and d["unimatrixFarName"] == "new-name" and d["name"] == "new-name.machine-a.local"
+    assert killed == [] and d["unimatrixFarName"] == "new-name" and d["name"] == "new-name.machine-a"
 
 
 def test_a_mirror_whose_name_and_row_agree_is_left_alone(env):

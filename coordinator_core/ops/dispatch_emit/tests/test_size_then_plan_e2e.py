@@ -4,7 +4,9 @@ sizing-assemble and ask_gate outputs, and the command it hands the assemble agen
 from __future__ import annotations
 
 import json
+import re
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -251,11 +253,14 @@ def test_m_pick_chains_on_the_retry_when_the_gate_agents_chain_emit_is_malformed
 
 def test_the_m_plus_chain_emits_in_the_gate_agents_tail_and_only_the_research_split_and_one_retry_keep_a_leg():
     script = _script()
+    shared = dict(re.findall(r"^const (_BB\d+) = `(.*)`;$", script, re.M))
     size_leg = next(ln for ln in script.splitlines() if "label: 'size'" in ln)
+    size_leg = re.sub(r"\b_BB\d+\b", lambda m: shared[m[0]], size_leg)
     assert "dispatch.emit" in size_leg and "chain_emit" in size_leg
     assert script.count("label: 'chain-emit'") == 2
     research = script.index("_halted.halted === 'research'")
-    assert research < script.index("await _chain_emit(")
+    assert script.count("from_sizing") == 1 and research < script.index("from_sizing")
+    assert research < script.index("let _ce = await ")
     assert script.count("const _emitAgent = ") == 1 and script.count("await _emitAgent()") == 1
     assert script.index("const _emitAgent = ") < script.index("_gate.chain_emit") < script.index("await _emitAgent()")
 
@@ -272,18 +277,23 @@ def test_m_pick_with_no_pre_emitted_chain_retries_once_then_halts(tmp_path, monk
     assert "emit failed: denied" in halted["reason"]
     assert out["seen"]["labels"] == ["size", "chain-emit"] and out["seen"]["workflows"] == []
 
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_xl_pm_decision_takes_and_records_the_engine_default_exit(tmp_path, monkeypatch, capsys):
+    _scouted, decision, verdict, rel = _fixture(tmp_path, monkeypatch, capsys, "XL", "hands-on", [])
+    assert decision["route"] == "pm-decision" and decision[PM_EXIT_QUESTION_KEY]
+    assert verdict["halt"] is None and verdict["arm"] == "m_plus", verdict
+    recorded = (tmp_path / "captured" / rel).read_text(encoding="utf-8")
+    assert "engine default: recommended exit, no EM pick recorded" in recorded
+
+
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-@pytest.mark.parametrize(
-    "tshirt,flags",
-    [("XL", []), ("XL", ["--jtbd-unclear"])],
-    ids=["xl-pm-decision", "shape"],
-)
-def test_pm_decision_and_shape_halt_with_the_decisions_pm_exit_question(tmp_path, monkeypatch, capsys, tshirt, flags):
-    scout, decision, verdict, _rel = _fixture(tmp_path, monkeypatch, capsys, tshirt, "hands-on", flags)
+def test_shape_halts_with_the_decisions_pm_exit_question(tmp_path, monkeypatch, capsys):
+    scout, decision, verdict, _rel = _fixture(tmp_path, monkeypatch, capsys, "XL", "hands-on", ["--jtbd-unclear"])
     question = decision[PM_EXIT_QUESTION_KEY]
-    assert question and (verdict["halt"] is not None or verdict["arm"] is None), verdict
+    assert question and verdict["halt"] is not None, verdict
     out = _run_script(_script(), _stub(scout, decision, verdict))
     halted = out["result"]["halted_by"]
     assert halted[PM_EXIT_QUESTION_KEY] == question
@@ -293,8 +303,20 @@ def test_pm_decision_and_shape_halt_with_the_decisions_pm_exit_question(tmp_path
         out["seen"], _make_repo(tmp_path / "replayed"), monkeypatch, "hands-on", capsys, scout
     )
     assert replayed == {**decision, "write": replayed["write"]}
-    assert replayed["route"] == ("shape" if "--jtbd-unclear" in flags else decision["route"])
+    assert replayed["route"] == "shape"
     assert replayed[PM_EXIT_QUESTION_KEY] == question
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_xl_pm_decision_chains_to_plan_without_a_pm_halt(tmp_path, monkeypatch, capsys):
+    scout, decision, verdict, _rel = _fixture(tmp_path, monkeypatch, capsys, "XL", "hands-on", [])
+    assert decision["route"] == "pm-decision"
+    assert verdict["halt"] is None and verdict["arm"] == "m_plus", verdict
+    out = _run_script(_script(), _chain_stub(scout, decision, verdict, {"path": _CHILD, "run_id": "run-2"}))
+    assert "halted_by" not in out["result"]
+    assert out["result"]["chained_from"] == "run-1"
+    assert out["seen"]["workflows"] == [_CHILD_RESOLVED]
 
 
 @pytest.mark.spawns_process

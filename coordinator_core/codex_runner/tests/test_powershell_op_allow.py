@@ -6,7 +6,7 @@ import os
 import pytest
 
 from coordinator_core.codex_runner import workflow
-from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
+from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home, resolved_launcher_path
 
 _OP = "dispatch.emit"
 
@@ -37,7 +37,8 @@ def test_posix_argv_is_the_bash_rules_then_a_powershell_rule_per_launcher_form(h
     monkeypatch.setattr(workflow, "os", _FakeOs("posix"))
     rules = _rules(workflow._operation_allow({"op_id": _OP}))
     words = _bash_words(rules)
-    assert words == ["coordinator-invoke", workflow._settings_home_invoke(), resolved_launcher_path()]
+    quoted = workflow._settings_home_invoke()
+    assert words == ["coordinator-invoke", quoted, resolved_launcher_path(), bind_settings_home(quoted)]
     assert rules == [f"Bash({w} {_OP}:*)" for w in words] + [f"PowerShell({w} {_OP}:*)" for w in words]
 
 

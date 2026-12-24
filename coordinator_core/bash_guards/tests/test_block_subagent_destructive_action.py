@@ -172,6 +172,28 @@ def test_chmod_recursive_denies() -> None:
     assert "chmod/chown -R" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+@pytest.mark.parametrize(
+    "command, denied",
+    [
+        ("chmod +x probe.sh && grep -r needle src/", False),
+        ("chmod +x probe.sh; ls -R src/", False),
+        ("chmod +x probe.sh\ncp -r a b", False),
+        ("grep -r needle src/ | head; chmod 644 out.txt", False),
+        ("bash -c 'chmod +x probe.sh && grep -r needle src/'", False),
+        ("ls -l && chmod -R 755 d/", True),
+        ("chmod 755 'a;b' -R d/", True),
+        ("chmod $(echo 755; true) -R d/", True),
+        ("chmod 755 2>&1 -R d/", True),
+        ("chmod 755 \\\n -R d/", True),
+        ("bash -c 'true; chmod -R 755 d/'", True),
+        ("chmod +x a.sh; chown -R me d/", True),
+    ],
+)
+def test_only_the_chmods_own_recursive_flag_denies(command: str, denied: bool) -> None:
+    result = guard.check(_payload(command, agent_type="coordinator:executor"))
+    assert (result is not None) == denied, result
+
+
 def test_chmod_non_recursive_allows() -> None:
     payload = _payload("chmod +x some_script.sh", agent_type="coordinator:executor")
     assert _enveloped(guard.check)(payload) is None
@@ -4572,8 +4594,10 @@ def test_stop_process_deny_message_names_kill_pid_alternative(tree_pids) -> None
 def scratch_tree(tmp_path: Path) -> tuple[Path, Path]:
     main = tmp_path / "repo"
     (main / ".git").mkdir(parents=True)
+    (main / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     clone = main / "scratch" / "merge-clone"
     (clone / ".git").mkdir(parents=True)
+    (clone / ".git" / "HEAD").write_text("ref: refs/heads/scratch-merge\n", encoding="utf-8")
     return main, clone
 
 
@@ -4586,10 +4610,11 @@ def _at(command, cwd):
 def test_subagent_may_clone_into_the_repos_scratch(scratch_tree) -> None:
     main, _clone = scratch_tree
     assert _enveloped(guard.check)(_at("git clone https://github.com/o/r.git scratch/merge-r", main)) is None
-    assert _enveloped(guard.check)(_at("git clone --depth 50 -b main /x/r.git", main / "scratch")) is None
+    assert _enveloped(guard.check)(_at(f"git clone --depth 50 -b main {_URL}", main / "scratch")) is None
+    assert _enveloped(guard.check)(_at("git clone --depth 50 -b main /x/r.git", main / "scratch")) is not None
 
 
-_URL = "https://github.com/o/r.git"
+_URL ="https://github.com/o/r.git"
 
 
 def _clone_spellings(main):
@@ -4698,8 +4723,17 @@ def test_subagent_clone_outside_scratch_allowed_but_a_hook_vector_is_denied(scra
 
 
 def test_subagent_may_merge_inside_a_scratch_clone_only(scratch_tree) -> None:
+    """A scratch clone earns no merge licence: a merge is judged by the branch checked out where it
+    lands. The clone sits on a side branch, the session's repo on main."""
     main, clone = scratch_tree
+    head = clone / ".git" / "HEAD"
+    other = main.parent / "other"
+    (other / ".git").mkdir(parents=True)
+    assert _enveloped(guard.check)(_at(f"git -C {other.as_posix()} merge --no-ff origin/feature", main)) is None
+    head.write_text("ref: refs/heads/work/x\n", encoding="utf-8")
     assert _enveloped(guard.check)(_at("git merge --no-ff origin/feature", clone)) is None
+    head.write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert _enveloped(guard.check)(_at("git merge --no-ff origin/feature", clone)) is not None
     assert _enveloped(guard.check)(_at("git merge --no-ff origin/feature", main)) is not None
     assert _enveloped(guard.check)(_at(f"git -C {main} merge --no-ff origin/feature", clone)) is not None
     assert _enveloped(guard.check)(_at(f"cd {main} && git merge --no-ff origin/feature", clone)) is not None

@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.blocked import main
+from coordinator_core.testing import git_setup
 
 import pytest
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -17,7 +18,7 @@ pytestmark = [
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
 
 
 def _write_handoff(repo: Path, name: str, frontmatter: str) -> None:

@@ -107,10 +107,14 @@ def _cp_shape(tokens: List[str], cwd: Optional[str]) -> Optional[str]:
     return None
 
 
+_WIN_SWITCH_RE = re.compile(r"/[^/\\]*\Z")
+
+
 def _robocopy_shape(tokens: List[str], cwd: Optional[str], verb: str) -> Optional[str]:
     if any(t.lower() in ("/l", "-l") for t in tokens[1:]):
         return None
-    operands = [t for t in tokens[1:] if not t.startswith("/")]
+    # A switch is one `/`-led segment; a POSIX absolute path has more, and is an operand.
+    operands = [t for t in tokens[1:] if not _WIN_SWITCH_RE.match(t)]
     if len(operands) >= 2 and _is_repo_root(operands[0], cwd):
         return f"{verb} of a repo tree"
     return None

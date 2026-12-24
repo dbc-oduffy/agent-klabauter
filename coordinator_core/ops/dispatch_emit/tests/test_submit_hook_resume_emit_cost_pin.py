@@ -68,11 +68,12 @@ def test_the_repo_replay_drives_evaluate_on_a_halted_sizing_in_a_real_tree(tmp_p
     """`--repo` mode: the halted sizing is found in the tree and `evaluate` is driven, launch stubbed."""
     bench.build_fixture(tmp_path, 8)
     assert bench.halted_sizings(tmp_path) == [bench.SIZING_REL]
-    result = bench.replay(tmp_path, None, top=3)
+    # A resume starts its run, so each leg needs the halt restored or the repeat is refused as already running.
+    result = bench.replay(tmp_path, None, top=3, reset=lambda: bench.reset_resume_fixture(tmp_path))
     assert result["sizing"] == bench.SIZING_REL
     assert result["candidates_tried"] == 1
     assert result["warm_process_ms"] is not None
-    assert result["decision"] == "allow"
+    assert result["decision"] == "allow", result["reason"]
     assert result["record_hit"]
     assert result["resumes_halted_run"]
 

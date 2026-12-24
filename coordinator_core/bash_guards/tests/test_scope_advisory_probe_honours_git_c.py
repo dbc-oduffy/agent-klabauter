@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks as dc
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

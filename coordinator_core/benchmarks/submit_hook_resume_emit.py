@@ -22,6 +22,7 @@ import io
 import pstats
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,8 @@ RUN_ID = "warp-2026-10-29-resume-bench-20261029T000000-aaaaaa"
 #: Spine rows: A1 lands by a checkpoint commit; the rest stay open and are what the resume stages.
 OPEN_ROWS = ("A2", "A3", "A4")
 DEFAULT_COMMITS = 48
-_SESSION_ID = "11111111-2222-3333-4444-555555555555"
+# Per process: a launch-anchor record left under a fixed id would move the hook's run root off the replayed repo.
+_SESSION_ID = str(uuid.uuid4())
 
 
 def _fast_import_stream(commits: int) -> bytes:
@@ -97,6 +99,7 @@ def _git(root: Path, *args: str, stdin: bytes | None = None) -> None:
 
 def build_fixture(root: Path, commits: int = DEFAULT_COMMITS) -> None:
     """Populate `root` (an empty dir): a packed git history, the sizing, and a halted run record."""
+    root = root.resolve()
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
     _git(root, "init", "-q", "-b", "main")
@@ -113,9 +116,13 @@ def build_fixture(root: Path, commits: int = DEFAULT_COMMITS) -> None:
     }
     (root / SIZING_REL).parent.mkdir(parents=True, exist_ok=True)
     (root / SIZING_REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8", newline="\n")
-    rl.start(root, RUN_ID)
-    rl.bind(root, RUN_ID, SIZING_REL, ask_text="the ask")
-    _halt_with_record(root)
+    with pytest.MonkeyPatch.context() as mp:
+        # The halted run belongs to the replaying session: any other live driver is refused as a takeover.
+        mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        mp.setenv("CLAUDE_CODE_SESSION_ID", _SESSION_ID)
+        rl.start(root, RUN_ID)
+        rl.bind(root, RUN_ID, SIZING_REL, ask_text="the ask")
+        _halt_with_record(root)
     _git(root, "add", "-Af")
     _git(root, "commit", "-q", "-m", "halted run record (resume bench)")
 
@@ -222,6 +229,7 @@ def measure(commits: int = DEFAULT_COMMITS, top: int = 20) -> dict:
         root.mkdir()
         build_fixture(root, commits)
         mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        mp.setenv("CLAUDE_CODE_SESSION_ID", _SESSION_ID)
         mp.delenv("DELIVERABLE_ID", raising=False)
         meta_calls = [0]
         real_meta = commit_walk.commit_meta

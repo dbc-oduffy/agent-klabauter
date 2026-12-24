@@ -11,7 +11,7 @@ import psutil
 import pytest
 
 from coordinator_core.benchmarks import warm_pair_boot_process_time as boot
-from coordinator_core.warm import breadcrumb, skew
+from coordinator_core.warm import breadcrumb, client, skew
 
 
 def _snap(server_ms: float, pool_ms: float = 0.0, workers: int = 0) -> boot.CpuSnapshot:
@@ -60,6 +60,7 @@ def _fake_source(root: Path) -> Path:
     (pkg / "tests" / "test_x.py").write_text("x = 1\n", encoding="utf-8")
     (pkg / "__pycache__" / "mod.cpython-313.pyc").write_bytes(b"pyc")
     (pkg / "NOTES.md").write_text("notes\n", encoding="utf-8")
+    (pkg / skew.ENGINE_SOURCE_HEAD_FILENAME).write_text("sha:source\n", encoding="utf-8")
     return root
 
 
@@ -72,6 +73,17 @@ def test_build_engine_root_is_a_stamped_tree_without_tests_or_docs(tmp_path: Pat
     assert not (pkg / "tests").exists()
     assert not (pkg / "NOTES.md").exists()
     assert skew.compute_client_token(dest)
+
+
+def test_build_engine_root_never_restamps_the_source_engine(tmp_path: Path) -> None:
+    source = _fake_source(tmp_path / "src")
+    stamp = source / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
+    stamp.write_text("sha:installed\n", encoding="utf-8")
+
+    dest = boot.build_engine_root(tmp_path / "engine", source)
+
+    assert stamp.read_text(encoding="utf-8") == "sha:installed\n"
+    assert (dest / "coordinator_core" / skew.ENGINE_STAMP_FILENAME).read_text(encoding="utf-8") != "sha:installed\n"
 
 
 def test_build_engine_root_cold_pyc_leaves_the_bytecode_behind(tmp_path: Path) -> None:
@@ -133,6 +145,33 @@ def test_accept_milestone_retries_a_pipe_that_refused_the_first_open(monkeypatch
 
     assert attempts.count(boot.REQUEST_STATUS_METHOD) == 2
     assert report.accept_answer_process_ms == 100.0 and report.missing == []
+
+
+@pytest.mark.parametrize(("code", "asked"), [(client.ENGINE_SKEW, 2), (-32003, 1)])
+def test_accept_milestone_asks_again_only_while_the_server_is_booting(
+    monkeypatch: pytest.MonkeyPatch, code: int, asked: int
+) -> None:
+    attempts: list = []
+
+    class _Refusing:
+        def __init__(self, endpoint: str, method: str, token: str) -> None:
+            attempts.append(method)
+            first = method == boot.REQUEST_STATUS_METHOD and attempts.count(method) == 1
+            self.error = None
+            self.response = {"error": {"code": code}} if first else {"result": {}}
+
+        def start(self) -> None: ...
+
+    monkeypatch.setattr(boot, "Probe", _Refusing)
+    monkeypatch.setattr(boot, "_answered", lambda probe, *a: None if "error" in probe.response else _snap(100.0))
+    monkeypatch.setattr(boot, "snapshot", lambda proc, t0: _snap(10.0))
+    monkeypatch.setattr(boot, "_settle", lambda proc, t0: _snap(200.0, 0.0, 1))
+    report = boot.BootReport()
+
+    boot._sample_milestones(object(), "pipe", "tok", time.monotonic(), report)
+
+    assert attempts.count(boot.REQUEST_STATUS_METHOD) == asked
+    assert (report.accept_answer_process_ms == 100.0) is (asked == 2)
 
 
 def test_main_rejects_old_pair_without_handover() -> None:

@@ -43,10 +43,12 @@ def test_agy_sessionstart_starts_the_session_and_names_the_unset_key(monkeypatch
     hook = load("unimatrix-agy-hook-sessionstart")
     roster = load("unimatrix-roster")
 
-    def register(payload, agy_pid):
+    def register(payload, agy_pid=None, engine_root=None) -> object:
         return roster.settings_home()
 
     monkeypatch.setattr(hook, "register", register)
+    # Trap: main() run from the source tree copies the resolved engine's coordinator/bin over these sources.
+    monkeypatch.setattr(hook, "_refresh_vendored", lambda here, engine_root: 0)
     monkeypatch.setattr(hook, "load_sibling", lambda name: type("S", (), {
         "worker_pointer": staticmethod(lambda: None), "agy_ancestor_pid": staticmethod(lambda: None)}))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"conversationId": "c"})))

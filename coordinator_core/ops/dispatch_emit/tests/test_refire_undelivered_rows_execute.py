@@ -99,4 +99,5 @@ def test_composed_execute_replays_a_kept_from_row_without_an_agent(monkeypatch):
     """The only Execute path that credits a row done with no agent: a staged `kept_from` row."""
     script = _script(monkeypatch)
     assert "r.kept_from ? _keptRun(r) :" in script
-    assert "return 'DONE: ' + r.id + ' kept from ' + r.kept_from + ' (report on disk)';" in script
+    assert "const _from = r.kept_from ?? 'the review-only scope';" in script
+    assert "return 'DONE: ' + r.id + ' kept from ' + _from + ' (report on disk)';" in script

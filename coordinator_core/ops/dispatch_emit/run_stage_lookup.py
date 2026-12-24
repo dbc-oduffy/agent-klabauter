@@ -74,6 +74,38 @@ def _journal_stage(journal: Path, agent_id: str) -> Optional[str]:
     return None
 
 
+def sibling_transcripts(run_dir: str | Path, agent_id: object, *, limit: int = 4) -> list[Path]:
+    """Transcripts on disk of up to `limit` other agents the run's journal started, newest first.
+
+    A child's own transcript is written only after its SubagentStart hooks return, so at that
+    event a sibling's spawn prompt is the readable record of what the run is. Never raises.
+    """
+    started: list[str] = []
+    try:
+        with open(Path(run_dir) / "journal.jsonl", encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                if '"started"' not in raw:
+                    continue
+                try:
+                    event = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "started":
+                    other = event.get("agentId")
+                    if isinstance(other, str) and other != agent_id and other.isalnum():
+                        started.append(other)
+    except OSError:
+        return []
+    found: list[Path] = []
+    for other in reversed(started):
+        if len(found) >= limit:
+            break
+        path = Path(run_dir) / f"agent-{other}.jsonl"
+        if path.is_file():
+            found.append(path)
+    return found
+
+
 def resolve(
     payload: Any, *, projects_root: Optional[Path] = None
 ) -> Optional[tuple[Path, dict]]:

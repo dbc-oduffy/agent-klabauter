@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import commit_trailers
 from coordinator_core.git.commit_trailers import compute_missing_trailer_args
 from coordinator_core.session.claimed_plan import list_held_plan_claims
@@ -20,7 +21,7 @@ _SID = "12121212-1212-4121-8121-121212121212"
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> Path:

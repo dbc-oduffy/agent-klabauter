@@ -64,6 +64,9 @@ the chunk, not a detail):
                                          stderr on this exact hot path for
                                          every occurrence (problem 4).
     PermissionError (winerror 5)     -- someone else's pipe. Never spawn.
+    ForeignPipeOwner                 -- another account made the pipe. Never
+                                         spawn: the server would only lose the
+                                         election.
     BrokenPipeError mid-request      -- one re-open, then cold.
     well-formed JSON-RPC response,
     including an error envelope      -- server up; USE the response.
@@ -123,7 +126,7 @@ Wire format: NDJSON + JSON-RPC 2.0 (`coordinator_core.ipc` Decision D1) --
 one compact JSON object, UTF-8, newline-terminated, per direction. The
 client-side transport API is the spike's measured shape
 (docs/research/spike-verdicts/2026-08-14-stdlib-named-pipe-server-on-windows.md):
-plain `open(pipe, "r+b")`, no ctypes client-side.
+`_winapi.CreateFile` plus a pipe-owner check (`_open_owned_pipe`).
 
 Negative-spec:
     - Does NOT wait for a server to boot, in any form -- no poll loop, no
@@ -961,6 +964,35 @@ def _server_autostart_disabled() -> bool:
     return os.environ.get("COORDINATOR_WARM_SERVER_AUTOSTART") == "0"
 
 
+def _note_foreign_pipe(foreign: "ForeignPipeOwner") -> None:
+    """Another account holds the warm pipe's name. A server started now would only lose the
+    election, so none is; the squat is named instead."""
+    root = _engine_clone_root()
+    from coordinator_core.warm import election
+
+    try:
+        expected, record = election.engine_owner(root)
+    except Exception:  # noqa: BLE001 -- the owner is detail; the squat is the news
+        expected, record = "unknown", None
+    where = f"recorded in {record}" if record is not None else "no owner record"
+    _note_owner_refusal(
+        "foreign_pipe_owner",
+        f"its pipe name is held by {foreign.owner}, not the engine owner {expected} ({where})",
+        root,
+    )
+
+
+def _note_owner_refusal(reason: str, detail: str, root: Path) -> None:
+    """Name the refusal in the COLD line a person sees (`last_cold_reason`; first reason wins) and
+    in the engine's degrade log, which is rate-limited."""
+    global _cold_reason
+    if _cold_reason is None:
+        _cold_reason = f"warm engine not started: {detail}"
+    from coordinator_core.warm import telemetry
+
+    telemetry.record_owner_refusal(reason, detail, root)
+
+
 def _spawn_once() -> None:
     """Best-effort spawn on the FileNotFoundError trigger, gated to at most
     one attempt per client process (Backstop 1). See module docstring's
@@ -1011,6 +1043,17 @@ def _spawn_once() -> None:
     if wait > 0:
         _note_boot_death(death_path, stderr_path, wait)
         return
+    if sys.platform == "win32":
+        from coordinator_core.warm import election
+
+        # Only a proven non-owner spawns nothing; an unreadable SID spawns, and the election checks.
+        try:
+            election.require_engine_owner(root)
+        except election.NotEngineOwner as refused:
+            _note_owner_refusal(refused.reason, str(refused), root)
+            return
+        except Exception:  # noqa: BLE001 -- spawn as before
+            pass
     if ladder_gone_tombstoned(root) or not should_spawn(root):
         _note_boot_death(death_path, stderr_path)
         return
@@ -1269,6 +1312,80 @@ def _sidecar_keyed_clone() -> "Optional[Path]":
     return None
 
 
+_PIPE_NAME_PREFIX = "\\\\.\\pipe\\coordinator-core."
+#: FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES. Never GENERIC_WRITE: it carries
+#: FILE_CREATE_PIPE_INSTANCE, which the pipe's DACL withholds from restricted callers.
+_PIPE_OPEN_ACCESS = 0x0012018B
+#: SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION: a server cannot act as this caller.
+_PIPE_OPEN_FLAGS = 0x00110000
+_ADMINISTRATORS_SID = "S-1-5-32-544"
+
+
+def _pipe_owner_trusted(owner: "str | None", expected: "str | None", own_sid: "Callable[[], str]") -> bool:
+    """True when `owner` (the pipe object's) is the engine owner the name carries, Administrators
+    (an elevated engine's default owner) or the caller. Mirrors door.c's `pipe_owner_trusted_w`
+    and both session bridges."""
+    if not owner:
+        return False
+    return owner in (expected, _ADMINISTRATORS_SID) or owner == own_sid()
+
+
+def _pipe_owner_sid(handle: int) -> "str | None":
+    """SID string of the pipe object's owner, or None when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.GetKernelObjectSecurity.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetSecurityDescriptorOwner.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    buf = ctypes.create_string_buffer(512)
+    size, defaulted = wintypes.DWORD(0), wintypes.BOOL()
+    owner, text = ctypes.c_void_p(), wintypes.LPWSTR()
+    if not advapi32.GetKernelObjectSecurity(handle, 1, buf, 512, ctypes.byref(size)):
+        return None
+    if not advapi32.GetSecurityDescriptorOwner(buf, ctypes.byref(owner), ctypes.byref(defaulted)) or not owner:
+        return None
+    if not advapi32.ConvertSidToStringSidW(owner, ctypes.byref(text)):
+        return None
+    try:
+        return text.value
+    finally:
+        kernel32.LocalFree(text)
+
+
+class ForeignPipeOwner(FileNotFoundError):
+    """The warm pipe's name is held by the account `owner`: no engine for this caller."""
+
+    def __init__(self, owner: "str | None", endpoint: str) -> None:
+        super().__init__(errno.ENOENT, f"pipe is owned by {owner}, not the engine owner", endpoint)
+        self.owner = owner
+
+
+def _open_owned_pipe(endpoint: str) -> Any:
+    """Open the warm pipe, or raise `ForeignPipeOwner` when another account made it: to this
+    caller that is no engine. Nothing is sent before the check. Stdlib only (`_cli_main` uses it)."""
+    import _winapi
+    import msvcrt
+
+    handle = _winapi.CreateFile(
+        endpoint, _PIPE_OPEN_ACCESS, 0, _winapi.NULL, _winapi.OPEN_EXISTING, _PIPE_OPEN_FLAGS, _winapi.NULL)
+    try:
+        expected = endpoint[len(_PIPE_NAME_PREFIX):].split(".")[0] if endpoint.startswith(_PIPE_NAME_PREFIX) else None
+        owner = _pipe_owner_sid(handle)
+        if not _pipe_owner_trusted(owner, expected, _cli_user_sid):
+            raise ForeignPipeOwner(owner, endpoint)
+        fd = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, "r+b")
+
+
 def _open_pipe(endpoint: str):
     """Open the client end of the warm endpoint. Isolated as its own
     function so tests can monkeypatch the transport without a real named
@@ -1276,7 +1393,7 @@ def _open_pipe(endpoint: str):
     attribute, which is why it keeps the `_open_pipe` name now that it
     opens either transport.
 
-    Windows: `open(pipe, "r+b")` -- the spike's measured API, no ctypes.
+    Windows: `_open_owned_pipe`, which checks who owns the pipe.
 
     POSIX: an `AF_UNIX` connect handed to `makefile("rwb")`, which is the
     SAME blocking `readline` / `write` / `flush` / `close` surface, so
@@ -1296,7 +1413,7 @@ def _open_pipe(endpoint: str):
     standing reason -- the Windows path must not pay an import it never
     reaches."""
     if sys.platform == "win32":
-        return open(endpoint, "r+b")
+        return _open_owned_pipe(endpoint)
 
     import socket
 
@@ -2671,7 +2788,8 @@ def _try_warm_dispatch_inner(
                 token, pipe, payload = rebuilt
         try:
             fh = _open_pipe_waiting(pipe)
-        except (FileNotFoundError, ConnectionRefusedError):
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            miss: OSError = exc
             # The engine stamp can flip between this call's token read and its open (a publish
             # handover): the pipe named for the old token is gone and the successor serves the new
             # one. One re-resolved open, ahead of the drain wait, reaches it.
@@ -2683,8 +2801,13 @@ def _try_warm_dispatch_inner(
                     token, pipe, payload = rebuilt
                     try:
                         fh = _open_pipe(pipe)
-                    except (FileNotFoundError, ConnectionRefusedError):
+                    except (FileNotFoundError, ConnectionRefusedError) as again:
+                        miss = again
                         fh = None
+            if fh is None and isinstance(miss, ForeignPipeOwner):
+                _note_foreign_pipe(miss)
+                _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
+                return None
             if fh is None:
                 # ECONNREFUSED joins ENOENT because on POSIX the two are one
                 # outcome wearing two shapes: "no server". A unix socket's path
@@ -3057,20 +3180,76 @@ def _cli_user_sid() -> str:
         kernel32.CloseHandle(htoken)
 
 
-def _cli_owner_sid() -> str:
-    """Re-derivation of `election.engine_owner_sid()`: the owner-SID record
-    beside the door exe when it holds a well-formed SID, else the caller's own
-    SID. Stdlib only (no `re`) -- this path runs under `python -S -E`."""
+def _cli_installed_record() -> "Path | None":
+    """The installed door's owner-SID record under the home `_settings_home.settings_home()` picks;
+    None where that raises ValueError. Strips nothing. Mirrored in both session bridges."""
     try:
-        text = (
-            (Path(__file__).parent / "door" / "door.owner-sid.txt")
-            .read_text(encoding="utf-8")
-            .strip()
-        )
-    except (OSError, UnicodeDecodeError):
-        text = ""
-    if text.startswith("S-1-") and not text.strip("0123456789-S"):
-        return text
+        claude_home = os.environ.get("CLAUDE_HOME", "")
+        if claude_home:
+            trimmed = claude_home.rstrip("/\\")
+            leaf = trimmed[max(trimmed.rfind("/"), trimmed.rfind("\\")) + 1:]
+            refused = leaf.casefold() == ".claude" or not Path(claude_home).root
+            base = None if refused else Path(claude_home)
+        else:
+            base = Path.home()
+        override = os.environ.get("COORDINATOR_SETTINGS_HOME", "")
+        if override:
+            home = Path(override)
+            if not home.root:
+                return None
+            if base is not None:
+                legacy = base / ".coordinator-claude-settings"
+                stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))
+                if stale and (base / ".agent-coordinator-settings").exists():
+                    home = base / ".agent-coordinator-settings"
+        elif base is None:
+            return None
+        else:
+            home = base / ".agent-coordinator-settings"
+            if not home.exists() and (base / ".coordinator-claude-settings").exists():
+                home = base / ".coordinator-claude-settings"
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return home / "bin" / "door.owner-sid.txt"
+
+
+def _cli_beside_program_record() -> "Path | None":
+    """Mirrors `election.beside_program_owner_sid_record_path`."""
+    program = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not program:
+        return None
+    home = Path(os.path.abspath(program)).parent.parent
+    if home.name.lower() not in (".agent-coordinator-settings", ".coordinator-claude-settings"):
+        return None
+    return home / "bin" / "door.owner-sid.txt"
+
+
+def _cli_owner_sid(repo_root) -> str:
+    """Re-derivation of `election.engine_owner_sid(repo_root)`: the first well-formed
+    owner-SID record among the installed door's (settings-home `bin/`), the one of the
+    settings home this program is installed in and that checkout's, else the caller's own SID. Stdlib only (no `re`) -- this path
+    runs under `python -S -E`."""
+    records = (
+        _cli_installed_record(),
+        _cli_beside_program_record(),
+        Path(repo_root) / "coordinator_core" / "warm" / "door" / "door.owner-sid.txt",
+    )
+    for record in records:
+        if record is None:
+            continue
+        try:
+            with open(record, "rb") as fh:
+                raw = fh.read(4097)
+        except OSError:
+            continue
+        text = raw.rstrip(b" \t\r\n")
+        if (
+            len(raw) <= 4096
+            and 4 < len(text) < 256
+            and text.startswith(b"S-1-")
+            and not text[4:].strip(b"0123456789-")
+        ):
+            return text.decode("ascii")
     return _cli_user_sid()
 
 
@@ -3118,7 +3297,7 @@ def _cli_pipe_name(repo_root) -> str:
     import hashlib
 
     clone_hash = hashlib.sha1(str(Path(repo_root).resolve()).encode("utf-8")).hexdigest()[:16]
-    sid = _cli_owner_sid()
+    sid = _cli_owner_sid(repo_root)
     token = _cli_engine_token(repo_root)
     return f"\\\\.\\pipe\\coordinator-core.{sid}.{clone_hash}.{token}"
 
@@ -3148,7 +3327,7 @@ def _cli_main(argv) -> int:
         payload = json.dumps(msg, ensure_ascii=False).encode("utf-8") + b"\n"
 
         try:
-            fh = open(pipe, "r+b")
+            fh = _open_owned_pipe(pipe)
         except OSError:
             print("null")
             return 0

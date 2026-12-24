@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import os
+import shutil
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -302,6 +306,14 @@ def test_read_content_root_pointer_falls_back_to_claude_home_then_pre_rename_nam
     assert mlir.read_content_root_pointer() == "/home-level"
 
 
+@pytest.mark.parametrize("where", ["settings", "claude"])
+def test_read_content_root_pointer_reads_the_content_root_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, where: str) -> None:
+    home, settings = _pointer_env(monkeypatch, tmp_path)
+    base = settings / "machine-local" if where == "settings" else home / ".claude"
+    (base / ".coordinator-content-root").write_text("/pre-rename\n", encoding="utf-8")  # private-name-ok: compat-fallback
+    assert mlir.read_content_root_pointer() == "/pre-rename"
+
+
 def test_read_content_root_pointer_returns_empty_when_nothing_resolves(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _pointer_env(monkeypatch, tmp_path)
     assert mlir.read_content_root_pointer() == ""
@@ -332,3 +344,288 @@ def test_read_content_root_pointer_returns_empty_without_a_home(monkeypatch: pyt
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     assert mlir.read_content_root_pointer() == ""
+
+
+_TEMPLATE_READER = Path(_BIN_DIR).parent / "templates" / "bin" / "_machine_local.py"
+
+
+class _Box:
+    """A temp settings home holding the real template reader and a temp registry."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.tmp = tmp_path
+        self.home = tmp_path / "settings"
+        self.reg = self.home / "machine-local"
+        self.reg.mkdir(parents=True)
+        (self.home / "bin").mkdir()
+        self.impl = self.home / "bin" / "_machine_local.py"
+        shutil.copy2(_TEMPLATE_READER, self.impl)
+        monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "claude-home"))
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(self.home))
+        monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(self.reg))
+        monkeypatch.delenv("MACHINE_LOCAL_IMPL", raising=False)
+        for name in list(os.environ):
+            if name.startswith("REPO_") or (
+                name.startswith("MACHINE_LOCAL_") and name != "MACHINE_LOCAL_REGISTRY_DIR"
+            ):
+                monkeypatch.delenv(name)
+
+    def write(self, name: str, text: str) -> None:
+        (self.reg / name).write_text(text, encoding="utf-8")
+
+    def reader(self):
+        spec = importlib.util.spec_from_file_location("_reader_under_test", self.impl)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+@pytest.fixture
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Box:
+    return _Box(tmp_path, monkeypatch)
+
+
+def _assert_matches_get(reader, key: str, result, capsys: pytest.CaptureFixture) -> None:
+    capsys.readouterr()
+    rc = reader.cmd_get(argparse.Namespace(key=key, default=None))
+    out = capsys.readouterr().out.strip()
+    assert (result[0], result[1]) == (rc, out)
+
+
+def _forbid_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*args, **kwargs):
+        raise AssertionError("read_key spawned a process")
+
+    monkeypatch.setattr(subprocess, "run", _boom)
+    monkeypatch.setattr(subprocess, "Popen", _boom)
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("plain.key", (0, "value")),
+        ("acme.thing", (0, "concern-value")),
+        ("ref.key", (0, "value/tail")),
+        ("list.key", (0, "value/a\nplain\nvalue")),
+        ("absent.key", (1, "")),
+    ],
+)
+def test_read_key_matches_get_without_spawning(
+    box: _Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, key: str, expected
+) -> None:
+    box.write(
+        "registry.toml",
+        'concerns = ["acme"]\n"plain.key" = "value"\n"ref.key" = \'${plain.key}/tail\'\n'
+        '"list.key" = ["${plain.key}/a", "plain", "${plain.key}"]\n',
+    )
+    box.write("acme.toml", 'thing = "concern-value"\n')
+    _forbid_spawn(monkeypatch)
+    result = mlir.read_key(key, home=str(box.home))
+    assert result == (*expected, "")
+    _assert_matches_get(box.reader(), key, result, capsys)
+
+
+def test_an_unset_reference_in_a_list_fails_the_whole_read(box: _Box) -> None:
+    box.write("registry.toml", '"list.key" = ["plain", "${gone.key}"]\n')
+    rc, value, error = mlir.read_key("list.key", home=str(box.home))
+    assert (rc, value) == (2, "") and "gone.key" in error
+
+
+def test_read_key_without_home_uses_resolved_impl_path(box: _Box) -> None:
+    box.write("registry.toml", '"plain.key" = "value"\n')
+    assert mlir.read_key("plain.key") == (0, "value", "")
+
+
+def test_read_key_malformed_toml_is_rc2(box: _Box) -> None:
+    box.write("registry.toml", "not = = toml\n")
+    rc, value, error = mlir.read_key("plain.key", home=str(box.home))
+    assert (rc, value) == (2, "")
+    assert "plain.key" in error and str(box.reg) in error
+
+
+def test_read_key_repos_ladder_finds_unregistered_checkout(box: _Box, capsys: pytest.CaptureFixture) -> None:
+    checkout = box.tmp / "roots" / "zed"
+    checkout.mkdir(parents=True)
+    (checkout / ".coordinator-dev-repo").write_text("slug: zed\n", encoding="utf-8")
+    box.write("search-roots.toml", f"{sys.platform} = ['{checkout.parent}']\n")
+    result = mlir.read_key("repos.zed", home=str(box.home))
+    assert result[0] == 0 and Path(result[1]) == checkout
+    _assert_matches_get(box.reader(), "repos.zed", result, capsys)
+
+
+def test_read_key_repos_value_keeps_the_reader_drive_path_repair(box: _Box, capsys: pytest.CaptureFixture) -> None:
+    checkout = box.tmp / "checkout"
+    checkout.mkdir()
+    stored = checkout.as_posix()
+    if os.name == "nt":
+        stored = "/" + stored[0].lower() + stored[2:]
+    box.write("registry.local.toml", f"\"repos.zed\" = '{stored}'\n")
+    result = mlir.read_key("repos.zed", home=str(box.home))
+    assert result[0] == 0 and Path(result[1]) == checkout
+    _assert_matches_get(box.reader(), "repos.zed", result, capsys)
+
+
+def test_read_key_repos_dead_directory_is_rc1_with_error(box: _Box, capsys: pytest.CaptureFixture) -> None:
+    box.write("registry.local.toml", f"\"repos.zed\" = '{box.tmp / 'gone'}'\n")
+    result = mlir.read_key("repos.zed", home=str(box.home))
+    assert result[:2] == (1, "")
+    assert "repos.zed" in result[2]
+    _assert_matches_get(box.reader(), "repos.zed", result, capsys)
+
+
+def test_read_key_answers_through_a_reader_without_the_dead_repo_check(box: _Box) -> None:
+    box.impl.write_text(
+        "EXIT_OK = 0\nEXIT_NOT_FOUND = 1\n\n\ndef resolve_one(key, layers=None):\n    return 0, '/gone'\n",
+        encoding="utf-8",
+    )
+    assert mlir.read_key("repos.zed", home=str(box.home)) == (0, "/gone", "")
+
+
+def test_read_key_missing_reader_is_rc2(box: _Box) -> None:
+    rc, value, error = mlir.read_key("plain.key", home=str(box.tmp / "nowhere"))
+    assert (rc, value) == (2, "")
+    assert error.startswith("FileNotFoundError")
+
+
+@pytest.mark.parametrize("code, expected", [(1, 2), (0, 2), (4, 4), ("'broken'", 2)])
+def test_read_key_system_exit_is_never_a_hit_or_unset(box: _Box, code, expected: int) -> None:
+    box.impl.write_text(f"raise SystemExit({code})\n", encoding="utf-8")
+    rc, value, error = mlir.read_key("plain.key", home=str(box.home))
+    assert (rc, value) == (expected, "")
+    assert "plain.key" in error and str(box.reg) in error
+
+
+def test_read_key_registry_wins_over_environment(
+    box: _Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    box.write("registry.toml", '"plain.key" = "from-registry"\n')
+    monkeypatch.setenv("MACHINE_LOCAL_PLAIN_KEY", "from-env")
+    result = mlir.read_key("plain.key", home=str(box.home))
+    assert result == (0, "from-registry", "")
+    _assert_matches_get(box.reader(), "plain.key", result, capsys)
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("unimatrix.python", (0, "/opt/py")),
+        ("tabled.name", (0, "C:\\py")),
+        ("base.only", (0, "from-base")),
+        ("env.only", (0, "from-env")),
+        ("absent.key", (1, "")),
+    ],
+)
+def test_read_key_old_interpreter_scan_matches_get(
+    box: _Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, key: str, expected
+) -> None:
+    box.write("registry.toml", '"base.only" = "from-base"\n"unimatrix.python" = "/shadowed"\n')
+    box.write(
+        "registry.local.toml",
+        '"unimatrix.python" = \'/opt/py\'  # set today\n\n[tabled]\nname = "C:\\\\py"\n',
+    )
+    monkeypatch.setenv("MACHINE_LOCAL_ENV_ONLY", "from-env")
+    reader = box.reader()
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    _forbid_spawn(monkeypatch)
+    result = mlir.read_key(key, home=str(box.home))
+    assert result == (*expected, "")
+    _assert_matches_get(reader, key, result, capsys)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["acme.thing", "repos.zed", "ref.key", "list.key", "bare.dotted", "inline.key", "block.key", "num.key"],
+)
+def test_read_key_old_interpreter_scan_refuses_what_it_cannot_answer(
+    box: _Box, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    box.write(
+        "registry.toml",
+        'concerns = [\n  "acme",\n]\n"ref.key" = "${other.key}"\n"list.key" = ["a"]\n'
+        'bare.dotted = "v"\ninline = { key = "v" }\n"block.key" = """\nv"""\n"num.key" = 3\n',
+    )
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    rc, value, error = mlir.read_key(key, home=str(box.home))
+    assert (rc, value) == (2, "")
+    assert key in error
+
+
+def test_read_key_old_interpreter_scan_never_calls_a_fallback_dir_key_unset(
+    box: _Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = box.tmp / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+    other.mkdir(parents=True)
+    (other / "registry.toml").write_text('"legacy.only" = "v"\n', encoding="utf-8")
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR")
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    assert mlir.read_key("legacy.only", home=str(box.home))[:2] == (2, "")
+    assert mlir.read_key("absent.key", home=str(box.home)) == (1, "", "")
+
+
+@pytest.fixture
+def write_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    reg = tmp_path / "machine-local"
+    reg.mkdir()
+    (reg / "registry.toml").write_text('schema = 1\n', encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("MACHINE_LOCAL_DEMO_KEY", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_DEMO_OTHER", raising=False)
+    return reg
+
+
+def _write(key: str, value: str):
+    return mlir.write_key(key, value, impl=str(_TEMPLATE_READER))
+
+
+def _read(reg: Path, key: str) -> str:
+    home = reg.parent / "reader-home"
+    (home / "bin").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(_TEMPLATE_READER, home / "bin")
+    rc, value, error = mlir.read_key(key, home=str(home))
+    assert (rc, error) == (0, "")
+    return value
+
+
+def test_write_key_adds_changes_and_keeps_other_keys(write_registry: Path, capsys) -> None:
+    assert _write("demo.other", "kept") == (0, "")
+    assert _write("demo.key", "one") == (0, "")
+    assert _read(write_registry, "demo.key") == "one"
+    assert _write("demo.key", "two") == (0, "")
+    assert _read(write_registry, "demo.key") == "two"
+    assert _read(write_registry, "demo.other") == "kept"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_write_key_refused_value_carries_the_readers_reason(write_registry: Path, capsys) -> None:
+    rc, error = _write("demo.key", "it's")
+    assert rc != 0
+    assert "single quote" in error
+    assert not (write_registry / "registry.local.toml").exists()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_write_key_malformed_toml_is_rc_2_and_names_the_file(write_registry: Path) -> None:
+    (write_registry / "registry.toml").write_text("not [ toml", encoding="utf-8")
+    rc, error = _write("demo.key", "one")
+    assert rc == 2
+    assert "registry.toml" in error
+    assert not (write_registry / "registry.local.toml").exists()
+
+
+def test_write_key_missing_reader_is_rc_2(write_registry: Path, tmp_path: Path) -> None:
+    rc, error = mlir.write_key("demo.key", "one", impl=str(tmp_path / "absent.py"))
+    assert rc == 2 and error
+
+
+def test_write_key_held_lock_is_rc_2(write_registry: Path, tmp_path: Path) -> None:
+    stub = tmp_path / "locked_reader.py"
+    stub.write_text("def _registry_write_lock():\n    raise SystemExit('registry is locked')\n", encoding="utf-8")
+    assert mlir.write_key("demo.key", "one", impl=str(stub)) == (2, "registry is locked")
+
+
+def test_write_key_without_tomllib_names_python_311(write_registry: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    rc, error = _write("demo.key", "one")
+    assert rc == 2 and "3.11" in error
+    assert not (write_registry / "registry.local.toml").exists()

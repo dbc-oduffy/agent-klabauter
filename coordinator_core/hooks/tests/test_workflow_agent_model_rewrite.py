@@ -1,5 +1,6 @@
 """pin_agent_tiers and the Workflow model hook: the agentType's definition sets the model, never deny."""
 
+import subprocess
 import hashlib
 import random
 import statistics
@@ -34,7 +35,7 @@ def _emitted(pinned: str, options_js: str, field: str) -> str:
         pytest.skip("node not on PATH")
     fn = pinned[pinned.index("function __agentTier("):]
     out = subprocess.run([node, "-e", f"{fn}\nprocess.stdout.write(String(__agentTier({options_js}).{field}))"],
-                         capture_output=True, text=True, check=True)
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout
 
 

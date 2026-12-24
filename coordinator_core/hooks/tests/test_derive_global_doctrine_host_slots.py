@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import derive_global_doctrine_live_copy as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.install import host_doctrine_slots as slots
 
 SLOTS_MODULE = "coordinator_core.install.host_doctrine_slots"
@@ -43,7 +44,7 @@ def _edit(repo: Path, claude: str, rules: str = "rules v1", name: str = "AGENTS.
 def _git(repo: Path, *args: str) -> None:
     import subprocess
 
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -226,6 +227,29 @@ def test_no_drift_writes_nothing_and_says_nothing(world):
     assert _session_start() is None
 
     assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in watched] == before
+
+
+def _shell(command: str):
+    return mod.evaluate({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def test_a_shell_read_of_the_tree_leaves_an_outdated_slot_and_a_shell_edit_refreshes_it(world):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+    slots.refresh_live_copy(repo / "global-doctrine", settings)
+    codex = _seed_slot(home, settings, ".codex/AGENTS.md", "codex", "mine\n")
+    _session_start()
+    rendered = settings / "global-doctrine" / slots.DOCTRINE_FILE
+    older = rendered.read_text(encoding="utf-8").replace("doctrine one", "rendered by an older engine")
+    rendered.write_text(older, encoding="utf-8")
+    before = (rendered.read_bytes(), codex.read_bytes())
+
+    assert _shell("grep -rn rule global-doctrine/") is None
+    assert (rendered.read_bytes(), codex.read_bytes()) == before
+
+    _edit(repo, "doctrine two")
+    assert _shell("sed -i s/one/two/ global-doctrine/AGENTS.md") is not None
+    assert "doctrine two" in codex.read_text(encoding="utf-8")
 
 
 def test_a_grok_link_follows_the_live_copy(world):

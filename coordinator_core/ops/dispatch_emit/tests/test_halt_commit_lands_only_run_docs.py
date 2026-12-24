@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit import land_run_halt, run_artifacts
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -80,11 +81,12 @@ def test_a_done_chunks_declared_product_never_lands_in_a_halt_commit(repo):
 
     out = _call(repo)
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     landed = out["run_artifacts"]["landed"]
     assert landed and _only_run_docs(repo, landed), landed
     assert SIZING in landed
-    names = _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    assert out["missing_code_writes"] == sorted(PRODUCT), out
+    names = _git(repo, "show", "--name-only", "--format=", sha).split()
     assert not set(PRODUCT) & set(names) and _only_run_docs(repo, names), names
     for p in PRODUCT:
         assert out["withheld"][p] == land_run_halt.HALT_RECORD_ONLY
@@ -100,11 +102,14 @@ def test_a_superseded_record_dir_and_a_docs_stage_path_never_land(repo):
 
     out = _call(repo, **{run_artifacts.DOC_PATHS_PARAM: ["docs/notes/n.md"]})
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     landed = out["run_artifacts"]["landed"]
     assert pred_file not in landed and "docs/notes/n.md" not in landed, landed
     assert _only_run_docs(repo, landed), landed
-    assert out["withheld"][pred_file] == land_run_halt.HALT_RECORD_ONLY
+    names = _git(repo, "show", "--name-only", "--format=", sha).split()
+    assert pred_file not in names and "docs/notes/n.md" not in names and _only_run_docs(repo, names), names
+    status = _git(repo, "status", "--porcelain", "-uall")
+    assert pred_file in status and "docs/notes/n.md" in status
 
 
 def test_halt_landable_classes_name_only_run_docs():

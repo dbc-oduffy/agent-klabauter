@@ -90,6 +90,7 @@ _HELPERS = (
     "touch-record",
     "turn-intent",
     "worktree-isolation-strip",
+    "narrow-agent-type",
 )
 
 _TEST_MODULES = (
@@ -115,6 +116,7 @@ _TEST_MODULES = (
     "test-suggest-sonnet-research",
     "test-ue-knowledge-distrust",
     "test-workflow-step-dispatch",
+    "test-event-dispatch",
 )
 
 _DISPATCHED = (
@@ -123,6 +125,7 @@ _DISPATCHED = (
     "agent-postuse-dispatch",
     "allow-emitted-workflow-fire",
     "auto-push",
+    "guard-engine-corpus-only",
     "block-dispatch-suite-invocation",
     "block-unenumerated-agent-type",
     "block-ungranted-opus-subagent",
@@ -222,6 +225,22 @@ _DISPATCHED = (
     "sweep-boot",
     "track-touched-files",
     "ue-knowledge-distrust",
+    "claude-external-registry",
+    "claude-host-session-registry",
+    "event-dispatch",
+    "guard-family-stage-prompt-preamble",
+    "nudge-em-agent-dispatch",
+    "postuse-declaration-gate",
+    "postusefailure-path-fault-advisory",
+    "preuse-monitor-dispatch",
+    "preuse-workflow-dispatch",
+    "production-leg-ledger",
+    "session-start-group-em-autoenter",
+    "session-start-thread-caps",
+    "subagent-start-unreal-training-notice",
+    "ue-research-first",
+    "userpromptexpansion-dispatch",
+    "branch-creation",
 )
 
 #: Deny-only bodies executed under DR-475 (commit 900eac166a): the dispatch gate refused recoverable work.
@@ -235,7 +254,9 @@ _REDIRECT = {
     "block-workflow-foreign-emission": "emit the script from this session, then fire it",
     "guard-grep-tool-scope": "example-retrieval-repo for discovery, or a Grep path scoped to a file or subpath",
     "block-dispatch-suite-invocation": "name the touched test files or node ids in the brief",
+    "branch-creation": "commit on the current day branch (`<owner>/<machine>/<date>`)",
     "submit-engine-ask": "report the submission to the EM; the main EM session fires engine runs itself",
+    "guard-engine-corpus-only": "git grep and git show at the pinned commit; example-retrieval-repo only with an engine source",
 }
 
 

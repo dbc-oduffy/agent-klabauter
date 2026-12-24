@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.git import reconcile_manifest as rm
 from coordinator_core.ipc import CallerFacingValidationError
 from coordinator_core.ops import reconcile_bind_conflict_paths as op
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.spawns_process
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
         cwd=str(cwd), capture_output=True, text=True, check=check,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

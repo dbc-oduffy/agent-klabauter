@@ -17,6 +17,7 @@ halt-resume recompose, which republishes the review bodies as a newly attested b
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import hashlib
 import re
@@ -50,6 +51,8 @@ _PROMPT_TAIL = ".md in full and follow it as the rest of this brief.\n"
 def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str:
     """Record ``text`` as ``name`` in ``sink`` and return the JS literal pointing at its record-dir file.
 
+    A text in `_result_texts()` is returned as its own inline literal and records nothing.
+
     ``record_dir`` is the pointer's path prefix and must be absolute, so a leg whose cwd is not the
     repo holding the record dir (a cross-repo ask) still resolves it. A name already recorded with
     other text is refused.
@@ -58,8 +61,21 @@ def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str
     committed composer keeps the portable `python -m coordinator_core...` form, but the agent reading
     the file may not have that `python` or an importable `coordinator_core`.
     """
+    if text in _result_texts():
+        return _js_string_literal(text)
     _record_prompt(name, bind_settings_home(bind_engine_commands(text, backend=STAGED_BACKEND)), sink)
     return _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/{name}{_PROMPT_TAIL}")
+
+
+@functools.lru_cache(maxsize=1)
+def _result_texts() -> frozenset[str]:
+    """The literal strings of the emitted demotion code: they go into the halt record and no agent reads them, so no stager moves them."""
+    from coordinator_core.ops.dispatch_emit.acceptance_gate import DEMOTE_RED_JS
+
+    runs = _literal_runs(DEMOTE_RED_JS)
+    decoded = ([_decode(DEMOTE_RED_JS[s + 1 : e - 1]) for s, e in run] for run in runs)
+    joined = ("".join(texts) for texts in decoded if all(t is not None for t in texts))
+    return frozenset(text for text in joined if is_prompt_prose(text))
 
 
 def _record_prompt(name: str, text: str, sink: dict[str, str]) -> None:
@@ -380,6 +396,8 @@ def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]
     def staged(_name: str, text: str) -> str:
         if text.endswith(f"/{PROMPTS_DIR}/") or text == _PROMPT_TAIL:
             return _js_string_literal(text)  # the reader's own pieces: staging them makes it call itself
+        if text in _result_texts():
+            return _js_string_literal(text)
         known = names.get(text)
         if known is None:
             body = bind_settings_home(bind_engine_commands(text, backend=STAGED_BACKEND))
@@ -683,6 +701,32 @@ def deliver_script(js: str) -> str:
     from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
 
     return pin_agent_tiers(compact_delivered(bind_script_literals(bind_settings_home(js))), agent_tier_table())[0]
+
+
+#: The rewrite the writer applies to a composed script before delivering it; None measures the composed text.
+_WRITTEN_FORM: "contextvars.ContextVar[Callable[[str], str] | None]" = contextvars.ContextVar("written_form", default=None)
+
+
+def delivered_size(js: str) -> int:
+    """UTF-8 byte count of ``js`` as delivered, in the form `measured_as` names."""
+    form = _WRITTEN_FORM.get()
+    return len(deliver_script(js if form is None else form(js)).encode("utf-8"))
+
+
+def measured_as(form: Callable[[str], str], compose: Callable[..., str]) -> Callable[..., str]:
+    """``compose`` with `delivered_size` measuring ``form(script)``.
+
+    Trap: ``form`` must be the writer's own pre-delivery rewrite, else `compact_delivered` misses and runs twice.
+    """
+
+    def run(*args, **kwargs) -> str:
+        token = _WRITTEN_FORM.set(form)
+        try:
+            return compose(*args, **kwargs)
+        finally:
+            _WRITTEN_FORM.reset(token)
+
+    return run
 
 
 _TEMPLATE_ESCAPES = {"\\": "\\", "`": "`", "$": "$", "{": "{", "n": "\n", "t": "\t"}

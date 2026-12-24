@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -78,7 +79,7 @@ def meta_repo_home(tmp_path, monkeypatch):
 
     fake_home = os.path.realpath(str(tmp_path))
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "--quiet", fake_home],
         check=True,
         capture_output=True,

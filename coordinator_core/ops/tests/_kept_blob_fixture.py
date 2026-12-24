@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Dict, Iterable, Tuple
+from coordinator_core.testing import git_setup
 
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -40,7 +41,7 @@ def write_transcript(path: Path, records: Iterable[tuple]) -> Path:
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None, env: dict | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         input=data,
         capture_output=True,

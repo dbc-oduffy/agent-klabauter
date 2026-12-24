@@ -135,15 +135,13 @@ def test_a_all_landed_with_the_em_row_discharged_closes_with_a_zero_row_manifest
     assert "manifest_handle" in out and _staged_ids(repo, out) == [], out
 
 
-def test_a2_undischarged_em_row_keeps_the_row_resume(repo, monkeypatch):  # noqa: F811
-    """Leg (4): resume_plan/resume_rows with no resume_ledger, staged later by the composed `_ONLY_ROWS_JS` call."""
+def test_a2_undischarged_em_row_is_handed_to_the_em_and_never_closed(repo):  # noqa: F811
+    """C20 is owed by the EM: the fire halts before arming, naming it, and takes no all-landed close."""
     _all_landed_repo(repo, discharged=False)
     out = ask_gate._handler({"sizing_path": REL, "run_id": REFIRE_RUN}, repo)
-    assert out.get("halt") is None and out["arm"] == "m_plus", out
-    assert not out.get("resume_ledger") and out["resume_plan"] == PLAN_REL and out["resume_rows"] == ["C20"], out
-    assert "manifest_handle" not in out and "manifest" not in out, out
-    script = _compose(monkeypatch)
-    assert "only_rows: _gate.resume_rows" in script
+    assert (out.get("halt") or {}).get("kind") == ask_gate.HALT_NOTHING_EXECUTABLE and out["arm"] is None, out
+    assert [r["id"] for r in out["halt"]["rows"]] == ["C20"], out
+    assert not out.get("resume_ledger") and "manifest_handle" not in out and "manifest" not in out, out
 
 
 def test_a2_em_row_beside_an_unlanded_executor_row_stays_open_for_the_row_resume(repo, monkeypatch):  # noqa: F811
@@ -186,7 +184,7 @@ def test_c_unlanded_zero_dispatchable_spine_still_refuses(repo):  # noqa: F811
     _init(repo)
     _write_plan(repo, [("E1", "open", ["R1"], "em")])
     out = ask_gate._handler({"sizing_path": REL, "run_id": REFIRE_RUN}, repo)
-    assert out.get("halt") is None and not out.get("resume_ledger"), out
-    assert out["resume_plan"] == PLAN_REL and out["resume_rows"] == ["E1"]
+    assert (out.get("halt") or {}).get("kind") == ask_gate.HALT_NOTHING_EXECUTABLE and not out.get("resume_ledger"), out
+    assert [r["id"] for r in out["halt"]["rows"]] == ["E1"], out
     with pytest.raises(AskStageError, match=ZERO_ROWS):
         stage(repo, run_id=REFIRE_RUN, plan_rel=PLAN_REL, writes=[], cross_repo_approved=False, session_id=None)

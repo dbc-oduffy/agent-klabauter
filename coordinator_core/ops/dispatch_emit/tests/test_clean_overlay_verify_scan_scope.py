@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -14,7 +15,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, **no_console_creationflags(),
     )
@@ -29,7 +30,7 @@ def repo(tmp_path):
     (root / "a" / "b").mkdir(parents=True)
     (root / "a" / "b" / "nested_mod.py").write_text("", encoding="utf-8")
     root.joinpath(".gitignore").write_text("ignored_mod.py\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
     cov._WHOLE_TREE_READS.clear()

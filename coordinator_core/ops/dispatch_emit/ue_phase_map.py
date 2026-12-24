@@ -29,6 +29,7 @@ AGENT_TYPE_PHASE = MappingProxyType(
     {
         "coordinator:sizing-scout": "sizing",
         "coordinator:plan-author": "planning",
+        "coordinator:exit-criterion-falsifier": "planning",
         "coordinator:plan-reviewer": "review",
         "coordinator:code-reviewer": "review",
         "coordinator:staff-eng": "review",

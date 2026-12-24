@@ -192,18 +192,21 @@ def test_muse_session_start_card_reports_only_authenticated_pid_changes(tmp_path
         out = capsys.readouterr()
         assert json.loads(out.out) == {} and not out.err
 
+    failed = ("host-session", "Muse startup failed: OSError", "SessionStart", str(tmp_path))
+    fails = kind in ("claim_error", "registration_error")
     env[grant.HEADLESS_EM_TOKEN_ENV] = "ungranted"
     invoke()
-    assert reports == []
+    assert reports == ([failed] if fails else [])
     env[grant.HEADLESS_EM_TOKEN_ENV] = token
     invoke()
+    assert "private detail" not in repr(reports)
     if kind in ("shim", "log_error"):
-        assert len(reports) == 1
+        assert reports[1:] == ([failed] if kind == "log_error" else [])
         event, message, phase, cwd = reports[0]
         assert event == "muse-launch-grant" and phase == "SessionStart" and cwd
         assert message == "Muse startup skipped the card because the launcher and host PIDs differ"
     else:
-        assert not reports
+        assert reports == ([failed, failed] if fails else [])
 
 
 def test_muse_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -15,6 +15,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 RUN = "ask-20261201T133215-aac651"
 REL = "state/sizings/2026-12-01-revised.yaml"
 
+REFIRE = f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": "{REL}", "resume_run_id": "{RUN}"}}}})'
+
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -47,7 +49,7 @@ def test_revision_minted_row_on_an_ended_run_pauses_it_with_a_resume_command(roo
     assert marker["status"] == halted_run.STATUS_HALTED
     assert marker["halted"] == rl.HALT_LEDGER_ROWS_UNSTARTED
     assert row in marker["reason"]
-    assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)
+    assert marker["resume_command"] == REFIRE
     assert RUN in {p.run_id for p in halt_pauses.open_pauses(root)}
     assert "run halted" in reply["note"]
 
@@ -68,7 +70,7 @@ def test_an_already_halted_run_keeps_its_marker(root: Path) -> None:
     _revise(root)
     marker = halted_run.read_strict(record_dir(root, RUN))
     assert marker["halted"] == "ledger-check"
-    assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)
+    assert marker["resume_command"] == REFIRE
 
 
 def test_a_revision_that_mints_no_row_writes_no_pause(root: Path) -> None:

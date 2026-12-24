@@ -117,6 +117,18 @@ except Exception as exc:
 """
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 class Refusal(Exception):
     """A typed refusal: the check cannot run, and says which key is missing."""
 
@@ -295,9 +307,21 @@ def hook_run_argv() -> list[str]:
     raise Refusal(f"refused: hook-run not found under {bin_dir} (COORDINATOR_SETTINGS_HOME)")
 
 
+def _scratch_parent() -> Path:
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import cc_invoke  # noqa: PLC0415
+
+    cc_invoke.ensure_engine_on_path(__file__)
+    from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+
+    return managed_tempdir()
+
+
 def make_foreign_cwd() -> Path:
     """A fresh temp dir with no `.git` in it or any ancestor."""
-    tmp = Path(tempfile.mkdtemp(prefix="dispatch-parity-")).resolve()
+    tmp = Path(tempfile.mkdtemp(prefix="dispatch-parity-", dir=_scratch_parent())).resolve()
     for parent in (tmp, *tmp.parents):
         if (parent / ".git").exists():
             shutil.rmtree(tmp, ignore_errors=True)
@@ -513,8 +537,6 @@ def _run_side(argv: list[str], payload: dict, side: str, parity: dict | None = N
     return normalise(mask(stdout)), stderr, files
 
 
-
-
 def forwarded_env(env=None) -> dict:
     """The caller's env reduced to the names and prefixes the native door forwards (door_env_set.h)."""
     env = os.environ if env is None else env
@@ -529,7 +551,7 @@ def forwarded_env(env=None) -> dict:
 
 def tree_argv() -> list[str]:
     """The native side under `--tree`: this checkout's `dispatch_event` in a child interpreter."""
-    return [sys.executable, "-c", _TREE_CHILD, str(_REPO_ROOT)]
+    return [_python(), "-c", _TREE_CHILD, str(_REPO_ROOT)]
 
 
 def _without_deny(production: object) -> object:
@@ -628,7 +650,7 @@ def evaluate(event: str, payload: dict, plugin_root: Path, tree: bool = False) -
         return "unexplained", f"{header}\n{line}", line
     hook_run = None if tree else hook_run_argv()
     production, _, production_files = _run_side(
-        [sys.executable, str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod",
+        [_python(), str(plugin_root / "hooks" / "scripts" / "hook-dispatch.py"), event], payload, "prod",
         parity, plugin_root=plugin_root)
     native, native_err, native_files = _run_side(
         tree_argv() if tree else hook_run, payload, "nati", parity, tree=tree, plugin_root=plugin_root)
@@ -795,7 +817,7 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
     legs = sorted(leg for leg, entry in load_ledger().items() if entry.reason)
     hook_run = hook_run_argv()[:2]
     rows, files = _applicability_cases(corpus_dir, cases_path)
-    work = Path(tempfile.mkdtemp(prefix="dispatch-applicability-")).resolve()
+    work = Path(tempfile.mkdtemp(prefix="dispatch-applicability-", dir=_scratch_parent())).resolve()
     lines: list[str] = []
     checks = skipped = wrong = 0
     try:
@@ -839,10 +861,9 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
             if not real or unregistered or unruled or not (control or not ran):
                 continue
             before = _snapshot(repo)
-            stdout, _ = _run([sys.executable, str(script)], body, repo, env)
+            stdout, _ = _run([_python(), str(script)], body, repo, env)
             changed = {rel for rel, seen in _snapshot(repo).items() if before.get(rel) != seen}
             if control:
-                checks += 1
                 if not stdout.strip() and not changed:
                     wrong += 1
                     lines.append(f"wrong: {leg}: {name}: control stayed silent")
@@ -1120,7 +1141,7 @@ def check_script_legs(plugin_root: Path, corpus_dir: Path | None = None,
             case = {**case, "payload": _expand_home(case["payload"])}
             case_env = {**env, **case.get("env", {})}
             script = plugin_root / "hooks" / "scripts" / f"{leg}.py"
-            argv = [sys.executable, str(script)]
+            argv = [_python(), str(script)]
             total += 1
             if not script.is_file():
                 unexplained += 1

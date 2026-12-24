@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import refusal_brief
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.research_close import _handler
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -23,7 +24,7 @@ _SETTLED = "requirement_register:\n  rows:\n  - id: T18\n    surface: s\n    sta
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )
@@ -130,6 +131,128 @@ def test_settled_register_still_closes_green_and_drops_the_block(repo, scratch):
     assert out["exit_code"] == 0 and out["research_block_dropped"] is True, out
     assert "halted" not in out and "open_rows" not in out
     assert "research:" not in p.read_text()
+
+
+_ASKED = (
+    "schema: sizing-object\nintent: find out\nestimate:\n  tshirt: S\n  provisional: true\nroute: research\n"
+    "detents: []\nfork: null\nxl_exit: null\nstatus: sized\n"
+    "premise:\n  provenance: not-applicable\n  evidence: fixture\n"
+    "research:\n  value_class: corpus\n  appetite: small\n  sources: [web]\n  questions:\n  - why?\n"
+)
+_ROW = "  - id: {0}\n    source_text: s\n    anchor: a\n    surface: internal\n    status: open\n    claimed_by: []\n"
+
+
+def _asked_sizing(repo: Path, *rows: str, mapped: str = "", extra: str = "") -> Path:
+    p = repo / _REL
+    p.parent.mkdir(parents=True, exist_ok=True)
+    mapping = f"  question_requirements:\n  - question: 1\n    requirements: [{mapped}]\n" if mapped else ""
+    register = "requirement_register:\n  sources:\n  - doc: d\n    ref: r\n  rows:\n" + "".join(map(_ROW.format, rows))
+    p.write_text(_ASKED + mapping + extra + register, encoding="utf-8")
+    return p
+
+
+def _committed_rows(repo: Path) -> dict:
+    import yaml
+
+    doc = yaml.safe_load(_git(repo, "show", f"HEAD:{_REL}"))
+    return {r["id"]: r for r in doc["requirement_register"]["rows"]}
+
+
+@pytest.mark.parametrize(("rows", "mapped"), [(("R1",), ""), (("R1", "R2"), "R1, R2")])
+def test_rows_the_research_answers_are_met_by_the_close_and_no_build_is_offered(repo, scratch, rows, mapped):
+    p = _asked_sizing(repo, *rows, mapped=mapped, extra="writes:\n- docs/research/x.md\n")
+    out = _close(repo, scratch)
+    assert out["exit_code"] == 0 and out["research_block_dropped"] is True, out
+    assert not {"halted", "next_action", "open_rows"} & set(out)
+    for row in _committed_rows(repo).values():
+        assert row["status"] == "met" and row["wired"] is True and row["met_by"] == ["r1"]
+        ran = row["wired_evidence"]["command"].split()
+        assert ran[0] == "git"
+        _git(repo, *ran[1:])
+    assert "research:" not in p.read_text(encoding="utf-8")
+    before = _git(repo, "rev-list", "--count", "HEAD")
+    again = _close(repo, scratch)
+    assert again["exit_code"] == 0 and again["sha"] == out["sha"] and "next_action" not in again, again
+    assert _git(repo, "rev-list", "--count", "HEAD") == before
+
+
+@pytest.mark.parametrize(("rows", "mapped", "extra", "still_open"), [
+    (("R1", "R2"), "R1", "", ["R2"]),
+    (("R1", "R2"), "", "", ["R1", "R2"]),
+    (("R1",), "", "writes:\n- src/a.py\n", ["R1"]),
+    (("R1",), "", "acceptance_rows:\n- statement: s\n  writes: [src/a.py]\n  check: c\n", ["R1"]),
+    (("R1",), "", "  then_build: true\n", ["R1"]),
+])
+def test_a_row_that_still_owes_a_build_keeps_the_halt_and_the_fire(repo, scratch, rows, mapped, extra, still_open):
+    _asked_sizing(repo, *rows, mapped=mapped, extra=extra)
+    out = _close(repo, scratch)
+    assert out["exit_code"] == 1 and out["halted"] == "criterion_not_met", out
+    assert [r["id"] for r in out["open_rows"]] == still_open
+    assert _REL in out["next_action"]["fire"]
+    assert [i for i, r in _committed_rows(repo).items() if r["status"] == "open"] == still_open
+
+
+@pytest.mark.parametrize(("rows", "mapped", "extra", "exit_code", "still_open"), [
+    (("R1", "R2"), "R1", "", 0, []),
+    (("R1", "R2"), "", "", 0, []),
+    (("R1", "R2"), "R1", "writes:\n- src/a.py\n", 1, ["R1", "R2"]),
+    (("R1", "R3", "R2"), "R1", "", 1, ["R3"]),
+])
+def test_an_unmapped_em_context_row_never_owes_a_build(repo, scratch, rows, mapped, extra, exit_code, still_open):
+    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER
+
+    p = _asked_sizing(repo, *rows, mapped=mapped, extra=extra)
+    text = p.read_text(encoding="utf-8").replace(
+        "- id: R2\n    source_text: s\n", f'- id: R2\n    source_text: "{EM_CONTEXT_MARKER}\\ngloss"\n'
+    )
+    p.write_text(text, encoding="utf-8")
+    out = _close(repo, scratch)
+    assert out["exit_code"] == exit_code, out
+    assert ("next_action" in out) is bool(still_open)
+    assert [i for i, r in _committed_rows(repo).items() if r["status"] == "open"] == still_open
+
+
+def test_a_design_conformance_row_under_the_em_marker_stays_open(repo, scratch):
+    from coordinator_core.ops.dispatch_emit.design_conformance import ANCHOR_PREFIX
+    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER
+
+    p = _asked_sizing(repo, "R1", "R2", mapped="R1")
+    text = p.read_text(encoding="utf-8").replace(
+        "- id: R2\n    source_text: s\n    anchor: a\n",
+        f'- id: R2\n    source_text: "{EM_CONTEXT_MARKER}\\ngloss"\n    anchor: "{ANCHOR_PREFIX}x"\n',
+    )
+    p.write_text(text, encoding="utf-8")
+    out = _close(repo, scratch)
+    assert out["halted"] == "criterion_not_met", out
+    assert [r["id"] for r in out["open_rows"]] == ["R2"]
+
+
+def test_a_spike_verdict_close_settles_no_row(repo, scratch):
+    _asked_sizing(repo, "R1")
+    (scratch / "verdict.md").write_text(
+        "---\ntitle: T\ncreated: 2026-12-04\nauthor: a\nmechanism: m\nverdict: viable\ngated_route: null\n---\n",
+        encoding="utf-8",
+    )
+    params = {"scratch_dir": str(scratch), "tier": "spike", "run_id": "r1", "topic_slug": "topic", "sizing": _REL}
+    out = asyncio.run(_handler(params, repo / ".git"))
+    assert out["halted"] == "criterion_not_met", out
+    assert _committed_rows(repo)["R1"]["status"] == "open"
+
+
+def test_a_refused_commit_leaves_the_answered_rows_byte_identical(repo, scratch, monkeypatch):
+    from coordinator_core.git.commit import CommitRefused
+    from coordinator_core.ops import research_close
+
+    p = _asked_sizing(repo, "R1")
+    before = p.read_bytes()
+
+    def refuse(*_a, **_k):
+        raise CommitRefused("no")
+
+    monkeypatch.setattr(research_close, "commit_paths", refuse)
+    out = _close(repo, scratch)
+    assert out["exit_code"] == 1 and "commit refused" in out["error"], out
+    assert p.read_bytes() == before
 
 
 def _cli(repo: Path, params: dict, cwd: Path) -> dict:

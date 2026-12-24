@@ -1,6 +1,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from coordinator_core.bash_guards import _command_tokenizer
 from coordinator_core.bash_guards import block_approval_sentinel_creation
 from coordinator_core.bash_guards import block_subagent_commit
@@ -18,6 +20,42 @@ def _payload(command: str):
         "session_id": "sess1",
         "cwd": "/repo",
     }
+
+
+@pytest.mark.parametrize("head", ["eval", "ssh h", "watch", "command eval", "/usr/bin/ssh h"])
+@pytest.mark.parametrize("separator", ["\\;", "';'", "\\&\\&"])
+def test_an_escaped_separator_still_splits_for_a_command_that_reparses_its_args(head, separator):
+    rows = _command_tokenizer.resolve_command_positions(f"{head} true {separator} git commit")
+    assert ["git", "commit"] in [row.tokens for row in rows]
+
+
+@pytest.mark.parametrize("command", ["rg ';' git commit", "echo '&' git commit"])
+def test_a_quoted_separator_is_an_argument_to_any_other_command(command):
+    assert len(_command_tokenizer.resolve_command_positions(command)) == 1
+
+
+@pytest.mark.parametrize("pattern", ["'&'", "\\&", "';'", "\\;", '"|"', "'&&'"])
+def test_a_quoted_separator_leaves_the_following_argument_in_its_command(pattern):
+    rows = _command_tokenizer.resolve_command_positions(f"rg -n -o {pattern} docs/README.md")
+    assert [row.tokens[-1] for row in rows] == ["docs/README.md"]
+
+
+@pytest.mark.parametrize("separator", ["&", ";", "|", "&&", "\\\\;"])
+def test_an_unquoted_separator_still_splits(separator):
+    rows = _command_tokenizer.resolve_command_positions(f"echo ';' {separator} rg foo")
+    assert [row.head for row in rows] == ["echo", "rg"]
+
+
+@pytest.mark.parametrize("comment", ["# hi", "# it's", '# say "x'])
+def test_a_comment_hides_nothing_on_the_next_line(comment):
+    rows = _command_tokenizer.resolve_command_positions(f"echo a {comment}\ngit status; rm x")
+    assert [row.tokens[0] for row in rows] == ["echo", "git", "rm"]
+
+
+@pytest.mark.parametrize("word", ["a#b", "${#a}", "foo\\ #bar"])
+def test_a_hash_that_starts_no_word_opens_no_comment(word):
+    rows = _command_tokenizer.resolve_command_positions(f"echo {word}; rm x")
+    assert [row.tokens[0] for row in rows] == ["echo", "rm"]
 
 
 class TestSingleSourceOfTruth:

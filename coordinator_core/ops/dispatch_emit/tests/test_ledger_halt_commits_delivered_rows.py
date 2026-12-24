@@ -40,6 +40,12 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
+def assert_only_run_records_landed(repo: Path, before: str) -> None:
+    """A refused terminal may commit the run's own records, never a product path."""
+    changed = _git(repo, "diff", "--name-only", before.strip(), "HEAD").split()
+    assert all(c.startswith(("docs/delivery/", "state/run-evidence/")) for c in changed), changed
+
+
 def _write(repo: Path, rel: str, text: str) -> None:
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +66,7 @@ def repo(tmp_path, monkeypatch):
         root, SIZING,
         "schema: sizing-object\nintent: Test intent, verbatim.\nestimate:\n  tshirt: S\n  provisional: true\n"
         "route: spec-dispatch\ndetents: []\nfork: null\nxl_exit: null\nstatus: routed\n"
-        "premise:\n  provenance: read\n  evidence: fixture\npm_verbatims:\n- turn: 1\n  text: ship a.py\n",
+        "premise:\n  provenance: read\n  evidence: fixture\n",
     )
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "seed")
@@ -82,6 +88,7 @@ def repo(tmp_path, monkeypatch):
     journaled_write(root, RUN, "a.py", "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
+    rl.revise(root, RUN, verbatim="ship a.py")
     rl.revise(root, RUN, verbatim="and the other repo's piece")
     rl.revise(root, RUN, verbatim="nice to have: a changelog line")
     monkeypatch.setattr(cr, "_actual_loe", lambda r, s: "S")

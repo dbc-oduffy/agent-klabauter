@@ -326,7 +326,7 @@ def test_plan_stage_stages_a_commission_left_unanswered_and_records_the_flag(tmp
 def test_plan_stage_carries_a_precursor_answer_filed_only_under_its_id_instead_of_reissuing(tmp_path, stage_belt, answers):
     record, params = _commission_stage(tmp_path, stage_belt)
     key = research_belt_gate_op._question_key({"plugin": "tools", "question": "q"})
-    prior = record_dir(tmp_path, "belt-precursor")
+    prior = record_dir(tmp_path, "warp-2026-10-01-xs-fixture-20261001T000000-aaaaaa")  # a same-sizing candidate id
     prior_answers = prior / "pre-planning" / "research-leg"
     prior_answers.mkdir(parents=True)
     (prior_answers / "issued.json").write_text(json.dumps({"tools/G1": key}), encoding="utf-8")

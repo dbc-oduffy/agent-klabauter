@@ -22,14 +22,15 @@ RUN_BYTES = {"a.py": "import b\nA = b.X\n", "b.py": "X = 1\nZ = 2\n", "c.py": "Y
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel, text in HEAD.items():
         (root / rel).write_bytes(text.encode())
-    subprocess.run(["git", "add", *HEAD], cwd=root, check=True)
+    subprocess.run(["git", "add", *HEAD], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"],
         cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     for rel, text in RUN_BYTES.items():
         (root / rel).write_bytes(text.encode())
@@ -57,7 +58,7 @@ def test_linked_pair_and_a_dirty_outside_importer_are_parked_and_the_tree_is_unt
         assert _bytes(root, rel) == text
     index = json.loads((root / REC / "evicted.json").read_text(encoding="utf-8"))
     assert set(index) == {"a.py", "b.py", "c.py"}
-    assert all(entry["head"] == entry["blob"] for entry in index.values())
+    assert all(entry["head"] == entry["base"] != entry["blob"] for entry in index.values())
 
 
 def test_body_only_edit_is_parked_without_a_peer_import_scan(tmp_path, monkeypatch) -> None:

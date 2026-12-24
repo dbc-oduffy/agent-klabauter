@@ -49,7 +49,7 @@ def fire(tmp_path, monkeypatch, twin_source, *, pending_sha=MANIFEST_SHA, gate_t
         'journal_path': str(artifacts / 'journal.jsonl'), 'timeout_s': 20}), encoding='utf-8')
     halts = []
     monkeypatch.setattr(failed_fire_halt, 'halt_failed_fire',
-                        lambda root_, ids, error, commits, **named: halts.append((error, named)) or [])
+                        lambda root_, ids, error, commits, result=None, **named: halts.append((error, named)) or [])
     result = headless.execute(path, terminal_runner=lambda *a: None)
     journal = [json.loads(line) for line in Path(result['journal_path']).read_text().splitlines()]
     starts = [e['script_path'] for e in journal if e.get('event') == 'workflow-start']

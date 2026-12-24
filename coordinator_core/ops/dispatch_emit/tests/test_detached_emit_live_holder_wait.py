@@ -98,7 +98,7 @@ def test_a_holder_that_never_writes_the_script_is_a_flag_not_a_halt(root, sleepe
 
 
 def test_a_holder_that_dies_without_the_script_is_replaced_and_the_emit_runs(root):
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     gone.wait()
     _hold(root, gone)
     seen: list = []

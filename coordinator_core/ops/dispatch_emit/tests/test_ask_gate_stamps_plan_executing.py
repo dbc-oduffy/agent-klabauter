@@ -8,6 +8,7 @@ import time
 import pytest
 
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_stage
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler as gate_handler
 from coordinator_core.ops.dispatch_emit.ask_stage import PLAN_EXECUTING_STAMP_KEY, _handler, stamp_plan_executing
@@ -22,7 +23,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo, *args) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return done.stdout

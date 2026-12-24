@@ -53,6 +53,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.testing import git_setup  # noqa: E402
 
 # Spawns real external git processes; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -80,7 +81,7 @@ def _load_module():
 
 
 def _git(args, cwd):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=False, **no_console_creationflags()
     )
     assert result.returncode == 0, f"git {args} failed: {result.stderr}"

@@ -62,6 +62,7 @@ pytestmark = [
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 from coordinator_core.ops.goal_kr_status import set_kr_status  # noqa: E402
+from coordinator_core.testing import git_setup
 
 _GOAL_YAML = textwrap.dedent(
     """\
@@ -96,7 +97,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

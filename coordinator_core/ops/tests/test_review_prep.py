@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.content_hash import eol_folded_sha256
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -19,7 +20,7 @@ SESSION = "sess-own"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

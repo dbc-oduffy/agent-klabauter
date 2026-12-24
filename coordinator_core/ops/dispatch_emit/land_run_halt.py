@@ -28,6 +28,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_REASON_FIELDS,
     HALTED_RECORD_PARAM,
     RECORD_DIR_ROOT,
+    delivery_note_rel,
     RUN_OUTCOME_FILE,
     LedgerHalt,
     halted_naming_existing_plan,
@@ -197,16 +198,28 @@ def missing_code_writes(root: Path, sha: str, writes: Sequence[str]) -> list:
     return [p for p in absent if p not in (in_head or {})] if in_head is not None else []
 
 
+def unlanded_code_writes(root: Path, reply: dict, sha: str, writes: Sequence[str]) -> list:
+    """``missing_code_writes`` plus, for a records-only ``reply`` (``holds`` "records"), each declared write
+    named in its ``left_out`` whose file on disk differs from HEAD's. A deletion is never counted. Sorted."""
+    missing = set(missing_code_writes(root, sha, writes))
+    left = sorted(set(writes) & set(reply.get("left_out") or ()))
+    if left and reply.get("holds") == "records":
+        entries = _entries_at(root, None, left)
+        if entries is not None:
+            missing |= _differs(root, entries, left)[0]
+    return sorted(missing)
+
+
 def not_landed_reply(root: Path, reply: dict, writes: Optional[Sequence[str]]) -> dict:
     """``reply`` unchanged unless it reports a commit that landed no code (no ``committed_product``) while a
-    declared code write of the run is absent from the landed tree; a commit that landed some rows' code and
+    declared code write of the run is unlanded (``unlanded_code_writes``); a commit that landed some rows' code and
     left others out is a landing, and names the rest in ``left_out``. Otherwise ``committed`` false and ``sha`` None, ``ok``/``landed`` false, the records
     commit under ``halt_commit``, ``missing_code_writes`` and an ``error`` naming them, ``already_landed``
     dropped."""
     sha = reply.get("sha")
     if not writes or not reply.get("committed") or not isinstance(sha, str) or reply.get("committed_product"):
         return reply
-    missing = missing_code_writes(root, sha, writes)
+    missing = unlanded_code_writes(root, reply, sha, writes)
     if not missing:
         return reply
     out = {k: v for k, v in reply.items() if k not in (ALREADY_LANDED_KEY, "committed", "sha")}
@@ -217,7 +230,7 @@ def not_landed_reply(root: Path, reply: dict, writes: Optional[Sequence[str]]) -
         "halt_commit": {"committed": True, "sha": sha, "paths": list(reply.get("paths") or [])},
         "missing_code_writes": missing,
         "error": f"not landed: the halt commit {sha[:10]} holds the run's records only; declared code write(s) "
-                 f"absent from its tree: {names}",
+                 f"absent or stale in its tree: {names}",
     }
 
 
@@ -290,10 +303,11 @@ def resend_reply(worktree_root: Path, params: dict, answer: dict) -> dict:
     if not answer.get("committed") or not isinstance(sha, str) or not isinstance(run_id, str) or not safe_id(run_id):
         return answer
     writes = declared_code_writes(worktree_root, params, run_id)
-    missing = missing_code_writes(worktree_root, sha, writes) if writes else []
+    shaped = _answer_contents(worktree_root, answer, sha, writes)
+    missing = unlanded_code_writes(worktree_root, shaped, sha, writes) if writes else []
     if not missing:
-        return _answer_contents(worktree_root, answer, sha, writes)
-    refused = not_landed_reply(worktree_root, answer, writes)
+        return shaped
+    refused = not_landed_reply(worktree_root, shaped, writes)
     rows = _resend_rows(worktree_root, params, run_id, missing)
     verdict = params.get("ledger_verdict")
     if not ledger_met(verdict):
@@ -398,7 +412,10 @@ def _answer_contents(root: Path, answer: dict, sha: str, writes: Optional[Sequen
 
     out = dict(answer)
     if "holds" not in out:
-        out["holds"] = "code" if any(_is_code(p) for p in out.get("paths") or ()) else "records"
+        holds_code = any(_is_code(p) for p in out.get("paths") or ()) or (
+            "Holds: code" in _commit_message(root, sha).splitlines()
+        )
+        out["holds"] = "code" if holds_code else "records"
     if "left_out" not in out or "rows_left" not in out:
         message = _commit_message(root, sha)
         prior = {
@@ -436,8 +453,11 @@ def _resend_rows(root: Path, params: dict, run_id: str, missing: Sequence[str]) 
 
 def _resend_blocker(reason: Optional[str]) -> Optional[str]:
     """The reason a halt commit's ``Left-Out:`` line gives that still stops a re-send from landing the file;
-    None for none, the halt's record-only parking, a peer hold and a row held back for a sibling."""
-    if not reason or reason in (HALT_RECORD_ONLY, PEER_HELD):
+    None for none, the halt's record-only parking, a peer hold, a row held back for a sibling and a claim the
+    delivery note made."""
+    from coordinator_core.ops.dispatch_emit.halt_note_claims import CLAIM_REASON
+
+    if not reason or reason in (HALT_RECORD_ONLY, PEER_HELD) or reason.startswith(CLAIM_REASON):
         return None
     if reason.startswith("row ") and " lands whole: " in reason:
         return None
@@ -488,16 +508,25 @@ def _resend_landing(root: Path, params: dict, run_id: str, sha: str, found: _Res
 
 def _land_deferred(
     root: Path, run_id: str, paths: Sequence[str], deleted: Sequence[str], supplied: Mapping[str, str],
-    left_out: Mapping[str, str], rows_left: Mapping[str, str],
+    left_out: Mapping[str, str], rows_left: Mapping[str, str], withheld: Mapping[str, str] = {},
 ) -> tuple:
     """``(code_sha, notes_sha, failed)``: the run's landing and run-doc paths that sit outside the halt-record
     allow-set, committed on their own: the notes and plan files as ``halted: land the notes and plan files of
     <run> (records only...)``, then the code as ``halted: land the verified code writes of <run>``, so a title
     never covers both. A sha is None when that commit did not land or had no paths; ``failed`` maps each path of
-    a commit that did not land to its error. The record commit never carries these paths."""
+    a commit that did not land to its error. The record commit never carries these paths. The delivery note in
+    the batch names each file it claims that neither commit nor HEAD holds; when the code commit fails after it,
+    one more commit corrects the note."""
     from coordinator_core.ops.dispatch_emit import halt_commit_contents as hcc
+    from coordinator_core.ops.dispatch_emit import halt_note_claims
 
     every = [*paths, *deleted]
+    note_rel = delivery_note_rel(run_id)
+    if note_rel in paths:
+        named, rewritten = halt_note_claims.settle(root, note_rel, landing=every, deleted=deleted, withheld=withheld)
+        left_out = {**named, **left_out}
+        if rewritten:
+            supplied = {p: s for p, s in supplied.items() if p != note_rel}
     batches = (
         ("notes", hcc.records_subject(run_id, left_out), hcc.HOLDS_RECORDS, [p for p in every if not _is_code(p)]),
         ("code", hcc.code_subject(run_id, left_out), hcc.HOLDS_CODE, [p for p in every if _is_code(p)]),
@@ -514,6 +543,13 @@ def _land_deferred(
         if sha is None:
             failed.update({p: error or HALT_RECORD_ONLY for p in batch})
         shas[name] = sha
+    if shas.get("notes") and "code" in shas and shas["code"] is None and note_rel in paths:
+        named, rewritten = halt_note_claims.settle(
+            root, note_rel, landing=[note_rel], deleted=[p for p in deleted if p not in failed], withheld={**withheld, **failed},
+        )
+        if rewritten:
+            message = hcc.records_subject(run_id, named) + "\n\n" + "\n".join(hcc.body_lines(hcc.HOLDS_RECORDS, named, {}))
+            shas["notes"] = _commit_deferred(root, message, [note_rel], [], {})[0] or shas["notes"]
     return shas.get("code"), shas.get("notes"), failed
 
 
@@ -1053,7 +1089,8 @@ def _stamp_run_baton(
     abs_path = contained_path(worktree_root / rel, [Path(home_dir(str(worktree_root), "handoffs"))])
     if abs_path is None or not abs_path.is_file():
         return None, None
-    value = f"run {run_id} halted: {kind}" + (f": {reason}" if reason else "")
+    # One line: a wrapped scalar makes the baton unreadable to the line-based lineage scan.
+    value = " ".join((f"run {run_id} halted: {kind}" + (f": {reason}" if reason else "")).split())
 
     def compose(old: str) -> str:
         split = split_frontmatter(old)
@@ -1187,11 +1224,20 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
         return refusal
     if token is not None:
         run_token.release_own_ended_claim(worktree_root, run_id, token, script_path)
-    reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import shared_imports
+
+    with shared_imports():
+        reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
     writes = reply.pop(CODE_WRITES_KEY, None)
     if token is not None:
         reply = _reconcile_landing(worktree_root, run_id, token, script_path, halted, reply)
-    reply = not_landed_reply(worktree_root, reply, writes)
+    shaped = not_landed_reply(worktree_root, reply, writes)
+    if shaped is not reply and isinstance(shaped.get("record_dir"), str):
+        # The dispatcher stamps withheld prints only on a committed reply; the records commit did land.
+        from coordinator_core.ops.dispatch_emit.halted_record_ledger import _record_withheld_prints
+
+        _record_withheld_prints(worktree_root, shaped["record_dir"], shaped.get("withheld") or {}, [])
+    reply = shaped
     if siblings is not None:
         reply["siblings"] = siblings
     return reply
@@ -1459,7 +1505,10 @@ def _land(
         declared = [p for p in declared if p != sizing_rel]
         if sizing_rel:
             process_withheld[sizing_rel] = process_artifact_policy.WITHHELD_REASON
-    baton_rel, baton_error = _stamp_run_baton(root, run_id, kind, halt_reason)
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import _BATON_REASON_KINDS
+
+    baton_reason = halt_reason if kind in _BATON_REASON_KINDS else None
+    baton_rel, baton_error = _stamp_run_baton(root, run_id, kind, baton_reason)
     if process_withheld:
         if baton_rel is not None:
             process_withheld[baton_rel] = process_artifact_policy.WITHHELD_REASON
@@ -1789,6 +1838,7 @@ def _land(
         hash_worktree_blobs_via_spawn,
         sync_report,
     )
+    from coordinator_core.git.ref_cas_retry import retry_ref_moved_raising
 
     owned_merge = _run_owned_merge_reply(root, run_id, halted, base)
     if owned_merge is not None:
@@ -1808,22 +1858,23 @@ def _land(
     ignored_reply = {"ignored_excluded": sorted(ignored_excluded)} if ignored_excluded else {}
     outcome = None
     if not paths and not deleted and not deferred:
-        return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **stated([], None), **base}
+        return {"committed": False, "sha": None, "nothing_to_commit": True, **({"withheld": withheld} if withheld else {}), **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **stated([], None), **base}
     if paths or deleted:
         try:
-            outcome = commit_paths(
+            outcome = retry_ref_moved_raising(root, [*paths, *deleted], lambda: commit_paths(
                 root, paths, message, deleted_paths=deleted, declared_reverts=deleted,
                 blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=root),
                 supplied_blobs={p: s for p, s in supplied.items() if p in paths} or None,
-            )
+            ))
         except NothingToCommit:
             if not deferred:
-                return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **stated([], None), **base}
+                return {"committed": False, "sha": None, "nothing_to_commit": True, **({"withheld": withheld} if withheld else {}), **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **stated([], None), **base}
         except CommitRefused as exc:
             raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
             if raced_owner is not None:
                 return _defer_on_peer_merge(root, repo_root, run_id, params, base, raced_owner)
-            return _error(str(exc), refused="commit-refused", **base)
+            refused = getattr(exc, "refused", None) or "commit-refused"
+            return _error(str(exc), refused=refused, **base)
     _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
     record_sha = outcome.sha if outcome is not None else None
     product_sha = notes_sha = None
@@ -1832,7 +1883,7 @@ def _land(
         pre = stated(code_deferred, "code" if code_deferred else "records")
         product_sha, notes_sha, deferred_failed = _land_deferred(
             root, run_id, deferred_paths, deferred_deleted, {p: s for p, s in supplied.items() if p in deferred_paths},
-            pre["left_out"], pre["rows_left"],
+            pre["left_out"], pre["rows_left"], withheld,
         )
         withheld.update(deferred_failed)
         if product_sha is None and notes_sha is None and record_sha is None:

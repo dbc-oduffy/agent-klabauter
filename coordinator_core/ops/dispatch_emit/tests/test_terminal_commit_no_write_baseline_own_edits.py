@@ -1,4 +1,4 @@
-"""A run whose write_baseline lacks a path it declared lands that path's edits; an undeclared one still refuses."""
+"""A tracked path with no write_baseline and no recorded write is left dirty, declared or not; a new one still refuses."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
-from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.ops.dispatch_emit import hand_edit_record, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -89,23 +89,113 @@ def _fire(root: Path, *paths: str) -> dict:
     return terminal_commit._handler(params, repo_root=root / ".git")
 
 
-def test_declared_path_without_baseline_lands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _assert_only_run_records_since(root: Path, head: str) -> None:
+    changed = _git(["diff", "--name-only", head, "HEAD"], root).split()
+    assert all(p.startswith("state/") for p in changed), changed
+
+
+def test_declared_path_without_baseline_is_left_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _build(tmp_path, monkeypatch)
     seed = _git(["rev-parse", "HEAD"], root)
     (root / DECLARED).write_text("a = 1\nb = 3\n", encoding="utf-8")
 
     out = _fire(root, DECLARED)
 
-    assert out["committed"] is True, out
-    assert out.get("refused") is None, out
-    assert _git(["rev-parse", "HEAD"], root) != seed
-    assert _git(["show", f"HEAD:{DECLARED}"], root).splitlines()[1] == "b = 3"
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert out["unlanded_paths"] == [DECLARED], out
+    _assert_only_run_records_since(root, seed)
+    assert (root / DECLARED).read_text(encoding="utf-8").splitlines()[1] == "b = 3"
+    assert DECLARED in out["foreign_excluded"], out
+
+
+@pytest.mark.parametrize("peer_holds", [False, True])
+def test_a_row_that_adopts_stranded_work_lands_it_unless_a_peer_holds_the_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peer_holds) -> None:
+    root = _build(tmp_path, monkeypatch)
+    seed = _git(["rev-parse", "HEAD"], root)
+    manifest = root / "state" / "warp" / RUN / "manifest.json"
+    doc = json.loads(manifest.read_text(encoding="utf-8"))
+    doc["rows"][0]["adopts_stranded"] = True
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
+    (root / DECLARED).write_text("a = 1\nb = 3\n", encoding="utf-8")
+
+    if peer_holds:
+        assert hp._declared_proven_own(root, RUN, DECLARED, ["another-run"]) is False
+        assert _git(["rev-parse", "HEAD"], root) == seed
+        return
+    # The stage of an adopting row records the bytes it adopts before it writes its manifest.
+    manifest.unlink()
+    hand_edit_record.record_adopted(root, RUN, [DECLARED])
+    manifest.write_text(json.dumps(doc), encoding="utf-8")
+    out = _fire(root, DECLARED)
+
+    assert out["committed"] is True and "unlanded_paths" not in out, out
+    assert _git(["show", f"HEAD:{DECLARED}"], root).splitlines() == ["a = 1", "b = 3"]
+
+
+TYPED = "typed = 0  # nobody recorded this line\n"
+
+
+def _own(root: Path, kind: str, old: str, new: str) -> None:
+    """The run's own Edit or whole-file Write of DECLARED, recorded as the hooks record it: journal, print, touch."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.session import touch_record
+
+    target = root / DECLARED
+    text = new if kind == own_edit_journal.KIND_WRITE else target.read_text(encoding="utf-8").replace(old, new, 1)
+    target.write_text(text, encoding="utf-8")
+    own_edit_journal.append(record_dir(root, RUN), DECLARED, kind, old, new, run_id=RUN)
+    blob = _git(["hash-object", "-w", DECLARED], root)
+    (record_dir(root, RUN) / run_write_prints.PRINTS_FILE).write_text(json.dumps({DECLARED: blob}), encoding="utf-8")
+    touch_record.append_event(
+        touch_record.sink_path(session_dir_for(root / ".git", SELF)), session_id=SELF, agent_id=None,
+        verb="T", path=DECLARED, content_hash=touch_record.compute_content_hash(target), kind="w",
+    )
+
+
+def _type(root: Path) -> None:
+    target = root / DECLARED
+    target.write_text(TYPED + target.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["typed_then_edit", "edit_then_typed", "edits_only", "whole_write", "unread_journal"])
+def test_only_lines_the_runs_journal_explains_land_without_a_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case) -> None:
+    from coordinator_core.ops.dispatch_emit import measured_rev, own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = _build(tmp_path, monkeypatch)
+    if case == "typed_then_edit":
+        _type(root)
+    if case == "whole_write":
+        _own(root, "write", "", "a = 1\nb = 3\nd = 5\n")
+    else:
+        _own(root, "edit", "b = 2", "b = 3")
+    if case == "edit_then_typed":
+        _type(root)
+    if case == "unread_journal":
+        own_edit_journal.journal_path(record_dir(root, RUN)).write_text("{torn\n", encoding="utf-8")
+        _type(root)
+    measured_rev.measured_rev(RUN, [DECLARED], root)
+    on_disk = (root / DECLARED).read_text(encoding="utf-8")
+
+    out = _fire(root, DECLARED)
+
+    landed = _git(["show", f"HEAD:{DECLARED}"], root) + "\n"
+    assert TYPED not in landed, out
+    assert (root / DECLARED).read_text(encoding="utf-8") == on_disk
+    if case in ("edits_only", "whole_write"):
+        assert out["committed"] is True and landed == on_disk, out
+        assert DECLARED not in out.get("foreign_excluded", ()), out
+    elif case == "typed_then_edit":
+        assert "b = 3" in landed and DECLARED not in out.get("foreign_excluded", ()), out
+    if landed != on_disk:
+        assert DECLARED in json.dumps([out.get("provenance"), out.get("foreign_excluded")]), out
 
 
 def test_undeclared_path_without_baseline_is_excluded_as_residue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _build(tmp_path, monkeypatch)
     seed = _git(["rev-parse", "HEAD"], root)
-    (root / DECLARED).write_text("a = 1\nb = 3\n", encoding="utf-8")
+    _own(root, "edit", "b = 2", "b = 3")
     (root / UNDECLARED).write_text("a = 1\nb = 9\n", encoding="utf-8")
 
     out = _fire(root, DECLARED, UNDECLARED)
@@ -114,9 +204,11 @@ def test_undeclared_path_without_baseline_is_excluded_as_residue(tmp_path: Path,
     assert out.get("refused") is None, out
     assert _git(["rev-parse", "HEAD"], root) != seed
     assert _git(["show", f"HEAD:{DECLARED}"], root).splitlines()[1] == "b = 3"
+    assert out["unlanded_paths"] == [UNDECLARED], out
+    assert UNDECLARED not in str(out.get("error")), out  # no advice to commit unproven lines
     assert _git(["show", f"HEAD:{UNDECLARED}"], root).splitlines()[1] == "b = 2"
     assert (root / UNDECLARED).read_text(encoding="utf-8").splitlines()[1] == "b = 9"
-    assert UNDECLARED in out["foreign_excluded"], out
+    assert UNDECLARED in out["foreign_excluded"] and UNDECLARED in out["unlanded_paths"], out
     assert [p for p in out["provenance"] if p["path"] == UNDECLARED][0]["reason"] == "foreign-path-no-baseline"
 
 
@@ -129,7 +221,7 @@ def test_new_undeclared_path_without_baseline_still_refuses(tmp_path: Path, monk
 
     assert out.get("committed") is False, out
     assert out["refused"] == "foreign-hunk-unproduced", out
-    assert _git(["rev-parse", "HEAD"], root) == seed
+    _assert_only_run_records_since(root, seed)
 
 
 def _measure_own_write(root: Path) -> str:

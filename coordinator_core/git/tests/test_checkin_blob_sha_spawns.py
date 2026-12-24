@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -15,7 +16,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _repo(tmp_path):
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(tmp_path), capture_output=True, check=True,
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(tmp_path), capture_output=True, check=True,
                    creationflags=_NO_WINDOW)
     return tmp_path
 

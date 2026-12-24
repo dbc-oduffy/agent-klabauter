@@ -6,7 +6,7 @@ import ast
 import json
 import re
 from pathlib import Path, PurePosixPath
-from typing import Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.dispatch_emit import (
     bug_close,
@@ -733,15 +733,19 @@ def _unmet_message(failures: Sequence[object]) -> str:
     )
 
 
-def _judgeable_refusal(failures: Sequence[object], **extra) -> Optional[dict]:
+def _judgeable_refusal(failures: Sequence[object], judge_call: Optional[Callable[[], str] | str] = None, **extra) -> Optional[dict]:
     """The typed `ledger-row-judgeable` refusal when every failure is judgeable, else None. It names
-    `judgeable_ids`: rows recorded before the reopen closed, which the script reopens verify for once."""
+    `judgeable_ids`: rows the run can still have judged, which the script reopens verify for once.
+    `judge_call` is the submit call that has them judged, or a function building it, quoted in `error`."""
     ids = _judgeable_ids(failures)
     if not failures or len(ids) != len(failures):
         return None
+    if callable(judge_call):
+        judge_call = judge_call()
     return _error(
         "the requirements are not yet judged: " + ", ".join(str(i) for i in ids)
-        + " arrived before the final read and can still be judged; reopen verify for them",
+        + " have no judgment of their own and can still be judged; reopen verify for them"
+        + (f": {judge_call}" if judge_call else ""),
         refused="ledger-row-judgeable", judgeable_ids=ids, ledger_failures=list(failures), **extra,
     )
 
@@ -868,6 +872,8 @@ def _ledger_gate(
             review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
             note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
             reopen_closed_at=requirements_ledger.reopen_closed_at_of(run_dir),
+            verdict_basis=requirements_ledger.verdict_basis_of(run_dir),
+            arrivals=requirements_ledger.row_arrivals_of(run_dir),
         )
         return _land_em_blocked_rows(out, verdict, manifest_gated, operator)
 
@@ -909,10 +915,11 @@ def _ledger_gate(
         )
         if drift is not None:
             return drift, ledger, []
-        if resume_ledger is not None:
-            from coordinator_core.ops.dispatch_emit.land_run import record_post_land_gaps
+        from coordinator_core.ops.dispatch_emit.land_run import record_post_land_gaps, record_published_checks
 
+        if resume_ledger is not None:
             record_post_land_gaps(worktree_root, run_dir.name, plan_rel, resume_ledger, verdict)
+        record_published_checks(worktree_root, run_dir.name, plan_rel, verdict)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r
@@ -926,7 +933,9 @@ def _ledger_gate(
             "paths": since_halt["landed_paths"], "since_halt": since_halt,
         }, ledger, []
     judgeable = _judgeable_refusal(
-        result["failures"], ledger_items=len(ledger.items), all_of_pm_ask=ledger.all_of_pm_ask,
+        result["failures"],
+        judge_call=lambda: requirements_ledger.judge_call(run_dir, run_dir.name, worktree_root, ledger.sizing_rel),
+        ledger_items=len(ledger.items), all_of_pm_ask=ledger.all_of_pm_ask,
         awaiting_operator=_awaiting_operator(result["open"]),
         **({"since_halt": since_halt} if since_halt else {}),
     )

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, held, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import blocker_check
 from coordinator_core.warm import breadcrumb, idle, lifecycle, server
 
@@ -77,7 +78,7 @@ def test_an_unstarted_stage_wait_record_naming_a_commit_landed_blocker_starts_th
 
     started: list = []
     monkeypatch.setattr(drain, "_refresh_commits_in_background", started.append)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "init", "-q"], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -249,7 +250,7 @@ def test_server_idle_tick_filters_recovery_but_preserves_completion_discovery(ct
     seen = {}
 
     def record(label):
-        return lambda roots, *_: seen.update({label: list(roots)}) or False
+        return lambda roots, *_, **__: seen.update({label: list(roots)}) or False
 
     monkeypatch.setattr(ctx._drain_trigger, "maintain_fire_owners", record("owners"))
     monkeypatch.setattr(staged_stall, "on_idle_tick", record("stalls"))

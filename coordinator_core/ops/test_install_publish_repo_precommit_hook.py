@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.install_publish_repo_precommit_hook as _mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.install_publish_repo_precommit_hook import main
 from coordinator_core.testing import symlink_capability
 from coordinator_core.temp_layout import managed_temp_dir
@@ -43,7 +44,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git_init(path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
 
 
 def _make_oss_repo(tmp_path: Path) -> Path:

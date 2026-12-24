@@ -21,7 +21,7 @@ mod._load = lambda name: host
 GIB = host.GIB
 
 
-def _run(argv, avail=40):
+def _run(argv, avail=40, rss_mb=0.0):
     return mod.main(
         argv,
         platform="win32",
@@ -30,7 +30,7 @@ def _run(argv, avail=40):
         cache_host_fn=lambda: type("C", (), {"read_memory": lambda self: None})(),
         proc_table_fn=lambda: [],
         cmdline_fn=lambda pid: "",
-        rss_fn=lambda p: 0.0,
+        rss_fn=lambda p: rss_mb,
         alive_fn=lambda p: True,
         create_time_fn=lambda p: 1.0,
     )
@@ -53,7 +53,7 @@ def test_register_pid_routes_through_admit_and_register(tmp_path, monkeypatch):
 def test_concurrent_cli_admits_cannot_both_pass(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
     path = str(tmp_path / "admission.jsonl")
-    real_reserved = host.reserved_bytes
+    real_reserved = host.decision_reserved_bytes
 
     # Widen the check-to-write window: without the lock both threads read zero reservations.
     gate = threading.Barrier(2, timeout=1)
@@ -66,18 +66,18 @@ def test_concurrent_cli_admits_cannot_both_pass(tmp_path, monkeypatch, capsys):
             pass
         return result
 
-    monkeypatch.setattr(host, "reserved_bytes", slow_reserved)
+    monkeypatch.setattr(host, "decision_reserved_bytes", slow_reserved)
     codes = []
 
     def worker(pid):
         argv = ["--admission-file", path, "--command-key", f"k{pid}", "--admit-peak", "20",
                 "--register-pid", str(pid)]
-        codes.append(_run(argv))
+        codes.append(_run(argv, rss_mb=20 * 1024))  # a live holder counts as its measured RSS
 
     threads = [threading.Thread(target=worker, args=(p,)) for p in (101, 102)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    # peak 20 needs 25 avail; one admit reserves 20 of 40, so the other must HOLD (exit 4).
+    # peak 20 needs 25 avail; the first holder measures 20 of 40, so the other must HOLD (exit 4).
     assert sorted(codes) == [0, 4]

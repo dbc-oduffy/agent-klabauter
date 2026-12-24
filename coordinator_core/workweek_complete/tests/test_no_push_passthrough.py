@@ -23,7 +23,7 @@ def stub(monkeypatch):
     monkeypatch.setattr(ww_brief, "compute_brief_inputs", lambda: BriefInputs(repo_root=None))
     monkeypatch.setattr(ww_brief, "_daily_gap_summary", lambda _root: "")
 
-    def period(_root, _now, *, catch_up, conclude):
+    def period(_root, _now, *_missed, catch_up, conclude):
         if catch_up:
             return PeriodMode("catch_up", "flag", "2026-11-16", MISSED, "test"), date(2026, 11, 2)
         return PeriodMode("conclude", "flag", "2026-11-16", (), "test"), None

@@ -40,7 +40,7 @@ from coordinator_core.ops.dispatch_emit.ask_plan_blitz import (
     _meta_span,
     _TITLE,
 )
-from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines
+from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines, strip_docblocks
 
 STAGE_OP = "roadmap.blitz_stage"
 ROADMAP_STAGE_FN = "roadmapBlitz"
@@ -57,7 +57,7 @@ def wrap_roadmap_stage(text: str) -> tuple[str, list[str]]:
     if not phases:
         raise AskPlanBlitzRefused("roadmap-blitz.mjs meta declares no phase titles")
     fn = f"async function {ROADMAP_STAGE_FN}(args) {{\n{text[:start] + text[end:]}\n}}\n"
-    return _compact_lines(strip_comment_lines(fn)), phases
+    return _compact_lines(strip_docblocks(strip_comment_lines(fn))), phases
 
 
 def _compact_lines(js: str) -> str:

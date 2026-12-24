@@ -570,7 +570,7 @@ def test_tier_justification_every_expensive_leg_names_its_class(tmp_path):
 #: Ask legs allowed on a sonnet-or-above type: they author code, plans or sizings, or rule a verdict.
 _ASK_AUTHORING_LEGS: frozenset[str] = frozenset(
     {
-        "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "plan", "plan-review", "plan-revise", "plan-patch",
+        "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "falsifier", "plan", "plan-review", "plan-revise", "plan-patch",
         "plan-prep-repair", "pull-split", "xl-exit", "work:", "halt-fix", "ledger-fix:", "ledger-late",
         "coordination-delivery", "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "owed-run", "ledger-reverify", "remnant-complete",
         "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "lost-reply-reask:", "cross-repo-route", "review:coordinator:code-reviewer",

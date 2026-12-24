@@ -106,7 +106,10 @@ def test_the_stored_script_fire_args_mint_with_carry_prior(tmp_path, monkeypatch
         return "tok"
 
     monkeypatch.setattr(run_token, "mint", fake_mint)
-    out = mod._resume_fire_args(tmp_path, RUN, SIZING_REL, "s1")
+    (tmp_path / ".git" / "objects").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "refs").mkdir(exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    out = mod._resume_fire_args(tmp_path, RUN, SIZING_REL, "s1", f"state/warp/{RUN}/resume.js")
 
     assert seen.get("carry_prior") is True
     assert out == {"fire_args": {"repoRoot": tmp_path.as_posix(), "runToken": "tok"}}

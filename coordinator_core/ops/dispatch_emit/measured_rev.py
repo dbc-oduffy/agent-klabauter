@@ -109,12 +109,10 @@ def _run_landing_paths(root: Path, run_id: str) -> list[str]:
 
 
 def _withheld_paths(root: Path, run_id: str) -> frozenset[str]:
-    """Paths the EM withheld through `workflow.revise withhold_paths`, read from the run's record dirs."""
+    """Paths the EM withheld through `workflow.revise withhold_paths` on this run or a predecessor."""
     from coordinator_core.ops.dispatch_emit import run_withhold
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 
-    homes = dict.fromkeys((record_dir(root, run_id), root / RUN_DIR_ROOT / run_id))
-    return frozenset(p.replace("\\", "/") for p in run_withhold.read(homes))
+    return frozenset(p.replace("\\", "/") for p in run_withhold.read(run_withhold.lineage_dirs(root, run_id)))
 
 
 def _drop_unmeasurable(root: Path, run_id: str, rels: Sequence[str], spine: Dict[str, Any]) -> list[str]:

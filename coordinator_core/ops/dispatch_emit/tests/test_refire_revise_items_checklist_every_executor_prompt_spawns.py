@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_notes
+from coordinator_core.ops.dispatch_emit.tests.conftest import needed_decls
 from coordinator_core.ops.dispatch_emit.tests.test_refire_carries_notes_every_mint_path import _spy_texts
 from coordinator_core.ops.dispatch_emit.tests.test_refire_inherits_halted_base import (  # noqa: F401
     ASK,
@@ -47,15 +50,34 @@ def _row_prompts(script, manifest_rows):
     """`_reviseChecklist(r)` evaluated in node over the composed block, once per manifest row."""
     start = script.index("  const _reviseNoteItems")
     end = script.index("  };", script.index("const _reviseChecklist")) + len("  };")
+    head = f"const _manifest = {json.dumps({'rows': manifest_rows})};"
     js = (
-        f"const _manifest = {json.dumps({'rows': manifest_rows})};\n{script[start:end]}\n"
+        f"{head}\n{needed_decls(script, script[start:end], head)}\n{script[start:end]}\n"
         "console.log(JSON.stringify(_manifest.rows.map((r) => _reviseChecklist(r))));"
     )
     out = subprocess.run(
-        ["node", "-e", js], capture_output=True, text=True, check=True,
+        ["node", "-e", js], capture_output=True, text=True, check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    return json.loads(out.stdout)
+    assert out.returncode == 0, out.stderr[-1500:]
+    return [_unstaged(p) for p in json.loads(out.stdout)]
+
+
+def _unstaged(prompt: str) -> str:
+    """`prompt` with each staged-literal pointer replaced by the file it names."""
+    return re.sub(
+        r"Read (\S+?\.md) in full and follow it as the rest of this brief\.",
+        lambda m: Path(m.group(1)).read_text(encoding="utf-8"),
+        prompt,
+    )
+
+
+def _staged_notes(repo, run_id: str) -> str:
+    return (rl.run_dir(repo, run_id) / "prompts" / "revise-notes.md").read_text(encoding="utf-8")
+
+
+def _pointer(note_id: str) -> str:
+    return f"- [ ] {note_id}: the note quoted as `{ASK} {note_id}` in the revise-notes file named above"
 
 
 def _items(prompt):
@@ -74,11 +96,12 @@ def test_every_executor_prompt_carries_the_live_notes_and_only_its_scoped_revise
         {"id": "B", "register_rows": ["R1"]},
     ])
     served, other = prompts
-    assert _items(served) == [f"- [ ] N1: {N1}", "- [ ] N2: N2-MARK update the readers too", f"- [ ] {row_id}: {ROW_TEXT}"]
+    assert _items(served) == [_pointer("N1"), _pointer("N2"), f"- [ ] {row_id}: {ROW_TEXT}"]
     assert _items(other) == _items(served)[:2]
-    assert "  second line of N2" in served and "  second line of N2" in other
+    staged = _staged_notes(repo, reply["run_id"])
+    assert f"> {N1}" in staged and "> N2-MARK update the readers too\n> second line of N2" in staged
     assert run_notes.CHECKLIST_HEADING in served
-    assert N3 not in served + other and "N3-MARK" not in script
+    assert N3 not in served + other + staged and "N3-MARK" not in script
 
 
 def test_a_revise_row_no_manifest_row_claims_lands_on_every_row(repo, monkeypatch):  # noqa: F811

@@ -96,8 +96,24 @@ def _minted_unstarted_owner_gone(root: Path, owner: str) -> bool:
         return False
 
 
+def _leg_artifacts(root: Path, owner: str) -> bool:
+    """True when the run's record dir holds a non-empty edit journal, write prints or leg bindings, of any age; an unreadable file counts as present."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+
+    rdir = record_dir(root, owner)
+    for name in (own_edit_journal.JOURNAL_FILE, run_write_prints.PRINTS_FILE, run_write_prints.AGENT_RUNS_FILE):
+        try:
+            if (rdir / name).stat().st_size > 0:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def _never_fired(root: Path, owner: str) -> bool:
-    """True for a live token minted past the heartbeat window with no executing Workflow and no recent run-stage heartbeat; False on any unreadable source."""
+    """True for a live token minted past the heartbeat window with no executing Workflow and no recent run-stage heartbeat; a run whose legs left artifacts needs `producers_dead` instead. False on any unreadable source."""
     try:
         minted = run_token.minted_at(root, owner)
         if minted is None:
@@ -105,8 +121,11 @@ def _never_fired(root: Path, owner: str) -> bool:
         if time.time() - minted <= co_tenant_owner._HEARTBEAT_WINDOW_S:
             return _minted_unstarted_owner_gone(root, owner)
         # trap: `_recent_heartbeat` reads a `minted` stage as a heartbeat at any age, so past the window only the owner-gone witness releases an unstarted mint.
-        return _minted_unstarted_owner_gone(root, owner) or (
-            not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner))
+        if _minted_unstarted_owner_gone(root, owner):
+            return True
+        if _leg_artifacts(root, owner):
+            return co_tenant_owner.producers_dead(root, owner)
+        return not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner)
     except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
         return False
 

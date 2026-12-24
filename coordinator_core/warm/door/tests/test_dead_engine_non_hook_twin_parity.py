@@ -77,6 +77,6 @@ def test_the_budget_is_set_in_exactly_one_place(source):
 def test_the_spawn_trigger_set_is_unchanged(source):
     text = _text(source)
     if source is DOOR_POSIX_C:
-        assert "if (g_connect_no_server && chosen_dir[0] != '\\0')" in text
+        assert "if (g_connect_no_server && (chosen_dir[0] != '\\0' || unmade_dir[0] != '\\0'))" in text
     else:
         assert "if (pipe_err == ERROR_FILE_NOT_FOUND)" in text

@@ -169,13 +169,13 @@ def test_the_ask_route_keeps_inband_replies_and_passes_them_on_the_success_land(
 
 
 _OPEN = "  let _stoppedRows = [];\n"
-_CLOSE = "stopped_rows: _stoppedRows }; }\n"
+_CLOSE = "stopped_rows: _stoppedRows, "
 
 
 def test_the_typed_halt_joins_the_stopped_rows_replies_to_the_consumed_returns(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _ask_script(monkeypatch)
     start = script.rindex("\n  if (_halted && typeof _halted === 'object'", 0, script.index("const _bgRet = {};")) + 1
-    wrap = script[start : script.index(_CLOSE, start) + len(_CLOSE)]
+    wrap = script[start : script.index("\n", script.index(_CLOSE, start)) + 1]
     typed = {"halted": "bg_isolation_refused", "reason": "r", "stopped_rows": ["C1"]}
     prog = (
         "(async () => {\n"

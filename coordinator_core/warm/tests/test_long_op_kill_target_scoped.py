@@ -40,7 +40,7 @@ def _hold_with_child(claim_dir: str, key: str, marker: str) -> None:
     claim = server._claim_path(claim_dir, key)
     assert claim is not None
     server._take_claim(claim, os.getpid())
-    child = subprocess.Popen(_SLEEP_CHILD)
+    child = subprocess.Popen(_SLEEP_CHILD, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     Path(marker).write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
     time.sleep(120)
 
@@ -142,7 +142,7 @@ def test_a_missing_or_nonmember_claim_pid_targets_nothing_and_logs_a_typed_reaso
 ) -> None:
     made = _two_held(rig)
     if claim_state == "not-a-pool-member":
-        stranger = subprocess.Popen(_SLEEP_CHILD)
+        stranger = subprocess.Popen(_SLEEP_CHILD, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         made.extra.append(stranger.pid)
         (made.claim_dir / "k-stray").write_text(str(stranger.pid), encoding="ascii")
         key, reason = "k-stray", "claim-pid-not-member"

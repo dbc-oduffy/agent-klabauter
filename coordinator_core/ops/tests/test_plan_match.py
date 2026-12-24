@@ -37,6 +37,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.plan_match import _handler
@@ -62,21 +63,21 @@ assert _OP_NAME in _REGISTRY, (
 def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(root),
         capture_output=True,
         check=True,
         creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "plan-match-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
         creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Plan Match Test"],
         cwd=str(root),
         capture_output=True,

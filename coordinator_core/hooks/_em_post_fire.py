@@ -1,7 +1,7 @@
 """Shared post-fire predicate: once an EM main-thread session has launched a Workflow run, the
 product paths a LIVE run owns (`is_product_path`) belong to it. A halted or landed run owns
 nothing. The Edit/Write hook and the Bash write guard decide through this one module;
-`GUARD_NAME` is in `deny_registry`, so `apply_guard_level` returns the deny envelope. Also holds
+`GUARD_NAME` is advisory by ruling in `deny_registry`, so `apply_guard_level` allows with context. Also holds
 the two admissions every EM hand-write guard shares (`hand_work_admitted`): authorized terminal
 engine-failure recovery, and a recorded PM turn that directed hand work."""
 
@@ -20,8 +20,7 @@ from coordinator_core.session import record_homes
 GUARD_NAME = "block-em-post-fire-product-write"
 
 _POST_FIRE_DENY = (
-    "A live engine run owns this path. Engine route for a gap in a fired run: workflow.revise, "
-    "or a follow-up engine_ask.submit whose em_context quotes the receipt's gap line. "
+    "A live run owns this path: workflow.revise or engine_ask.submit (gap in em_context). "
     f"Commit via: `{COMMIT_ROUTE}`."
 )
 
@@ -705,9 +704,8 @@ def _deny_text(paths: tuple[str, ...]) -> str:
         if hit is not None:
             name = "AGENTS.md" if hit.replace("\\", "/").rsplit("/", 1)[-1] == "AGENTS.md" else "CLAUDE.md"
             return (
-                f"{name} edit in a fired run: with the PM's approval run "
-                f"`{GRANT_CLI_COMMAND}` from the repo that holds the {name}, then send the edit "
-                "through workflow.revise. "
+                f"{name} edit in a fired run, with PM approval. Use instead: `{GRANT_CLI_COMMAND}` "
+                f"from the repo that holds the {name}, then workflow.revise. "
                 f"Commit via: `{COMMIT_ROUTE}`."
             )
     except Exception:
@@ -716,25 +714,31 @@ def _deny_text(paths: tuple[str, ...]) -> str:
 
 
 def deny_record(guard_name: str, envelope: object) -> object | None:
-    """The Bash chain's `AlternativeRecord` deny for a PreToolUse deny `envelope` (the shape the chain
-    admits from a guard), carrying its reason text and the engine route as the offered alternative.
-    None when `envelope` is not a deny."""
+    """The Bash chain's `AlternativeRecord` for a PreToolUse `envelope` (the shape the chain admits
+    from a guard), carrying its text and the engine route as the offered alternative: an advisory for
+    an allow with context, a deny for a deny. None for anything else."""
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
-    if not isinstance(hso, dict) or hso.get("permissionDecision") != "deny":
+    if not isinstance(hso, dict):
         return None
-    from coordinator_core.bash_guards._rewrite_support import _deny_record, _offer
+    denied = hso.get("permissionDecision") == "deny"
+    text = str(hso.get("permissionDecisionReason" if denied else "additionalContext") or "")
+    if not text and not denied:
+        return None
+    from coordinator_core.bash_guards._rewrite_support import _advisory_record, _deny_record, _offer
 
-    reason = str(hso.get("permissionDecisionReason") or guard_name)
-    return _deny_record(
+    build = _deny_record if denied else _advisory_record
+    text = text or guard_name
+    return build(
         guard_name,
-        reason,
+        text,
         (_offer('Workflow({name: "coordinator:engine-ask", args: {ask: "<the request, verbatim>"}})', "<the request, verbatim>"),),
-        em_text=reason,
+        em_text=text,
     )
 
 
 def deny_envelope(session_id: str = "", cwd: str | None = None, paths: tuple[str, ...] = ()) -> dict | None:
-    """The would-be PreToolUse deny passed through `apply_guard_level`: None, with the fire recorded
-    under `session_id`/`cwd` when given, because the guard is unregistered."""
+    """The would-be PreToolUse deny passed through `apply_guard_level`: an allow carrying the text as
+    advisory context, the fire recorded under `session_id`/`cwd`, because the guard is advisory by
+    ruling."""
     return apply_guard_level(
         GUARD_NAME, deny("PreToolUse", _deny_text(paths)), session_id=session_id, cwd=cwd)

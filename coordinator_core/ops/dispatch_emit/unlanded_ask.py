@@ -63,6 +63,7 @@ from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, run_hold
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
+from coordinator_core.warm import idle_watch
 
 SOURCE = "unlanded-ask"
 
@@ -345,6 +346,8 @@ def _scan(repo: _Repo, now: float) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
     bases = ((str(repo.root / RECORD_DIR_ROOT), "m"), (str(repo.root / RUN_DIR_ROOT), "sm"))
+    for base, _ in bases:
+        idle_watch.note_path(base)
     sig = tuple(_mtime_ns(base) for base, _ in bases)
     seen: dict = {}
     if repo.dir_sig == sig:
@@ -356,9 +359,12 @@ def _scan(repo: _Repo, now: float) -> None:
                 and now - float(cached.get("act") or 0.0) >= _YOUNG_S
                 and zlib.crc32(name.encode("utf-8")) % COLD_SCAN_EVERY != repo.scan_turn % COLD_SCAN_EVERY
             ):
+                for base, _ in bases:
+                    idle_watch.note_path(os.path.join(base, name))
                 seen[name] = {"m": cached.get("m", 0), "sm": cached.get("sm", 0)}
                 continue
             for base, slot in bases:
+                idle_watch.note_path(os.path.join(base, name))
                 mtime = _mtime_ns(os.path.join(base, name))
                 if mtime:
                     seen.setdefault(name, {})[slot] = mtime
@@ -370,6 +376,7 @@ def _scan(repo: _Repo, now: float) -> None:
                         try:
                             if not entry.is_dir() or not safe_id(entry.name):
                                 continue
+                            idle_watch.note_path(entry.path)
                             seen.setdefault(entry.name, {})[slot] = entry.stat().st_mtime_ns
                         except OSError:
                             continue
@@ -395,8 +402,10 @@ def _scan(repo: _Repo, now: float) -> None:
             todo.append(name)
         elif cached.get("st") not in _TERMINAL_STAGES and now - float(cached.get("act") or 0.0) < _YOUNG_S:
             stage_path = repo.root / RECORD_DIR_ROOT / name / _STAGE_FILE
+            idle_watch.note_path(stage_path)
             if not stage_path.exists():
                 stage_path = repo.root / RUN_DIR_ROOT / name / _STAGE_FILE
+                idle_watch.note_path(stage_path)
             if _mtime_ns(stage_path) != cached.get("rs"):
                 todo.append(name)
     todo.sort(key=lambda n: (_stamp_of(n), n), reverse=True)
@@ -672,6 +681,7 @@ def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
     from coordinator_core.ask_spool import record as spool
 
     directory = spool.spool_dir(str(root))
+    idle_watch.note_path(directory)
     try:
         names = os.listdir(directory)
     except OSError:
@@ -686,6 +696,7 @@ def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
         if not minted and not name.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX)):
             continue
         path = os.path.join(directory, name)
+        idle_watch.note_path(path)
         try:
             sig = os.stat(path).st_mtime_ns
         except OSError:
@@ -769,6 +780,23 @@ def _head(root: Path) -> Optional[str]:
 
 _STEM_TAG = re.compile(r"(?:^|-)([0-9a-f]{6})(?=-|$)")
 _HEX6 = re.compile(r"(?<![0-9a-f])[0-9a-f]{6}(?![0-9a-f])")
+
+
+def _note_head(root: Path) -> None:
+    """Record, for `idle_watch`, the files `_head` reads: HEAD, the ref it names, and `packed-refs`."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
+
+    try:
+        head_file = resolve_git_dir(root) / "HEAD"
+        common = resolve_git_common_dir(root)
+        idle_watch.note_path(head_file)
+        text = head_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        idle_watch.note_unknown()
+        return
+    if text.startswith("ref:"):
+        idle_watch.note_path(common / text[len("ref:"):].strip())
+        idle_watch.note_path(common / "packed-refs")
 
 
 def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None) -> Optional[list]:
@@ -859,7 +887,10 @@ def _settle_landed_stems(repo: _Repo) -> None:
                 tags.setdefault(tag, set()).add(stem)
             if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
                 ended_of[stem] = min(float(entry["ended"]), ended_of.get(stem, float("inf")))
+    _note_head(repo.root)
     head = _head(repo.root)
+    if not head:
+        idle_watch.note_unknown()
     if not tags or not head:
         return
     scan = {"head": head, "stems": sorted(s for group in tags.values() for s in group)}
@@ -883,6 +914,7 @@ def _settle_landed_stems(repo: _Repo) -> None:
             seen = {r[0] for r in rows}
             rows = None if since_prev is None else rows + [r for r in since_prev if r[0] not in seen]
     if rows is None:
+        idle_watch.note_unknown()
         return
     for sha, subject, body in rows:
         if "checkpoint" in subject.lower() or subject.lstrip().lower().startswith("warp: record halted"):
@@ -979,6 +1011,7 @@ def _auto_close(root: Path, run_id: str, plan: Optional[str]) -> Optional[dict]:
     try:
         from coordinator_core.ops.dispatch_emit import halt_auto_close
 
+        _note_head(root)
         key = (str(root), run_id, _head(root))
         if key[2] is None or key in _close_refused or not halt_auto_close.candidate_paths(root, run_id):
             return None
@@ -1099,6 +1132,7 @@ def _own_refire_entries(directory: str, suffix: str) -> list:
     stat; an unreadable one is skipped and read again next time."""
     from coordinator_core.ask_spool import record as spool
 
+    idle_watch.note_path(directory)
     try:
         with os.scandir(directory) as it:
             found = [(e.name, e.path) for e in it if e.name.endswith(suffix)]
@@ -1108,6 +1142,7 @@ def _own_refire_entries(directory: str, suffix: str) -> list:
     fresh: dict = {}
     out = []
     for name, path in found:
+        idle_watch.note_path(path)
         try:
             st = os.stat(path)
             sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
@@ -1141,6 +1176,7 @@ def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
     cancelled = []
     for name, entry in _own_refire_entries(str(spool.spool_dir(str(root))), spool.PENDING_SUFFIX):
         run_id, sizing = entry["run_id"], entry["sizing"]
+        idle_watch.note_unknown()
         if not isinstance(run_id, str) or entry["fire_indeterminate"]:
             continue
         hold = _run_hold(root, run_id)
@@ -1454,8 +1490,9 @@ def _enqueue_notice(
 
 def _record_wait_status(repo: _Repo, key: str, kind: str, sizing: Optional[str], cause: str, owner: str, evidence: str) -> None:
     status = {"halt_kind": kind, "sizing_rel": sizing, "cause": cause, "owner": owner, "evidence": evidence}
-    if repo.notified[key].get("status") != status:
-        repo.notified[key]["status"] = status
+    entry = repo.notified.get(key)  # absent for a halt another box wrote: no notice was recorded
+    if entry is not None and entry.get("status") != status:
+        entry["status"] = status
         repo.touch_state()
 
 
@@ -1733,7 +1770,7 @@ def _report_restart_capped(
         f"a row, so the engine stops restarting it. Instead: fix the cause, then resume it."
     )
     _enqueue_notice(repo, key, stem, run_id, RESTART_CAPPED_CAUSE, "unlanded_ask_restart_capped", line, summary)
-    entry = repo.notified[key]
+    entry = repo.notified.get(key) or {}
     owner = entry.get("own") or entry.get("ses") or "EM"
     _record_wait_status(repo, key, halted, sizing, f"restart cap: {count} runs halted the same way; {text}"[:300], owner,
                         (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
@@ -1824,6 +1861,8 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
         ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE)),
         key=lambda kv: _last_reminder_check(kv[1]),
     )
+    if due:
+        idle_watch.note_unknown()
     for key, entry in due[:EVAL_BUDGET]:
         run_id = entry["run"]
         summary = repo.runs.get(run_id)
@@ -1881,6 +1920,7 @@ def tick(root: Path, now: Optional[float] = None) -> list:
     try:
         return _tick(Path(root), moment)
     except Exception:  # noqa: BLE001 -- the idle tick must survive a sweep failure; the next tick retries
+        idle_watch.note_unknown()
         return []
 
 
@@ -1912,6 +1952,7 @@ def _tick_body(root: Path, now: float) -> list:
     key = str(main)
     last = _last_tick.get(key)
     if last is not None and 0 <= now - last < TICK_INTERVAL_S:
+        idle_watch.note_due(last + TICK_INTERVAL_S)
         return []
     _last_tick[key] = now
     repo = _repos.get(key)
@@ -1932,6 +1973,7 @@ def _tick_body(root: Path, now: float) -> list:
         if kind is None or repo.settled.get(run_id):
             continue
         if kind == "quiet" and not summary.get("fire") and now - float(summary.get("act") or 0.0) <= _quiet_after():
+            idle_watch.note_due(float(summary.get("act") or 0.0) + _quiet_after())
             continue
         if any(e.get("run") == run_id and e.get("cause") in _NO_REFIRE_CAUSES for e in repo.notified.values()):
             continue
@@ -1954,6 +1996,7 @@ def _tick_body(root: Path, now: float) -> list:
     for ended, run_id, gkey, kind in cands:
         if evaluated >= EVAL_BUDGET or _cpu_clock() - spent_from >= TICK_CPU_BUDGET_S:
             _cursor[key] = run_id
+            idle_watch.note_unknown()
             break
         summary = repo.runs[run_id]
         sizing = summary.get("sz")
@@ -1964,6 +2007,7 @@ def _tick_body(root: Path, now: float) -> list:
             key for key in (f"{stem}|{run_id}|no-sizing", f"{run_id}|{run_id}|no-sizing") if key in repo.notified
         ), None)
         if missing_key is not None:
+            idle_watch.note_unknown()
             if not sizing or _sizing_info(main, sizing) is None:
                 continue
             del repo.notified[missing_key]
@@ -1971,6 +2015,8 @@ def _tick_body(root: Path, now: float) -> list:
         gate_wait = sstate.get("gate")
         if sizing and gate_wait and gate_wait.get("run") == run_id:
             plan = gate_wait.get("plan")
+            if plan:
+                idle_watch.note_path(main / plan)
             sig = _plan_sig(main, plan)
             if sig and sig == gate_wait.get("sig"):
                 if "gates" not in gate_wait:
@@ -1980,6 +2026,7 @@ def _tick_body(root: Path, now: float) -> list:
                         repo.touch_state()
                 continue
         evaluated += 1
+        idle_watch.note_unknown()
         stop = _fresh_stop(main, run_id, summary)
         if stop == HELD:
             if _record_held(repo, stem, run_id, _run_hold(main, run_id), now):
@@ -2048,7 +2095,7 @@ def _tick_body(root: Path, now: float) -> list:
             line = f"ask {stem} run {run_id} ended without landing ({text}); it is held by an {held[1]}."
             notice_key = f"{stem}|{run_id}|{held[0]}"
             _enqueue_notice(repo, notice_key, stem, run_id, held[0], f"unlanded_ask_{held[0].replace('-', '_')}", line, summary, held[2])
-            repo.notified[notice_key]["send_after"] = held[2] + REMIND_EVERY_S
+            repo.notified.get(notice_key, {})["send_after"] = held[2] + REMIND_EVERY_S
             _record_wait_status(repo, notice_key, halted, sizing, held[1], held[3], held[4])
             continue
         if kind == "halted":
@@ -2161,7 +2208,7 @@ def _tick_body(root: Path, now: float) -> list:
             else:
                 owner = "dispatch"
                 if pause_cause == "human-answer-recorded":
-                    owner = repo.notified[notice_key].get("own") or summary.get("ses") or "EM"
+                    owner = repo.notified.get(notice_key, {}).get("own") or summary.get("ses") or "EM"
                 evidence = (record_dir(main, run_id) / _HALTED_FILE).as_posix()
                 _record_wait_status(repo, notice_key, pause_kind, sizing, pause_cause, owner, evidence)
             continue
@@ -2183,7 +2230,7 @@ def _tick_body(root: Path, now: float) -> list:
                 "no successor fire started."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refused", stem, run_id, "refused", "unlanded_ask_refused", line, summary)
-            repo.notified[f"{stem}|{run_id}|refused"]["call"] = _resume_call(None, run_id)
+            repo.notified.get(f"{stem}|{run_id}|refused", {})["call"] = _resume_call(None, run_id)
             continue
         reset_at = _limit_reset_at(main, run_id)
         if reset_at is not None and now < reset_at:
@@ -2219,7 +2266,7 @@ def _tick_body(root: Path, now: float) -> list:
                 "A successor fire is pending."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
-            repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
+            repo.notified.get(f"{stem}|{run_id}|refired", {})["gem"] = -1.0
             sizings_spooled.add(sizing)
             recovering.add(run_id)
             old_taken = old_taken or old
@@ -2248,8 +2295,46 @@ def _tick_body(root: Path, now: float) -> list:
             repo.touch_state()
     _reconcile_unlinked_notices(repo, now, flags, tokens, sizings_spooled)
     actions += _notify(repo, now) if repo.notified else []
+    _note_settled(repo, now, actions)
     repo.save()
     return actions
+
+
+def _note_settled(repo: _Repo, now: float, actions: list) -> None:
+    """Record what the next pass depends on once this one only read: a pass that acted or changed state, or holds a
+    notice with unsent legs, a due reminder or an unrecovered sizing, runs again; otherwise only time can change it."""
+    if actions or repo._dirty_state or repo._dirty_runs:
+        idle_watch.note_unknown()
+        return
+    for entry in repo.notified.values():
+        if not isinstance(entry, dict):
+            idle_watch.note_unknown()
+            return
+        cause = entry.get("cause")
+        if cause == "budget-spent":
+            continue
+        if cause == "no-sizing":
+            idle_watch.note_unknown()
+            return
+        send_after = float(entry.get("send_after") or 0.0)
+        if now <= send_after:
+            idle_watch.note_due(send_after + 1.0)
+            continue
+        unsent = (
+            entry.get("sub") is None or entry.get("wake") is None or entry.get("gem") is None
+            or (entry.get("own") and entry.get("own_at") is None)
+        )
+        if unsent:
+            idle_watch.note_unknown()
+            return
+        if cause in ("refired", RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE):
+            continue
+        if _due(entry, now):
+            idle_watch.note_unknown()
+            return
+        last = _last_reminder_check(entry)
+        if last > 0.0:
+            idle_watch.note_due(last + REMIND_EVERY_S)
 
 
 def _ran_here(main: Path, run_id: str) -> bool:

@@ -15,10 +15,10 @@ from .test_ask_compose import _JUDGE_KW, _compose
 
 _SIZING = "state/sizings/x.yaml"
 _HALT = ask_compose._review_blocked_halt_js(None)
-_HALT_DECL = "const _reviewBlockedHalt = () => {"
+_HALT_DECL = "const _reviewBlockedHalt = async () => {"
 
 
-def test_halt_sits_between_the_review_and_the_test_ledger_and_commit_stages():
+def test_halt_sits_between_the_review_and_the_test_ledger_and_commit_stages(readable_bodies):
     script = _compose(**_JUDGE_KW)
 
     # The composer's sharing passes rewrite the halt's body, so locate it by its declaration.

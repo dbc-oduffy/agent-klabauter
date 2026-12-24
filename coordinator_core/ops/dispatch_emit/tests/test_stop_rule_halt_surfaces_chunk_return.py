@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit import emit
 from coordinator_core.ops.dispatch_emit.tests.test_stop_rule_halt_records_row_return import _script, _wrap
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 OBSERVED = (
     "PARTIAL: .coordinator-local/subagent-share/dispatch-reports/"
@@ -37,6 +37,7 @@ def _run(wrap: str, stopped: list, halted, rows: dict, stopped_text: dict) -> di
         f"let _halted = {json.dumps(halted)}; let _consumedReturns = {{}};\n"
         f"const _rows = {{}}; for (const [k, v] of Object.entries({json.dumps(rows)})) _rows[k] = Promise.resolve(v);\n"
         "const _sizingRel = 's.yaml', _runId = 'r';\n"
+        "const _limitTextIn = () => null;\n"
         + wrap
         + "\nconsole.log(JSON.stringify({ halted: _halted, consumed: _consumedReturns }));\n})();"
     )

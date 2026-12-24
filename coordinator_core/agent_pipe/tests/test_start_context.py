@@ -47,6 +47,16 @@ def test_relay_set_equals_the_workflow_invoke_only_set():
     assert start_context.RELAY_AGENT_TYPES == workflow._INVOKE_ONLY_AGENT_TYPES
 
 
+class _OsNamed:
+    """`os` with another `name`, for one module's binding; the process-global `os` is untouched."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
+
+
 @pytest.mark.parametrize("agent_type, expected", [
     ("coordinator:op-relay", "relay"),
     ("coordinator:git-commit-agent", "relay"),
@@ -163,7 +173,7 @@ def test_no_entry_carries_a_guard_auth_sandbox_or_launcher_flag(family, profile)
 def test_argv_is_identical_on_windows_and_posix(monkeypatch, family, profile):
     posix = (reduction(family, profile), reduction_env(family, profile),
              depth_reduction(family, profile, 2), depth_reduction_env(family, profile, 2))
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(start_context, "os", _OsNamed("nt"), raising=False)
     monkeypatch.setattr("sys.platform", "win32")
     assert (reduction(family, profile), reduction_env(family, profile),
             depth_reduction(family, profile, 2), depth_reduction_env(family, profile, 2)) == posix

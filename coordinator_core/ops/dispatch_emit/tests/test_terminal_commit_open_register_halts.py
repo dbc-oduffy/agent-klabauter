@@ -94,7 +94,7 @@ def _fire(repo: Path, judged: list) -> dict:
         "integration_stem": "pln-x-123456.review-wave-bookkeeping", "slices": 1, "fixes": 0,
         "plan_id": "pln-x-123456", "prep_sidecar": None, "wave_sidecar_paths": [],
         "wave_reviews": reviewed()["wave_reviews"],
-        "prep": {"run_base_sha": "a" * 40, "product_files": 1, "foreign_claims": [], "slice_files": ["a.py"]},
+        "prep": {"run_base_sha": _git(["rev-parse", "HEAD"], repo).strip(), "product_files": 1, "foreign_claims": [], "slice_files": ["a.py"]},
         "delivery": {"verdict": "PASS", "product_files": 1, "claims_unbacked": 0},
         "tests": {"status": "not_run", "run": 0, "failed": 0, "sidecar": None},
         "criterion": {"status": "met", "observation": "a.py exists at HEAD", "sidecar": "j.md",
@@ -104,6 +104,14 @@ def _fire(repo: Path, judged: list) -> dict:
         {"inline_review": review, "script_path": "run.mjs", "incomplete_chunks": [], "session_id": _SID},
         repo_root=repo / ".git",
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_review_write_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the fixture's run records no start, so the real source cannot answer and would report ok False
+    from coordinator_core.ops.dispatch_emit import review_edits
+
+    monkeypatch.setattr(review_edits, "review_writes", lambda *a, **k: {})
 
 
 def test_an_open_register_row_commits_but_never_reads_green(repo):

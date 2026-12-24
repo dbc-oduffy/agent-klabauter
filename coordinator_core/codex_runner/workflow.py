@@ -71,6 +71,7 @@ from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenie
                                                                _CLAUDE_STREAM, _EM_PERMISSION_MODES)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home, settings_home_basename, settings_home_child_env
+from coordinator_core.ambient_tool_path import augmented_path
 from coordinator_core.locked_write import LockTimeout, held_lock
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
@@ -598,26 +599,23 @@ class _NativeThreadObserver:
             raise AgentFailed(f'native identity observation failed: {self.error}') from self.error
 
 
-def _worker_priority(argv, backend, agent_type) -> dict:
-    kwargs = tenant_priority.popen_kwargs(argv)
-    if (sys.platform == "darwin" and backend == "codex" and agent_type == "coordinator:test-runner"
+def _verifier_setup(backend, agent_type):
+    """Extra child setup for the sandboxed macOS Codex verifier, else None."""
+    if not (sys.platform == "darwin" and backend == "codex" and agent_type == "coordinator:test-runner"
             and os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE")):
-        prior = kwargs.get("preexec_fn")
+        return None
 
-        def prepare_verifier() -> None:
-            if prior is not None:
-                prior()
-            # Seatbelt denies nice() inside the verifier. Its capped children must inherit nice 19.
-            os.setpriority(os.PRIO_PROCESS, 0, 19)
+    def prepare_verifier() -> None:
+        # Seatbelt denies nice() inside the verifier. Its capped children must inherit nice 19.
+        os.setpriority(os.PRIO_PROCESS, 0, 19)
 
-        kwargs = {**kwargs, "preexec_fn": prepare_verifier}
-    return kwargs
+    return prepare_verifier
 
 
 def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                   options, parent_session_id, timeout_s, on_spawn, stdout, stderr,
                   request_id=None, fire_id=None, on_native_thread=None, stall_window_s=None, on_native_command=None, usage_owner_session_id=None,
-                  usage_meter=None) -> subprocess.Popen:
+                  usage_run_id=None, usage_meter=None) -> subprocess.Popen:
     """Reserve checked memory for this worker until its actual child exits.
 
     A stall_window_s kills the child with StageStalled once its stdout and stderr
@@ -699,7 +697,7 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                 argv, cwd=repo_root, env=env, stdin=subprocess.PIPE,
                 stdout=capture, stderr=stderr, shell=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                **_worker_priority(argv, backend, options.get("agentType")),
+                **tenant_priority.popen_kwargs(argv, then=_verifier_setup(backend, options.get("agentType"))),
             )
             if usage_meter is not None:
                 usage_meter.spawned(key)
@@ -780,7 +778,7 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                         artifact_dir, proc, backend, options,
                         argv[argv.index("--model") + 1] if "--model" in argv else None,
                         broker_root_session_id=sid, broker_request_id=request_id, broker_fire_id=fire_id,
-                        usage_owner_session_id=usage_owner_session_id,
+                        usage_owner_session_id=usage_owner_session_id, run_id=usage_run_id,
                         pending_capture=backend == 'codex' and bool(os.environ.get('COORDINATOR_PROVIDER_EVIDENCE_DIR')))
                     if usage_meter is not None:
                         spent = budget_ledger.output_tokens(saved)
@@ -1223,6 +1221,14 @@ def _vibe_export_usage(
     return [usage], [observation], model
 
 
+def _vibe_export_session(export: Path) -> str | None:
+    """The canonical session UUID a vibe export names, else None."""
+    try:
+        return str(uuid.UUID(json.loads(export.read_text(encoding="utf-8", errors="replace"))["session_id"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _event_provenance(path: Path, backend: str) -> dict:
     """Observe actual CLI output only; requested models and parent IDs are not evidence."""
     result: dict = {
@@ -1352,6 +1358,9 @@ def _observe_provenance(
             result.setdefault("usage_observations", []).extend(v_obs)
         if result["model"] == "unknown" and v_model:
             result["model"] = v_model
+    if backend == "mistral" and vibe_export is not None and result["native_thread_id"] == "unknown":
+        # external-constraint: vibe's stream carries no session event the ledger can key on; its export does.
+        result["native_thread_id"] = _vibe_export_session(vibe_export) or "unknown"
     if usages:
         # Preserve the event shapes (including cache counters) and sum numeric
         # token counters across completed turns without inventing missing fields.
@@ -1421,7 +1430,7 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
         return {'status': 'incomplete', 'reason': 'stable broker fire/request identity unavailable'}
     backend = receipt.get('backend')
     events = receipt.get('usage_events')
-    if backend not in ('codex', 'claude', 'grok', 'agy', 'muse') or not isinstance(events, list) or not events:
+    if backend not in ('codex', 'claude', 'grok', 'agy', 'muse', 'mistral') or not isinstance(events, list) or not events:
         return {'status': 'incomplete', 'reason': 'native usage events unavailable'}
     cached_key, written_key = ('cached_input_tokens', 'cache_write_input_tokens') if backend == 'codex' else (
         'cache_read_input_tokens', 'cache_creation_input_tokens')
@@ -1436,7 +1445,7 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
             for key in keys
         ):
             return {'status': 'incomplete', 'reason': 'native usage counters missing or invalid'}
-        uncached = usage['input_tokens'] - usage[cached_key] - usage[written_key] if backend in ('codex', 'muse') else usage['input_tokens']
+        uncached = usage['input_tokens'] - usage[cached_key] - usage[written_key] if backend in ('codex', 'muse', 'mistral') else usage['input_tokens']
         if uncached < 0:
             return {'status': 'incomplete', 'reason': 'native cache count exceeds input'}
         totals = {'input_tokens': uncached, 'output_tokens': usage['output_tokens'],
@@ -1446,6 +1455,13 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
             if type(long_writes) is not int or not 0 <= long_writes <= usage[written_key]:
                 return {'status': 'incomplete', 'reason': 'invalid 12h cache write count'}
             totals['ttl_12h_tokens'] = long_writes
+        detail = usage.get('cache_creation')
+        if backend == 'claude' and isinstance(detail, dict) and 'ephemeral_1h_input_tokens' in detail:
+            hour_writes = detail['ephemeral_1h_input_tokens']
+            if type(hour_writes) is not int or not 0 <= hour_writes <= usage[written_key]:
+                return {'status': 'incomplete', 'reason': 'invalid 1h cache write count'}
+            if hour_writes:
+                totals['cache_creation'] = {'ephemeral_1h_input_tokens': hour_writes}
         payload = {
             'session_id': child, 'parent_session_id': parent,
             'request_id': observation.get('provider_response_id') or (stable_request if index == 0 else f'{stable_request}:turn:{index}'),
@@ -1458,6 +1474,11 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
         # original counters even after a later request has advanced the thread.
         if backend == 'codex' and observations and len(events) == 1 and not observation.get('provider_response_id'):
             payload['exec_thread_total'] = totals.copy()
+        owner_run = receipt.get('run_id')
+        if isinstance(owner_run, str) and owner_run:
+            from coordinator_core.ops.dispatch_emit.run_close import bare_run_id
+
+            payload['run_id'] = bare_run_id(owner_run)
         if receipt.get('model_evidence'):
             payload['model_evidence'] = receipt['model_evidence']
         # Only native evidence can join canonical and native accounting streams.
@@ -2082,7 +2103,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
                     "--output", "streaming", "--auto-approve", "--trust",
                     "--output-dir", str(artifact_dir / _VIBE_EXPORT_DIR),
                     *reduction("mistral", profile_for(agent_type)),
-                    *depth_reduction("mistral", profile_for(agent_type), tier)]
+                    *(depth_reduction("mistral", profile_for(agent_type), tier) if tier is not None else ())]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -2252,7 +2273,7 @@ def _grok_cancellation(stdout: Path, stderr: Path) -> str | None:
 
 
 def _save_process(artifact_dir: Path, proc, backend: str, options: dict, requested_model,
-                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None, projection_ident: tuple[str, str] | None = None, provenance: dict | None = None) -> dict:
+                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None, projection_ident: tuple[str, str] | None = None, provenance: dict | None = None, run_id: str | None = None) -> dict:
     if broker_root_session_id is None:
         try:
             admission = json.loads((artifact_dir / "admission.json").read_text(encoding="utf-8"))
@@ -2271,6 +2292,8 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
         "broker_request_id": broker_request_id, "broker_fire_id": broker_fire_id,
         **(provenance if provenance is not None else _event_provenance(artifact_dir / "stdout.jsonl", backend)),
     }
+    if isinstance(run_id, str) and run_id:
+        receipt['run_id'] = run_id
     _join_startup_model(receipt)
     resolved_tier, resolved_model = _resolved_stamp(backend, options)
     observed = receipt.get("model")
@@ -2598,6 +2621,7 @@ def run_agent(
     content_root: str | None = None,
     usage_meter=None,
     _gate_reask: bool = False,
+    _usage_run_id: str | None = None,
 ) -> Any:
     """Return the schema-validated agent value; persist stdout/stderr and result.
 
@@ -2613,16 +2637,16 @@ def run_agent(
     """
     options = {} if options is None else options
     started = time.monotonic()
-    from coordinator_core.ops.workflow_fire.rag_tools import RAG_DENY_RULES, repo_mcp_file_with_rag, repo_opts_out
+    from coordinator_core.ops.workflow_fire.rag_tools import RAG_DENY_RULES, WITHHELD, repo_mcp_file_with_rag, repo_opts_out
 
     withheld = repo_opts_out(repo_root)
     if withheld and mcp_isolation is not None:
-        raise AgentFailed("this repo withholds example-retrieval-repo from workers; an mcp_isolation run cannot serve it")
+        raise AgentFailed(f"{WITHHELD}; an mcp_isolation run cannot serve it")
     if withheld and backend == "agy" and (found := repo_mcp_file_with_rag(repo_root)):
-        raise AgentFailed(f"this repo withholds example-retrieval-repo from workers, but {found} declares it")
+        raise AgentFailed(f"{WITHHELD}, but {found} declares it")
     # external-constraint: muse has no per-run MCP switch, and grok's --deny under bypassPermissions is unproven.
     if withheld and backend in ("grok", "muse"):
-        raise AgentFailed(f"this repo withholds example-retrieval-repo from workers and {backend} cannot be held to that; "
+        raise AgentFailed(f"{WITHHELD} and {backend} cannot be held to that; "
                           "use another backend")
     if mcp_isolation is not None and backend in _FAMILY_BACKENDS:
         raise AgentFailed(f"mcp_isolation is not supported on the {backend} backend")
@@ -2889,6 +2913,8 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
+        # trap: the plugin's hooks name `hook-run` bare; without this directory the worker runs unguarded, silently.
+        env["PATH"] = augmented_path(env, candidates=[str(settings_home() / "bin")])
         argv = [executable, "-p", "--disable-slash-commands", *_CLAUDE_STREAM]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
@@ -2964,7 +2990,7 @@ def run_agent(
             if agy_home_ctx.status != "shaped" or (withheld and not agy_home_ctx.omitted_mcp):
                 reason = safe_shape_reason(agy_home_ctx.reason)
                 if withheld and not agy_home_ctx.omitted_mcp:
-                    raise AgentFailed(f"this repo withholds example-retrieval-repo from workers; agy kept its MCP config: {reason}")
+                    raise AgentFailed(f"{WITHHELD}; agy kept its MCP config: {reason}")
                 raise AgentFailed(f"agy worker HOME isolation skipped: {reason}")
             agy_home_ready = True
         _record_execution(usage_owner_session_id or parent_session_id or os.environ.get('COORDINATOR_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
@@ -2987,6 +3013,7 @@ def run_agent(
                             on_native_thread=on_native_thread, stall_window_s=stall_window_s,
                             **({'on_native_command': on_native_command} if on_native_command is not None else {}),
                             **({'usage_owner_session_id': usage_owner_session_id} if usage_owner_session_id else {}),
+                            **({'usage_run_id': run_id or _usage_run_id} if run_id or _usage_run_id else {}),
                             **({'usage_meter': usage_meter} if usage_meter is not None else {}),
                         )
                     break
@@ -3023,7 +3050,8 @@ def run_agent(
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace,
-                  agy_home_ctx=agy_home_ctx, projection_ident=projection_ident, provenance=provenance)
+                  agy_home_ctx=agy_home_ctx, projection_ident=projection_ident, provenance=provenance,
+                  run_id=run_id or _usage_run_id)
     _record_execution(usage_owner_session_id or receipt.get('broker_root_session_id'), fire_id, request_id, 'completed', receipt=receipt)
     if proc.returncode != 0:
         msg = (
@@ -3142,6 +3170,7 @@ def run_agent(
                             request_id=f"{request_id}:reply-reask" if request_id is not None else None,
                             fire_id=fire_id,
                             run_id=None,
+                            _usage_run_id=run_id or _usage_run_id,
                             usage_owner_session_id=usage_owner_session_id,
                             mcp_isolation=mcp_isolation,
                             content_root=content_root,
@@ -3177,6 +3206,7 @@ def run_agent(
                         request_id=f"{request_id}:reply-reask" if request_id is not None else None,
                         fire_id=fire_id,
                         run_id=None,
+                        _usage_run_id=run_id or _usage_run_id,
                         usage_owner_session_id=usage_owner_session_id,
                         mcp_isolation=mcp_isolation,
                         content_root=content_root,

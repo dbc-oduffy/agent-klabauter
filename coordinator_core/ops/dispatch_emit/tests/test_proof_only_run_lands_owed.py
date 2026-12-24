@@ -76,7 +76,8 @@ def _gate(root: Path, verdict: dict, plan_text: str):
 
 def _verdict(r1: str, r2: str) -> dict:
     return {"items": [
-        {"id": "R1", "status": r1, "evidence": "a.py written"},
+        {"id": "R1", "status": r1, "evidence": "a.py written",
+         **({"remaining": ["a.py half written"]} if r1 == "not_met" else {})},
         {"id": "R2", "status": r2, "remaining": ["live proof after reinstall"]},
     ]}
 

@@ -162,7 +162,7 @@ def test_restart_leaves_exactly_one_supervisor_per_remote_box(fleet, home):
     _two_boxes(fleet)
     machine_a, mini = autolink.box_key(roster, REMOTE, {}), autolink.box_key(roster, MINI, {})
     before = fleet.live()
-    assert sorted(before) == [(mini, "bridge"), (mini, "inbox"), (machine_a, "bridge"), (machine_a, "inbox")]
+    assert sorted(before) == sorted([(mini, "bridge"), (mini, "inbox"), (machine_a, "bridge"), (machine_a, "inbox")])
     assert all(len(pids) == 1 for pids in before.values())
     out = []
     rc = autolink.cmd_restart_box(REMOTE, wait=15, link=fleet.link, spawn=fleet.spawn, say=out.append, roster=roster)

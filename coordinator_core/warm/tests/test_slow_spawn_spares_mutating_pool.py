@@ -117,13 +117,20 @@ def _recycle_lines(ctx):
     return list((ctx._stall_dir).glob("*-recycle.txt")) if ctx._stall_dir.exists() else []
 
 
-def test_every_slot_held_by_a_spawning_mutating_op_never_recycles_the_pool(rig):
+def test_every_slot_held_by_a_spawning_mutating_op_never_recycles_the_pool(rig, monkeypatch):
     ctx, old = rig
+    monkeypatch.setattr(server, "_SATURATION_QUEUE_SECS", 0.1)
     held = [_hold(ctx, old, _SPAWN_LEG) for _ in range(2)]
     time.sleep(0.1)
     _await_leg_reads(ctx, [k for k, _ in held])
 
-    replies = [ctx._pool_dispatch(_msg()) for _ in range(3)]
+    gate = ctx._admission_gate()
+    assert gate.acquire(True, 1.0) == 0.0 and gate.acquire(True, 1.0) == 0.0  # the holders' own slots
+    try:
+        replies = [ctx._pool_dispatch(_msg()) for _ in range(3)]
+    finally:
+        gate.release()
+        gate.release()
 
     assert ctx._dispatch_pool is old and old.shutdown_args is None
     assert not any(p.terminated for p in old._processes.values())

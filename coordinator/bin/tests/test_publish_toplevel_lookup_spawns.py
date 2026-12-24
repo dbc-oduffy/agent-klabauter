@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process]
 
@@ -34,7 +35,7 @@ def _count_runs(monkeypatch: pytest.MonkeyPatch) -> list:
 def test_toplevel_and_prefix_is_one_spawn_then_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path / "repo"
     (repo / "sub" / "deep").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    init_repo_from_template(repo)
     publish._ANCHOR_TOPLEVEL_CACHE.clear()
     calls = _count_runs(monkeypatch)
     first = publish._git_toplevel_and_prefix(repo / "sub" / "deep")

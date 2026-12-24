@@ -191,7 +191,24 @@ def test_a_halt_commit_rerun_answers_the_landed_sha_lands_nothing_and_keeps_the_
     assert again["committed"] is True and again["already_landed"] is True, again
     assert again["sha"] == first["sha"]
     assert _git(halted_repo, "rev-parse", "HEAD") == head and _count(halted_repo) == count
-    assert run_token.admits(halted_repo, HALT_RUN, token, _SCRIPT) is True
+    # The token still admits a record commit; a halted launcher never lands product again.
+    assert run_token.halt_admits(halted_repo, HALT_RUN, token, _SCRIPT) is True
+    assert run_token.admits(halted_repo, HALT_RUN, token, _SCRIPT) is False
+
+
+def test_a_halt_rerun_after_the_tip_moved_leaves_the_marker_bytes_alone(halted_repo):
+    token = run_token.mint(halted_repo, HALT_RUN, _SCRIPT)
+    first = _halt_call(halted_repo, token)
+    marker = halted_repo / RECORD_DIR_ROOT / HALT_RUN / "halted.json"
+    before = marker.read_bytes()
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "peer"], cwd=str(halted_repo), check=True,
+                   capture_output=True, **no_console_creationflags())
+    count = _count(halted_repo)
+
+    again = _halt_call(halted_repo, token)
+
+    assert again["already_landed"] is True and again["sha"] == first["sha"], again
+    assert marker.read_bytes() == before and _count(halted_repo) == count
 
 
 def test_a_halt_commit_rerun_with_a_different_halt_kind_is_not_answered_from_the_receipt(halted_repo):

@@ -56,17 +56,8 @@ _SILENT_FOR_EM: Dict[str, str] = {
     "guard-host-subagent-bash-spawn-shapes": "subagent-cohort guard",
     "guard-subagent-heavy-ue-launch": "subagent-cohort guard",
     "guard-post-executor-verification": "subagent-cohort guard",
-    "block-drive-root-new-dir-bash-write": "subagent-cohort guard: denies only a payload carrying an agent_id",
-    "block-em-post-fire-product-write": "advisory by ruling: the deny is logged, speaks no envelope",
     "reap-stale-git-lock": "side-effect only; always returns None",
     "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
-    "block-clone-shaped-cruft": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "block-symlink-escape-bash-write": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "refuse-unrecordable-detached-spawn": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "guard-recursive-grep-repo-root": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
-    "guard-self-clone-into-repo": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
-    "guard-msys-ps-wait": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
-    "guard-codex-exec-windows-sandbox": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
 }
 
 _SESSION_RE = re.compile(r"guard-message-corpus-audience-[a-z]+-[0-9a-f]{32}")
@@ -78,7 +69,7 @@ _DAY_BRANCH_RE = re.compile(r"work/[A-Za-z0-9_-]+/\d{4}-\d{2}-\d{2}")
 _OWNER_MACHINE_DATE_RE = re.compile(r"(<owner>/<machine>/)\d{4}-\d{2}-\d{2}")
 _PYTHON_PATH = r'(?:\$HOME|~|/|[A-Za-z]:)[^"\s]*python[0-9.]*(?:\.exe)?'
 #: A quoted interpreter path, or an unquoted one standing alone as a command word.
-_PYTHON_RE = re.compile(r'"%s"|(?<![^\s"\'])%s(?=[\s"\'])' % (_PYTHON_PATH, _PYTHON_PATH))
+_PYTHON_RE = re.compile(r'"%s"|(?<![^\s"\'`])%s(?=[\s"\'`])' % (_PYTHON_PATH, _PYTHON_PATH))
 #: macOS resolves a tmp dir through `/private`, which a guard that realpaths its target
 #: renders in front of the scratch span.
 _REALPATH_PREFIX_RE = re.compile(r"/private(?=<scratch>)")

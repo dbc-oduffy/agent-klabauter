@@ -11,6 +11,8 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.win_portability import no_console_creationflags
 
+pytestmark = pytest.mark.usefixtures("readable_compose")
+
 _SIZING = "state/sizings/x.yaml"
 _PRED = "state/sizings/pred.yaml"
 _NODE = shutil.which("node")
@@ -49,7 +51,7 @@ def test_next_action_chain_reaches_the_blocking_drops_branch_before_the_no_manif
     blocking = ask_compose._blocking_drops_next_action_js(_SIZING)
     assert blocking in gated
     assert ask_compose._no_manifest_next_action_js(_SIZING) in blocking
-    assert blocking.index("Fire the predecessor first") < blocking.index("Then refire")
+    assert blocking.index("Fire the predecessor first") < blocking.index("Then resume")
 
 
 @pytest.mark.spawns_process

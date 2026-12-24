@@ -35,6 +35,8 @@ def test_every_static_family_member_is_byte_identical_to_its_source(monkeypatch:
         src = ml_bin / f
         _write(src, f"ml-source-content::{f}\n")
         src_by_name[f] = src
+    # The one ml_bin member the installer takes from the engine tree instead.
+    src_by_name["_machine_local.py"] = substrate.ENGINE_MACHINE_LOCAL_PY
     for f, _exec_bit in _CH_FAMILY_FILES:
         src = ch_bin / f
         _write(src, f"ch-source-content::{f}\n")

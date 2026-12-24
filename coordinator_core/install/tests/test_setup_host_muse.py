@@ -61,10 +61,12 @@ def test_main_host_muse_check_returns_nonzero_without_settings(fake_home, monkey
     monkeypatch.setattr(setup_mod, "_relaunch_under_provisioned_pin", lambda argv: None)
     monkeypatch.setattr(setup_mod, "run_check", lambda root, **_kw: 0)
     monkeypatch.setattr(setup_mod, "resolve_agent_klabauter_root", lambda repo_root, args: (REPO, "test"))
-    assert setup_mod.main(["--i-am-agent", "--host", "muse", "--check"]) == 1
+    # --agent-klabauter-live-root: --check without a resolvable engine install returns 1 before any host leg.
+    check = ["--i-am-agent", "--host", "muse", "--check", "--agent-klabauter-live-root", str(REPO)]
+    assert setup_mod.main(check) == 1
     assert setup_mod.main(["--i-am-agent", "--host", "muse"]) == 0
     assert fake_home.exists()
-    assert setup_mod.main(["--i-am-agent", "--host", "muse", "--check"]) == 0
+    assert setup_mod.main(check) == 0
 
 
 def test_host_mistral_vibe_is_wired_through_setup(fake_home, monkeypatch):

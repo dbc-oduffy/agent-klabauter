@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,11 @@ def _run(repo: Path, **extra) -> dict:
         marker_path=f"{RUN_DIR_ROOT}/run1/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    (repo / "state" / "warp" / "run1").mkdir(parents=True, exist_ok=True)
+    (record_dir(repo, "run1") / "falsifier.json").write_text(json.dumps({
+        "run_id": "run1", "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
+    }), encoding="utf-8")
     (repo / "run.mjs").write_text(f"{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/run1/manifest.json\n", encoding="utf-8")
     inline_review = {
         **_REVIEWED,

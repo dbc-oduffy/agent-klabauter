@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import pack_deletion_pause
+from coordinator_core.testing import git_setup
 from coordinator_core.git import store_hygiene as sh
 
 
@@ -63,7 +64,7 @@ def _git_fixture(tmp_path, n, real_git: bool = False):
     from coordinator_core.git import git_objects as go
 
     if real_git:
-        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     common = _common(tmp_path)
     shas = []
     for i in range(n):
@@ -228,7 +229,7 @@ def test_daily_outcome_reports_deferral_for_busy_box_and_held_lock(tmp_path: Pat
     import subprocess
 
     repo, common = _repo(tmp_path)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     monkeypatch.setattr(sh, "_owes_maintenance", lambda r, c: True)

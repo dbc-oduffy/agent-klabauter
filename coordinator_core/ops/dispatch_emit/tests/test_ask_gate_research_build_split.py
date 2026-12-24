@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler, gate
 from coordinator_core.ops.dispatch_emit.research_emit import write_ask
 from coordinator_core.ops.requirement_register import read_register, register_pins
@@ -126,6 +129,61 @@ def test_default_split_prepares_a_research_contract_and_keeps_the_product_contra
         assert classes[key]["status"] == "PASS", classes[key]
 
 
+def test_the_multi_path_line_the_criterion_states_passes_the_citation_check():
+    from coordinator_core.ops.dispatch_emit.research_build_split import (
+        _research_evidence_criterion,
+        research_from_criterion,
+    )
+    from coordinator_core.ops.research_close import _verify_answer
+
+    criterion = _research_evidence_criterion(RESEARCH)
+    line = re.search(r"`(Evidence: outputs/<file>, [^`]*)`", criterion)[1]
+    names = iter(["outputs/a.md", "outputs/b.md"])
+    line = re.sub(r"outputs/<file>", lambda _: next(names), line)
+    _verify_answer(f"## why?\n\nBecause.\n\n{line}\n", ("why?",), {"outputs/a.md", "outputs/b.md"})
+    assert research_from_criterion(criterion)["questions"] == ["why?"]
+
+
+def test_a_criterion_in_the_single_path_wording_still_reads_back():
+    from coordinator_core.ops.dispatch_emit.research_build_split import research_from_criterion
+
+    text = (
+        "`coordinator-invoke research.close` records `trail.yaml` for the reserved research child with a "
+        "`synthesis.md` containing an answer under each heading `## why?`. In each section add "
+        "`Evidence: outputs/<file>` for a supporting file included in the close outputs. "
+        "Check the recorded trail with `git show <close-sha>:<trail-path>`."
+    )
+    assert research_from_criterion(text) == {"value_class": None, "questions": ["why?"]}
+
+
+@pytest.mark.parametrize("writes", [
+    ["docs/research/2026-12-22-report.md"],
+    ["docs\\research\\report.md", "./docs/research/a/b.md"],
+])
+def test_report_only_writes_get_the_plain_research_halt_and_mint_nothing(repo, writes):
+    (repo / "docs" / "research" / "a").mkdir(parents=True)
+    _put(repo, RESEARCH)
+    before = sorted((repo / "state" / "sizings").iterdir())
+    verdict = _handler({"sizing_path": REL, "writes": writes}, repo)
+    assert verdict["halt"]["kind"] == "research" and "split" not in verdict["halt"], verdict
+    assert len(verdict["halt"]["fire"]) == 1
+    assert sorted((repo / "state" / "sizings").iterdir()) == before
+
+
+@pytest.mark.parametrize("other", [
+    "src/a.py",
+    "docs/research/../x.md",
+    "docs/research-tools/x.md",
+    "docs/research/data.json",
+])
+def test_a_write_that_is_not_a_report_splits_and_the_build_keeps_every_write(repo, other):
+    _put(repo, RESEARCH)
+    writes = ["docs/research/report.md", other]
+    split = gate(repo, REL, writes=writes).halt["split"]
+    build_doc = yaml.safe_load((repo / split["build"]["sizing"]).read_text(encoding="utf-8"))
+    assert build_doc["writes"] == writes
+
+
 def test_gate_default_entry_yields_ready_research_and_held_build(repo):
     _put(repo, RESEARCH)
     v = gate(repo, REL, writes=["docs/a.md", "docs/b.md"])
@@ -234,7 +292,10 @@ def _refire(repo, split, status):
     rid = f"warp-{stem}-20261104T010000-bbbbbb"
     d = repo / "state" / "warp" / rid
     d.mkdir(parents=True)
-    (d / "halted.json").write_text(json.dumps({"status": status, "sha": SHA}), encoding="utf-8")
+    record = {"status": status, "sha": SHA, "sizing_rel": split["research"]["sizing"]}
+    (d / "halted.json").write_text(json.dumps(record), encoding="utf-8")
+    # A hand-written record is not in the sizing's run index; drop the index so the next lookup rescans.
+    shutil.rmtree(halted_run._bound_dir(repo, split["research"]["sizing"]), ignore_errors=True)
     return rid
 
 

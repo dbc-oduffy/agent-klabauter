@@ -1,6 +1,8 @@
 """Tests for coordinator_core.ops.state_commit_policy."""
 from __future__ import annotations
 
+import gzip
+
 import pytest
 
 from coordinator_core.ops import state_commit_policy as p
@@ -127,6 +129,33 @@ def test_binary_is_refused_even_when_tracked_at_head():
 def test_blob_paths_normalised_and_deduped():
     got = p.state_blob_violations(["state\\x.bin", "state/x.bin"], lambda q: b"\x00")
     assert got == ["state/x.bin: binary"]
+
+
+def test_genuine_gzip_is_admitted_in_run_evidence_only():
+    gz = gzip.compress(b"evidence\n" * 100)
+    big = b"\x1f\x8b" + b"\x00" * p.STATE_BLOB_MAX_BYTES
+    blobs = {
+        "state/run-evidence/t/a.gz": gz,
+        "state\\run-evidence\\t\\b.gz": gz,
+        "state/audits/a.gz": gz,
+        "state/run-evidence/../audits/a.gz": gz,
+        "state/run-evidence/t/a.bin": gz,
+        "state/run-evidence/t/fake.gz": b"ab\x00cd",
+        "state/run-evidence/t/big.gz": big,
+    }
+    by_posix = {k.replace("\\", "/"): v for k, v in blobs.items()}
+    assert p.state_blob_violations(list(blobs), by_posix.__getitem__) == [
+        "state/audits/a.gz: binary",
+        "state/run-evidence/../audits/a.gz: binary",
+        "state/run-evidence/t/a.bin: binary",
+        "state/run-evidence/t/fake.gz: binary",
+        "state/run-evidence/t/big.gz: binary",
+    ]
+
+
+def test_remedy_separates_evidence_from_throwaway():
+    for needle in ("state/run-evidence/<topic>/", "split", "gzip", "throwaway", "paths.scratch_root", "paths.build_root"):
+        assert needle in p.STATE_BLOB_REMEDY
 
 
 def test_oversize_returns_json_is_refused_though_a_cross_box_record():

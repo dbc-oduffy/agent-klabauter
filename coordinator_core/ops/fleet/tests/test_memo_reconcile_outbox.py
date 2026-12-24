@@ -29,6 +29,7 @@ from coordinator_core.ops.fleet.memo_reconcile_outbox import (
     _memo_reconcile_outbox,
     _validate_params,
 )
+from coordinator_core.testing import git_setup
 
 #: Fixtures deliberately stage drafts at the RETIRED root -- the op's
 #: canonical write root moved to `.coordinator-local/memo-outbox/`
@@ -253,7 +254,7 @@ _BRANCH = "work/day"
 def _git(cwd: Path, *args: str) -> str:
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

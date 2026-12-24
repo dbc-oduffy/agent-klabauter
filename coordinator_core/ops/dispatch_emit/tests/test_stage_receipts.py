@@ -1,5 +1,6 @@
 """stage_receipts: atomic write, readback, and missing() including the Kira unknown-size replay."""
 
+import subprocess
 import json
 
 import pytest
@@ -72,7 +73,7 @@ def test_replay_kira_gate_admits_a_null_fire_time_size() -> None:
 def test_op_writes_under_state_warp_and_refuses_bad_input(tmp_path: Path) -> None:
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = sr._handler({"run_id": "r2", "stage": "kira", "verdict": "clean", "artifact": None}, repo_root=tmp_path / ".git")
     assert out == {"ok": True, "path": "state/warp/r2/receipts/kira.json"}
     assert not (tmp_path / "state" / "run-evidence").exists()

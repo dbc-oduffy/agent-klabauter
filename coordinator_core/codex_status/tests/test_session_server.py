@@ -108,6 +108,9 @@ def _wait_until(predicate, timeout: float = 15.0) -> bool:
     return predicate()
 
 
+needs_unix_socket = pytest.mark.skipif(os.name == "nt", reason="session_server.start needs a unix socket")
+
+
 @pytest.fixture
 def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings = tmp_path / "settings"
@@ -121,9 +124,13 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FAKE_DIR", str(fake_dir))
     made: list[Path] = []
     real_mkdtemp = tempfile.mkdtemp
-    if not os.path.isdir("/tmp"):
+    if os.name == "nt":
+        short_base = tmp_path / "s"
+        short_base.mkdir()
+    elif not os.path.isdir("/tmp"):
         pytest.skip("no short temp root for a unix socket path")
-    short_base = Path(real_mkdtemp(prefix="cs", dir="/tmp"))
+    else:
+        short_base = Path(real_mkdtemp(prefix="cs", dir="/tmp"))
     monkeypatch.setattr(session_server.tempfile, "gettempdir", lambda: str(short_base))
     made.append(short_base)
 
@@ -136,7 +143,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     hosts: list[subprocess.Popen] = []
 
     def host() -> subprocess.Popen:
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         hosts.append(proc)
         return proc
 
@@ -234,6 +241,7 @@ def test_drop_records_removes_only_the_named_socket(box) -> None:
     assert session_server.read_record(ROOT_ID) is not None
 
 
+@needs_unix_socket
 def test_start_refuses_an_overlong_socket_path_and_leaves_nothing(box, monkeypatch: pytest.MonkeyPatch) -> None:
     long_base = Path(tempfile.mkdtemp(prefix="x" * 80))
     monkeypatch.setattr(session_server.tempfile, "gettempdir", lambda: str(long_base))
@@ -245,6 +253,7 @@ def test_start_refuses_an_overlong_socket_path_and_leaves_nothing(box, monkeypat
         long_base.rmdir()
 
 
+@needs_unix_socket
 def test_start_failure_stops_the_companion_and_removes_the_directory(box) -> None:
     with pytest.raises(RuntimeError):
         session_server.start("/usr/bin/false", box.host().pid, dict(os.environ), 5)
@@ -252,6 +261,7 @@ def test_start_failure_stops_the_companion_and_removes_the_directory(box) -> Non
     assert made and not any(p.exists() for p in made)
 
 
+@needs_unix_socket
 def test_start_returns_a_live_socket_whose_server_inherits_the_launch_env_and_dies_with_the_host(box) -> None:
     host = box.host()
     env = {**os.environ, "COORDINATOR_CODEX_EXPECTED_MODEL": "gpt-test"}
@@ -275,12 +285,14 @@ def test_start_returns_a_live_socket_whose_server_inherits_the_launch_env_and_di
     (None, "agents.max_concurrent_threads_per_session=8"),
     ("agents.max_concurrent_threads_per_session=3", "agents.max_concurrent_threads_per_session=3"),
 ])
+@needs_unix_socket
 def test_the_private_app_server_starts_with_the_concurrency_cap(box, concurrency, expected) -> None:
     sock = session_server.start(box.codex, box.host().pid, dict(os.environ), 15, concurrency=concurrency)
     argv = json.loads((box.fake_dir / "argv.json").read_text(encoding="utf-8"))
     assert argv == ["app-server", "-c", expected, "--listen", f"unix://{sock}"]
 
 
+@needs_unix_socket
 def test_a_launch_without_the_settings_home_variable_hands_the_resolved_one_down(box, monkeypatch) -> None:
     home = os.environ["COORDINATOR_SETTINGS_HOME"]
     monkeypatch.setattr(session_server, "settings_home", lambda: Path(home))
@@ -290,6 +302,7 @@ def test_a_launch_without_the_settings_home_variable_hands_the_resolved_one_down
     assert seen["COORDINATOR_SETTINGS_HOME"] == home
 
 
+@needs_unix_socket
 def test_sigterm_to_the_companion_stops_its_server_and_removes_the_directory(box) -> None:
     sock = session_server.start(box.codex, box.host().pid, dict(os.environ), 15)
     pids = json.loads((box.fake_dir / "pids.json").read_text(encoding="utf-8"))
@@ -327,6 +340,7 @@ class Publisher:
             raise RuntimeError("bind refused")
 
 
+@needs_unix_socket
 def test_root_thread_is_registered_before_any_turn_with_both_ids_recorded(box) -> None:
     host = box.host()
     publisher = Publisher()
@@ -353,6 +367,7 @@ def test_root_thread_is_registered_before_any_turn_with_both_ids_recorded(box) -
     assert session_server.read_record(SESSION_ID) is None and session_server.read_record(ROOT_ID) is None
 
 
+@needs_unix_socket
 def test_a_registration_failure_is_recorded_and_the_server_keeps_running(box) -> None:
     host = box.host()
     publisher = Publisher(fail=True)
@@ -371,6 +386,7 @@ def test_a_registration_failure_is_recorded_and_the_server_keeps_running(box) ->
     assert result["code"] == 0 and not directory.exists()
 
 
+@needs_unix_socket
 def test_host_exit_before_any_thread_loads_registers_nothing_and_cleans_up(box) -> None:
     host = box.host()
     publisher = Publisher()

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.install import substrate
+from coordinator_core.install import door_install, substrate
 from coordinator_core.install.substrate import (
     _install_live_source_tree_forwarders,
     _live_source_tree_resolver,
@@ -99,6 +99,58 @@ def test_only_live_names_get_a_forwarder_bound_to_the_live_resolver(dual_tree):
         "a name the running engine already serves is written by the ordinary loop, not here"
     )
     assert {"percolate-push", "shared-cli", "_resolve_agent_klabauter.py"} <= protected
+
+
+def test_a_renamed_name_is_bound_to_the_published_script(dual_tree, monkeypatch):
+    live, mirror, bin_dst = dual_tree
+    (live / "coordinator" / "bin" / "check-source-sentinel.py").write_text("#\n", encoding="utf-8")
+    (mirror / "coordinator" / "bin" / "check-published-sentinel.py").write_text("#\n", encoding="utf-8")
+    monkeypatch.setattr(
+        door_install,
+        "publish_rename_table",
+        lambda: {"check-source-sentinel.py": "check-published-sentinel.py"},
+    )
+    monkeypatch.setattr(substrate.sys, "platform", "linux")
+
+    _install_live_source_tree_forwarders(
+        bin_dst, mirror, {"shared-cli": "shared-cli.py", "check-published-sentinel": "check-published-sentinel.py"}, False
+    )
+
+    body = (bin_dst / "check-source-sentinel").read_text(encoding="utf-8")
+    assert 'exec_cli("check-published-sentinel.py")' in body
+    assert 'exec_cli("percolate-push.py")' in (bin_dst / "percolate-push").read_text(encoding="utf-8")
+
+
+def test_self_heal_restores_a_renamed_launcher_and_leaves_a_correct_one(dual_tree, monkeypatch, tmp_path):
+    from coordinator_core import engine_root
+    from coordinator_core.install import forwarder_self_heal
+
+    live, mirror, _ = dual_tree
+    (live / "coordinator" / "bin" / "check-source-sentinel.py").write_text("#\n", encoding="utf-8")
+    (mirror / "coordinator" / "bin" / "check-published-sentinel.py").write_text("#\n", encoding="utf-8")
+    monkeypatch.setattr(
+        door_install,
+        "publish_rename_table",
+        lambda: {"check-source-sentinel.py": "check-published-sentinel.py"},
+    )
+    monkeypatch.setattr(engine_root, "engine_source_root", lambda: str(live))
+    monkeypatch.setattr(
+        engine_root, "coordinator_engine_root_with_class", lambda: (str(mirror), "test")
+    )
+    monkeypatch.setattr(forwarder_self_heal.sys, "platform", "linux")
+    settings = tmp_path / "settings"
+    (settings / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    launcher = settings / "bin" / "check-source-sentinel"
+
+    forwarder_self_heal._self_heal_forwarders_inner()
+
+    assert 'exec_cli("check-published-sentinel.py")' in launcher.read_text(encoding="utf-8")
+    stamp = launcher.stat().st_mtime_ns
+
+    forwarder_self_heal._self_heal_forwarders_inner()
+
+    assert launcher.stat().st_mtime_ns == stamp
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -153,13 +154,13 @@ def test_halt_commit_withholds_product_then_refire_counts_it(tmp_path):
 
     out = land_run_halt.land(tmp_path, tmp_path, params)
 
-    assert out["committed"] is True, out
+    halt_sha = records_only_halt(out, "prod.py")
     assert out["withheld"] == {"prod.py": land_run_halt.HALT_RECORD_ONLY}
-    assert "prod.py" not in _git(tmp_path, "show", "--name-only", "--format=", out["sha"]).split()
+    assert "prod.py" not in _git(tmp_path, "show", "--name-only", "--format=", halt_sha).split()
     assert halted_run.halted_withheld(tmp_path / RECORD_DIR_ROOT / RUN) == {"prod.py": land_run_halt.HALT_RECORD_ONLY}
-    assert _failures(tmp_path, out["sha"]) == []
+    assert _failures(tmp_path, halt_sha) == []
 
     _git(tmp_path, "add", "prod.py")
     _git(tmp_path, "commit", "-q", "-m", "refire lands the product")
-    assert _failures(tmp_path, out["sha"]) == []  # differs from the halt commit's tree
+    assert _failures(tmp_path, halt_sha) == []  # differs from the halt commit's tree
     assert land_run._work_since_halt(tmp_path, _git(tmp_path, "rev-parse", "HEAD"), ["prod.py"], {"prod.py": "x"}) == "unchanged"

@@ -26,7 +26,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Mapping, Optional
+from typing import Collection, Iterable, Mapping, Optional
 
 BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_run", "commit_landed")
 RESUME_ACTIONS = ("refire", "close_landed", "notify")
@@ -468,18 +468,32 @@ def _drop_cleared(root: Path, path: Path, record: dict, typed: list, cleared: li
     if left:
         _write_quiet(path, record)
         return None
-    return _start_cleared(root, path, record)
+    return _start_cleared(root, path, record, ended={b["ref"] for b in cleared})
 
 
-def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
+def _start_cleared(root: Path, path: Path, record: dict, *, ended: Collection[str] = ()) -> Optional[dict]:
     """Start a cleared waiter and return it only when its legacy resume action is still needed.
 
     A `refire` waiter whose run is held (or whose `held.json` is unreadable) is not started: no `.started`, no
-    start notice, nothing written, so the next `sweep_terminal` after the clear starts it once."""
-    from coordinator_core.ops.dispatch_emit import run_hold
+    start notice, nothing written, so the next `sweep_terminal` after the clear starts it once. A `refire` waiter
+    that `parked_overlap.held_by` still finds held, the refs in `ended` aside, is not started either: the holders
+    become its blockers again. When the overlap read fails and names no holder, the record is written as it stands
+    and not started, so the next `sweep_terminal` retries it. `notify` and `close_landed` waiters re-run no work
+    and are never held. A halted waiter whose refire shared admission spooled is never returned, so its owner is told
+    here, with the start call."""
+    from coordinator_core.ops.dispatch_emit import parked_overlap, run_hold
 
-    if record.get("resume_action", "refire") == "refire" and run_hold.blocks_launch(root, record["run_id"]):
-        return None
+    if record.get("resume_action", "refire") == "refire":
+        if run_hold.blocks_launch(root, record["run_id"]):
+            return None
+        unread: list = []
+        holders = parked_overlap.held_by(root, record["run_id"], record, ended=ended, unread=unread)
+        if holders:
+            _hold_again(path, record, holders)
+            return None
+        if unread:
+            _write_quiet(path, record)  # trap: an end wake is sent once, so the dropped blockers must persist
+            return None
     if not _may_start(root, path, record):
         return None
     recovery = _admit_halted_waiter(root, record)
@@ -494,8 +508,43 @@ def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
     record["started_at"] = time.time()
     if recovery is not None:
         record["settled_start"] = record["started_at"]
+    if recovery:
+        _notify_woken(root, record)
     _write_quiet(path, record)
     return record if recovery is None else None
+
+
+def _notify_woken(root: Path, record: dict) -> None:
+    """Stamp `woken_at` on a spooled halted waiter and send its owner the not-started message naming the start call."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    now = record["started_at"]
+    record.update(woken_at=now, action="refire", session=None)
+    if record.get("pm_resolved"):
+        return
+    try:
+        record["em_notice"] = run_token._notify_resume_owner(root, record, "refire", now, spooled=True)
+    except Exception:  # noqa: BLE001 -- an undelivered message never undoes the spooled refire
+        pass
+
+
+def _hold_again(path: Path, record: dict, holders: list[dict]) -> None:
+    """Write `parked_overlap.held_by` rows back as the record's blockers, keeping them in `recovery_blockers`.
+
+    A holder already saved there is written back whole, with its `repo`, `expect` and `mtime_after`."""
+    saved = list(recovery_blockers(record))
+    known = {b.get("ref"): b for b in saved if isinstance(b, dict)}
+    typed = [dict(known.get(row["ref"]) or {"kind": row["kind"], "ref": row["ref"]}) for row in holders]
+    record["recovery_blockers"] = saved + [b for b in typed if b["ref"] not in known]
+    record["typed_blockers"] = typed
+    record["blockers"] = sorted({b["ref"] for b in typed})
+    overlaps = {row["ref"]: row["paths"] for row in holders if row["paths"]}
+    if overlaps:
+        record["overlap"], record["overlap_note"] = overlap_summary(overlaps)
+    else:
+        record.pop("overlap", None)
+        record.pop("overlap_note", None)
+    _write_quiet(path, record)
 
 
 def reopen_start(root: Path, run_id: str) -> bool:
@@ -832,10 +881,15 @@ def _resume_halted_holders_pass(root: Path) -> list[dict]:
             if pause is None or not pause.sizing_rel:
                 continue
             verdict = blocker_check._run_end(root, ref)
-            if verdict.state != blocker_check.LIVE or not verdict.payload.get("sizing_rel"):
+            if verdict.state not in (blocker_check.LIVE, blocker_check.DEAD) or not verdict.payload.get("sizing_rel"):
+                continue
+            # trap: a halted run with no live fire reads `dead` yet is still paused; it resumes only on positive
+            # clearance, never on the bare `run_ended` fallback, and never when `run_terminal` says it is over.
+            dead = verdict.state == blocker_check.DEAD
+            if dead and blocker_check.run_terminal(root, ref):
                 continue
             witness = _holder_witness(root, ref, pause.halt_kind)
-            if witness is None:
+            if witness is None or (dead and witness.get("kind") == "run_ended"):
                 continue
             with _lock, _record_lock(path):
                 record = read(root, path.stem)

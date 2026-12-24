@@ -1,3 +1,4 @@
+import subprocess
 import os
 import uuid
 
@@ -104,6 +105,7 @@ def test_pending_claim_is_complete_when_first_visible(allocation, monkeypatch):
              "sys.stdout.buffer.write(p.read_bytes() if p.exists() else b'absent')",
              str(primary.receipt)],
             timeout=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     def after_claim():

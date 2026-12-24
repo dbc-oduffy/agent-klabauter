@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import publish_branch_retire, push_cadence, telemetry
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -26,7 +27,7 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=_NO_WINDOW,
     ).stdout.strip()

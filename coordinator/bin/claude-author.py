@@ -409,6 +409,19 @@ def _settings_home_for_engine_lookup() -> str | None:
     return str(legacy if legacy.exists() and not new.exists() else new)
 
 
+def _put_settings_bin_on_path() -> None:
+    """Append `<settings home>/bin` to PATH when absent.
+
+    trap: the plugin's hooks name `hook-run` bare; a launch over ssh, from cron or a service has no profile
+    PATH, and the harness then runs every tool call unguarded without a word."""
+    home = _settings_home_for_engine_lookup()
+    bin_dir = os.path.join(home, "bin") if home else ""
+    entries = [e for e in os.environ.get("PATH", "").split(os.pathsep) if e]
+    known = {os.path.normcase(os.path.normpath(e)) for e in entries}
+    if bin_dir and os.path.isdir(bin_dir) and os.path.normcase(os.path.normpath(bin_dir)) not in known:
+        os.environ["PATH"] = os.pathsep.join([*entries, bin_dir])
+
+
 def _published_engine_from_registry(ml_dir: Path, key: str = "") -> str:
     """Read `repos.agent_klabauter` (or `key`) from `registry.local.toml` then
     `registry.toml`, per-machine local winning on collision -- the same two files
@@ -1233,6 +1246,7 @@ def main(argv: list[str]) -> int:
     # Bundles before 2.1.232 return false on Windows BEFORE reading this var, so on
     # an older harness the line is inert rather than wrong.
     os.environ.setdefault("CLAUDE_CODE_HARBOR_KITE", "1")
+    _put_settings_bin_on_path()
 
     # The clone-identity key the http hook transport routes on. DoE's
     # `DR-http-hook-forwarder-fixed-port.md` (C1) selects an exported,

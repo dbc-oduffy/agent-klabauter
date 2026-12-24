@@ -318,6 +318,7 @@ from coordinator_core.ops.dispatch_emit.seam_repair import (
     seam_fix_prompt as _seam_fix_prompt,
 )
 from coordinator_core.ops.dispatch_emit import exact_tests as _exact_tests
+from coordinator_core.ops.dispatch_emit import prompt_fragments as _prompt_fragments
 from coordinator_core.ops.dispatch_emit.test_caller_widen import widen_waves as _widen_waves
 from coordinator_core.git.literal_pathspec import git_pathspec
 from coordinator_core.ops.dispatch_emit.criterion_leg import (
@@ -769,6 +770,21 @@ _WORKFLOW_SCRIPT_BYTE_CAP = 524288
 
 #: external-constraint: only the Workflow tool's runner enforces the cap; `workflow_fire/runtime.mjs` (headless) has none.
 _HEADLESS_RUNNER: "contextvars.ContextVar[bool]" = contextvars.ContextVar("emit_headless_runner", default=False)
+
+
+#: Room kept under the cap for what binding adds to a composed script before it is written.
+_BIND_GROWTH_MARGIN_BYTES = 4096
+#: What a caller does about an over-cap script: an inventory is cut into parts, a plan has no parts to cut.
+OVER_CAP_INVENTORY_REMEDY = (
+    "split the inventory into parts of fewer rows "
+    "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)"
+)
+OVER_CAP_PLAN_REMEDY = (
+    "submit the plan's sizing as an engine ask (`coordinator:engine-ask` with `{sizing: <path>}`), "
+    "whose script reads the rows at run time"
+)
+#: The line an over-cap plan script's shared prompt text is declared after.
+_SHARED_TEXT_MARKER = "// Prompt text more than one agent receives:"
 
 
 def runner_byte_cap() -> Optional[int]:
@@ -1327,12 +1343,37 @@ class _GitignoreFilterResult(NamedTuple):
     degraded: bool
 
 
+def _gitignored_paths_in_process(paths: list[str], root: Path) -> Optional[frozenset]:
+    """The untracked subset of ``paths`` the repo's ignore rules match, with no spawn; None hands the whole set to git.
+
+    None when ``root`` holds no ``.git``, on an unreadable index or a rule shape ``IgnoreMatcher`` does not
+    reproduce, and for any path that is not a plain repo-relative file path: git answers a directory by its
+    own type and an outside path with an error."""
+    from coordinator_core.git.git_state import read_index_paths
+    from coordinator_core.git.ignore_match import IgnoreMatcher
+
+    if not (root / ".git").exists():
+        return None
+    for p in paths:
+        if "\\" in p or any(part in ("", ".", "..") for part in p.split("/")) or _DRIVE_PREFIX_RE.match(p) or (root / p).is_dir():
+            return None
+    try:
+        tracked = read_index_paths(root)
+        matcher = IgnoreMatcher(root)
+        verdicts = {p: matcher.ignored(p, False) for p in paths if p not in tracked}
+    except (OSError, ValueError):
+        return None
+    if None in verdicts.values():
+        return None
+    return frozenset(p for p, hit in verdicts.items() if hit)
+
+
 def _gitignored_paths(
     paths: list[str], *, repo_root: Optional[Path] = None
 ) -> _GitignoreFilterResult:
-    """The subset of ``paths`` that ``git check-ignore`` matches, via ONE
-    batched spawn (Defect: a gitignored ``writes:`` path halts the whole run
-    at preflight).
+    """The subset of ``paths`` that ``git check-ignore`` matches: answered in
+    process, or via ONE batched spawn where that declines (Defect: a
+    gitignored ``writes:`` path halts the whole run at preflight).
 
     A gitignored path (a derived store such as ``registry/registry.db``) can
     never be committed, so it must never reach the preflight claimability
@@ -1377,6 +1418,9 @@ def _gitignored_paths(
     from coordinator_core.git.run import run_git
 
     root = str(repo_root) if repo_root is not None else str(_REPO_ROOT)
+    matched = _gitignored_paths_in_process(paths, Path(root))
+    if matched is not None:
+        return _GitignoreFilterResult(matched, degraded=False)
     stdin = b"\0".join(p.encode("utf-8") for p in paths)
     result = run_git(["check-ignore", "-z", "--stdin"], cwd=root, input=stdin)
     if result.timed_out or result.returncode == 127:
@@ -1487,16 +1531,21 @@ def _widen_waves_with_test_referencers(
     it writes (``test_caller_widen``). One ``git grep`` per emit; a failed grep widens nothing.
     With ``exact`` no row's writes are widened and only listed tests are named; the rest go to ``not_run``."""
     from coordinator_core.git.run import run_git
+    from coordinator_core.ops.dispatch_emit import test_import_table
 
     def run_grep(pattern: str, pathspecs) -> Optional[str]:
-        result = run_git(
-            ["grep", "-E", "-e", pattern, "--", *pathspecs], cwd=str(repo_root)
-        )
-        if result.timed_out or result.returncode not in (0, 1):
-            return None
+        output = test_import_table.grep_current(pattern, pathspecs, repo_root)
+        if output is None:
+            result = run_git(
+                ["grep", "-E", "-e", pattern, "--", *pathspecs], cwd=str(repo_root)
+            )
+            if result.timed_out or result.returncode not in (0, 1):
+                return None
+            output = result.stdout
+            test_import_table.schedule_refresh(repo_root)
         if exact is not None:
-            return _exact_widen_filter(result.stdout, exact, not_run if not_run is not None else [])
-        return result.stdout
+            return _exact_widen_filter(output, exact, not_run if not_run is not None else [])
+        return output
 
     if exact is not None:
         return _widen_waves(waves, run_grep, add_writes=False)
@@ -6253,7 +6302,8 @@ def _run_row_helper_js(
         + FOOTPRINT_JS
         + "  function _gateOwedOrPytestOf(t) {\n"
         "    const m = _gateOwedOf(t);\n"
-        "    if (m || _DEP_BLOCKED_RE.test(t)) return m;\n"
+        "    if (m) return m;\n"
+        "    if (_DEP_BLOCKED_RE.test(t)) return _pytestLegOwed(String(t).split(/\\\\n|\\n/)[0]) ? 'gate-blocker: guard-denied: pytest owed to coordinator:test-runner' : null;\n"
         "    if (_pytestLegOwed(t)) return 'gate-blocker: guard-denied: pytest owed to coordinator:test-runner';\n"
         "    return _preexistingRedOf(t);\n"
         "  }\n"
@@ -7547,10 +7597,10 @@ _PRE_PHASE_FOLD_JS = (
 def _verdict_cache_instruction(spec: AgentSpec, repo_root: Optional[Path]) -> Optional[str]:
     """The tail of a fresh integrity reviewer's prompt: its last act persists the verdict
     where ``review_inputs`` looks for it next emit. Best-effort: a missed write only costs
-    a re-review."""
+    a re-review. ``\\0`` marks the repo root, which the script reads at run time."""
     if not (spec.cache_path and spec.cache_key):
         return None
-    path = (repo_root / spec.cache_path).as_posix() if repo_root else spec.cache_path
+    path = f"\0/{spec.cache_path}" if repo_root else spec.cache_path
     return (
         "\n\nAs your last act, only when your verdict is SOUND or BROKEN, write the file "
         f"`{path}` with the Write tool (create its directory if missing) holding exactly this "
@@ -7692,7 +7742,7 @@ def _spec_thunk_js(
     prompt = _resolve_markers_plus(spec.prompt)
     cache_tail = _verdict_cache_instruction(spec, repo_root)
     if cache_tail:
-        prompt += " + " + _js_string_literal(cache_tail)
+        prompt += " + " + f" + {_REPO_ROOT_VAR} + ".join(_js_string_literal(part) for part in cache_tail.split("\0"))
     prompt += " + " + _js_string_literal(_emit_sidecar_clause(plan_path, spec.label))
     return (
         "async () => { try { return await agent("
@@ -8543,6 +8593,7 @@ def _compose_script_body(
     walk_blocked: Sequence[tuple] = (),
     plan_sizings: Optional[Mapping[str, str]] = None,
     plan_belts: Optional[Mapping[str, object]] = None,
+    fanout_group: str = "auto",
 ) -> str:
     """Compose one Workflow ``.mjs`` script text from already-derived ``waves``
     (§ Design D4).
@@ -9050,7 +9101,8 @@ def _compose_script_body(
                 preamble=preamble,
                 repo_root=repo_root,
                 predecessor_state=predecessor_state,
-                solo_ids=frozenset(slot_rows) | {rid for rid, _ in held_rows} | frozenset(routes or ()),
+                solo_ids=frozenset(slot_rows) | {rid for rid, _ in held_rows} | frozenset(routes or ())
+                | (frozenset(r.id for r in flat_rows) if fanout_group == "split" else frozenset()),
                 seam_held=frozenset(seam_leg.holds) if seam_leg is not None else frozenset(),
                 excerpts_for=excerpts_for,
             )
@@ -9837,14 +9889,25 @@ def _compose_script_body(
     # `_WORKFLOW_SCRIPT_BYTE_CAP`).
     script_size = len(script.encode("utf-8"))
     runner_cap = runner_byte_cap()
+    if runner_cap is not None and script_size > runner_cap - _BIND_GROWTH_MARGIN_BYTES:
+        # Every row's prompt repeats the same instructions; naming them once leaves each run-time string unchanged.
+        # invariant: `meta_block` stays outside, the runner reads it as a pure literal.
+        shared_body = _prompt_fragments.hoist_repeated_fragments(
+            f"{_SHARED_TEXT_MARKER}\n{body}\n", anchor=_SHARED_TEXT_MARKER, keep_agent_types=True
+        )
+        script = f"{_NODE_CHECK_DOES_NOT_APPLY_COMMENT}\n{meta_block}\n{shared_body}"
+        script_size = len(script.encode("utf-8"))
+    if runner_cap is not None and script_size > runner_cap:
+        # invariant: the cap binds the delivered bytes, which `dispatch.emit` checks again as it writes; delivery shortens the composed text.
+        from coordinator_core.ops.dispatch_emit.ask_staged_prompts import delivered_size
+
+        script_size = delivered_size(script)
     if runner_cap is not None and script_size > runner_cap:
         row_count = sum(len(wave) for wave in waves)
         raise ScriptOverCapError(
             f"composed script is {script_size} bytes, over the Workflow "
             f"runner's {_WORKFLOW_SCRIPT_BYTE_CAP}-byte cap ({row_count} "
-            "row(s)) -- split the inventory into parts of fewer rows "
-            "(`emit-dispatch-workflow --inventory <record> --lanes` writes "
-            "write-disjoint, byte-bounded parts)",
+            f"row(s)) -- {OVER_CAP_INVENTORY_REMEDY if predispatch or not plan_path else OVER_CAP_PLAN_REMEDY}",
             script_size=script_size,
             row_count=row_count,
         )
@@ -9973,6 +10036,9 @@ _LIVE_WITNESS_RE = re.compile(r"\b(?:installed|live|real witness|replay)\b", re.
 
 #: A dependent naming any of these waits for the live result itself, not for a `(live-witness)` booking.
 _NEEDS_LIVE_RE = re.compile(r"\b(?:installed|live|witness|replay)\b", re.IGNORECASE)
+
+
+compose_script.__signature__ = inspect.signature(_compose_script_body)
 
 
 def _names_live_witness(row: WaveRow) -> bool:
@@ -10792,6 +10858,7 @@ def emit_script(
     resume_run_base: Optional[str] = None,
     commit_retry: Optional[Mapping[int, str]] = None,
     leg_writes: Sequence[str] = (),
+    fanout_group: str = "auto",
 ) -> str:
     """Read ``plan_path``'s task spine and compose one Workflow script text.
 
@@ -11008,15 +11075,16 @@ def emit_script(
         if held_out is not None:
             held_out.update(rows=sorted(hold_rows), dependents=dependents, reason=hold_reason.strip())
 
+    try:
+        plan_text = read_input_text(plan_path)
+    except OSError:
+        plan_text = None
+
     parked_held: list = []
     if not review_only:
         on_spine = {r.id for r in rows}
-        try:
-            parked_plan_text = read_input_text(plan_path)
-        except OSError:
-            parked_plan_text = None
         parked = {
-            i: why for i, why in _parked_seed(repo_root, absorb_run_id, parked_plan_text).items()
+            i: why for i, why in _parked_seed(repo_root, absorb_run_id, plan_text).items()
             if i in on_spine and i not in {h for h, _ in held_rows}
         }
         if parked:
@@ -11058,11 +11126,6 @@ def emit_script(
     resolved_description = description or (
         f"Emitted executor/commit/test workflow for {plan_path.stem}"
     )
-
-    try:
-        plan_text = read_input_text(plan_path)
-    except OSError:
-        plan_text = None
 
     # Check B (`check_unschedulable_rows` / `DispatchGateViolation`), restated
     # from coordinator-content-repo's `guard_against_unschedulable_rows` — see that
@@ -11206,6 +11269,7 @@ def emit_script(
 
     return compose_script(
         waves,
+        fanout_group=fanout_group,
         name=resolved_name,
         description=resolved_description,
         repo_root=repo_root,

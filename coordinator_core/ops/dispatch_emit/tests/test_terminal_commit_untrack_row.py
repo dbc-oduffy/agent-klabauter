@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
-from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.ops.dispatch_emit import terminal_commit, untrack_rows
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -123,3 +123,15 @@ def test_a_plan_with_no_untrack_row_still_lands_the_edit(tmp_path, monkeypatch) 
     assert "untrack_evidence" not in out
     assert _listed(repo, "a.py") == "a.py"
     assert _git(repo, "show", "HEAD:a.py") == "edited\n"
+
+
+def test_an_unreadable_untrack_spine_refuses_and_commits_nothing(tmp_path, monkeypatch) -> None:
+    repo, script = _build(tmp_path, monkeypatch, ("a.py",))
+    (repo / "a.py").write_text("edited\n", encoding="utf-8")
+    head = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(untrack_rows, "untrack_row_paths", lambda *a, **k: None)
+    out = _fire(repo, tmp_path, script)
+    assert out.get("refused") == "untrack-spine-unreadable", json.dumps(out, default=str)
+    assert out.get("committed") is not True
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _listed(repo, "a.py") == "a.py"

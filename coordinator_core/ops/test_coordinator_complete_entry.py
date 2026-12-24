@@ -12,6 +12,7 @@ Port of: coordinator-complete-entry.sh (DoE a1a568d2, 2026-07-22)
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import io
 import os
@@ -41,7 +42,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args, cwd):
-    result = subprocess.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
+    result = git_setup.run(["git"] + list(args), cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
     assert result.returncode == 0, f"git {args} failed: {result.stderr}"
     return result
 
@@ -1093,7 +1094,8 @@ class TestResolveSessionCommits:
         repo = str(tmp_path)
         abs_handoff = record_homes.record_path(repo, "handoffs", "h.md")
         scope = m._entry_scope_paths(repo, "my-plan", abs_handoff)
-        assert scope == frozenset({"docs/plans/my-plan.md", _HANDOFF_H})
+        handoff_rel = Path(os.path.relpath(abs_handoff, repo)).as_posix()
+        assert scope == frozenset({"docs/plans/my-plan.md", handoff_rel})
         assert m._entry_scope_paths(repo, "", "") == frozenset()
 
     def test_entry_scope_paths_keeps_flat_cite_and_adds_the_sharded_plan(self, tmp_path):

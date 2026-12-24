@@ -1,5 +1,5 @@
-"""dispatch.terminal_commit refuses a landing that deletes a module (or removes a top-level name)
-a dirty residue ``.py`` it leaves behind still imports."""
+"""dispatch.terminal_commit records, in ``provenance``, a landing that deletes a module (or removes a
+top-level name) a dirty residue ``.py`` it leaves behind still imports."""
 
 from __future__ import annotations
 
@@ -61,30 +61,30 @@ def _fire(repo: Path, done_paths, user_text: str) -> dict:
     return terminal_commit._handler(params, repo_root=repo / ".git")
 
 
-def test_a_deleted_module_a_residue_file_imports_is_refused_naming_the_importer(repo):
+def _assert_recorded_and_left(repo: Path, out: dict) -> dict:
+    assert out["committed"] is True, out
+    entry = out["provenance"][0]
+    assert entry["path"] == "cc/user.py" and entry["reason"] == landing_integrity.IMPORT_CLOSURE_UNTRACKED, out
+    assert out["stranded"] == {"C2": ["cc/user.py"]}, out
+    assert "M cc/user.py" in _git(["status", "--porcelain"], repo)
+    assert "cc/user.py" not in _git(["show", "--name-only", "--format=", out["sha"]], repo).split()
+    return entry
+
+
+def test_a_deleted_module_a_residue_file_imports_is_recorded_naming_the_importer(repo):
     (repo / "cc" / "_probe.py").unlink()
-    head = _git(["rev-parse", "HEAD"], repo)
 
     out = _fire(repo, ["cc/_probe.py"], "from cc._probe import _old\n")
 
-    assert out["committed"] is False, out
-    assert out["refused"] == landing_integrity.IMPORT_CLOSURE_UNTRACKED
-    assert out["integrity"][0]["path"] == "cc/user.py"
-    assert "_probe" in out["integrity"][0]["detail"]
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert "_probe" in _assert_recorded_and_left(repo, out)["detail"]
 
 
-def test_a_removed_top_level_name_a_residue_file_imports_is_refused(repo):
+def test_a_removed_top_level_name_a_residue_file_imports_is_recorded(repo):
     (repo / "cc" / "mod.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
-    head = _git(["rev-parse", "HEAD"], repo)
 
     out = _fire(repo, ["cc/mod.py"], "from cc.mod import gone\n")
 
-    assert out["committed"] is False, out
-    assert out["refused"] == landing_integrity.IMPORT_CLOSURE_UNTRACKED
-    assert out["integrity"][0]["path"] == "cc/user.py"
-    assert "absent from HEAD" in out["integrity"][0]["detail"]
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert "absent from HEAD" in _assert_recorded_and_left(repo, out)["detail"]
 
 
 def test_the_clean_counterpart_commits(repo):

@@ -227,6 +227,7 @@ from coordinator_core.benchmarks.process_time import (
     batched_process_time_ms,
     batched_process_time_quantiles,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -276,7 +277,7 @@ def _fwd(p) -> str:
 
 
 def _git(repo, *args, check=True, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

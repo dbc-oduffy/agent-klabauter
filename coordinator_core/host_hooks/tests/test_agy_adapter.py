@@ -333,18 +333,18 @@ def test_ask_without_a_registry_class_is_a_model_visible_allow_never_ask(decisio
 
 
 @pytest.mark.parametrize("decision", ["ask", "force_ask"])
-def test_ask_from_a_registry_classed_guard_is_a_deny_with_reason(decision) -> None:
+@pytest.mark.parametrize("guard", ["block-push-pr-non-owned-remote", "bump-foreign-repo-write"])
+def test_ask_from_a_registry_classed_guard_is_a_deny_with_reason(decision, guard) -> None:
     adapter = AgyAdapter()
     ev = adapter.adapt_event(PAYLOAD)
-    out = adapter.render(ev, {"decision": decision, "reason": "pushes to a non-owned remote",
-                              "guard": "block-push-pr-non-owned-remote"})
+    out = adapter.render(ev, {"decision": decision, "reason": "pushes to a non-owned remote", "guard": guard})
     assert out == {"decision": "deny", "reason": "pushes to a non-owned remote"}
 
 
 def test_ask_naming_an_unregistered_guard_stays_an_advisory_never_a_deny() -> None:
     adapter = AgyAdapter()
     ev = adapter.adapt_event(PAYLOAD)
-    out = adapter.render(ev, {"decision": "ask", "reason": "confirm", "guard": "bump-foreign-repo-write"})
+    out = adapter.render(ev, {"decision": "ask", "reason": "confirm", "guard": "no-such-guard"})
     assert out == _visible("confirm")
 
 

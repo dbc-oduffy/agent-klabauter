@@ -124,5 +124,5 @@ def test_a_cold_cache_gate_makes_exactly_one_detached_verdict_spawn(repo, monkey
     _gate(repo, monkeypatch)
     ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo_root=repo)
     assert len(verdict_spawns) == 1
-    assert verdict_spawns[0][0][1:4] == ["-m", "coordinator_core.ops.rag_freshness", "--fetch"]
+    assert verdict_spawns[0][0][1:5] == ["-P", "-m", "coordinator_core.ops.rag_freshness", "--fetch"]
     assert verdict_spawns[0][1] == str(repo)

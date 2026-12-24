@@ -161,12 +161,17 @@ def test_list_live_spawns_one_ps_and_one_lsof(monkeypatch):
 
     def fake_run(argv, **kw):
         calls.append(argv[0])
-        return _R("1 ttys001 agy\n" if argv[0] == "ps" else "p1\nfcwd\nn/work\n")
+        return _R("1 ttys001 agy\n")
+
+    def fake_files_of(pids):
+        calls.append(("open_files", list(pids)))
+        return {1: {"cwd": "/work", "names": []}}
 
     monkeypatch.setitem(op.live.find_live.__kwdefaults__, "run", fake_run)
+    monkeypatch.setitem(op.live.find_live.__kwdefaults__, "files_of", fake_files_of)
     monkeypatch.setattr(op.live.sys, "platform", "darwin")
     op._agent_pipe_list_live({"pid": 1})
-    assert calls == ["ps", "lsof"]
+    assert calls == ["ps", ("open_files", [1])]
 
 
 def test_list_live_no_match_is_empty_not_error():

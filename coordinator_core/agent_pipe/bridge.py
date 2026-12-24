@@ -28,6 +28,7 @@ from typing import Optional
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe import codex_app_server, codex_held_spool, mailbox, roster
 from coordinator_core.agent_pipe.agy import AgyAdapter, SpoolRefused, claim_resume, take_spool
+from coordinator_core.atomic_append import append_line
 from coordinator_core.agent_pipe.contract import (
     KIND_AGY,
     KIND_CLAUDE,
@@ -77,11 +78,7 @@ def _append_line(path: Path, line: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (line + "\n").encode("utf-8")
     with mailbox._append_lock(path):
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
+        append_line(path, data, wait_secs=None, share_delete=False)
 
 
 def _append_log_line(line: str) -> None:

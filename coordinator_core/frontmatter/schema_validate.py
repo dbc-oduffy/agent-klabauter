@@ -75,8 +75,8 @@ Legacy-YAML data-layer port (T4d-g1a, coordinator-content-repo
   Negative-spec (ported verbatim from schema.js, not reinterpreted):
     - parse_yaml is a restricted YAML subset (scalar key: value, list items, one level
       of nested mapping, block scalars `|`/`>`, a single-line `{k: v}` flow mapping
-      as a key's value) — no anchors, no multi-line flow collections, no
-      multi-document streams.
+      as a key's value or a list item) — no anchors, no multi-line flow
+      collections, no multi-document streams.
     - globToRegex bracket-class passthrough scans for the FIRST `]` after `[` — a class
       with an embedded literal `]` as its first char (`[]]`) mis-terminates; unsupported
       by design (schema.js code-review F7 note, reproduced here).
@@ -627,6 +627,9 @@ def _validate_json_schema_node(
             return _validate_json_schema_node(value, resolved, sibling_root, path)
         resolved = _resolve_json_ref(schema['$ref'], root_schema)
         return _validate_json_schema_node(value, resolved, root_schema, path)
+
+    if isinstance(value, _WrittenFloat) and _takes_written_text(value, schema):
+        value = value.text
 
     # anyOf — value must match at least one sub-schema.
     if 'anyOf' in schema:
@@ -4358,7 +4361,7 @@ def plan_tasks_row_errors(
     row = _coerce_dates_to_strings(row)
     errors = list(_validate_json_schema_node(row, schema, schema))
     errors.extend(_apply_cross_field_rules(
-        row, 'plan-tasks', governed=governed, plan_created=plan_created,
+        _as_written(row), 'plan-tasks', governed=governed, plan_created=plan_created,
     ))
     return errors
 
@@ -5359,6 +5362,7 @@ def validate_frontmatter(fm_dict: dict, schema_path: str | Path) -> list[ErrorDi
 
     # Phase 1: shape validation via the dep-free JSON Schema subset validator.
     shape_errors = _validate_json_schema_node(fm_dict, schema, schema, '')
+    fm_dict = _as_written(fm_dict)
     shape_errors = _tolerate_handoff_kind_aliases(shape_errors, schema_name, schema, fm_dict)
 
     # Phase 2: cross-field rules.
@@ -5434,7 +5438,7 @@ def validate_memo_cross_fields(fm_dict: dict) -> list[ErrorDict]:
     is responsible for ensuring the dict is a parsed frontmatter (e.g. via split_frontmatter
     + yaml.safe_load), not raw YAML text.
     """
-    fm = _coerce_dates_to_strings(fm_dict)
+    fm = _as_written(_coerce_dates_to_strings(fm_dict))
     return _apply_cross_field_rules(fm, 'cross-repo-memo')
 
 
@@ -6847,6 +6851,66 @@ def _strip_inline_comment(text: str) -> str:
     return text
 
 
+_DECIMAL_RE = re.compile(r'[+-]?[0-9]+\.[0-9]+')
+
+
+class _WrittenFloat(float):
+    """A decimal such as `1.0` or `1.10`: a number that keeps its source text.
+
+    `str()` returns the text. A schema position that does not ask for a number
+    validates the text (see `_takes_written_text`).
+    """
+
+    def __new__(cls, text: str) -> "_WrittenFloat":
+        self = super().__new__(cls, text)
+        self.text = text
+        return self
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __getnewargs__(self) -> "tuple[str]":
+        return (self.text,)
+
+
+# Type-mismatch messages name the type as `float`.
+_WrittenFloat.__name__ = 'float'
+
+
+def _represent_written_float(dumper: Any, value: "_WrittenFloat") -> Any:
+    return dumper.represent_scalar('tag:yaml.org,2002:float', value.text)
+
+
+# A float subclass is not representable by yaml dumpers unless registered.
+for _dumper in (yaml.SafeDumper, yaml.Dumper, getattr(yaml, 'CSafeDumper', None), getattr(yaml, 'CDumper', None)):
+    if _dumper is not None:
+        yaml.add_representer(_WrittenFloat, _represent_written_float, Dumper=_dumper)
+
+
+def _takes_written_text(value: "_WrittenFloat", schema: dict) -> bool:
+    """True when this schema node reads a written decimal as its text."""
+    declared = schema.get('type')
+    if declared is not None:
+        return 'number' not in (declared if isinstance(declared, list) else [declared])
+    if any(k in schema for k in ('pattern', 'minLength', 'maxLength', 'format')):
+        return True
+    literals = list(schema.get('enum') or [])
+    if 'const' in schema:
+        literals.append(schema['const'])
+    return value.text in literals
+
+
+def _as_written(obj: Any) -> Any:
+    """`obj` with every written decimal replaced by its source text."""
+    if isinstance(obj, _WrittenFloat):
+        return obj.text
+    if isinstance(obj, dict):
+        return {k: _as_written(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_as_written(v) for v in obj]
+    return obj
+
+
 def _parse_scalar(text: str) -> Any:
     """Port of schema.js parseScalar (lines 380-397)."""
     text = _strip_inline_comment(text)
@@ -6865,8 +6929,11 @@ def _parse_scalar(text: str) -> Any:
     # `except Exception` into a false "no frontmatter" result for the whole
     # record. The oracle instead falls through cleanly to returning the
     # literal string for non-finite numeric text — do the same here.
-    if n is not None and math.isfinite(n) and text != '' and _js_number_str(n) == text:
-        return n
+    if n is not None and math.isfinite(n):
+        if text != '' and _js_number_str(n) == text:
+            return n
+        if _DECIMAL_RE.fullmatch(text):
+            return _WrittenFloat(text)
     if text.startswith('"') and text.endswith('"') and len(text) >= 2:
         return text[1:-1]
     if text.startswith("'") and text.endswith("'") and len(text) >= 2:
@@ -6958,6 +7025,82 @@ def _fold_quoted_continuation(
     return rest, start
 
 
+def _fold_plain_continuation(
+    lines: list[str], start: int, rest: str, indent: int
+) -> tuple[str, int]:
+    """Join the more-indented continuation lines of a plain (unquoted) scalar.
+    Returns (folded_text, last_consumed_line).
+
+    `indent` is that of the line holding the key or `- ` marker. Lines join with
+    a space, each blank line between them becomes a newline, and a comment ends
+    the scalar.
+
+    Negative-spec: a `: ` or trailing `:` in the first line or any continuation
+    line is not valid YAML; nothing is folded, so the record still reads (and
+    errors) line by line.
+    """
+    if (
+        not rest
+        or rest[0] in '"\'[]{}|>&*!#%@`,'
+        or rest.startswith(('- ', '? ', ': '))
+        or rest in ('-', '?', ':')
+        or re.search(r':(\s|$)|\s#', rest)
+    ):
+        return rest, start
+
+    folded = rest
+    last = start
+    blanks = 0
+    for i in range(start + 1, len(lines)):
+        line = lines[i].strip()
+        if not line:
+            blanks += 1
+            continue
+        if _lstrip_len(lines[i]) <= indent or line.startswith('#'):
+            break
+        comment = re.search(r'\s#', line)
+        body = line[:comment.start()].rstrip() if comment else line
+        if re.search(r':(\s|$)', body):
+            return rest, start
+        folded += ('\n' * blanks or ' ') + body
+        blanks = 0
+        last = i
+        if comment:
+            break
+    return folded, last
+
+
+def _plain_scalar_below_key(
+    lines: list[str], start: int, key_indent: int
+) -> tuple[str, int] | None:
+    """The plain scalar beginning at `lines[start]`, under a key with no inline
+    value, as (folded_text, last_consumed_line); None when the block there is
+    anything else.
+
+    Negative-spec: a scalar followed by a further line indented past the key is
+    not valid YAML, so it is None and the block reads line by line.
+    """
+    first = lines[start].strip()
+    comment = re.search(r'\s#', first)
+    text = first[:comment.start()].rstrip() if comment else first
+    if (
+        text[0] in '"\'[]{}|>&*!#%@`,'
+        or text.startswith(('- ', '? ', ': '))
+        or text in ('-', '?', ':')
+        or re.search(r':(\s|$)', text)
+    ):
+        return None
+    if comment:
+        folded, last = text, start
+    else:
+        folded, last = _fold_plain_continuation(lines, start, text, key_indent)
+    for i in range(last + 1, len(lines)):
+        stripped = lines[i].strip()
+        if stripped and not stripped.startswith('#'):
+            return None if _lstrip_len(lines[i]) > key_indent else (folded, last)
+    return folded, last
+
+
 def _consume_block_scalar(lines: list[str], start: int, key_indent: int) -> tuple[str, int]:
     """Port of schema.js consumeBlockScalar (lines 59-94). Returns (value, next_line)."""
     body_lines: list[str] = []
@@ -6986,12 +7129,116 @@ def _consume_block_scalar(lines: list[str], start: int, key_indent: int) -> tupl
     return text, i
 
 
+def _quoted_token_end(text: str, start: int) -> int | None:
+    """Index just past the quote closing the scalar at `text[start]`, else None."""
+    quote = text[start]
+    i = start + 1
+    n = len(text)
+    while i < n:
+        if quote == '"' and text[i] == '\\':
+            i += 2
+            continue
+        if text[i] == quote:
+            if quote == "'" and text[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return None
+
+
+def _flow_token_end(text: str, start: int) -> int | None:
+    """Index just past the quoted scalar or `{...}` opening at `text[start]`, else None.
+
+    Inside braces a quote opens a scalar only where YAML lets one start (after
+    `{`, `[`, `,`, a spaced `:` or a quoted key's `:`), so an apostrophe inside a
+    plain word is literal.
+    """
+    if text[start:start + 1] in ('"', "'"):
+        return _quoted_token_end(text, start)
+    if text[start:start + 1] != '{':
+        return None
+    depth = 0
+    previous = ''
+    i = start
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in '"\'' and (
+            previous in ('{', '[', ',')
+            or (previous == ':' and (text[i - 1].isspace() or text[i - 2] in '"\''))
+        ):
+            end = _quoted_token_end(text, i)
+            if end is None:
+                return None
+            i = end
+            previous = c
+            continue
+        if c in '{[':
+            depth += 1
+        elif c in '}]':
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        if not c.isspace():
+            previous = c
+        i += 1
+    return None
+
+
+def _split_inline_list(inner: str) -> list:
+    """The parsed items of an inline list's inner text.
+
+    A comma inside a quoted item or an inline mapping does not end the item.
+    Everything else splits on every comma, including brace text that PyYAML
+    does not read as a mapping.
+    """
+    items: list = []
+    pos = 0
+    n = len(inner)
+    while True:
+        start = n - len(inner[pos:].lstrip())
+        end = _flow_token_end(inner, start)
+        if end is not None:
+            after = n - len(inner[end:].lstrip())
+            if after == n or inner[after] == ',':
+                token = inner[start:end]
+                value = (
+                    _parse_flow_mapping(token) if token[0] == '{' else _parse_scalar(token)
+                )
+                if token[0] != '{' or isinstance(value, dict):
+                    items.append(value)
+                    if after == n:
+                        return items
+                    pos = after + 1
+                    continue
+        comma = inner.find(',', pos)
+        if comma == -1:
+            items.append(_parse_scalar(inner[pos:].strip()))
+            return items
+        items.append(_parse_scalar(inner[pos:comma].strip()))
+        pos = comma + 1
+
+
+def _parse_block_item(text: str) -> Any:
+    """A `- ` item that is not a `key:` item: an inline mapping, else a scalar."""
+    if text.startswith('{'):
+        end = _flow_token_end(text, 0)
+        if end is not None:
+            tail = text[end:]
+            if not tail or (tail[0].isspace() and tail.lstrip().startswith('#')):
+                value = _parse_flow_mapping(text[:end])
+                if isinstance(value, dict):
+                    return value
+    return _parse_scalar(text)
+
+
 def _parse_inline_list(text: str) -> list:
-    """Port of schema.js parseInlineList (lines 304-324)."""
+    """Port of schema.js parseInlineList (lines 304-324), reading inline mappings."""
     inner = text[1:-1]
     if not inner.strip():
         return []
-    items = [_parse_scalar(s.strip()) for s in inner.split(',')]
+    items = _split_inline_list(inner)
     bad = [idx for idx, v in enumerate(items) if v is None or v == '']
     if bad:
         raise ValueError(
@@ -7075,6 +7322,12 @@ def _parse_yaml_lines(
                 next_indent = _lstrip_len(next_raw)
                 next_trimmed = next_raw.strip()
                 next_is_list_item = next_trimmed.startswith('- ') or next_trimmed == '-'
+                if next_indent > indent and not next_is_list_item:
+                    scalar = _plain_scalar_below_key(lines, next_line, indent)
+                    if scalar is not None:
+                        result[key] = _parse_scalar(scalar[0])
+                        i = scalar[1] + 1
+                        continue
                 if next_indent > indent or (next_indent == indent and next_is_list_item):
                     nested_value, nested_next = _parse_yaml_lines(lines, next_line, next_indent)
                     result[key] = nested_value
@@ -7088,6 +7341,7 @@ def _parse_yaml_lines(
             continue
         else:
             rest, i = _fold_quoted_continuation(lines, i, rest)
+            rest, i = _fold_plain_continuation(lines, i, rest, indent)
             stripped = _strip_inline_comment(rest)
             if stripped.startswith('[') and stripped.endswith(']'):
                 result[key] = _parse_inline_list(stripped)
@@ -7114,7 +7368,7 @@ def _parse_flow_mapping(text: str) -> Any:
     """
     try:
         loaded = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # ValueError: an impossible date
         return _parse_scalar(text)
     if not isinstance(loaded, dict):
         return _parse_scalar(text)
@@ -7164,7 +7418,8 @@ def _parse_list(lines: list[str], start: int, base_indent: int) -> list:
                 result.append(obj)
                 i = k
             else:
-                result.append(_parse_scalar(item_content))
+                item_content, i = _fold_plain_continuation(lines, i, item_content, indent)
+                result.append(_parse_block_item(item_content))
                 i += 1
         elif trimmed == '-':
             result.append(None)
@@ -7210,9 +7465,11 @@ def parse_yaml(text: str, *, dup_keys: list[str] | None = None) -> Any:
     """Parse a restricted-YAML string into a plain Python object.
 
     Port of schema.js parseYaml (lines 33-36). Restricted to the subset used
-    in coordinator schemas and frontmatter — scalar `key: value`, list items,
+    in coordinator schemas and frontmatter — scalar `key: value` (quoted or
+    plain, continued on more-indented lines), decimals (`1.0`), list items,
     one level of nested mapping, block scalars (`|`/`>`), and a single-line
-    `{k: v}` flow mapping as a key's value. Does NOT handle anchors or
+    `{k: v}` flow mapping as a key's value, a block-list item or an inline-list
+    item. A quoted inline-list item keeps its commas. Does NOT handle anchors or
     multi-line flow collections.
 
     `dup_keys`, when passed, collects any top-level key seen more than once
@@ -7969,6 +8226,12 @@ def _validate_legacy_field(field: str, value: Any, spec: Any) -> list[ErrorDict]
     """
     errors: list[ErrorDict] = []
 
+    spec_type = spec if isinstance(spec, str) else (spec.get('type') if isinstance(spec, dict) else None)
+    if isinstance(value, _WrittenFloat) and spec_type not in ('number', 'number-or-null', 'object'):
+        value = _as_written(value)
+    if isinstance(value, list):
+        value = _as_written(value)
+
     if isinstance(spec, str):
         err = _check_type(field, value, spec)
         if err:
@@ -8106,7 +8369,7 @@ def _validate_legacy_yaml_frontmatter(frontmatter: dict | None, schema: dict) ->
     # (queue) schema.
     schema_own_name = schema.get('schema')
     if schema_own_name:
-        errors.extend(_apply_cross_field_rules(frontmatter, schema_own_name))
+        errors.extend(_apply_cross_field_rules(_as_written(frontmatter), schema_own_name))
 
     return {'ok': True} if not errors else {'ok': False, 'errors': errors}
 
@@ -8324,7 +8587,7 @@ def _dispatch_validate(schema: dict, fields: dict) -> dict:
     if dialect == 'json':
         shape_errors = _validate_json_schema_node(record, schema, schema, '')
         cf_schema_name = schema.get('x-schema-name')
-        cross_errors = _apply_cross_field_rules(record, cf_schema_name) if cf_schema_name else []
+        cross_errors = _apply_cross_field_rules(_as_written(record), cf_schema_name) if cf_schema_name else []
         errors = shape_errors + cross_errors
         return {'ok': True} if not errors else {'ok': False, 'errors': errors}
 
@@ -8565,11 +8828,11 @@ _LINT_SIDECAR_RE = re.compile(
     r'\.(prior-art-check|docs-check|coverage-check|plan-coverage-check|'
     r'plan-review-check|schema-migration-audit|review-[^./]+|[^./]*-review|review|'
     r'phase0|node-map|execution-record|annotations|premise-check|'
-    r'[^./]*-ledger|[^./]*-matrix|evidence)\b'
+    r'verification(?=\.md$)|[^./]*-ledger|[^./]*-matrix|evidence)\b'
 )
 
-#: Index files that only redirect moved artifacts; they live beside plans/handoffs but are neither.
-_LINT_INDEX_BASENAMES = frozenset({"REDIRECTS.md"})
+#: Redirect and generated index files; they live beside plans/handoffs but are neither.
+_LINT_INDEX_BASENAMES = frozenset({"REDIRECTS.md", "OPEN-BATONS.md"})
 
 
 def _lint_is_sidecar_file(repo_rel: str) -> bool:

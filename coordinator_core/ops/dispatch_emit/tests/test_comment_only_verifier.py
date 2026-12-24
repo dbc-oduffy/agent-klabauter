@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.comment_only_verifier import (
     declared_verifier,
     verify_pairs,
 )
+from coordinator_core.testing import git_setup
 
 _VERIFIER = (
     "import sys, json, time\n"
@@ -253,7 +254,7 @@ def test_real_repo_head_check(tmp_path, monkeypatch):
         "HOME": str(tmp_path),
     }
     for cmd in (["init", "-q"], ["add", "v.py"], ["commit", "-q", "-m", "x"]):
-        subprocess.run(["git", *cmd], cwd=tmp_path, env=env, check=True, capture_output=True,
+        git_setup.run(["git", *cmd], cwd=tmp_path, env=env, check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     decl = VerifierDecl(argv=(sys.executable, "v.py"), suffixes=frozenset({".ts"}))
     assert verify_pairs(tmp_path, decl, _PAIRS, ()) is True

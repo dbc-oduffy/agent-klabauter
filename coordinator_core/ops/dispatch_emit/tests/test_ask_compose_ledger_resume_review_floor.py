@@ -89,11 +89,11 @@ def _script(monkeypatch, *, manifest=_MANIFEST, resume_phases=None) -> str:
     )
 
 
-def _run(script: str, *, replies=None, verify=None) -> dict:
+def _run(script: str, *, replies=None, verify=None, manifest=_MANIFEST, resume_phases=None) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    gate_reply = _gate_reply(_MANIFEST, None)
+    gate_reply = _gate_reply(manifest, resume_phases)
     cfg = {
         "token": _TOKEN, "verify": verify if verify is not None else _MET, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, **(replies or {})},

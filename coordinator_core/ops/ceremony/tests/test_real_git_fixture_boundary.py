@@ -96,6 +96,8 @@ _ALLOWED_REAL_GIT_IMPORTERS: frozenset[str] = frozenset({
     "test_commit_scoped_edges.py",
     "test_commit_scoped_in_process.py",
     "test_commit_scoped_trailer_replay.py",
+    "test_commit_v2_atlas_freshness.py",
+    "test_derived_artifact_admission.py",
     "test_commit_via_head_spine_refuses_machine_local_path.py",
     "test_derived_artifact_admission.py",
     "test_no_interpreter_on_commit.py",

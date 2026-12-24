@@ -235,7 +235,8 @@ def test_ask_compose_scout_sizing_prefix_is_sharded():
     for w in writes:
         assert re.match(r"^state/sizings/\d{4}-\d{2}/(\d{4}-\d{2})-\d{2}-$", w), w
         assert w.split("/")[2] == w.split("/")[3][:7]
-    js = re.search(r"'state/sizings/[^\n]*?_\w+\(r\)[^\n]*?\.yaml'", script).group(0)
+    home = record_homes.home_rel("sizings")
+    js = re.search(rf"'{home}/[^\n]*?_\w+\(r\)[^\n]*?\.yaml'", script).group(0)
     assert re.search(r"'state/sizings/\d{4}-\d{2}/'", js), js
 
 

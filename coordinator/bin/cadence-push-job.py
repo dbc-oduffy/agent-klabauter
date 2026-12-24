@@ -3,12 +3,10 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
+from cc_invoke import ensure_engine_on_path  # noqa: E402
 
-_ENGINE_ROOT = Path(__file__).resolve().parents[2]
-if str(_ENGINE_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ENGINE_ROOT))
+ensure_engine_on_path(__file__)
 
 from coordinator_core.warm.push_background import main  # noqa: E402
 

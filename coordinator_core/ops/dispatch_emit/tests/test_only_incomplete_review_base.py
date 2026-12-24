@@ -121,4 +121,4 @@ def test_no_checkpoint_commit_leaves_the_run_base_marker_and_no_review_trailer(t
     assert "Checkpoint-Review-Base" not in script
     assert "run_base_sha: ' + _runBase + '\\ndeclared_paths:" in script
     assert "declared_paths: docs/x/d0.md, docs/x/x0.md" in script
-    assert "_rows['D0']" in script and "_rows['X0']" in script
+    assert "_rows['D0-X0']" in script and "Execute D0-X0: tD0 + tX0" in script

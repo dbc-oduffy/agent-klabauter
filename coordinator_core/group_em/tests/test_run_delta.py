@@ -6,13 +6,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.group_em import run_delta
+from coordinator_core.testing import git_setup
 
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _ENGINE = str(Path(__file__).resolve().parents[3])
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, creationflags=_FLAGS,
     )

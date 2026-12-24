@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops import reverify_scope
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
@@ -16,7 +17,7 @@ OTHER_TEST = "tests/ops/test_unrelated_thing.py"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

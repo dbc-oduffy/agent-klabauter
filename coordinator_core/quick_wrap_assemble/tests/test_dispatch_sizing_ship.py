@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
+from coordinator_core.testing import git_setup
 from coordinator_core.quick_wrap_assemble import (
     _SIZING_SHIP_FAILED_JP_ID,
     _ship_landed_dispatch_sizings,
@@ -52,7 +53,7 @@ _OK_OUTCOME = {"status": "ok", "committed_paths": [], "conflicted_paths": []}
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

@@ -28,10 +28,11 @@ from pathlib import Path
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 import coordinator_core.ops.review_coverage_core as rcc
+from coordinator_core.testing import git_setup
 
 
 def _git(*args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,

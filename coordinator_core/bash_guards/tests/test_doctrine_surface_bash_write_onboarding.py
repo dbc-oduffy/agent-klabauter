@@ -79,3 +79,13 @@ def test_guard_level_never_silences_or_lifts_the_deny(tmp_path: Path, monkeypatc
     out = _check("echo hi >> CLAUDE.md", tmp_path)
     # A registered guard holds the floor at every level.
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.fixture(autouse=True)
+def _strict_doctrine_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctrine guards read only their own per-guard level (default warn); these tests assert the deny."""
+    from coordinator_core import machine_profile
+
+    for name in ("EDITS", "BASH-WRITE"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-" + name, "strict")
+    machine_profile.reset_cache()

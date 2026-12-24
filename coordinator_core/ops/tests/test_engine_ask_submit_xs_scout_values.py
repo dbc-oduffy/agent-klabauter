@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import engine_ask_submit as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import xs_scout_values as scout_mod
 from coordinator_core.ops.dispatch_emit.ask_contract import SCOUT_VALUES_ARG
 from coordinator_core.ops.tests.test_engine_ask_submit import (  # noqa: F401 -- fixtures
@@ -25,7 +26,7 @@ FIRE_ARGS = {"repoRoot": "R", "runToken": "tok"}
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags()
     )
 

@@ -22,6 +22,8 @@ def _wire(monkeypatch, tmp_path: Path, shims: Path) -> dict:
         return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
 
     monkeypatch.setattr(win_portability, "_is_windows", lambda: True)
+    # The faked Windows would leak Windows Popen flags into the POSIX dirty-path git spawn.
+    monkeypatch.setattr(cov, "dirty_path_count", lambda root: 0)
     monkeypatch.setenv("PATH", str(shims))
     monkeypatch.setattr(cov, "own_delta", lambda root, run_id, paths: (list(paths), {}))
     monkeypatch.setattr(cov, "run_in_export", fake_run_in_export)

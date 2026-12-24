@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import List, Optional, Sequence
 
 from coordinator_core.session.grant import (
-    check_tier_u_grant,
     read_tier_u_grant,
     revoke_tier_u_grant,
     write_tier_u_grant,
 )
 from coordinator_core.session.grant_scope import revoke_tier_u_grant_scope, write_tier_u_grant_scope
+from coordinator_core.session.suite_authority import BASIS_CLOUD, BASIS_GRANT, suite_authority
 
 GENERATES: List[str] = []
 
@@ -48,8 +48,8 @@ def carry_measured_test_grant(
     survives. Never raises.
     """
     try:
-        granted, _record = check_tier_u_grant(cwd, session_id=session_id)
-        if granted:
+        basis = suite_authority(cwd, session_id=session_id).basis
+        if basis in (BASIS_GRANT, BASIS_CLOUD):
             return {"granted": True, "carried": True}
 
         if not write_tier_u_grant(

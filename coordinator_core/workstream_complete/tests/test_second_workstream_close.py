@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import wsc_disposition
 from coordinator_core.ops.dispatch_emit import run_close as rc
 from coordinator_core.ops.dispatch_emit.run_close import LegResult
@@ -34,7 +35,7 @@ BIN = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "workstream-
 
 
 def _git(root: Path, *args: str, env: dict | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         env={**os.environ, **(env or {})}, **_NO_WINDOW,
     ).stdout.strip()

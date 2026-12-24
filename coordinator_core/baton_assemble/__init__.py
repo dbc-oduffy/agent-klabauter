@@ -4972,7 +4972,8 @@ def _held_claims_leading_to(
 
 
 def _resolve_held_handoff_for_session(
-    root: Path, *, allow_standalone: bool = False, session_id: Optional[str] = None
+    root: Path, *, allow_standalone: bool = False, session_id: Optional[str] = None,
+    follow_continued: bool = True,
 ) -> tuple[Optional[str], list[str], bool]:
     """Self-resolves kind="handoff"'s predecessor(s) from the CURRENT
     session's own DURABLE claim ledger, for the `brief`/`apply` calling
@@ -5189,7 +5190,8 @@ def _resolve_held_handoff_for_session(
             "ledger -- pass the predecessor path explicitly."
         )
     if len(held_handoffs) == 1:
-        return _live_handoff_rel(root, _follow_continued_to_leaf(held_handoffs[0], root)), [], False
+        only = held_handoffs[0]
+        return _live_handoff_rel(root, _follow_continued_to_leaf(only, root) if follow_continued else only), [], False
 
     sessions_dir = _session_core.sessions_dir(str(root))
     _SENTINEL = "￿"
@@ -5270,7 +5272,7 @@ def _resolve_held_handoff_for_session(
 
     leaves: list[str] = []
     for basename in ordered_basenames:
-        leaf = _follow_continued_to_leaf(basename, root)
+        leaf = _follow_continued_to_leaf(basename, root) if follow_continued else basename
         if leaf not in leaves:
             leaves.append(leaf)
     primary = _live_handoff_rel(root, leaves[0])

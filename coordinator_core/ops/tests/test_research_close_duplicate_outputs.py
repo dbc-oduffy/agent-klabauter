@@ -32,3 +32,30 @@ def test_copies_that_differ_refuse_and_name_both_files(repo, scratch):  # noqa: 
     out = _close(repo, scratch, "deep")
     assert out["exit_code"] == 1 and _count(repo) == before
     assert "advisory.md and outputs/advisory.md" in str(out)
+
+
+def _segmented(scratch, root_text, web_text):
+    (scratch / "web").mkdir()
+    (scratch / "synthesis.md").write_text(root_text)
+    (scratch / "web" / "synthesis.md").write_text(web_text)
+
+
+def test_identical_segment_reports_refuse(repo, scratch):  # noqa: F811
+    _segmented(scratch, "same\n", "same\n")
+    before = _count(repo)
+    out = _close(repo, scratch, "deep", segment_dirs=["web"])
+    assert out["exit_code"] == 1 and _count(repo) == before
+    assert "synthesis.md and web/synthesis.md" in str(out)
+
+
+def test_distinct_segment_reports_close(repo, scratch):  # noqa: F811
+    _segmented(scratch, "repo half\n", "web half\n")
+    out = _close(repo, scratch, "deep", segment_dirs=["web"])
+    assert out["exit_code"] == 0 and out["committed"] is True, out
+
+
+def test_identical_empty_segment_reports_refuse(repo, scratch):  # noqa: F811
+    _segmented(scratch, "", "")
+    before = _count(repo)
+    out = _close(repo, scratch, "deep", segment_dirs=["web"])
+    assert out["exit_code"] == 1 and _count(repo) == before

@@ -336,8 +336,9 @@ def _redirected(temp: Path) -> "Callable[[], None]":
 def run_session(temp: Path, target: str) -> dict:
     """One default `python -m pytest <target>` over the real repo with Temp redirected into `temp`."""
     from coordinator_core import temp_layout
+    from coordinator_core.testing.nested_session_guard import guarded_child_env
 
-    env = dict(os.environ)
+    env = guarded_child_env(os.environ, _REPO)
     for key in ("TEMP", "TMP", "TMPDIR"):
         env[key] = str(temp)
     restore = _redirected(temp)
@@ -559,4 +560,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

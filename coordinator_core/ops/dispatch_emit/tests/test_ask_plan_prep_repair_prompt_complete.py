@@ -27,9 +27,9 @@ def test_no_staged_file_ends_at_the_repair_prompts_operand_split():
     script, sink = _compose_staged()
     assert sink, "compose staged nothing; the check would pass vacuously"
     assert not [n for n, t in sink.items() if t.rstrip(" ").endswith(_STEM.rstrip())], "a staged file ends at the operand"
-    repair = next(ln for ln in script.splitlines() if "label: 'plan-prep-repair'" in ln)
+    repair = next(ln for ln in script.splitlines() if re.search(r"label: ?'plan-prep-repair'", ln))
     # The sentence is whole inline, the operand beside it, nothing of it lost to a file.
-    assert re.search(re.escape(_STEM) + r"[^\n]*' \+ _planRel \+ ' with verdict ", repair)
+    assert re.search(re.escape(_STEM) + r"[^\n]*' ?\+ ?_planRel ?\+ ?' with verdict ", repair)
 
 
 def test_a_balanced_run_ending_mid_line_before_an_operand_keeps_that_line_inline():
@@ -42,7 +42,8 @@ def test_a_balanced_run_ending_mid_line_before_an_operand_keeps_that_line_inline
 
 
 def test_a_run_ending_on_a_newline_before_an_operand_is_staged_whole():
-    head = "h" * (MIN_STAGE_BYTES + 50) + "\n"
+    head = ("Keep every requirement verbatim. " * 10) + "\n"
+    assert len(head.encode()) >= MIN_STAGE_BYTES
     js = _js_string_literal(head) + " + _x"
     sink: dict[str, str] = {}
     stage_literal_runs(js, "p", lambda n, t: sink.setdefault(n, t) and _js_string_literal(f"<<{n}>>"))

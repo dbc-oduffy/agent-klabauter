@@ -44,7 +44,7 @@ def test_terminal_commit_params_are_refused_not_thrown_on_a_non_string_id():
     script = _script()
     assert "typeof x !== 'string' || !x" in script
     assert "? null : { incomplete_chunks: [...new Set([..._incompleteChunks, ..._notStarted])]" in script
-    assert "throw" not in script[script.index("next_action:") :]
+    assert "throw" not in script[script.rindex("\nreturn {\n  next_action:") :]
     assert ".filter(" not in script[script.index("incomplete_chunks:") : script.index("incomplete_chunks:") + 200]
 
 

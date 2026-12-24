@@ -46,7 +46,7 @@ import re
 import tempfile
 import tokenize
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.bash_guards._verdict import record_silent
@@ -68,7 +68,10 @@ COUNTER_NAME = "post-executor-pytest-runs"
 _PYTHON_RE = re.compile(r"^python[0-9.]*$")
 _DASH_M_BUNDLED_RE = re.compile(r"^-m(.+)$")
 
-_DENY_BODY = "A second verification run after an executor is not the EM's."
+_DENY_BODY = "Second run: not the EM's."
+_UNRESOLVED_BODY = "Set in the environment:"
+#: Byte room for the echoed script path; with it the sentinel still precedes the advisory's length cut.
+_UNRESOLVED_PATH_MAX = 34
 
 
 # Launchers that run their argument command; each is peeled before the pytest test.
@@ -472,27 +475,36 @@ def _unresolved_dollar_script(cmd: str) -> str:
     return ""
 
 
-def _escape_clause(event_sentinel: str) -> str:
-    return (
-        f"No self-escape: the first non-blank line of {event_sentinel} is the reason. It applies only while a dispatched executor's "
-        "run report or sidecar reads status: blocked, thrashing, aborted or failed; a reason line alone "
-        "is not honoured, and one that applies is honoured once."
-    )
-
-
-def _deny_record(event_sentinel: str, unresolved: str = ""):
+def _deny_record(event_sentinel: str, unresolved: str = "") -> Any:
+    """The verdict record. Its EM text is also the delivered advisory: it fits the prose cap, and
+    the sentinel path sits early enough that the advisory's length cut never reaches it."""
     from coordinator_core.bash_guards._rewrite_support import _deny_record as _build
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer
 
-    note = (
-        f" Script path {unresolved} has an unresolved $ variable (set it in the environment); "
-        "it was classified on its basename."
-        if unresolved
-        else ""
+    if unresolved:
+        raw = unresolved.encode("utf-8", "replace")
+        path = unresolved
+        if len(raw) > _UNRESOLVED_PATH_MAX:
+            # Both ends stay: the variable to set, and the file name.
+            path = f"{raw[:14].decode('utf-8', 'ignore')}...{raw[-17:].decode('utf-8', 'ignore')}"
+        body = f"{_UNRESOLVED_BODY} `{path}`."
+        escape = (
+            f"No self-escape: line 1 of `{event_sentinel}` gives the reason "
+            "if status blocked/thrashing/aborted/failed."
+        )
+    else:
+        body = _DENY_BODY
+        escape = (
+            f"No self-escape: first non-blank line of `{event_sentinel}` is the reason; "
+            "report must read blocked, thrashing, aborted or failed; honoured once."
+        )
+    text = (
+        f"{body} Use instead: coordinator:test-runner or "
+        f"`python -m coordinator_core.benchmarks.measure -- <argv>`. {escape}"
     )
     return _build(
         GUARD_NAME,
-        f"{_DENY_BODY}{note} {_escape_clause(event_sentinel)}",
+        text,
         (
             AdaptableOffer(
                 template="dispatch a coordinator:test-runner",
@@ -503,11 +515,7 @@ def _deny_record(event_sentinel: str, unresolved: str = ""):
                 what_to_adapt="<argv>, the command to measure",
             ),
         ),
-        em_text=(
-            f"{_DENY_BODY}{note} Dispatch a coordinator:test-runner. "
-            "To measure, run python -m coordinator_core.benchmarks.measure -- <argv>. "
-            f"{_escape_clause(event_sentinel)}"
-        ),
+        em_text=text,
     )
 
 

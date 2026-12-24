@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL, read_stage_reply
 from coordinator_core.win_portability import no_console_creationflags
@@ -30,7 +31,7 @@ def _manifest(root) -> dict:
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_head_sha_is_the_40_hex_head_in_reply_and_manifest(tmp_path: Path) -> None:
-    git = lambda *a: subprocess.run(  # noqa: E731
+    git = lambda *a: git_setup.run(  # noqa: E731
         ["git", "-C", str(tmp_path), "-c", "user.email=t@e.x", "-c", "user.name=t", *a],
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()

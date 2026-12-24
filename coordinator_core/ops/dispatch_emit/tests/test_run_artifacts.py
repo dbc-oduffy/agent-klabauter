@@ -403,6 +403,7 @@ def test_outcome_joins_an_existing_flat_evidence_folder(tmp_path):
 
 def test_every_lister_returns_the_same_runs_flat_sharded_and_moved(tmp_path):
     from coordinator_core import baton_index
+    from coordinator_core.distill.run_shell import gather_facts
     from coordinator_core.ops import warp_run_deliverable
     from coordinator_core.ops.dispatch_emit import abandoned_runs, backfill_run_records
 
@@ -434,6 +435,7 @@ def test_every_lister_returns_the_same_runs_flat_sharded_and_moved(tmp_path):
     for run_id, home in homes.items():
         assert ra.outcome_locate(tmp_path, run_id) == f"{home}/outcome.json"
         assert ra.read_tracked_outcome(tmp_path, run_id)["state"] == "shipped"
+        assert gather_facts(tmp_path, run_id, "none: test").outcome.startswith("shipped")
 
 
 def test_mise_family_is_found_flat_and_in_a_month_folder(tmp_path):

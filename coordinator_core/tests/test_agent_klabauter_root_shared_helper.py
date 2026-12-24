@@ -231,6 +231,22 @@ def test_seed_machine_local_failed_dump_leaves_keys_unresolved(
     assert os.environ[_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV] == "{}"
 
 
+def test_seed_machine_local_unanswered_dump_leaves_keys_unresolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from coordinator_core import machine_local_spawn
+
+    impl = _write_dump_impl(tmp_path, {"a.one": "1", "a.two": "2"})
+    monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl))
+    monkeypatch.setenv(_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV, "{}")
+    monkeypatch.setattr(machine_local_spawn, "run_bounded", lambda *a, **k: None)
+
+    _agent_klabauter_root.seed_machine_local("a.one", "a.two")
+
+    assert os.environ[_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV] == "{}"
+    assert _agent_klabauter_root._machine_local_get("a.one") is None
+
+
 def test_timeout_expired_treated_as_unavailable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A hung registry script must not block indefinitely -- TimeoutExpired
     is treated the same as any other failure (None, memoized)."""

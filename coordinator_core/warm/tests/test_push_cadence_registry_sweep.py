@@ -1,7 +1,8 @@
 """Registry-union sweep and the one-row-per-sweep telemetry (plan 2026-10-10-push-cadence-sweeps-registry-repos, C2).
 
 Real tmp_path git repos with a local bare remote; the registry reader and the telemetry
-directory are the only things faked.
+directory are faked, and the detached push job runs inline: a sweep launches it and reports the
+repo `ahead` and not yet `pushed`, and a later sweep reads the job's recorded result.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet._memo_resolver import RegistryReadError
-from coordinator_core.warm import push_cadence, telemetry
+from coordinator_core.ops.ceremony import detached_spawn
+from coordinator_core.testing import git_setup
+from coordinator_core.warm import push_background, push_cadence, telemetry
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -24,12 +27,19 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(push_cadence, "machine_profile", lambda: "author")
     svc = tmp_path / "svc"
     monkeypatch.setattr(telemetry, "svc_dir", lambda engine_root=None: svc)
+    monkeypatch.setattr(push_background, "_sleep", lambda _secs: None)
+
+    def _run_inline(_engine_root, _script, args, **_kwargs):
+        push_background.main(args)
+        return True
+
+    monkeypatch.setattr(detached_spawn, "spawn_detached", _run_inline)
     yield
     push_cadence.reset_cadence_for_test()
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -65,7 +75,7 @@ def _repo_ahead(tmp_path: Path, name: str, *, remote: "Path | None" = None) -> P
 
 
 def _remote_head(repo: Path) -> str:
-    url = subprocess.run(
+    url = git_setup.run(
         ["git", "remote", "get-url", "origin"], cwd=str(repo), capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -110,7 +120,8 @@ def test_idle_tick_with_empty_served_set_pushes_registry_repo(tmp_path, monkeypa
     assert _remote_head(repo) == _local_head(repo)
     rows = _rows()
     assert len(rows) == 1
-    assert rows[0]["pushed"] == [str(repo)]
+    assert rows[0]["ahead"] == [str(repo)]
+    assert rows[0]["failed"] == []
 
 
 def test_clean_repos_spend_no_ceiling_so_the_dirty_tail_is_reached(tmp_path, monkeypatch):
@@ -127,8 +138,8 @@ def test_clean_repos_spend_no_ceiling_so_the_dirty_tail_is_reached(tmp_path, mon
 
     assert _remote_head(dirty) == _local_head(dirty)
     row = _rows()[-1]
-    assert row["pushed"] == [str(dirty)]
-    assert row["skipped"] == [str(root) for root in clean]
+    assert row["ahead"] == [str(dirty)]
+    assert row["failed"] == []
     assert row["not_reached"] == []
 
 
@@ -162,7 +173,7 @@ def test_registry_read_error_leaves_served_set(tmp_path, monkeypatch):
     assert push_cadence.registry_sweep_repos([served]) == [served]
 
 
-def test_each_sweep_appends_one_row_naming_pushed_and_failed(tmp_path, monkeypatch):
+def test_each_sweep_appends_one_row_and_a_rejected_push_is_named_by_the_next(tmp_path, monkeypatch):
     good = _repo_ahead(tmp_path, "good")
     bad = _repo_ahead(tmp_path, "bad", remote=tmp_path / "missing-remote.git")
     clean = _repo_ahead(tmp_path, "clean")
@@ -172,12 +183,15 @@ def test_each_sweep_appends_one_row_naming_pushed_and_failed(tmp_path, monkeypat
     rows = _rows()
 
     assert len(rows) == 1
-    assert rows[0]["pushed"] == [str(good)]
-    assert rows[0]["failed"] == [str(bad)]
-    assert rows[0]["skipped"] == [str(clean)]
+    assert sorted(rows[0]["ahead"]) == sorted([str(good), str(bad)])
+    assert rows[0]["failed"] == []
+    assert _remote_head(good) == _local_head(good)
 
-    push_cadence.sweep_repos([clean], clock=lambda: 0.0)
-    assert len(_rows()) == 2
+    push_cadence.sweep_repos([good, bad, clean], clock=lambda: 0.0)
+    rows = _rows()
+    assert len(rows) == 2
+    assert rows[1]["ahead"] == [str(bad)]
+    assert rows[1]["failed"] == [str(bad)]
 
 
 def test_every_ahead_repo_is_pushed_in_one_sweep_and_the_row_names_them(tmp_path, monkeypatch):
@@ -192,10 +206,9 @@ def test_every_ahead_repo_is_pushed_in_one_sweep_and_the_row_names_them(tmp_path
 
     rows = _rows()
     assert len(rows) == 1
-    assert sorted(rows[0]["pushed"]) == sorted([str(first), str(second)])
     assert sorted(rows[0]["ahead"]) == sorted([str(first), str(second)])
     assert rows[0]["not_reached"] == []
-    assert rows[0]["skipped"] == [str(clean)]
+    assert str(clean) in rows[0]["skipped"]
     assert rows[0]["failed"] == []
     assert rows[0]["elapsed_secs"] == 100.0
     assert _remote_head(first) == _local_head(first)

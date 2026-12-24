@@ -1,6 +1,7 @@
 """Tests for the Antigravity adapter against the captured real stream."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import sys

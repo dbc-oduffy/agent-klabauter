@@ -16,6 +16,15 @@ _FSTRING_MIDDLE = getattr(tokenize, 'FSTRING_MIDDLE', None)
 
 _advisories_emitted: set[str] = set()
 
+# invariant: the private content repo's name is never a wire literal (PM 2026-11-30); published code
+# resolves it at run time through `_fleet_names.doctrine_repo_name`.
+_PRIVATE_CONTENT_REPO = re.compile('doe' + '[-_ ]?' + 'claude', re.IGNORECASE)
+
+
+def kept_sibling_names() -> tuple[str, ...]:
+    """`SIBLING_REPO_NAMES` a publish keeps as whole-value constants: all but the private content repo."""
+    return tuple(n for n in _oss.SIBLING_REPO_NAMES if n and not _PRIVATE_CONTENT_REPO.fullmatch(n))
+
 
 def _advise(key: str, message: str) -> None:
     if key not in _advisories_emitted:
@@ -144,7 +153,7 @@ def spans_for(rel_path: str, text: str) -> list[tuple[int, int]]:
 
     Only `.py` files yield spans. A span covers one literal's own occurrence inside a
     string constant: an `mcp__<server>__` prefix anywhere in a string or f-string literal
-    part, a string constant whose whole value is a bare server name or a sibling repo
+    part, a string constant whose whole value is a bare server name or a `kept_sibling_names`
     name, or a `WIRE_CONSTANT_SITES` literal inside its named module-level constant. A
     bare name inside prose never yields a span. Comments and docstrings never yield
     spans. A file that does not tokenize or parse yields no spans plus one stderr advisory.
@@ -153,7 +162,7 @@ def spans_for(rel_path: str, text: str) -> list[tuple[int, int]]:
         return []
     sites = sites_for_path(rel_path)
     prefixes, names = _server_needles()
-    siblings = tuple(n for n in _oss.SIBLING_REPO_NAMES if n)
+    siblings = kept_sibling_names()
     whole_values = {*names, *siblings}
     needles = [*prefixes, *names, *siblings, *(lit for _, lit in sites)]
     if not any(n in text for n in needles):

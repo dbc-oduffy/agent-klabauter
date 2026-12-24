@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.orientation import regenerate_cache as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -58,7 +59,7 @@ def _git(repo: Path, *args: str, date: str | None = None) -> None:
     if date:
         env["GIT_AUTHOR_DATE"] = date
         env["GIT_COMMITTER_DATE"] = date
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, env=env,
         **no_console_passthrough_kwargs(),
     )
@@ -94,7 +95,7 @@ def _repo(tmp_path: Path, *, commit: bool = True, extra: str | None = None) -> P
 
 def _bare_origin(tmp_path: Path, repo: Path) -> Path:
     origin = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True, **no_console_passthrough_kwargs(),
     )

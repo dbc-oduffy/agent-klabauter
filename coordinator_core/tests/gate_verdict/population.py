@@ -133,4 +133,4 @@ POPULATION: Mapping[str, tuple] = {
     "write-workday-start-marker": ("not_a_gate", "writes the workday-start marker"),
 }
 
-PENDING_REPLAY_CEILING = 18
+PENDING_REPLAY_CEILING = 17

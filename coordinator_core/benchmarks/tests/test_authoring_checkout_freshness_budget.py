@@ -25,6 +25,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -46,7 +47,7 @@ _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NO_WINDOW
     ).stdout.strip()
 

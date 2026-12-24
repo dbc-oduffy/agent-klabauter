@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import emit as emit_module
 from coordinator_core.ops.dispatch_emit import op as op_mod
 from coordinator_core.ops.dispatch_emit.tests.test_emit_wake_digest import (
@@ -44,7 +45,7 @@ def _plan_text() -> str:
     )
     padding = f"{_SENTINEL} padding prose standing in for the plan's rationale.\n" * 500
     return (
-        "---\ntitle: \"Plan\"\nstatus: certified\n"
+        "---\ntitle: \"Plan\"\nstatus: certified\nsizing_object: state/sizings/p1.yaml\n"
         "prime_exit_criterion:\n  statement: the probe passes\n  falsifier:\n"
         "    how: python -m pytest tests/test_probe.py\n    baseline_output: RED at base\n"
         "    expected_when_true: GREEN\n---\n\n# Plan\n\n## Goal\n\nDeliver.\n\n"
@@ -53,9 +54,12 @@ def _plan_text() -> str:
 
 
 def _repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     plans = tmp_path / "docs" / "plans"
     plans.mkdir(parents=True)
+    sizings = tmp_path / "state" / "sizings"
+    sizings.mkdir(parents=True)
+    (sizings / "p1.yaml").write_text("plan: docs/plans/p1.md\nestimate:\n  tshirt: M\n", encoding="utf-8")
     (plans / "p1.md").write_text(_plan_text(), encoding="utf-8", newline="\n")
     lines = [
         f"| C{r} | `docs/plans/p1.md` | row {r} | `src/m{r}.py` | — | scoped pytest | S | queued |"

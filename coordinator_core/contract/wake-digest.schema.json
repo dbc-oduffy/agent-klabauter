@@ -427,6 +427,7 @@
                                   "wired": { "type": ["boolean", "null"] },
                                   "surface": { "type": ["string", "null"] },
                                   "observed_ref": { "type": ["string", "null"] },
+                                  "consumer_observed_ref": { "type": ["string", "null"] },
                                   "ruling_ref": { "type": ["string", "null"] }
                                 }
                               }

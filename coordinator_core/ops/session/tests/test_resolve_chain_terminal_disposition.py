@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import coordinator_core.ops.session.resolve_chain_terminal_disposition as rctd
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
 
@@ -17,12 +18,12 @@ pytestmark = [
 
 
 def _make_repo(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -71,8 +72,8 @@ class TestClassifySyncUnresolvedGuard:
         (handoffs_dir / "unclaimed.md").write_text(
             "---\npredecessor: none\n---\nbody\n", encoding="utf-8"
         )
-        subprocess.run(["git", "add", "."], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-q", "-m", "add unclaimed handoff"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "."], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-q", "-m", "add unclaimed handoff"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
         result = rctd._classify_sync(repo, None, {})
         assert result["exit_code"] != 0
@@ -103,8 +104,8 @@ class TestDetectorBPositiveOwnership:
         (archive_dir / "2026-08-10_144028_peer-baton.md").write_text(
             frontmatter, encoding="utf-8"
         )
-        subprocess.run(["git", "add", "."], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "."], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", f"{subject}\n\nSession-Id: {sid}"],
             cwd=repo,
             check=True,

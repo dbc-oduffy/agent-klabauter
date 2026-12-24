@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _dc_git_shared, dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", *args], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _repo(tmp_path: Path, name: str) -> Path:

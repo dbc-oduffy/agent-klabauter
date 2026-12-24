@@ -181,6 +181,39 @@ def test_progress_title_is_not_delayed_by_four_cold_lifecycle_refreshes_and_term
     assert all(titles[sid] == "running" for sid in cold[1:])
 
 
+def test_a_lifecycle_refresh_queued_behind_the_progress_slot_still_runs(monkeypatch):
+    cold = [f"00000000-0000-0000-0000-00000000005{i}" for i in range(4)]
+    sid = "00000000-0000-0000-0000-000000000059"
+    seen = []
+    cold_started = threading.Barrier(5, timeout=5)
+    release_cold, progress_started, release_progress = threading.Event(), threading.Event(), threading.Event()
+
+    def handle(payload, event):
+        if payload["session_id"] in cold:
+            cold_started.wait()
+            assert release_cold.wait(10)
+        elif event == "WorkflowProgress":
+            progress_started.set()
+            assert release_progress.wait(10)
+        seen.append((payload["session_id"], event))
+        return {"updated": True}
+
+    monkeypatch.setattr(hook, "handle", handle)
+    for other in cold:
+        op.refresh(_req("Stop", other))
+    cold_started.wait()
+    op.refresh(_req("WorkflowProgress", sid))
+    assert progress_started.wait(5)
+    assert op.refresh(_req("SubagentStop", sid)) == {"accepted": True, "queued": True}
+    release_cold.set()
+    assert _wait(lambda: op._active_sessions == {sid})
+    release_progress.set()
+    assert _wait(lambda: (sid, "SubagentStop") in seen)
+    assert _wait(lambda: not op._active_sessions)
+    assert op._progress_slots.acquire(blocking=False)
+    op._progress_slots.release()
+
+
 def test_refresh_without_session_id_is_refused():
     from coordinator_core.ipc import CallerFacingValidationError
     with pytest.raises(CallerFacingValidationError, match="session_id is required"):

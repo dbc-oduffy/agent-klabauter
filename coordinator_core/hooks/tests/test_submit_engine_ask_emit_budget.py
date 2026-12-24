@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 import re
@@ -275,7 +276,7 @@ def test_dead_temp_sweep_is_skipped_inside_the_hook_budget_and_runs_outside_it(t
 
     from coordinator_core import atomic_replace
 
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p.wait()
     dead = tmp_path / f".atomic-write.out.txt.{p.pid}.abc123"
     dead.write_bytes(b"leftover")
@@ -400,7 +401,7 @@ const agent = async (prompt, opts) => {
   calls.push({ agent: prompt });
   return _withRelayArgv(prompt, _withReceipt(cfg.replies.shift()));
 };
-const workflow = async (o) => { calls.push({ workflow: o }); return cfg.results.shift(); };
+const workflow = async (o, a) => { calls.push({ workflow: a === undefined ? o : { ...o, args: a } }); return cfg.results.shift(); };
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('agent', 'workflow', src);
 run(agent, workflow).then((out) => console.log(JSON.stringify({ out, calls })));
 """

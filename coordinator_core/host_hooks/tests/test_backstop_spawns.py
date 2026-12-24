@@ -13,7 +13,7 @@ def test_degrade_new_classifiers_load_no_guard_module() -> None:
     code = (
         "import sys\n"
         "from coordinator_core.host_hooks import backstop\n"
-        "assert backstop._recursive_rm('rm -rf src', '.') and backstop._stash_destruction('git stash clear')\n"
+        "assert backstop._recursive_rm('rm -rf .', '.') and backstop._stash_destruction('git stash clear')\n"
         "bad = sorted(m for m in sys.modules if m.startswith(('coordinator_core.bash_guards.block_subagent',"
         "'coordinator_core.warm','coordinator_core.ops')))\n"
         "print('LOADED', bad)\n"

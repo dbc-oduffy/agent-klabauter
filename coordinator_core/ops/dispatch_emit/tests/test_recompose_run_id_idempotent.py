@@ -22,7 +22,7 @@ STEM = "2026-11-23-r3-render-normals-pass-3ca570"
 STAMP = "20261123T070608-967f03"
 HALTED = f"warp-{STEM}-{STAMP}"
 SIZING = f"state/sizings/2026-11/{STEM}.yaml"
-SESSION = "11111111-2222-4333-8444-555555555555"
+SESSION = "11111111-2222-3333-4444-555555555555"
 ONE_STAMP = re.compile(rf"^warp-{STEM}-\d{{8}}T\d{{6}}-[0-9a-f]{{6}}$")
 
 

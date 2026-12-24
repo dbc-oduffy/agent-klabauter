@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.push_outstanding as push_outstanding_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.p4.session_change as p4_session_change_mod
 import coordinator_core.p4.shelve as p4_shelve_mod
 import coordinator_core.p4.workspace as p4_workspace_mod
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _git(args, cwd) -> None:
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

@@ -29,6 +29,7 @@ import subprocess
 import pytest
 
 from coordinator_core.authz.classification import OpClass, classify
+from coordinator_core.testing import git_setup
 from coordinator_core.warm.hook_http import HOOK_PATH, op_for_path
 from coordinator_core.session import machinery_paths
 from coordinator_core.win_portability import no_console_creationflags
@@ -94,7 +95,7 @@ def test_guard_terminal_review_is_composed_into_the_fold() -> None:
 
 
 def _git(repo, *args, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo,
         check=True,
@@ -256,7 +257,6 @@ _OP_ONLY_GLOBALS = {
     "deferred_release_drain": "_deferred_release_stop_handler",
     "pm_directive_unmapped": "_pm_directive_unmapped_handler",
     "paused_runs": "_paused_runs_stop_handler",
-    "research_drafting": "_research_drafting_stop_handler",
 }
 _DENY_SHAPES = {
     "permissionDecision": {"hookSpecificOutput": {
@@ -324,7 +324,6 @@ def _silence_op_only_legs(monkeypatch, mod):
         "_guard_terminal_review_handler",
         "_deferred_release_stop_handler",
         "_paused_runs_stop_handler",
-        "_research_drafting_stop_handler",
     ):
         monkeypatch.setattr(mod, name, lambda _p: mod_no_advisory(), raising=True)
 
@@ -371,7 +370,6 @@ _RECORDED = {
     "nudge_unrouted_sizing": "nudge-unrouted-sizing.py",
     "watchdog_undischarged_next_move": "watchdog-undischarged-next-move.py",
     "stop_em_report_altitude": "stop-em-report-altitude.py",
-    "guard_drive_root_new_dir": "guard-drive-root-new-dir.py",
     "stop_workflow_stall": "stop-workflow-stall.py",
     "stop_park_names_blocker": "stop-park-names-blocker.py",
 }

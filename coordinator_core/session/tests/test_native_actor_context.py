@@ -1,4 +1,5 @@
 """Actor-context controls, including real Darwin process freshness. Enrollment is separate."""
+import subprocess
 from dataclasses import replace
 import json
 import os
@@ -147,7 +148,7 @@ def test_darwin_host_rechecks_live_native_process_and_rejects_reaped_child(tmp_p
     import subprocess
 
     with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
-                          stdin=subprocess.PIPE, cwd=tmp_path) as child:
+                          stdin=subprocess.PIPE, cwd=tmp_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
         try:
             proc = psutil.Process(child.pid)
             actor = native.VerifiedCodexExecActor(SID, str(tmp_path), proc.pid, proc.create_time(),

@@ -7,9 +7,11 @@ hook journals: it names files and journals nothing. Spawns no process.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+import shlex
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -17,6 +19,18 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 def _missed_agents(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, float]:
     """``{agent id: first miss time}`` of unattributed writes to ``paths`` logged to this run or a recent one."""
+    agents: Dict[str, float] = {}
+    for found in missed_writers(root, run_id, paths, unattributed_only=True).values():
+        for agent, at in found.items():
+            agents[agent] = min(at, agents.get(agent, at))
+    return agents
+
+
+def missed_writers(
+    root: Path, run_id: str, paths: Sequence[str], *, unattributed_only: bool = False
+) -> Dict[str, Dict[str, float]]:
+    """``{path: {agent id: first miss time}}`` of own-edit-miss rows for ``paths`` logged to this run or a recent
+    one; ``unattributed_only`` leaves out the in-place shell-edit rows."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
@@ -27,11 +41,11 @@ def _missed_agents(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, f
         "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
     )
     wanted = set(paths)
-    agents: Dict[str, float] = {}
+    writers: Dict[str, Dict[str, float]] = {}
     for rdir in [record_dir(root, run_id), *(d for _name, d in recent)]:
         raw = call_io_scope.read_bytes(rdir / MISS_FILE)
         for line in (raw or b"").splitlines():
-            if b"unattributed" not in line:
+            if unattributed_only and b"unattributed" not in line:
                 continue
             try:
                 row = json.loads(line)
@@ -41,8 +55,9 @@ def _missed_agents(root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, f
                 continue
             agent, at = row.get("agent_id"), row.get("at")
             if isinstance(agent, str) and isinstance(at, (int, float)):
+                agents = writers.setdefault(row["path"], {})
                 agents[agent] = min(at, agents.get(agent, at))
-    return agents
+    return writers
 
 
 def _transcript_edits(root: Path, transcript: Path, paths: Sequence[str]) -> List[Tuple[str, str, str, str, bool]]:
@@ -144,6 +159,125 @@ def _heredocs(command: str) -> Tuple[str, List[Tuple[str, str]]]:
     return "\n".join(shell), docs
 
 
+_PYTHON_STDIN_RE = re.compile(  # the heredoc is the program only with no script file, -c or -m
+    r"(?:^|[;&|(\s/])python[\d.]*(?:[ \t]+-[BEIOPSqsu]+)*(?:[ \t]+-(?![\w-])(?P<args>[^<|;&>]*))?[ \t]*<<-?[ \t]*['\"]"
+)
+_INERT_MODULES = frozenset({"ast", "collections", "datetime", "difflib", "glob", "hashlib", "itertools", "json",
+                            "math", "os", "pathlib", "re", "sys", "textwrap", "yaml"})
+_INERT_OS = frozenset({"environ", "getcwd", "getenv", "listdir", "path", "sep", "stat", "walk"})
+_EXPANDS_RE = re.compile(r"[$`*?\[{]|^~")
+
+
+def _shell_value(word: str, shell: str) -> Optional[str]:
+    """``word`` with a ``$VAR`` expanded from the command's one literal assignment of it; None when the shell
+    could expand it any further."""
+    found = re.fullmatch(r"\$\{?(\w+)\}?", word)
+    if not found:
+        return None if _EXPANDS_RE.search(word) else word
+    values = re.findall(
+        rf"""(?:^|[;&\n])[ \t]*(?:export[ \t]+)?{found[1]}=("[^"\n]*"|'[^'\n]*'|[^\s;&|]*)""", shell
+    )
+    value = values[0].strip("\"'") if len(values) == 1 else "$"
+    return None if _EXPANDS_RE.search(value) else value
+
+
+def _script_targets(opening: str, body: str, shell: str) -> Optional[List[str]]:
+    """Every file the quoted-heredoc Python script ``body`` writes, or None when any write cannot be followed."""
+    launch = _PYTHON_STDIN_RE.search(opening)
+    if launch is None:
+        return None
+    try:
+        tree = ast.parse(body)
+        argv = ["-", *(_shell_value(w, shell) for w in shlex.split(launch["args"] or ""))]
+    except (SyntaxError, ValueError):
+        return None
+    nodes = list(ast.walk(tree))
+    stores = Counter(n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
+    stores.update(n.arg for n in nodes if isinstance(n, ast.arg))
+    bound: Dict[str, "ast.expr"] = {}
+    for n in nodes:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            bound[n.targets[0].id] = n.value
+        elif isinstance(n, ast.withitem) and isinstance(n.optional_vars, ast.Name):
+            bound[n.optional_vars.id] = n.context_expr
+
+    def value(node: object, depth: int = 0) -> Optional[str]:
+        if depth > 4:
+            return None
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else None
+        if isinstance(node, ast.Name):
+            return value(bound.get(node.id), depth + 1) if stores[node.id] == 1 else None
+        if isinstance(node, ast.Subscript) and ast.unparse(node.value) == "sys.argv":
+            index = node.slice.value if isinstance(node.slice, ast.Constant) else None
+            return argv[index] if isinstance(index, int) and 0 <= index < len(argv) else None
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in ("Path", "pathlib.Path") and len(node.args) == 1:
+            return value(node.args[0], depth + 1)
+        return None
+
+    def is_open(node: object) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        return (isinstance(func, ast.Name) and func.id == "open") or (
+            isinstance(func, ast.Attribute) and func.attr == "open"
+        )
+
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    targets: List[str] = []
+    for n in nodes:
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""]
+            if any(m.split(".")[0] not in _INERT_MODULES for m in names):
+                return None
+            if any(m.split(".")[0] == "os" for m in names) and (
+                isinstance(n, ast.ImportFrom) or any(a.asname for a in n.names)
+            ):
+                return None
+        elif isinstance(n, ast.Name):
+            if n.id in ("exec", "eval", "compile", "getattr", "__import__") or n.id == "open" and id(n) not in called:
+                return None
+        elif isinstance(n, ast.Attribute):
+            if isinstance(n.value, ast.Name) and n.value.id == "os" and n.attr not in _INERT_OS:
+                return None
+            if n.attr in ("open", "write", "writelines", "write_text", "write_bytes") and id(n) not in called:
+                return None
+            if n.attr in ("rename", "unlink", "rmdir", "touch", "symlink_to", "hardlink_to"):
+                return None
+        elif isinstance(n, ast.Call):
+            func = n.func
+            attr = func.attr if isinstance(func, ast.Attribute) else ""
+            if attr == "replace" and len(n.args) < 2:
+                return None
+            target: Optional["ast.expr"] = None
+            if is_open(n):
+                plain = isinstance(func, ast.Name)
+                position = 1 if plain else 0
+                mode = next((k.value for k in n.keywords if k.arg == "mode"), None)
+                mode = mode or (n.args[position] if len(n.args) > position else None)
+                text = "r" if mode is None else value(mode)
+                if text is not None and not set(text) & set("wax+"):
+                    continue
+                target = (n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "file"), None)) \
+                    if plain else func.value
+            elif attr in ("write_text", "write_bytes"):
+                target = func.value
+            elif attr in ("write", "writelines"):
+                receiver = func.value
+                if isinstance(receiver, ast.Name) and stores[receiver.id] == 1:
+                    receiver = bound.get(receiver.id)
+                if is_open(receiver) or (receiver is not None and ast.unparse(receiver) in ("sys.stdout", "sys.stderr")):
+                    continue
+                return None
+            else:
+                continue
+            path = value(target)
+            if path is None:
+                return None
+            targets.append(os.path.normpath(path).replace("\\", "/"))
+    return targets
+
+
 def _named(rel: str, root: Path, cwds: Sequence[str]) -> "re.Pattern[str]":
     """Matches ``rel`` as written from the root or from any of ``cwds``."""
     target = os.path.join(str(root), rel)
@@ -183,7 +317,9 @@ def _writes(command: str, name: "re.Pattern[str]") -> bool:
     for opening, body in docs:
         if _INTERPRETER_RE.search(opening):
             if mentioned and _CODE_WRITES_RE.search(body):
-                return True
+                targets = _script_targets(opening, body, shell)
+                if targets is None or any(name.search(t) for t in targets):
+                    return True
         elif _SHELL_RE.search(opening) and _writes(body, name):
             return True
         elif re.search(r"\b(?:git[ \t]+apply|patch)\b", opening) and name.search(body):
@@ -241,10 +377,14 @@ def shell_writes(root: Path, run_id: str, paths: Sequence[str]) -> Set[str]:
             if hit is None or (hit[0] not in lineage and agent not in run_write_prints._bound_agents(root, run_id)):
                 continue
             for command, cwd in _shell_calls(hit[1]):
+                # Every spelling `_named` matches ends in the file's name; parsing a command without it costs seconds.
+                named = [p for p in paths if p not in found and p.rpartition("/")[2] in command]
+                if not named:
+                    continue
                 cwds = [cwd or str(root)]
                 for target in _CD_RE.findall(command):
                     cwds.append(os.path.normpath(os.path.join(cwds[-1], os.path.expanduser(target.strip("\"'")))))
-                found.update(p for p in paths if p not in found and _writes(command, _named(p, root, cwds)))
+                found.update(p for p in named if _writes(command, _named(p, root, cwds)))
         except Exception:  # noqa: BLE001 -- one unreadable transcript names nothing
             continue
     return found

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -537,7 +538,7 @@ def _live_refire(root, run_id, sizing=SIZING, live=True):
 
     from coordinator_core.ops.dispatch_emit import run_token
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _write_submission(root, run_id, session_id="other", tool_use_id="zz", sizing_rel=sizing)
     old = time.time() - 6 * 3600
     os.utime(root / "scratch" / "warp" / run_id, (old, old))
@@ -877,7 +878,7 @@ def _token_of_ask(root, run_id, text, session="sess1", minted_at=None):
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / "scratch" / "warp" / run_id).mkdir(parents=True, exist_ok=True)
     run_token.mint(
         root, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id=session, marker=True,

@@ -34,7 +34,6 @@ NO_COLD_FORM = {
     "destructive-git-orphan": "resolves the reset target and counts lost commits with git rev-parse / rev-list, which needs the object store",
     "guard-heavy-command-admission": "denies by caller identity and measured host load, which no command text carries",
     "check-test-suite-invocation": "a 470ms process-time check on the sentinel, over the 200ms cold budget",
-    "deploy-dirty-tree": "judges the deploy source's dirt with git status, which needs a spawn",
     "stale-write": "compares the target against the session's recorded read hash, a per-session store the cold chain never loads",
 }
 #: Table guards whose cold form errs open on a shape that needs a process: guard -> the shape. Reported, never dropped.
@@ -51,14 +50,25 @@ _FILL_WORDS = frozenset({
 _SYMLINK_WRITE_WORDS = frozenset({"cp", "install", "ditto", "tee", "ln", "rsync"})
 _SCAN_WORDS = frozenset({"find", "rg", "grep", "egrep", "fgrep", "fd", "fdfind", "du"})
 _PYTEST_WORDS = frozenset({"pytest", "py.test"})
+_GREP_WORDS = frozenset({"grep", "egrep", "fgrep", "ggrep", "rg", "ripgrep", "claude"})
 _REVERT_VERBS = frozenset({"checkout", "restore", "reset", "stash", "switch"})
 _EDITOR_MARKS = ("unrealeditor", "ue5editor", "shadercompileworker", "livecodingconsole", "unrealtraceserver")
 _SCRIPT_MARKS = (".sh", ".bash", ".ps1", ".py", ".cmd", ".bat")
-_DETACH_MARKS = ("nohup", "setsid", "disown", "start-process", "saps")
+_DETACH_MARKS = ("nohup", "setsid", "disown", "start-process", "saps", "start", "sajb", "-asjob")
 # A lone `&` backgrounds; `&&`, `2>&1` and `&>` do not.
 _LONE_AMP = re.compile(r"(?<![&>])&(?![&>])")
 _KILL_MARKS = ("kill", "stop-process", "spps", "fuser", ".sh", ".bash", ".ps1", ".py")
 _PATCH_MARKERS = ("*** Add File:", "*** Move to:")
+# invariant: a superset of the drive-root shell guard's sinks (_write_bump_sink_shapes heads, redirects, out flags and
+# temp-variable assignments), so a main session's command that could create a path is never screened out.
+_CREATE_WORDS = frozenset({
+    "mkdir", "md", "ni", "new-item", "tee", "cp", "mv", "install", "sed", "rsync", "tar",
+    "set-content", "add-content", "copy-item", "move-item", "out-file", "tee-object",
+})
+_CREATE_MARKS = (
+    ">", " -o", "\t-o", "\n-o", "--out", "--basetemp",
+    "tmp=", "tmpdir=", "temp=", "temproot=", "env:tmp", "env:temp", "env:pytest_debug", "setenvironmentvariable",
+)
 # The command shapes that may write a file; the host shim records an unanswered engine only for these.
 _SHELL_WRITE_MARKS = (">", "tee", "<<", "-c", "sed", "cp", "mv", " -e", " -E", " -C", " -s", " - ", "--eval")
 
@@ -207,8 +217,11 @@ SHELL_GUARDS: Tuple[ShellGuard, ...] = (
     ShellGuard("block-editor-kill-by-name", lambda w, t, sub: _any_in(t, _EDITOR_MARKS) or _any_in(t, _SCRIPT_MARKS), _check_in("block-editor-kill-by-name")),
     ShellGuard("deny-kill-by-port-or-tree", lambda w, t, sub: _any_in(t, _KILL_MARKS), _check_in("deny-kill-by-port-or-tree")),
     ShellGuard("refuse-unrecordable-detached-spawn", lambda w, t, sub: _any_in(t, _DETACH_MARKS) or bool(_LONE_AMP.search(t)),_check_in("refuse-unrecordable-detached-spawn")),
-    ShellGuard("block-drive-root-new-dir-bash-write", lambda w, t, sub: sub and ("/" in t or "\\" in t), _check_in("block-drive-root-new-dir-bash-write")),
-    ShellGuard("block-symlink-escape-bash-write", lambda w, t, sub: bool(w & _SYMLINK_WRITE_WORDS) or ">" in t, _check_in("block-symlink-escape-bash-write")),
+    ShellGuard("block-drive-root-new-dir-bash-write", lambda w, t, sub: ("/" in t or "\\" in t) and (sub or bool(w & _CREATE_WORDS) or _any_in(t, _CREATE_MARKS)), _check_in("block-drive-root-new-dir-bash-write")),
+    ShellGuard("guard-recursive-grep-repo-root", lambda w, t, sub: bool(w & _GREP_WORDS), _check_in("guard-recursive-grep-repo-root")),
+    ShellGuard("guard-self-clone-into-repo", lambda w, t, sub: "git" in w and "clone" in w, _check_in("guard-self-clone-into-repo")),
+    ShellGuard("block-symlink-escape-bash-write",lambda w, t, sub: bool(w & _SYMLINK_WRITE_WORDS) or ">" in t, _check_in("block-symlink-escape-bash-write")),
+    ShellGuard("guard-ue-automation-nullrhi", lambda w, t, sub: "unrealeditor" in t, _check_in("guard-ue-automation-nullrhi")),
 )
 _BY_NAME = {guard.name: guard for guard in SHELL_GUARDS}
 #: The deny-class shell guard ids the cold chain evaluates (the advisory branch guard is not one).

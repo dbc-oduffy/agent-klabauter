@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core._data_root import engine_data_root
 from coordinator_core.host_hooks import shim
 from coordinator_core.session import xs_lane_budget
@@ -18,7 +19,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root, *args):
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                    check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 
@@ -31,10 +32,10 @@ def repo(tmp_path, monkeypatch):
         (root / f"f{i}.txt").write_text("a\n" * 5)
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "base")
-    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+    base = git_setup.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
                           creationflags=_NO_WINDOW).stdout.strip()
     for i in range(3):
-        (root / f"f{i}.txt").write_text("b\n" * 40)
+        (root / f"f{i}.txt").write_text("b\n" * (xs_lane_budget.BUDGET_LINES // 2))
     monkeypatch.setattr(xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
     # The dirt above is every session's own hand edit: the lane record attributes it to the caller.
     monkeypatch.setattr(

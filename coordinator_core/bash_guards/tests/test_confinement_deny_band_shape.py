@@ -81,6 +81,7 @@ below pins as its own live-derived coverage assertion).
 from __future__ import annotations
 
 import tempfile
+import types
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -147,8 +148,34 @@ def _noncanonical_branch_hazard_setup(
     return {_CWD_OVERRIDE_KEY: root}
 
 
-#: Five firing rows (module docstring point 2) topping up the five
-#: CONFINEMENT_DENY guards `guard_message_corpus.CONFINEMENT_ROWS` leaves
+def _codex_win32_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-codex-exec-windows-sandbox` speaks only on win32 and without its override."""
+    from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    mp.delenv(guard.OVERRIDE_KEY, raising=False)
+    return {}
+
+
+def _msys_win32_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-msys-ps-wait` speaks only on win32."""
+    from coordinator_core.bash_guards import guard_msys_ps_wait as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    return {}
+
+
+def _clone_into_work_tree_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Make the row's cwd a work tree; withhold the registry scratch-root exemption."""
+    from coordinator_core.bash_guards import guard_self_clone_into_repo as guard
+
+    (scratch_dir / ".git").mkdir()
+    mp.setattr(guard, "_scratch_root", lambda: None)
+    return {}
+
+
+#: Firing rows (module docstring point 2) topping up the CONFINEMENT_DENY
+#: guards `guard_message_corpus.CONFINEMENT_ROWS` leaves
 #: control-only, per that module's own "C3c" drift-fix comment. Verified
 #: live against this tree before being pinned here (each command below was
 #: run directly against the guard's own `check()` and confirmed to deny/
@@ -252,6 +279,49 @@ _EXTRA_FIRING_ROWS: List[CorpusRow] = [
         GuardBand.CONFINEMENT_DENY,
         False,
         setup=lambda scratch_dir, mp: _post_executor_setup(scratch_dir, runs_so_far=1),
+    ),
+    CorpusRow(
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-fire",
+        "doctrine-guard-break-glass",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-fire",
+        "grep -rn shape-probe .",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-fire",
+        "git clone https://example.invalid/r.git shape-probe",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_clone_into_work_tree_setup,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-fire",
+        "until ! ps -ef | grep -q runner; do sleep 5; done",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_msys_win32_setup,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-fire",
+        "codex exec shape-probe",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_codex_win32_setup,
     ),
 ]
 

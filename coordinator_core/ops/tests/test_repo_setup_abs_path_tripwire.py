@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import repo_setup as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.session.guard_concrete_path_citations import scan_repo
 from coordinator_core.ops.tests.test_repo_setup import _git_init, sandbox  # noqa: F401  (fixture)
 
@@ -26,10 +27,11 @@ ROOT_LINE = 'DATA_ROOT = "D:/data/cache"'
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
         capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

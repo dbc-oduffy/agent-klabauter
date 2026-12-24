@@ -8,7 +8,9 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 BARE = "tests/test_live_cell.py"
 GIT = ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
@@ -22,12 +24,12 @@ def _write(path: Path, text: str) -> None:
 def _repo(tmp_path: Path, subs: tuple[str, ...] = ("naked-vs-coordinator",)) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    init_repo_from_template(repo)
     for sub in subs:
         _write(repo / sub / "pyproject.toml", "[tool.pytest.ini_options]\n")
         _write(repo / sub / "tests" / "test_live_cell.py", "def test_live_cell():\n    assert True\n")
-    subprocess.run([*GIT, "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True)
+    git_setup.run([*GIT, "-C", str(repo), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return repo
 
 
@@ -65,8 +67,8 @@ def test_ambiguous_bare_path_is_never_guessed(tmp_path):
 def test_a_failing_subproject_test_is_named_repo_relative(tmp_path):
     repo = _repo(tmp_path)
     _write(repo / "naked-vs-coordinator" / "tests" / "test_red.py", "def test_red():\n    assert False\n")
-    subprocess.run([*GIT, "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", "red"], check=True)
+    git_setup.run([*GIT, "-C", str(repo), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "-C", str(repo), "commit", "-qm", "red"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     data = _leg(repo, tmp_path / "leg.json", "tests/test_red.py")
     assert data["tests_failed"] == 1
     assert data["failing"] == ["naked-vs-coordinator/tests/test_red.py::test_red"]

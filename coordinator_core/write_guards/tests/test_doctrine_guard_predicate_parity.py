@@ -51,6 +51,8 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     content.mkdir()
     (repo / ".git").mkdir(parents=True)
     bases = {"content": content, "home": home / ".claude", "repo": repo}
+    for _guard in ("EDITS", "BASH-WRITE"):  # the shipped default is warn; these rows test the operator's strict level
+        monkeypatch.setenv(f"MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-{_guard}", "strict")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -200,6 +202,7 @@ def test_exact_template_edit_payload_is_denied_through_the_engine_entry(tmp_path
         COORDINATOR_SETTINGS_HOME=str(settings),
         PYTHONPATH=str(_REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
     )
+    env["MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-EDITS"] = "strict"
     proc = subprocess.run(
         [sys.executable, "-m", "coordinator_core.write_guards", "--cwd", str(repo)],
         input=json.dumps(payload),

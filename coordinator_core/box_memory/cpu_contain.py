@@ -83,7 +83,7 @@ def contain(
     `action` is prefixed "would_". A refused action reports `ok` False and never raises."""
     if not saturated:
         return []
-    names = {str(n).strip().lower() for n in (protected or ()) if str(n).strip()}
+    names = {str(n).strip().lower().removesuffix(".exe") for n in (protected or ()) if str(n).strip()}
     protected_set = protected_pids(self_pid)
     actions: List[dict] = []
     for row in rows or ():

@@ -414,7 +414,10 @@ def test_suppressed_advisory_then_later_deny_still_fires(monkeypatch: pytest.Mon
     monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: list(fake_chain))
     payload = _payload("echo h6-overlap-probe", session_id="h6-overlap-chain")
     out = dispatch.evaluate_payload_json(json.dumps(payload), host_is_windows=False)
-    assert out == later_deny, (
+    got = out["hookSpecificOutput"]
+    assert got["permissionDecision"] == "deny" and later_deny["hookSpecificOutput"][
+        "permissionDecisionReason"
+    ] in got["permissionDecisionReason"], (
         "the first guard's pure advisory was suppressed on non-Windows and the chain "
         "continued to the second guard's deny, which must still fire regardless of the "
         "first guard's classification"

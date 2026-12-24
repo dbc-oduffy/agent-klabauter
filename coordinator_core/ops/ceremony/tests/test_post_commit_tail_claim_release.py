@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import subprocess
 from pathlib import Path
@@ -28,7 +29,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

@@ -15,15 +15,15 @@ CHILD_A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 CHILD_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
 
-def _rec(child, provider, model, usage, request, stamp="2026-12-10T10:00:00+00:00", kind="coordinator_usage"):
-    return {
-        "type": kind,
-        "timestamp": stamp,
-        "payload": {
-            "session_id": child, "parent_session_id": PARENT, "request_id": request, "provider": provider,
-            "model": model, "usage_format": "coordinator-canonical-v1", "usage": usage,
-        },
+def _rec(child, provider, model, usage, request, stamp="2026-12-10T10:00:00+00:00", kind="coordinator_usage",
+         run_id="r"):
+    payload = {
+        "session_id": child, "parent_session_id": PARENT, "request_id": request, "provider": provider,
+        "model": model, "usage_format": "coordinator-canonical-v1", "usage": usage,
     }
+    if run_id:
+        payload["run_id"] = run_id
+    return {"type": kind, "timestamp": stamp, "payload": payload}
 
 
 def _ledger(tmp_path: Path, records, raw_lines=()) -> Path:
@@ -44,7 +44,7 @@ def _usage(uncached, out, read, write=0):
 )
 def test_each_backend_yields_a_populated_record(tmp_path, provider, model):
     base = _ledger(tmp_path, [_rec(CHILD_A, provider, model, _usage(700, 50, 300), "fire:1")])
-    scan = host_usage.ledger_scan(PARENT, "run-1", ledger_dir=base)
+    scan = host_usage.ledger_scan(PARENT, "r", ledger_dir=base)
     assert scan is not None
     assert defects(scan) == []
     (agent,) = scan["agents"]
@@ -129,6 +129,31 @@ def test_unknown_model_is_labelled_and_counted_unpriced(tmp_path):
     assert scan["run_total"]["unpriced_tokens"] == 11
 
 
+def test_only_this_runs_records_count_and_unkeyed_are_unattributed(tmp_path):
+    records = [
+        _rec(CHILD_A, "codex", "gpt-5.5", _usage(10, 1, 0), "f:1"),
+        _rec(CHILD_B, "codex", "gpt-5.5", _usage(20, 1, 0), "f:2", run_id="other"),
+        _rec("cccccccc", "muse", "muse-1", _usage(30, 1, 0), "f:3", run_id=None),
+    ]
+    scan = host_usage.ledger_scan(PARENT, "r", ledger_dir=_ledger(tmp_path, records))
+    assert [a["agent_id"] for a in scan["agents"]] == [CHILD_A]
+    assert scan["run_total"]["input_tokens"] == 10
+    assert scan["unattributed_agents"] == 1
+
+
+def test_only_unkeyed_records_give_an_empty_scan_not_none(tmp_path):
+    records = [_rec(CHILD_A, "codex", "gpt-5.5", _usage(10, 1, 0), "f:1", run_id=None)]
+    scan = host_usage.ledger_scan(PARENT, "r", ledger_dir=_ledger(tmp_path, records))
+    assert scan["agents"] == [] and scan["unattributed_agents"] == 1
+    assert scan["run_total"]["total_tokens"] == 0
+
+
+def test_unpriced_only_model_totals_null_not_zero(tmp_path):
+    base = _ledger(tmp_path, [_rec(CHILD_A, "muse", "muse-nope", _usage(10, 1, 0), "f:1")])
+    scan = host_usage.ledger_scan(PARENT, "r", ledger_dir=base)
+    assert scan["by_model"]["muse-nope"]["usd"] is None and scan["run_total"]["usd"] is None
+
+
 def test_missing_ledger_and_unsafe_parent_return_none(tmp_path):
     assert host_usage.ledger_scan(PARENT, "r", ledger_dir=tmp_path) is None
     assert host_usage.ledger_scan("../escape", "r", ledger_dir=tmp_path) is None
@@ -144,3 +169,17 @@ def test_default_ledger_dir_is_settings_home(tmp_path, monkeypatch):
     )
     scan = host_usage.ledger_scan(PARENT, "r")
     assert scan is not None and scan["run_total"]["input_tokens"] == 4
+
+
+def test_claude_one_hour_cache_writes_price_above_five_minute_writes(tmp_path):
+    model = "claude-opus-5-6"
+    short = _usage(0, 0, 0, write=1_000_000)
+    long = {**short, "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}
+    base = _ledger(tmp_path, [
+        _rec(CHILD_A, "claude", model, short, "f:1"),
+        _rec(CHILD_B, "claude", model, long, "f:2"),
+    ])
+    scan = host_usage.ledger_scan(PARENT, "r", ledger_dir=base)
+    by_id = {a["agent_id"]: a for a in scan["agents"]}
+    assert by_id[CHILD_A]["usd"] == pytest.approx(4 * 1.25)
+    assert by_id[CHILD_B]["usd"] == pytest.approx(4 * 2.0)

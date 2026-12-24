@@ -26,7 +26,7 @@ def _record(**extra):
 
 @pytest.fixture
 def dead_pid():
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     child.wait()
     return child.pid
 

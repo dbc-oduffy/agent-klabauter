@@ -16,6 +16,7 @@ import pytest
 from coordinator_core import protected_rm_target
 from coordinator_core.bash_guards import destructive_rm_support
 from coordinator_core.hooks.event_dispatch import dispatch_event
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -56,7 +57,7 @@ def world(tmp_path, monkeypatch):
         d.mkdir(parents=True, exist_ok=True)
     (repo / "docs" / "a.md").write_text("a\n")
     (home / "note.txt").write_text("a\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(repo),
         check=True,

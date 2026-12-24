@@ -1045,6 +1045,8 @@ def _holdings(
                 "image": image, "bytes": int(held * 1024 * 1024),
                 "_pool_net_bytes": int(pool_net * 1024 * 1024), "ts": line.get("ts"),
             })
+            if line.get("command_key") is not None:
+                out[-1]["command_key"] = line["command_key"]
     for row in grants:
         if "_used_mb" in row:
             row["bytes"] = max(0, row["bytes"] - int(row.pop("_used_mb") * 1024 * 1024))
@@ -1187,7 +1189,7 @@ def default_cpu_budget() -> int:
 
 def reserved_cores(
     path, alive_fn=pid_alive, create_time_fn=pid_create_time, image_fn=pid_image, now_fn=None,
-    *, exclude_key=None, exclude_pid=None,
+    *, exclude_key=None, exclude_pid=None, exclude_pids=(),
 ) -> int:
     """Sum of declared cores (absent = 1) over START rows with no END that still hold a pid.
 
@@ -1197,7 +1199,7 @@ def reserved_cores(
     is dropped once the leg's own row (``<run>``) is live, and rows held by the same pid set count
     once at their widest. ``exclude_key`` is a (session_id, run) to leave out, for a caller
     re-checking its own row; ``exclude_pid`` leaves out every row held by that pid, for a stage
-    admitting under its driver's reservation. Slot grants name no cores and count 0.
+    admitting under its driver's reservation; ``exclude_pids`` does the same for each pid listed. Slot grants name no cores and count 0.
 
     A workflow agent holds two rows, the supervisor's ``<run>:<pid>`` and the child's ``<run>``
     (``_agent_identity``); together they count the larger of their declared cores once.
@@ -1216,7 +1218,7 @@ def reserved_cores(
         if isinstance(peak, bool) or not isinstance(peak, (int, float)) or peak <= 0:
             continue
         held = frozenset(pid for pid in line.get("pids") or [] if _safe_holds(line, pid, alive_fn, create_time_fn, image_fn, now_fn))
-        if held and not (exclude_pid is not None and exclude_pid in held):
+        if held and not (exclude_pid is not None and exclude_pid in held) and held.isdisjoint(exclude_pids):
             live[key] = (held, _line_cores(line), unit)
     runs = {run for _, run in live}
     by_unit: dict = {}
@@ -1472,7 +1474,8 @@ def _append_admission(admission_path, line: dict) -> None:
 class AdmitVerdict:
     """Admission decision with the memory clauses and the CPU axis exposed.
 
-    ``admit`` is false when any axis fails; ``cpu_ok`` is true for a pure memory check.
+    ``admit`` is false when a memory clause fails. ``cpu_ok`` is advisory and never refuses;
+    it is true for a pure memory check.
     """
 
     admit: bool
@@ -1486,10 +1489,24 @@ class AdmitVerdict:
     measured_avail_bytes: int | None = None
     reserved_bytes: int | None = None
     commit_headroom_bytes: int | None = None
+    readback: dict | None = None
+
+    @property
+    def readback_text(self) -> str:
+        """Empty without a ``readback``; otherwise its one ``readback:`` clause."""
+        if not self.readback:
+            return ""
+        caller = self.readback["caller"]
+        held = ", ".join(
+            f"{c['source']} {c['class']} {c['gib']}GiB" for c in self.readback["contributors"]) or "none"
+        return (
+            f"readback: caller pid={caller['pid']} run={caller['run']} key={caller['command_key']}"
+            f" ancestry={caller['ancestry']}; contributors: {held}; charged {self.readback['charged_gib']}GiB"
+        )
 
     @property
     def hold_reason(self) -> str:
-        """Empty when admitted; otherwise one clause per failed axis, the CPU axis starting ``cpu:``."""
+        """Empty when admitted; otherwise one clause per failed memory axis."""
         if self.admit:
             return ""
         parts = []
@@ -1497,19 +1514,24 @@ class AdmitVerdict:
             parts.append("memory: available below need")
         if not self.commit_ok:
             parts.append("commit: over limit")
-        if not self.cpu_ok:
-            parts.append(
-                f"cpu: declared {self.declared_cores} + reserved {self.reserved_cores} cores"
-                f" > budget {self.cpu_budget}"
-            )
         return "HOLD " + "; ".join(parts)
+
+    @property
+    def cpu_advisory_text(self) -> str:
+        """Empty when the summed cores fit the budget; otherwise the ``cpu advisory:`` line to report."""
+        if self.cpu_ok:
+            return ""
+        return (
+            f"cpu advisory: declared {self.declared_cores} + reserved {self.reserved_cores} cores"
+            f" > budget {self.cpu_budget}"
+        )
 
 
 def _with_cpu_axis(verdict: AdmitVerdict, declared: int, reserved: int, budget: int | None) -> AdmitVerdict:
-    """Fold the CPU axis into a memory verdict.
+    """Record the CPU axis on a memory verdict without changing ``admit``.
 
     Answers "do these legs' summed cores fit the box?". A leg alone on the box (nothing else
-    reserved) always fits, so an over-wide declaration never refuses legitimate work forever.
+    reserved) always fits.
     """
     import dataclasses
 
@@ -1517,9 +1539,110 @@ def _with_cpu_axis(verdict: AdmitVerdict, declared: int, reserved: int, budget: 
     budget = default_cpu_budget() if budget is None else budget
     cpu_ok = reserved == 0 or declared + reserved <= budget
     return dataclasses.replace(
-        verdict, admit=verdict.admit and cpu_ok, cpu_ok=cpu_ok,
+        verdict, cpu_ok=cpu_ok,
         declared_cores=declared, reserved_cores=reserved, cpu_budget=budget,
     )
+
+
+_MAX_ANCESTOR_HOPS = 16
+
+
+def ancestor_pids(pid: int, parent_fn=parent_pid, create_time_fn=pid_create_time) -> list[int]:
+    """Live ancestors of ``pid``, nearest first, at most ``_MAX_ANCESTOR_HOPS`` hops.
+
+    Each parent must be readable and born no later than its child (a later birth is a reused pid);
+    the climb stops at the first hop that fails. Never raises: a failure yields what was verified.
+    """
+    out: list[int] = []
+    try:
+        current, born = pid, create_time_fn(pid)
+        for _ in range(_MAX_ANCESTOR_HOPS):
+            parent = parent_fn(current)
+            if born is None or parent is None or parent <= 0 or parent == current or parent in out:
+                break
+            parent_born = create_time_fn(parent)
+            if parent_born is None or parent_born > born + _CREATE_TIME_TOLERANCE_S:
+                break
+            out.append(parent)
+            current, born = parent, parent_born
+    except Exception:
+        pass
+    return out
+
+
+def _row_matches_key(row: dict, key: str) -> bool:
+    """Whether a holding row belongs to ``key``: run ``key`` or ``<key>:<pid>``, or command_key ``key``."""
+    return row.get("run") in (key, f"{key}:{row['pid']}") or row.get("command_key") == key
+
+
+def ancestor_credit(
+    admission_path, key: str, pid: int, peak_bytes: int, *, parent_fn=parent_pid, **reserved_kwargs,
+) -> tuple[int, dict]:
+    """Bytes held by an ancestor of ``pid`` for the same ``key`` that a ``peak_bytes`` request is not charged again.
+
+    The credit is ``min(held, peak_bytes)``, so parent R plus child C counts ``max(R, C)`` once. A row
+    matches when its run is ``key`` or ``<key>:<pid>`` or its command_key is ``key``, its pid is a
+    verified ancestor, and it still counts toward admission. Caller holds the admission lock. Any failure
+    credits 0 (the reservation then counts as foreign).
+    Returns ``(credit, {"ancestors": [...], "credited_pids": [...]})``.
+    """
+    import time
+
+    try:
+        create_time_fn = reserved_kwargs.get("create_time_fn", pid_create_time)
+        ancestors = ancestor_pids(pid, parent_fn, create_time_fn)
+        if not ancestors:
+            return 0, {"ancestors": [], "credited_pids": []}
+        now_fn = reserved_kwargs.get("now_fn") or time.time
+        rows = _holdings(
+            admission_path, reserved_kwargs.get("rss_fn", tree_rss_mb),
+            reserved_kwargs.get("alive_fn", pid_alive), create_time_fn,
+            reserved_kwargs.get("image_fn", pid_image), now_fn)
+        now = now_fn()
+        held = [
+            r for r in rows
+            if r["pid"] in ancestors and _counts_toward_admission(r, now) and _row_matches_key(r, key)
+        ]
+        credit = max(0, min(sum(r["bytes"] for r in held), int(peak_bytes)))
+        return credit, {"ancestors": ancestors, "credited_pids": sorted({r["pid"] for r in held})}
+    except Exception:
+        return 0, {"ancestors": [], "credited_pids": []}
+
+
+def build_readback(
+    rows: list, now: float, *, pid: int, run: str, command_key: str, ancestors: list, credited_pids: list,
+    own_rows: list, need_bytes: int, status: MemoryStatus, credited_bytes: int,
+) -> dict:
+    """The typed refusal readback over ``_holdings`` ``rows``; additive data, never changes a verdict.
+
+    ``status`` is the reading already net of reservations. Returns ``caller`` {pid, run, command_key,
+    ancestry}, ``contributors`` [{source, class, gib}] (every row holding bytes that
+    ``_counts_toward_admission``; class ``own``, ``credited-ancestor`` or ``foreign``), ``charged_gib``
+    (their sum less ``credited_bytes``), ``need_gib`` and ``free_gib``.
+    """
+    contributors, total = [], 0
+    for r in rows:
+        if r["bytes"] <= 0 or not _counts_toward_admission(r, now):
+            continue
+        if r in own_rows:
+            kind = "own"
+        elif r["pid"] in credited_pids and _row_matches_key(r, command_key):
+            kind = "credited-ancestor"
+        else:
+            kind = "foreign"
+        total += r["bytes"]
+        holder = "grant" if r["pid"] is None else f"pid={r['pid']}"
+        contributors.append({
+            "source": f"{r.get('session_id')} {r.get('run')} {holder}", "class": kind,
+            "gib": round(r["bytes"] / GIB, 2),
+        })
+    return {
+        "caller": {"pid": pid, "run": run, "command_key": command_key, "ancestry": list(ancestors)},
+        "contributors": contributors,
+        "charged_gib": round(max(0, total - credited_bytes) / GIB, 2),
+        "need_gib": round(need_bytes / GIB, 2),
+        "free_gib": round(status.avail_phys / GIB, 2),
+    }
 
 
 @contextlib.contextmanager

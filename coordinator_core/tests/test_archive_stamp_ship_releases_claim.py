@@ -9,6 +9,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 import coordinator_core.ops.handoff_archive_transition  # noqa: F401
@@ -47,7 +48,7 @@ def _git(
         and "Session-Id:" not in args_list[2]
     ):
         args_list[2] = f"{args_list[2]}\n\nSession-Id: {session_id}"
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args_list],
         capture_output=True,
         text=True,

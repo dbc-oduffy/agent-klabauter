@@ -48,7 +48,7 @@ def repo(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
 
 
 def _is_v4(repo: Path) -> bool:
-    return (repo / ".git" / "index").read_bytes()[4:8] == b"\x00\x00\x00"
+    return (repo / ".git" / "index").read_bytes()[4:8] == b"\x00\x00\x00\x04"
 
 
 def _blob(repo: Path, text: str) -> str:

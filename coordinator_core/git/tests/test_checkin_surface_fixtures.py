@@ -56,13 +56,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from coordinator_core.git.tests.conftest import REAL_GITATTRIBUTES  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, *, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

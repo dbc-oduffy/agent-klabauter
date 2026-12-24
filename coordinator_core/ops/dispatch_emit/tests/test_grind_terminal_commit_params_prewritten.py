@@ -27,7 +27,7 @@ def test_prompt_orders_the_prewrite_before_the_one_bare_land_run_segment():
     land = call.index("coordinator-invoke dispatch.land_run --params-file ")
     assert pre < land
     assert "_shq(ROOT)" in call and "--run-id ' + (RID)" in call.replace("' + RID", "' + (RID)")
-    assert call.count("coordinator-invoke") == 1
+    assert call.count("\\ncoordinator-invoke ") == 1
     assert "If command 1 exits non-zero, still run command 2" in call
     assert "the engine already wrote the params file" in call
     assert "pre-writes the params file" not in call

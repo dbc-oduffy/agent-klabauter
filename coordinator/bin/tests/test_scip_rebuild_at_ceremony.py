@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,6 +60,25 @@ def test_bad_ceremony_name_rejected_leading_dash(tool):
     # `[a-z0-9][a-z0-9_-]*` requires an alnum first character.
     result = tool.run("-handoff", Path("."))
     assert result.startswith("scip-rebuild: skipped -- invalid --ceremony name")
+
+
+def test_resolve_registry_key_reads_the_registry_without_spawning(tool, monkeypatch, tmp_path):
+    reader = _TOOL.parents[1] / "templates" / "bin" / "_machine_local.py"
+    (tmp_path / "bin").mkdir()
+    shutil.copy2(reader, tmp_path / "bin" / reader.name)
+    (tmp_path / "machine-local").mkdir()
+    (tmp_path / "machine-local" / "registry.toml").write_text('"demo.key" = "stored"\n', encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+
+    assert tool._resolve_registry_key("demo.key") == ("stored", None)
+    value, reason = tool._resolve_registry_key("demo.unset")
+    assert value is None and reason.startswith("registry key 'demo.unset' unresolved")
 
 
 def test_registry_key_missing_reader_skips(tool, monkeypatch, tmp_path):

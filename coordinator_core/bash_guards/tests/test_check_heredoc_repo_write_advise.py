@@ -141,6 +141,59 @@ class TestSilent:
         assert _enveloped(dc.check_heredoc_repo_write_advise)(cmd, "sess", None, str(tmp_path)) is None
 
 
+class TestOnlyCommittableTargetsAdvise:
+    """Both heredoc advisories, against a real repo root."""
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> str:
+        (tmp_path / "repo" / ".git").mkdir(parents=True)
+        (tmp_path / "other" / ".git").mkdir(parents=True)
+        return str(tmp_path / "repo")
+
+    @staticmethod
+    def _both(target: str, repo: str):
+        cat = "S=/elsewhere; cat > %s <<'EOF'\nx\nEOF" % target
+        py = _heredoc('open("%s", "w").write("x")' % target)
+        return (
+            dc.check_cat_heredoc_write_advise(cat, "sess", {"cwd": repo}, repo),
+            dc.check_heredoc_repo_write_advise(py, "sess", {"cwd": repo}, repo),
+        )
+
+    @pytest.mark.parametrize(
+        "target",
+        ["$S/t.json", "${S}/t.json", "`pwd`/t.json", "scratch/t.json", "tasks/scratch/t.json", "../outside/t.json",
+         ".coordinator-local/t.json", "scratch_t.json", "scratch_run/t.json", "scratch-hold/t.json"],
+    )
+    def test_silent(self, repo: str, target: str) -> None:
+        assert self._both(target, repo) == (None, None)
+
+    def test_silent_for_a_path_in_another_repo(self, repo: str) -> None:
+        assert self._both(repo.replace("\\", "/") + "/../other/t.json", repo) == (None, None)
+
+    @pytest.mark.parametrize(
+        "target",
+        ["docs/foo.md", "docs/scratch.md", "docs/scratch_t.json", "docs/scratch-hold/t.json", "scratch-hold",
+         ".coordinator-local/memo-outbox/sent-records/a.json"],
+    )
+    def test_in_repo_target_still_advises(self, repo: str, target: str) -> None:
+        cat, py = self._both(target, repo)
+        assert cat is not None and py is not None
+
+    @pytest.mark.parametrize("directory", ["../outside", "scratch", '"$S"'])
+    def test_silent_after_cd_out_of_committable_paths(self, repo: str, directory: str) -> None:
+        cat = "cd %s && cat > t.json <<'EOF'\nx\nEOF" % directory
+        py = "cd %s && %s" % (directory, _heredoc('open("t.json", "w").write("x")'))
+        assert dc.check_cat_heredoc_write_advise(cat, "sess", {"cwd": repo}, repo) is None
+        assert dc.check_heredoc_repo_write_advise(py, "sess", {"cwd": repo}, repo) is None
+
+    def test_repo_checked_out_under_temp_still_advises(
+        self, repo: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TEMP", str(tmp_path))
+        cat, py = self._both("docs/foo.md", repo)
+        assert cat is not None and py is not None
+
+
 class TestClaudeMemoryExempt:
     @pytest.fixture
     def home(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:

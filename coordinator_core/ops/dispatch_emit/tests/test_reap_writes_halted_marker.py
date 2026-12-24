@@ -65,7 +65,7 @@ def _marker(root: Path, run_id: str) -> Path:
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_reaped_run_gains_an_abandoned_marker_that_the_commit_excludes(repo: Path) -> None:
+def test_reaped_run_gains_an_abandoned_marker_that_the_commit_carries(repo: Path) -> None:
     out = _reap(repo)
 
     assert STALE in out["reaped"]
@@ -74,7 +74,7 @@ def test_reaped_run_gains_an_abandoned_marker_that_the_commit_excludes(repo: Pat
     assert marker["sizing_rel"] == SIZING
     names = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
     assert f"state/run-evidence/2026-10/{STALE}/outcome.json" in names
-    assert not any(n.endswith("halted.json") for n in names)
+    assert f"state/warp/{STALE}/halted.json" in names
 
 
 @pytest.mark.spawns_process

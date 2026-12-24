@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -43,8 +44,9 @@ def _offences(rel: str, text: str) -> "list[str]":
 
 
 def _git_paths(*args: str) -> "list[str]":
-    out = subprocess.run(
-        ["git", "-C", str(_REPO), *args], capture_output=True, text=True, encoding="utf-8", check=True
+    out = git_setup.run(
+        ["git", "-C", str(_REPO), *args], capture_output=True, text=True, encoding="utf-8", check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     return [p for p in out.split("\0") if p and not p.startswith(_RECORD_DIRS) and p not in _RECORD_FILES]
 

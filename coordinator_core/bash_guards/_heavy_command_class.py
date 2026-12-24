@@ -774,7 +774,7 @@ def _engine_call(method: str, params: dict) -> Optional[dict]:
 
 
 def _admit_via_engine(
-    key: str, peak_gib: float, register_pid: Optional[int], session_id: str, cores: int = 1,
+    key: str, peak_gib: float, register_pid: Optional[int], session_id: str,
 ) -> SpawnAdmission:
     """The sandbox PermissionError arm of `admit_before_spawn`: the engine, which runs outside the
     sandbox, measures and reserves. A served error refuses; an unreachable engine admits with an
@@ -784,8 +784,6 @@ def _admit_via_engine(
         params["register_pid"] = register_pid
     if session_id:
         params["session_id"] = session_id
-    if cores != 1:
-        params["cores"] = cores
     reply = None if _IN_ENGINE.get() else _engine_call("box_memory.admit", params)
     if reply is None:
         _record_advisory(key, register_pid)
@@ -834,7 +832,7 @@ def admit_before_spawn(
     try:
         return _admit_local(key, default_peak_gib, host, register_pid, wait_kw, session_id, cores)
     except PermissionError:
-        return _admit_via_engine(key, float(default_peak_gib), register_pid, session_id, cores)
+        return _admit_via_engine(key, float(default_peak_gib), register_pid, session_id)
 
 
 def _own_grant_credit(host: Any, adm_path: Any, key: str, peak_gib: float, session_id: str) -> int:
@@ -886,7 +884,12 @@ def _with_readback(
             return verdict
         rows = host._holdings(
             adm_path, host.tree_rss_mb, host.pid_alive, host.pid_create_time, host.pid_image, time.time)
-        own_rows = [r for r in rows if own_credit > 0 and r["pid"] is None and r["run"] == key]
+        own_rows = []
+        if own_credit > 0:
+            from coordinator_core.group_em import box_registry
+
+            sid = box_registry.admission_session_id(session_id or None)
+            own_rows = [r for r in rows if r["pid"] is None and r["run"] == key and r["session_id"] == sid]
         pid = os.getpid()
         ancestors = host.ancestor_pids(pid) if hasattr(host, "ancestor_pids") else []
         readback = build(

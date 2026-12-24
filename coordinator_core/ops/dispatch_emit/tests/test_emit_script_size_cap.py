@@ -58,6 +58,18 @@ def test_compose_script_refuses_over_the_runner_byte_cap() -> None:
     assert "split the inventory into parts of fewer rows" in message
 
 
+def test_an_over_cap_plan_is_sent_to_the_engine_ask_not_to_an_inventory_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 100)
+    with pytest.raises(NoWavesError) as excinfo:
+        compose_script(_n_row_waves(2), name="p", description="p", repo_root=tmp_path, plan_path="docs/plans/p.md", **REVIEW_KW)
+
+    message = str(excinfo.value)
+    assert "coordinator:engine-ask" in message
+    assert "inventory" not in message
+
+
 def test_compose_script_emits_fine_under_the_runner_byte_cap() -> None:
     waves = _n_row_waves(2)
 

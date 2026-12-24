@@ -30,10 +30,14 @@ def _setup(root, withheld_by_predecessor):
     _put(root, PLAN, f"---\nsizing_object: {SIZING}\n---\n# plan\n")
     _put(root, DIRTY, "# carried\n")
     if withheld_by_predecessor:
+        from datetime import datetime, timezone
+
+        # a run id stamped now: the withheld index skips runs older than its stale horizon by name
+        pred = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-bbbbbb"
         halted = {"status": "halted", "sizing_rel": SIZING, "run_artifacts": {"withheld": {DIRTY: "abc"}}}
-        _put(root, f"{RECORD_DIR_ROOT}/ask-20260101T000000-bbbbbb/halted.json", json.dumps(halted))
+        _put(root, f"{RECORD_DIR_ROOT}/{pred}/halted.json", json.dumps(halted))
         _put(
-            root, f"{RECORD_DIR_ROOT}/ask-20260101T000000-bbbbbb/{WITHHELD_PRINTS_FILE}",
+            root, f"{RECORD_DIR_ROOT}/{pred}/{WITHHELD_PRINTS_FILE}",
             json.dumps({DIRTY: fingerprint(root, DIRTY)}),
         )
     row = ManifestRow(

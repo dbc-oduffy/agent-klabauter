@@ -25,6 +25,7 @@ def _compose(monkeypatch, *, hoist: bool, shorten: bool = False) -> str:
         monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
         monkeypatch.setattr(ask_compose._script_rename, "shorten_identifiers", lambda s, _reserved: s)
         monkeypatch.setattr(ask_compose._script_minify, "minify_code", lambda s, _protected: s)
+        monkeypatch.setattr(ask_compose, "_join_code_lines", lambda s: s)
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
@@ -40,6 +41,15 @@ def _single_quoted(script: str) -> str:
         out += [script[last:s], "'" + prompt_fragments._single_quoted_content(script, s, e) + "'"]
         last = e
     return "".join(out) + script[last:]
+
+
+def _inline_shared_consts(script: str) -> str:
+    """The script with each composer-shared `const _SJn = <schema>;` declaration cut and its references spelled out."""
+    decls = dict(re.findall(r"^const (_SJ\d+) = (.*);$", script, flags=re.M))
+    script = re.sub(r"^const _SJ\d+ = .*;\n", "", script, flags=re.M)
+    for name, literal in decls.items():
+        script = re.sub(rf"\b{name}\b", lambda _m, lit=literal: lit, script)
+    return script
 
 
 def _src(*schemas: str) -> str:
@@ -104,8 +114,10 @@ def test_production_ask_resolves_back_to_the_unhoisted_script(monkeypatch: pytes
     plain = _compose(monkeypatch, hoist=False)
     hoisted = _compose(monkeypatch, hoist=True)
     assert not re.search(r"const _SC\d+ = ", plain) and len(hoisted) < len(plain)
-    resolved = prompt_fragments.resolve_fragment_refs(dedupe.resolve_schema_refs(hoisted))
-    expected = dedupe.strip_code_indentation(prompt_fragments.fold_literals(plain))
+    resolved = _inline_shared_consts(prompt_fragments.resolve_fragment_refs(dedupe.resolve_schema_refs(hoisted)))
+    expected = _inline_shared_consts(
+        prompt_fragments.resolve_fragment_refs(dedupe.strip_code_indentation(prompt_fragments.fold_literals(plain)))
+    )
     assert _single_quoted(resolved) == _single_quoted(expected)
 
 

@@ -19,7 +19,7 @@ def _plan(tmp_path, monkeypatch):
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
     (root / "mod.py").write_bytes(BAD)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     monkeypatch.setattr(halt_tree_check, "broken_paths", lambda r, own, ws: {p: "x" for p in own})
     paths: list = ["other.txt"]
     ev = plan_tree_eviction(root, REC, ["mod.py"], {"mod.py"}, ["mod.py"], {}, paths)
@@ -50,7 +50,7 @@ def test_test_infra_failure_halt_parks_nothing(tmp_path: Path, monkeypatch: pyte
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
     (root / "mod.py").write_bytes(BAD)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     paths: list = []
     withheld: dict = {}
     ev = plan_tree_eviction(

@@ -56,10 +56,10 @@ def _land_command(prompt: str) -> str:
 
 def test_land_stage_takes_only_the_union_deduplicated(tmp_path):
     args = _args(batches=2)
-    args["batches"][0]["plans"][0]["seamRef"] = "state/mise-workflows/r.seam/p0.txt"
+    args["batches"][0]["plans"][0]["seamRef"] = ".coordinator-local/mise-workflows/r.seam/p0.txt"
     plans = [_plan_row("docs/plans/p0.md", declared=["x"]), _plan_row("docs/plans/untouched.md")]
     got = _run_land(tmp_path, args, plans, [{"plan": "docs/plans/p0.md", "id": "census[1]"}, {"plan": "docs/plans/p9.md", "id": "census[1]"}])
-    assert got["r"]["landPaths"] == ["docs/plans/p0.md", "docs/plans/p9.md", "state/mise-workflows/r.seam/p0.txt"]
+    assert got["r"]["landPaths"] == ["docs/plans/p0.md", "docs/plans/p9.md"]
     land = [c for c in got["calls"] if c[0] == "land-residue"]
     assert len(land) == 1
     assert "--params-file" not in land[0][1]
@@ -76,11 +76,11 @@ def test_land_stage_declares_every_path_past_sixteen(tmp_path):
     args = _args(batches=1)
     template = args["batches"][0]["plans"][0]
     args["batches"][0]["plans"] = [
-        {**template, "plan": f"docs/plans/q{i}.md", "seamRef": f"state/mise-workflows/r.seam/q{i}.txt"}
+        {**template, "plan": f"docs/plans/q{i}.md", "seamRef": f".coordinator-local/mise-workflows/r.seam/q{i}.txt"}
         for i in range(20)
     ]
-    got = _run_land(tmp_path, args, [], [{"plan": "docs/plans/p0.md", "id": "census[1]"}])
-    expected = ["docs/plans/p0.md"] + [f"state/mise-workflows/r.seam/q{i}.txt" for i in range(20)]
+    expected = [f"docs/plans/q{i}.md" for i in range(20)]
+    got = _run_land(tmp_path, args, [], [{"plan": plan, "id": "census[1]"} for plan in expected])
     assert got["r"]["landPaths"] == expected
     land = [c for c in got["calls"] if c[0] == "land-residue"]
     assert len(land) == 1

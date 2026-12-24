@@ -1,6 +1,6 @@
 """Shared run-spend writer: spend_summary, ceremony_of, record_run.
 
-Every ceremony's spend row is one file, state/spend/<YYYY-MM>/<run_id>.json, so concurrent
+Every ceremony's spend row is one file, <YYYY-MM>/<run_id>.json in the `spend` record home, so concurrent
 peers never share an append target. Writers pass the scan they already hold; scan_run runs at
 most once per call. Background callers only: scan_run reads every agent transcript.
 """
@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 SPEND_SCHEMA = "ceremony-spend/1"
-SPEND_DIR = "state/spend"
 
 # Ordered (stem prefix, ceremony); first prefix match wins. The table is the contract.
 _STEM_TABLE: tuple[tuple[str, str], ...] = (
@@ -93,7 +92,8 @@ def record_run(
             scan = scan_run(str(wf_dir))
         summary = spend_summary(scan)
         now = datetime.now(timezone.utc)
-        rel = f"{SPEND_DIR}/{now.strftime('%Y-%m')}/{run_id}.json"
+        from coordinator_core.session.record_homes import home_rel
+        rel = f"{home_rel('spend')}/{now.strftime('%Y-%m')}/{run_id}.json"
         row = {"schema": SPEND_SCHEMA, "run_id": run_id, "ceremony": ceremony,
                "script_stem": script_stem(script_path),
                "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), **summary}

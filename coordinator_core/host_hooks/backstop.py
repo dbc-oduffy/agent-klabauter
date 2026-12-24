@@ -24,6 +24,7 @@ GUARD_MODULES = {
     "block-held-push": "coordinator_core.bash_guards.block_held_push",
     "block-perforce-submit": "coordinator_core.bash_guards.block_perforce_submit",
     "p4-verb-fence": "coordinator_core.bash_guards.p4_verb_fence",
+    "deploy-dirty-tree": "coordinator_core.bash_guards.guard_deploy_dirty_tree",
 }
 
 _COMMAND_KEYS = ("command", "CommandLine", "cmd")

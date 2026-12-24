@@ -83,6 +83,7 @@ _NO_NATIVE_ANSWER = {
     "block-worktree-tool",
     "check-test-suite-invocation",
     "deny-kill-by-port-or-tree",
+    "deploy-dirty-tree",
     "destructive-git-clean",
     "destructive-git-orphan",
     "destructive-git-revert",
@@ -94,7 +95,6 @@ _NO_NATIVE_ANSWER = {
     "guard-ue-automation-nullrhi",
     "refuse-session-child-running-custody",
     "refuse-unrecordable-detached-spawn",
-    "runaway-find",
     "stale-write",
 }
 
@@ -108,4 +108,4 @@ def test_every_irreversible_guard_has_a_native_answer_or_is_listed():
         guard for guard, cls in deny_registry.GUARD_DENY_CLASS.items() if cls in deny_registry.IRREVERSIBLE_CLASSES
     }
     assert "destructive-rm" in rows
-    assert irreversible - rows - set(_GUARD_TO_NAMES) == _NO_NATIVE_ANSWER, "give the guard a door row, or list it"
+    assert irreversible - rows - {g for g, names in _GUARD_TO_NAMES.items() if names} == _NO_NATIVE_ANSWER, "give the guard a door row, or list it"

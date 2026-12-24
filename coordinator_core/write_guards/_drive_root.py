@@ -2,13 +2,14 @@
 
 Underscore-prefixed so `engine._discover_guards` skips it. Stdlib plus the path seam in
 `bash_guards._write_bump_sink_shapes`; spawns nothing, never walks a directory, costs one
-`os.path.lexists`; the session-exemption read (registry, holder liveness) runs only once a target would flag. A shell-parsed target set cannot see writes made inside a script, an
+`os.path.lexists`; the exemption reads (settings registry) run only once a target would flag. A shell-parsed target set cannot see writes made inside a script, an
 interpreter body or `xargs` (DR-258), so this is a speedbump and the Stop-time leg stays the backstop.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Mapping, Optional, Tuple
 
 from coordinator_core.bash_guards import _write_bump_sink_shapes as _sinks
@@ -44,24 +45,61 @@ def override_active(payload: Optional[Mapping[str, Any]]) -> bool:
     return _override(OVERRIDE_KEY, payload=payload if isinstance(payload, dict) else None)
 
 
-def is_subagent_payload(payload: Any) -> bool:
-    """True when the PreToolUse payload carries a non-empty `agent_id` (a subagent); a payload without one is the main session.
+_HOME_KEY_RE = re.compile(r"(?:paths\.[^.]+_root|(?:stores|external_workspaces)\.[^.]+\.path)\Z")
 
-    Reads the payload field only: no env, cwd, role marker or session id.
+
+def documented_homes() -> Tuple[str, ...]:
+    """invariant: the one list of documented homes; extend `_HOME_KEY_RE`, never add a second list."""
+    from coordinator_core import machine_resolver as mr
+
+    keys: set = set()
+    for reg_dir in mr.registry_dirs_checked():
+        concerns: list = []
+        for fname in mr.REGISTRY_LAYER_FILES:
+            try:
+                data = mr._load_toml(reg_dir / fname)
+                keys.update(mr._flatten(data))
+                named = data.get("concerns")
+                concerns += [str(c) for c in named] if isinstance(named, list) else []
+            except Exception:
+                continue
+        for concern in concerns:
+            for fname in (f"{concern}.toml", f"{concern}.local.toml"):
+                try:
+                    keys.update(mr._flatten_concern(concern, mr._load_toml(reg_dir / fname)))
+                except Exception:
+                    continue
+    homes = []
+    with mr.registry_call_scope():
+        for key in sorted(k for k in keys if _HOME_KEY_RE.match(k)):
+            value = os.path.expanduser(mr.registry_get(key) or "")
+            if os.path.isabs(value):
+                homes.append(value)
+    return tuple(homes)
+
+
+def is_documented_home(nt, path: str, homes: Optional[Tuple[str, ...]] = None) -> bool:
+    """True when the top-level entry `path` is or holds a documented home. Unreadable exempts nothing.
+
+    trap: do not also exempt what lies inside a home; a home set to a drive root would switch the guard off.
     """
-    if not isinstance(payload, dict):
+    try:
+        cand = nt.normcase(nt.normpath(path))
+        for home in documented_homes() if homes is None else homes:
+            other = nt.normcase(nt.normpath(home))
+            if other == cand or other.startswith(cand + nt.sep):
+                return True
+    except Exception:
         return False
-    value = payload.get("agent_id", "")
-    if value is None:
-        return False
-    return isinstance(value, bool) or bool(str(value))
+    return False
 
 
 def deny_reason(name: str) -> str:
     """Refusal text: the entry's leaf name only (no absolute path, no override key) plus the alternative."""
     return (
         f"DENY: '{name}' would be a new top-level folder on a drive root or in the home dir. "
-        "Instead: write under <repo>/scratch/ (tests: tmp_path)."
+        "Instead: write under <repo>/scratch/ (tests: tmp_path), or under paths.scratch_root, "
+        "paths.build_root or paths.durable_root."
     )
 
 
@@ -143,7 +181,8 @@ def _new_top_level_entry(
             root, name = hit
             if nn[len(root):] == nt.normcase(name):
                 return None
-            if os.path.lexists(nt.join(root, name)) or _cwd_is_exempt_session(cwd):
+            cand = nt.join(root, name)
+            if os.path.lexists(cand) or is_documented_home(nt, cand) or in_general_work_cwd(cwd):
                 return None
             return name
 
@@ -164,11 +203,28 @@ def _new_top_level_entry(
                 return None
         root, name = hit
         cand = nt.join(root, name)
-        if os.path.lexists(cand) or _is_pinned_general_work(nt, cand) or _cwd_is_exempt_session(cwd):
+        if (
+            os.path.lexists(cand)
+            or is_documented_home(nt, cand)
+            or _is_pinned_general_work(nt, cand)
+            or in_general_work_cwd(cwd)
+        ):
             return None
         return name
     except Exception:
         return None
+
+
+def in_general_work_cwd(cwd: Optional[str]) -> bool:
+    """True when `cwd` is at or under the general-work root, which may create a top-level folder; unset or unreadable exempts nothing."""
+    if not cwd:
+        return False
+    try:
+        from coordinator_core.session import general_work_scope
+
+        return general_work_scope.in_general_work_session(cwd)
+    except Exception:
+        return False
 
 
 def _cwd_is_exempt_session(cwd: Optional[str]) -> bool:

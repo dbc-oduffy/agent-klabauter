@@ -63,7 +63,7 @@ _ALLOW_REPLY = (
 
 def installed_door() -> Optional[Path]:
     """The installed `coordinator-invoke` under the settings home, or None when absent."""
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     door = Path(home) / "bin" / "coordinator-invoke"
     return door if door.is_file() else None
 
@@ -184,6 +184,9 @@ class _FakeEngine:
         (self.root / "coordinator_core").mkdir(parents=True)
         (self.root / "coordinator_core" / "_engine_stamp").write_text(
             f"door-hook-read-latency-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8")
+        (self.root / "coordinator_core" / "_engine_source_head").write_text(
+            f"door-hook-read-latency-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
+        )
         (self.root / "coordinator" / "bin").mkdir(parents=True)
         (self.root / "coordinator" / "bin" / "coordinator-invoke.py").write_text(
             "raise SystemExit(0)\n", encoding="utf-8")

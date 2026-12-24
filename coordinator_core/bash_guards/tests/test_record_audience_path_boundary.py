@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from coordinator_core.write_guards._home_root import deny_reason as _home_deny_reason
 from coordinator_core import machine_profile
 from coordinator_core.bash_guards import (
     block_drive_root_new_dir_bash_write as drive_root,
@@ -62,11 +63,14 @@ def test_topic_branch_main_commit_refusal_is_an_escalation_record_without_overri
     assert _text(render(record, Audience.EM)) == legacy
 
 
+home_reason = _home_deny_reason("~/x")
+
+
 def test_home_root_em_text_survives_as_the_advisory_context():
     # Advisory by ruling: the would-be deny reaches the model as an allow carrying the deny text.
-    out = home_root._deny()
+    out = home_root._deny(home_reason)
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert home_root.DENY_REASON.partition(" Instead: ")[0] in out["hookSpecificOutput"]["additionalContext"]
+    assert home_reason.partition(" Instead: ")[0] in out["hookSpecificOutput"]["additionalContext"]
 
 
 @pytest.mark.parametrize(
@@ -100,7 +104,7 @@ def test_home_root_is_advisory_at_every_level(monkeypatch):
     for level in ("strict", "warn", "off"):
         monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
         machine_profile.reset_cache()
-        out = home_root._deny()
+        out = home_root._deny(home_reason)
         assert isinstance(out, dict) and not isinstance(out, AlternativeRecord)
         assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
         assert out["guardLevel"] == "log"

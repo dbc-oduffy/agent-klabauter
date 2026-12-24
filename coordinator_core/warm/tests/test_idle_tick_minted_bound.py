@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import minted_bound
-from coordinator_core.warm import breadcrumb, idle, lifecycle, server
+from coordinator_core.warm import breadcrumb, idle, lifecycle, recovery_roots, server
 
 
 class _FakeVersionState:
@@ -23,7 +23,8 @@ class _FakeVersionState:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "served"
-    path.mkdir()
+    (path / ".git").mkdir(parents=True)
+    (path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return path
 
 
@@ -35,6 +36,7 @@ def ctx(tmp_path: Path, repo, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(idle, "demote_if_idle", lambda **kwargs: None)
     monkeypatch.setattr(breadcrumb, "svc_dir", lambda root=None: tmp_path / "svc")
     monkeypatch.setattr(server._ServerContext, "served_repos", lambda self: [repo])
+    monkeypatch.setattr(recovery_roots, "registered_roots", lambda: frozenset({repo.resolve()}))
     yield server._ServerContext(
         name="pipe-mb",
         sid="sid-mb",

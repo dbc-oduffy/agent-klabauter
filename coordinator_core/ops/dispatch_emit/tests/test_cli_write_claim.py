@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import cli_write_claim
 from coordinator_core.session import core as session_core
 from coordinator_core.session import touch_record
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 SELF = "5e1f0000-0000-4000-8000-0000000000c2"
@@ -46,7 +47,7 @@ def repo(tmp_path, monkeypatch):
     _pin_locations(tmp_path, monkeypatch)
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SELF)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)

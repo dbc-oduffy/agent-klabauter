@@ -34,6 +34,7 @@ import yaml
 import coordinator_core.ops.memo_transition as _memo_mod
 from coordinator_core.ops.ceremony.git_native import GitResult
 from coordinator_core.ops.memo_transition import _action, _resolve
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Real git spawns are load-bearing: the advisory's own touched-path read
@@ -49,7 +50,7 @@ _ENV = {
 
 
 def _run(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         args, check=True, capture_output=True, text=True, env=_ENV,
         cwd=str(cwd) if cwd else None, **no_console_creationflags(),
     )
@@ -173,7 +174,7 @@ class TestWiring:
         # Envelope otherwise unchanged — removing the key yields the pre-C2 shape.
         stripped = dict(result)
         del stripped["surface_advisory"]
-        assert set(stripped.keys()) == {"exit_code", "applied", "message", "commit_sha"}
+        assert set(stripped.keys()) == {"exit_code", "applied", "message", "commit_sha", "fleet_release"}
 
     def test_action_non_sha_realized_by_no_second_sha_check(self, tmp_path):
         """A valid-shape but non-SHA `realized_by` (the "path containing /" form

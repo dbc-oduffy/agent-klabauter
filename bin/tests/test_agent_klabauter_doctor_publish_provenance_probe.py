@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Optional
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -57,7 +58,7 @@ def _is_parseable_probe_result(r: object) -> bool:
 
 
 def _git(*args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

@@ -10,6 +10,7 @@ from coordinator_core.session import scope as session_scope
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [
@@ -19,7 +20,7 @@ pytestmark = [
 
 
 def _git(args, cwd):
-    result = subprocess.run(["git"] + args, cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
+    result = git_setup.run(["git"] + args, cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
     assert result.returncode == 0, f"git {args} failed: {result.stderr}"
     return result
 

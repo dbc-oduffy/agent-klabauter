@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import warp_run_deliverable as wrd
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -34,7 +35,7 @@ EDIT = "x_30 = 'EDITED'"
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], input=data, capture_output=True, check=True, **no_console_creationflags()
     ).stdout.decode().strip()
 

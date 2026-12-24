@@ -5,8 +5,8 @@ Real git source repo (bare origin, work/* branch) and a real mirror repo, all un
 `_cmd_round_default` and the real `commit_paths`; the publish.py child is stood in for by a
 fake that parses the round's argv with publish.py's own parser and materializes the shipped
 tree through publish.py's real `_git_materialize_ref` with the handed `--withheld-paths-json`.
-Stubbed, as the other round tests stub them: the sibling scan/drift/parse steps, the engine
-import gate, the lock, and the push.
+Stubbed, as the other round tests stub them: the sibling scan/drift/parse steps, both engine
+import gates, the lock, and the push.
 
 Run: python -m pytest coordinator/bin/tests/test_percolate_round_withholds_open_checkpoint.py -q
 """
@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -48,7 +49,7 @@ _publish = _load("publish_withholds_e2e", "publish.py")
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args], capture_output=True, check=True, text=True, creationflags=_NO_WINDOW
     ).stdout.strip()
 
@@ -94,7 +95,7 @@ class _World:
         self.mirror = tmp_path / "mirror"
         self.percolate_root = tmp_path / "percolate-root"
         (self.percolate_root / "setup").mkdir(parents=True)
-        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "init", "-q", "--bare", str(self.origin)], check=True, creationflags=_NO_WINDOW)
         _init_repo(self.src)
         _write(self.src, "y.py", _Y_BASE)
         _write(self.src, "z.py", "Z = 'base'\n")
@@ -133,12 +134,13 @@ def _install_round_stubs(monkeypatch, world: _World) -> None:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(world.root / "settings-home"))
     monkeypatch.setattr(_round, "_fold_bar_refusal", lambda *a, **k: None)
     monkeypatch.setattr(_round, "_resolve_percolate_root", lambda override: str(world.percolate_root))
-    monkeypatch.setattr(_round, "_branch0_gate", lambda target, root: str(world.src))
-    monkeypatch.setattr(_round, "_resolve_dest", lambda target, root: str(world.mirror))
+    monkeypatch.setattr(_round, "_branch0_gate", lambda target, root, source_ref=None: str(world.src))
+    monkeypatch.setattr(_round, "_resolve_dest", lambda target, root, source_ref=None: str(world.mirror))
     monkeypatch.setattr(_round, "_field7_preflight", lambda *a, **k: None)
     monkeypatch.setattr(_round, "_resolve_central_state", lambda: None)
     monkeypatch.setattr(_round, "_wiki_seed_mismatch", lambda *a, **k: None)
     monkeypatch.setattr(_round, "_round_changelog_lag_line", lambda *a, **k: "")
+    monkeypatch.setattr(_round, "_early_engine_import_refusal", lambda *a, **k: None)
     monkeypatch.setattr(_round, "_engine_import_failures", lambda *a, **k: None)
     monkeypatch.setattr(_round, "_round_held_lock", lambda *a, **k: contextlib.nullcontext(), raising=False)
     pushes: list = []

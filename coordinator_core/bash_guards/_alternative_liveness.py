@@ -155,6 +155,7 @@ from coordinator_core.bash_guards import guard_uncapped_pytest_plugin
 from coordinator_core.bash_guards import rewrite_repo_root_search
 from coordinator_core.bash_guards import block_editor_kill_by_name
 from coordinator_core.bash_guards import block_empty_source_push
+from coordinator_core.bash_guards import block_kill_by_port_or_tree
 from coordinator_core.bash_guards import guard_subagent_heavy_ue_launch
 from coordinator_core.bash_guards import guard_heavy_command_admission
 from coordinator_core.bash_guards import guard_deploy_dirty_tree
@@ -182,6 +183,12 @@ from coordinator_core.bash_guards import guard_repo_setup_claude_home_refusal
 from coordinator_core.bash_guards import guard_host_subagent_bash_ban
 from coordinator_core.bash_guards import guard_host_subagent_bash_spawn_shapes
 from coordinator_core.bash_guards import p4_verb_fence
+from coordinator_core.bash_guards import block_clone_shaped_cruft
+from coordinator_core.bash_guards import block_doctrine_guard_lowering
+from coordinator_core.bash_guards import block_held_push
+from coordinator_core.bash_guards import block_symlink_escape_bash_write
+from coordinator_core.bash_guards import deny_subagent_engine_fire
+from coordinator_core.bash_guards import refuse_unrecordable_detached_spawn
 from coordinator_core.guard_messages.alternative_record import (
     AdaptableOffer,
     AlternativeRecord,
@@ -687,13 +694,38 @@ def _trigger_deploy_dirty_tree() -> Optional[Dict[str, Any]]:
 def _trigger_doctrine_surface_bash_write() -> Optional[Dict[str, Any]]:
     """Overwrites an EXISTING ``CLAUDE.md`` in a scratch repo: creating a
     missing one is a carve-out and stays silent, so the fire needs the file
-    present in the payload cwd."""
+    present in the payload cwd. The guard level is held strict: a box set to
+    warn returns the levelled envelope, which carries no record members."""
+    orig = guard_doctrine_surface_bash_write.apply_guard_level
+    guard_doctrine_surface_bash_write.apply_guard_level = lambda _name, envelope, **_kw: envelope
+    try:
+        with _scratch_git_repo() as repo:
+            with open(os.path.join(repo, "CLAUDE.md"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("existing\n")
+            return guard_doctrine_surface_bash_write.check(
+                _payload("echo x > CLAUDE.md", agent_id=None, cwd=repo),
+                ["CLAUDE.md", "MEMORY.md", "coordinator.local.md", "AGENTS.md"],
+            )
+    finally:
+        guard_doctrine_surface_bash_write.apply_guard_level = orig
+
+
+def _trigger_block_held_push() -> Optional[Dict[str, Any]]:
+    """A push from a scratch repo whose current branch carries a hold."""
+    from coordinator_core import push_hold
+
     with _scratch_git_repo() as repo:
-        with open(os.path.join(repo, "CLAUDE.md"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("existing\n")
-        return guard_doctrine_surface_bash_write.check(
-            _payload("echo x > CLAUDE.md", agent_id=None, cwd=repo),
-            ["CLAUDE.md", "MEMORY.md", "coordinator.local.md", "AGENTS.md"],
+        _run(["git", "checkout", "-q", "-B", "altlive-held"], cwd=repo)
+        push_hold.set_hold(repo, "altlive-held", "altlive probe")
+        return block_held_push.check(_payload("git push origin altlive-held", agent_id=None, cwd=repo))
+
+
+def _trigger_block_symlink_escape_bash_write() -> Optional[Dict[str, Any]]:
+    """The same command links a repo path to a file outside every root, then writes through it.
+    Nothing runs: the guard reads the link from the command text."""
+    with _scratch_git_repo() as repo:
+        return block_symlink_escape_bash_write.check(
+            _payload("ln -s /altlive-probe-outside.txt link.txt && echo x > link.txt", agent_id=None, cwd=repo)
         )
 
 
@@ -841,7 +873,7 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
         _payload("echo x > ~/home-root-liveness-probe.txt", agent_id=None)
     ),
     "block_drive_root_new_dir_bash_write": lambda: block_drive_root_new_dir_bash_write.check(
-        _payload("mkdir ~/drive-root-liveness-probe/a", agent_id=None)
+        _payload("mkdir ~/drive-root-liveness-probe/a")
     ),
     "guard_recursive_grep_repo_root": lambda: _trigger_in_throwaway_repo(
         guard_recursive_grep_repo_root, "grep -rn altlive-probe ."
@@ -931,6 +963,23 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
         _payload('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"', agent_id=None)
     ),
     "rewrite_repo_root_search": _trigger_rewrite_repo_root_search,
+    "block_kill_by_port_or_tree": lambda: block_kill_by_port_or_tree.check(
+        _payload("pkill altlive-probe", agent_id=None)
+    ),
+    "block_clone_shaped_cruft": lambda: block_clone_shaped_cruft.check(
+        _payload("git archive HEAD | tar -x -C /altlive-probe")
+    ),
+    "block_doctrine_guard_lowering": lambda: block_doctrine_guard_lowering.check(
+        _payload("doctrine-guard-break-glass --level warn", agent_id=None)
+    ),
+    "block_held_push": _trigger_block_held_push,
+    "block_symlink_escape_bash_write": _trigger_block_symlink_escape_bash_write,
+    "deny_subagent_engine_fire": lambda: deny_subagent_engine_fire.check(
+        _payload("coordinator-invoke workflow.fire '{}'")
+    ),
+    "refuse_unrecordable_detached_spawn": lambda: refuse_unrecordable_detached_spawn.check(
+        _payload("nohup $ALTLIVE_PROBE_CMD &", agent_id=None)
+    ),
 }
 
 

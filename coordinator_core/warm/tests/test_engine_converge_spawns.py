@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm import engine_converge, push_cadence
+from coordinator_core.testing import git_setup
 from coordinator_core.warm.skew import ENGINE_STAMP_FILENAME, compute_client_token
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,7 +21,7 @@ _REPO_LIB = Path(__file__).resolve().parents[3] / "coordinator" / "lib"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -99,6 +100,19 @@ def test_dirty_clone_is_refused_and_head_does_not_move(clone_behind, tmp_path):
     assert _git(clone, "rev-parse", "HEAD") == head
     assert _stamp(clone).read_text(encoding="utf-8") == "sha:handedit\n"
     assert json.loads(record.read_text(encoding="utf-8"))["outcome"] == "refused_dirty"
+
+
+def test_a_benchmark_copy_neither_advances_nor_writes_the_boxs_record(tmp_path):
+    clone = tmp_path / "scratch" / "benchmark-clones" / "gate-x" / "clone"
+    (clone / ".git").mkdir(parents=True)
+    record = tmp_path / "engine-converge.json"
+
+    payload = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=lambda _c: pytest.fail("advanced a benchmark copy"), record_to=record
+    )
+
+    assert payload["outcome"] == "benchmark_copy"
+    assert not record.exists()
 
 
 def _default_ff(clone: Path):

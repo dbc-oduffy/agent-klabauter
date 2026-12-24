@@ -77,6 +77,10 @@ Commit tail: after the directive loop, `_run_workweek_commit_tail` commits the
 paths this pass dirtied through `directives_commit_tail.run_close_commit` and
 folds its outcome into `report["commit"]`. Fail-closed skips are reported as
 `attempted: False` with a `workweek-commit:*` reason and never stop apply.
+
+Engine files under the machinery root are never ceremony output: every snapshot
+drops them (memo-outbox records excepted), and a repo that does not ignore the
+root gets local `info/exclude` entries so they do not show in `git status`.
 """
 
 from __future__ import annotations
@@ -117,10 +121,13 @@ from coordinator_core.telemetry.composition_record import (
     flush_composition_record,
     make_fleet_budget,
 )
+from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.git.ignore_match import IgnoreMatcher
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.dirty_tree_gate import parse_porcelain_paths
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session.core import resolve_session_id
+from coordinator_core.session.machinery_paths import MEMO_OUTBOX_RELDIR, machinery_root
 from coordinator_core.workstream_complete import directives_commit_tail
 from coordinator_core.cadence.period_mode import CATCH_UP_FLAG, CONCLUDE_FLAG, period_flag_error
 from coordinator_core.workweek_complete.brief import (
@@ -440,14 +447,55 @@ def _execute_directives(
     return int(WorkweekApplyExitCode.SUCCESS), report
 
 
+#: Repo-relative machinery root, as git spells it in porcelain output.
+_MACHINERY_DIR = machinery_root("")
+
+
+def _is_engine_path(path: str) -> bool:
+    return path.startswith(f"{_MACHINERY_DIR}/") and not path.startswith(
+        f"{MEMO_OUTBOX_RELDIR}/"
+    )
+
+
+def _exclude_engine_files(root: Any) -> None:
+    """Hides the machinery root from `git status` in a repo that does not already
+    ignore it, keeping memo-outbox visible. Writes only `info/exclude`; never raises."""
+    try:
+        probe = f"{_MACHINERY_DIR}/probe"
+        ignored = IgnoreMatcher(Path(root)).ignored(probe, False)
+        if ignored is None:
+            out = git_native.check_ignore(root, [probe]).stdout
+            ignored = any(
+                not m[2].startswith("!") for m in git_native.parse_check_ignore_stdin_z(out)
+            )
+        if ignored:
+            return
+        # A bare directory rule would stop git descending, so the negation could not apply.
+        rule = f"/{_MACHINERY_DIR}/*"
+        target = resolve_git_common_dir(root) / "info" / "exclude"
+        existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+        if rule in existing.splitlines():
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lead = "" if not existing or existing.endswith("\n") else "\n"
+        with open(target, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(f"{lead}{rule}\n!/{MEMO_OUTBOX_RELDIR}/\n")
+    except Exception as exc:  # noqa: BLE001 - the snapshot filter still guards the commit
+        print(f"{_PROG}: could not exclude engine files: {exc}", file=sys.stderr)
+
+
 def _dirty_snapshot(root: Any) -> Optional[dict[str, str]]:
-    """`{path: xy}` for every dirty path under `root`, or `None` when git could
-    not answer — never an empty dict on failure, which would make every
+    """`{path: xy}` for every dirty non-engine path under `root`, or `None` when
+    git could not answer — never an empty dict on failure, which would make every
     pre-existing dirty file read as ceremony output."""
     result = git_native.status_porcelain(root, untracked_all=True)
     if not result.ok:
         return None
-    return {path: xy for xy, path in parse_porcelain_paths(result.stdout, unquote=True)}
+    return {
+        path: xy
+        for xy, path in parse_porcelain_paths(result.stdout, unquote=True)
+        if not _is_engine_path(path)
+    }
 
 
 def _resolve_commit_root() -> Optional[str]:
@@ -474,6 +522,7 @@ def _prepare_commit_tail() -> tuple[Optional[str], str, Optional[dict[str, str]]
         root = None
     if not root:
         return None, "", None, "workweek-commit:no-repo-root"
+    _exclude_engine_files(root)
     try:
         sid = resolve_session_id(str(root)) or ""
     except Exception:  # noqa: BLE001

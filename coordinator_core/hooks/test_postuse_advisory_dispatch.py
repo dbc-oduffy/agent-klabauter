@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import asyncio
 import builtins
 import glob
@@ -16,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.hooks import postuse_advisory_dispatch as pad  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for  # noqa: E402
 from coordinator_core.temp_layout import managed_tempdir  # noqa: E402
 
@@ -628,7 +630,7 @@ def test_an_edit_routed_with_no_repo_root_records_its_hashed_write_touch(tmp_pat
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     target = repo / "a.py"
     target.write_text("x = 1\n", encoding="utf-8")
     sid = "sess-postuse-touch"

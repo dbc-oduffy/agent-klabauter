@@ -26,7 +26,7 @@ def test_exception_in_evaluate_denies_naming_class_and_message(tmp_path: Path, m
         raise RuntimeError("boom")
 
     monkeypatch.setattr(mod, "evaluate", boom)
-    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env: env)
+    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env, **_kw: env)
     env = mod._handler(_params(tmp_path, {"ask": "x"}))
     assert _hso(env)["permissionDecision"] == "deny"
     reason = _hso(env)["permissionDecisionReason"]
@@ -37,7 +37,7 @@ def test_exception_in_evaluate_denies_naming_class_and_message(tmp_path: Path, m
 def test_refusal_denies_at_every_guard_level_with_its_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import machine_profile as mp
 
-    monkeypatch.setattr(mod, "evaluate", lambda _p: mod._refuse("repo X is another checkout."))
+    monkeypatch.setattr(mod, "evaluate", lambda _p, **_kw: mod._refuse("repo X is another checkout."))
     for level in ("strict", "warn", "off"):
         monkeypatch.setattr(mp, "guard_level", lambda _name, level=level: level)
         env = mod._handler(_params(tmp_path, {"ask": "x"}))
@@ -119,8 +119,8 @@ def test_log_failure_leaves_the_refusal_unchanged(tmp_path: Path) -> None:
 
 
 def test_handler_never_returns_empty_for_a_submission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mod, "evaluate", lambda _p: {})
-    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env: None)
+    monkeypatch.setattr(mod, "evaluate", lambda _p, **_kw: {})
+    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env, **_kw: None)
     env = mod._handler(_params(tmp_path, {"ask": "x"}))
     assert _hso(env)["permissionDecision"] == "deny"
     assert _hso(env)["permissionDecisionReason"].strip()
@@ -128,8 +128,8 @@ def test_handler_never_returns_empty_for_a_submission(tmp_path: Path, monkeypatc
 
 def test_handler_denies_a_submission_allow_that_carries_no_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     allow = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
-    monkeypatch.setattr(mod, "evaluate", lambda _p: allow)
-    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env: env)
+    monkeypatch.setattr(mod, "evaluate", lambda _p, **_kw: allow)
+    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env, **_kw: env)
     env = mod._handler(_params(tmp_path, {"ask": "x"}))
     assert _hso(env)["permissionDecision"] == "deny"
     assert "no run and no refusal" in _hso(env)["permissionDecisionReason"]
@@ -140,9 +140,9 @@ def _blank_deny(reason):
 
 
 def test_handler_names_a_submission_deny_that_carries_a_blank_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env: env)
+    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env, **_kw: env)
     for blank in ("", "  \n", None):
-        monkeypatch.setattr(mod, "evaluate", lambda _p, blank=blank: _blank_deny(blank))
+        monkeypatch.setattr(mod, "evaluate", lambda _p, blank=blank, **_kw: _blank_deny(blank))
         env = mod._handler(_params(tmp_path, {"sizing": "state/sizings/x.yaml"}))
         assert _hso(env)["permissionDecision"] == "deny", blank
         assert "recorded no reason" in _hso(env)["permissionDecisionReason"], blank
@@ -152,7 +152,7 @@ def test_handler_keeps_the_reason_of_a_live_run_deny_at_every_guard_level(tmp_pa
     from coordinator_core import machine_profile as mp
 
     live = "Run r1 is already working state/sizings/x.yaml; its completion is your one wake. End the turn."
-    monkeypatch.setattr(mod, "evaluate", lambda _p: _blank_deny(live))
+    monkeypatch.setattr(mod, "evaluate", lambda _p, **_kw: _blank_deny(live))
     for level in ("strict", "warn", "off"):
         monkeypatch.setattr(mp, "guard_level", lambda _name, level=level: level)
         env = mod._handler(_params(tmp_path, {"sizing": "state/sizings/x.yaml"}))
@@ -162,8 +162,8 @@ def test_handler_keeps_the_reason_of_a_live_run_deny_at_every_guard_level(tmp_pa
 
 def test_handler_keeps_a_submission_allow_that_carries_a_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     allow = {"hookSpecificOutput": {"permissionDecision": "allow", "updatedInput": {"scriptPath": "run.js"}}}
-    monkeypatch.setattr(mod, "evaluate", lambda _p: allow)
-    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env: env)
+    monkeypatch.setattr(mod, "evaluate", lambda _p, **_kw: allow)
+    monkeypatch.setattr("coordinator_core.machine_profile.apply_guard_level", lambda _name, env, **_kw: env)
     assert mod._handler(_params(tmp_path, {"ask": "x"})) == allow
 
 

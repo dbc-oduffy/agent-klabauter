@@ -9,12 +9,13 @@ import pytest
 
 from coordinator_core.ops import doctor_kept_blobs as dkb
 from coordinator_core.ops.tests._kept_blob_fixture import commit_at, git_repo, kept, write_transcript
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         input=data,
         capture_output=True,

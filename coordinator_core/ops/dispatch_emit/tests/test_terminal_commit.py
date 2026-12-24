@@ -50,7 +50,8 @@ _REVIEWED = {
 # A met criterion the completion gate accepts: judge-authored, with captured falsifier output.
 _JUDGED = {
     "status": "met", "observation": "a.py exists at HEAD", "sidecar": "j.md",
-    "authored_by": JUDGE_AGENT, "falsifier": {"verdict": "pass", "output": "a.py exists at HEAD"},
+    "authored_by": JUDGE_AGENT,
+    "falsifier": {"verdict": "pass", "output": "a.py exists at HEAD", "engine_run": {"status": "pass"}},
 }
 _TESTS_PASS = {"status": "pass", "run": 1, "failed": 0, "sidecar": "t.md"}
 

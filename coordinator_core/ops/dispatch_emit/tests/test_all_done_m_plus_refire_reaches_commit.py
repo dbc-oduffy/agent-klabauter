@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_KIND_FIELD,
     halted_record_message,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler
 from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
@@ -49,7 +50,7 @@ _HELD = {_C1_HELD, *(f"pkg/{i.lower()}.py" for i in _IDS[1:])}
 
 
 def _git(root, *a):
-    subprocess.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _write(root, rel, text):

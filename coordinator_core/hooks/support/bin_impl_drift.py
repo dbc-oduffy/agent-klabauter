@@ -1,6 +1,9 @@
 """Daily drift check: refresh `<settings-home>/bin/` files whose source is the
 doctrine plane's `templates/bin/`, when the installed copy has fallen behind.
 
+The one exception is `_machine_local.py`: its source is this engine tree's own
+`coordinator/templates/bin/` copy, never the doctrine plane's.
+
 Ported from coordinator-content-repo `coordinator/hooks/scripts/_bin_impl_drift.py` per
 docs/plans/2026-09-18-doe-holds-no-scripts.md chunk W4-C4. ADAPTATION (the
 class-1 site named in this package's own `__init__.py` docstring): DoE's
@@ -12,7 +15,7 @@ tree, and `templates/bin` is doctrine-plane content this engine does not own
 the engine, whose own `__file__`-relative ancestor is this agent-klabauter checkout's
 root, not the doctrine-plane root -- porting the old computation verbatim
 would silently point the "source" side of this diff at agent-klabauter's own tree
-(which has no `templates/bin`) instead of the doctrine plane's. Replaced with
+instead of the doctrine plane's. Replaced with
 `CLAUDE_PLUGIN_ROOT`-anchored resolution (the harness-supplied doctrine-plane
 root at runtime), returning no source directory when that env var is absent
 or does not resolve -- matching `message_envelope.resolve_wiki_citation`'s
@@ -64,6 +67,12 @@ from pathlib import Path
 _INTERVAL_SECONDS = 24 * 60 * 60
 
 _STAMP_BASENAME = ".impl-drift-checked"
+
+# Same file as `coordinator_core.install._shared.ENGINE_MACHINE_LOCAL_PY`;
+# restated because this module stays stdlib-only.
+_ENGINE_MACHINE_LOCAL_PY = (
+    Path(__file__).resolve().parents[3] / "coordinator" / "templates" / "bin" / "_machine_local.py"
+)
 
 # `set "_py=<absolute interpreter path>"` — the line the Windows installer bakes
 # over the `__PYTHON_BIN__` token. Normalised away before comparing so a BAKED
@@ -218,21 +227,24 @@ def check_and_refresh(bin_dir: Path, now: float | None = None) -> str | None:
     """Refresh drifted `bin/` files at most once per interval; return a banner or None.
 
     Returns None on the overwhelmingly common path (checked recently, nothing
-    drifted, or `CLAUDE_PLUGIN_ROOT` unresolved -- see `_templates_bin`) so the
+    drifted) so the
     caller emits nothing. Any failure is silent by design: this is a
     freshness convenience, and a session must never fail to start because a refresh
-    could not run.
+    could not run. With `CLAUDE_PLUGIN_ROOT` unresolved (see `_templates_bin`)
+    only the engine's `_machine_local.py` is checked.
     """
     now = time.time() if now is None else now
     if not _claim_interval(bin_dir / _STAMP_BASENAME, now):
         return None
 
     src_dir = _templates_bin()
-    if src_dir is None or not src_dir.is_dir():
-        return None
+    has_plugin_bin = src_dir is not None and src_dir.is_dir()
+    sources = {p.name: p for p in src_dir.iterdir()} if has_plugin_bin else {}
+    sources[_ENGINE_MACHINE_LOCAL_PY.name] = _ENGINE_MACHINE_LOCAL_PY
 
     refreshed = []
-    for src in sorted(src_dir.iterdir()):
+    for name in sorted(sources):
+        src = sources[name]
         if not src.is_file():
             continue
         dst = bin_dir / src.name
@@ -248,6 +260,6 @@ def check_and_refresh(bin_dir: Path, now: float | None = None) -> str | None:
     if not refreshed:
         return None
     return (
-        f"── Refreshed {len(refreshed)} stale coordinator bin file(s) from the "
-        f"doctrine plane's templates: {', '.join(refreshed)} ──"
+        f"── Refreshed {len(refreshed)} stale coordinator bin file(s) from their "
+        f"template sources: {', '.join(refreshed)} ──"
     )

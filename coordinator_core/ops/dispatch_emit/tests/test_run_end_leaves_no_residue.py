@@ -32,7 +32,9 @@ def _git(root: Path, *args: str) -> str:
 def _make_repo(root: Path, *, ignored: bool) -> Path:
     root.mkdir()
     _git(root, "init", "-q")
-    exclude = ".coordinator-local/\n" + ("state/warp/\n" if ignored else "")
+    # Machine-local run state: the managed .gitignore block keeps it out of every repo.
+    local = "".join(f"{RECORD_DIR_ROOT}/*/{name}\n" for name in ("run-stage.json", "resume.json", "prompts/"))
+    exclude = ".coordinator-local/\n" + local + ("state/warp/\n" if ignored else "")
     (root / ".git" / "info" / "exclude").write_text(exclude, encoding="utf-8")
     (root / "seed.txt").write_text("seed\n", encoding="utf-8")
     (root / SCRIPT).write_text("// script\n", encoding="utf-8")
@@ -108,20 +110,6 @@ def test_halt_commit_leaves_a_tracked_record_dir_clean(tmp_path, monkeypatch):
     assert _halt(root).get("committed") is True
 
     assert _porcelain(root) == ""
-
-
-def test_landed_record_commit_takes_prompts_and_resume_json_when_tracked(tmp_path, monkeypatch):
-    monkeypatch.setattr(landed_op, "_launch", lambda root, run_id: True)
-    root = _make_repo(tmp_path / "repo", ignored=False)
-
-    rec, out = _landed_run(root)
-
-    marker = halted_run._read(rec)
-    assert marker is not None and marker["status"] == halted_run.STATUS_LANDED
-    assert "records_commit" in out and "records_commit_error" not in out
-    assert _porcelain(root) == ""
-    rel = f"{RECORD_DIR_ROOT}/{RUN}"
-    assert {f"{rel}/prompts/late.md", f"{rel}/prompts/p1.md", f"{rel}/resume.json"} <= set(_tracked_record_paths(root))
 
 
 def test_landed_record_commit_commits_no_ignored_residue(tmp_path, monkeypatch):

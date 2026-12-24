@@ -28,6 +28,7 @@ from coordinator_core.ops.dispatch_emit.halted_run import (
     read_strict,
 )
 from coordinator_core.ops.scratch_delete import TOMBSTONE_DIRNAME, _index_refusal
+from coordinator_core.session_hub_path import hub_for_common
 
 _WARP_PREFIX = "scratch/warp/"
 _HALTED = "halted"
@@ -35,7 +36,7 @@ _TERMINAL = (STATUS_LANDED, STATUS_SUPERSEDED, STATUS_CLOSED)
 _RESUMABLE = (_HALTED, STATUS_RESUMED)
 
 #: Repo-relative writer roots whose direct children carry an owner mark; the only dirs listed for owned paths.
-OWNED_REPO_ROOTS = (".coordinator-local/subagent-share", ".coordinator-local/coordinator-sessions")
+OWNED_REPO_ROOTS = (".coordinator-local/subagent-share", hub_for_common(Path(".git")).as_posix())
 
 #: Files under `scratch/warp/<run_id>` a halted run's landing or resume still reads: the recorded
 #: base (`recorded_run_base`), the submission stamp (`land_run`, `landing_retest`), the fan-out

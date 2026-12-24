@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import shutil
 import subprocess
 
@@ -16,6 +17,10 @@ from .test_ask_compose_wave_barrier import _script
 
 _KW = dict(repo_root=None, session_id=None, plan_path="docs/plans/p.md", run_base_sha="a" * 40)
 _GATE = ask_compose._WAVE_TESTS_GATE_FN
+
+
+def _nows(text: str) -> str:
+    return re.sub(r"\s+", "", text)
 
 
 def _checkpoint_js(**over) -> str:
@@ -41,10 +46,10 @@ def test_gate_sits_after_paths_and_before_the_commit_agent():
 
 
 def test_ask_script_wires_the_gate_and_keeps_the_pinned_call_line():
-    script = _script()
-    assert f"await {_GATE}(n, done)" in script
-    assert "label: 'verify:wave-' + n" in script
-    assert "if (_checkpointWaves && w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);" in script
+    script = _nows(_script())
+    assert _nows(f"await {_GATE}(n, done)") in script
+    assert _nows("label: 'verify:wave-' + n") in script
+    assert _nows("if (_checkpointWaves && w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);") in script
 
 
 def test_since_halt_credit_reads_only_checkpoint_shas():
@@ -88,7 +93,6 @@ async function agent(prompt, opts) {{
   return {{ outcome: 'committed', sha: 'sha-' + opts.label, ...(reds ? {{ fix_ids: ['fx-' + opts.label] }} : {{}}) }};
 }}
 {ask_compose._usage_limit_helper_js()}
-{ask_compose._TEST_REUSE_DECL_JS}
 {machinery}
 {gate}
 (async () => {{
@@ -162,7 +166,7 @@ def test_green_wave_commit_prompt_never_names_the_checkpoint_reds_op():
 def test_default_composed_ask_script_wires_reds_and_surfaces_fix_ids_in_the_result():
     script = _script()
     assert "dispatch.checkpoint_reds" in script
-    assert "checkpoint_fix_ids: _checkpointFixIds" in script
+    assert _nows("checkpoint_fix_ids: _checkpointFixIds") in _nows(script)
     assert _checkpoint_js().count("checkpoint_reds") == 0
 
 

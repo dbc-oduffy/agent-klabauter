@@ -5,7 +5,7 @@ import json
 import time
 from types import SimpleNamespace
 
-from coordinator_core.session import external_registry as registry, core, harness_registry
+from coordinator_core.session import external_registry as registry, core, harness_registry, host_session_registry
 from coordinator_core.group_em import session_registry
 from pathlib import Path
 import pytest
@@ -16,6 +16,7 @@ SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
 def test_lifecycle_verifies_host_birth_and_publishes_global_consumers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     directory = tmp_path / "host-registry"
     monkeypatch.setattr(registry, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(host_session_registry, "settings_home", lambda: tmp_path)  # liveness reads through this module
     import psutil
     native = SimpleNamespace(pid=4321, name=lambda: "codex.exe", create_time=lambda: time.time() - 1)
     monkeypatch.setattr(psutil, "Process", lambda _: SimpleNamespace(parents=lambda: [native]))
@@ -83,6 +84,7 @@ def test_session_end_does_not_revive_from_shared_pid_local_metadata_and_resume_r
     import psutil
     sid2 = "01a1b63c-040a-76f2-a9b9-929d9a0d0099"
     monkeypatch.setattr(registry, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(host_session_registry, "settings_home", lambda: tmp_path)  # liveness reads through this module
     native = SimpleNamespace(pid=4321, name=lambda: "codex.exe", create_time=lambda: time.time() - 1.25)
     monkeypatch.setattr(psutil, "Process", lambda _: SimpleNamespace(parents=lambda: [native]))
     monkeypatch.setattr(core, "ensure_session", lambda *a, **kw: "session-dir")

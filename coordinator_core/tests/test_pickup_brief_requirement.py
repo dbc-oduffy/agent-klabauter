@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 from coordinator_core.benchmarks import op_fixtures
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.benchmarks.isolated_clone import (
     mkdtemp_for_clone,
@@ -48,7 +49,7 @@ _NO_CONSOLE = no_console_creationflags()
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -165,6 +166,8 @@ _KEPT_TOP_KEYS = {
     "sizing_disposition",
     "preflight",
     "decisions",
+    "harness_task_checklist",
+    "harness_task_directives",
 }
 _DELETED_KEYS = {
     "closure_signals",

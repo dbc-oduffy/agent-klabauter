@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.complete]
@@ -274,7 +275,7 @@ def test_seed_measured_blobs_writes_the_blobs_the_run_measured(tmp_path: Path) -
     src.mkdir()
     dst.mkdir()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
+    git_setup.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
     sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input=b"measured\n", capture_output=True, check=True, creationflags=flags).stdout.decode().strip()
     run_id = "ask-20260101T000000-abcdef"
     record = src / "state" / "warp" / run_id
@@ -283,6 +284,47 @@ def test_seed_measured_blobs_writes_the_blobs_the_run_measured(tmp_path: Path) -
     assert prof.seed_measured_blobs(src, dst, run_id) == 1
     assert (dst / "pkg" / "m.py").read_bytes() == b"measured\n"
     assert not (dst / "pkg" / "gone.py").exists() and not (tmp_path / "escape.py").exists()
+
+
+def test_seed_measured_blobs_reads_every_blob_with_one_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
+    bodies = {"pkg/a.txt": b"one\n", "pkg/b.bin": b"\x00\n\ntwo\n\xff\n"}
+    shas = {
+        rel: subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input=body, capture_output=True,
+                            check=True, creationflags=flags).stdout.decode().strip()
+        for rel, body in bodies.items()
+    }
+    tree = subprocess.run(["git", "write-tree"], cwd=src, capture_output=True, check=True,
+                          creationflags=flags).stdout.decode().strip()
+    run_id = "ask-20260101T000000-abcdef"
+    record = src / "state" / "warp" / run_id
+    record.mkdir(parents=True)
+    measured = {"pkg/gone.py": "0" * 40, "pkg/tree": tree, "pkg/blank": "", **shas}
+    (record / "measured-rev.json").write_text(json.dumps({"blobs": measured}))
+
+    calls: list = []
+    real_run = subprocess.run
+
+    def counting_run(argv, **kwargs):
+        calls.append(argv)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(prof.subprocess, "run", counting_run)
+    assert prof.seed_measured_blobs(src, dst, run_id) == 2
+    assert calls == [["git", "cat-file", "--batch"]]
+    assert {rel: (dst / rel).read_bytes() for rel in bodies} == bodies
+    assert sorted(p.name for p in (dst / "pkg").iterdir()) == ["a.txt", "b.bin"]
+
+    calls.clear()
+    (record / "measured-rev.json").write_text(json.dumps({"blobs": {"../escape.py": "0" * 40}}))
+    assert prof.seed_measured_blobs(src, dst, run_id) == 0
+    assert calls == []
 
 
 def test_seed_bound_sizing_copies_the_run_sizing_from_the_pin_when_the_tree_lacks_it(tmp_path: Path) -> None:

@@ -21,6 +21,7 @@ _PLAN = textwrap.dedent(
     """\
     ---
     status: draft
+    sizing_object: state/sizings/p{n}.yaml
     ---
 
     # Plan {n}
@@ -52,6 +53,13 @@ _PLAN = textwrap.dedent(
 )
 
 
+def _sizings(tmp_path, *plan_numbers) -> None:
+    sizings = tmp_path / "state" / "sizings"
+    sizings.mkdir(parents=True, exist_ok=True)
+    for n in plan_numbers:
+        (sizings / f"p{n}.yaml").write_text("schema: sizing-object\n", encoding="utf-8")
+
+
 def _repo(tmp_path) -> Path:
     git = tmp_path / ".git"
     git.mkdir()
@@ -60,6 +68,7 @@ def _repo(tmp_path) -> Path:
     plans.mkdir(parents=True)
     for n in (1, 2, 3):
         (plans / f"p{n}.md").write_text(_PLAN.format(n=n), encoding="utf-8")
+    _sizings(tmp_path, 1, 2, 3)
     inv_dir = Path(home_dir(str(tmp_path), "mise-inventory"))
     inv_dir.mkdir(parents=True)
     inventory = inv_dir / "run.md"

@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import push_restore_dirt_aside as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import dirt_aside
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

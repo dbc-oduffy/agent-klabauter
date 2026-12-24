@@ -1138,7 +1138,7 @@ def test_posix_install_door_rebuilds_only_on_real_stamp_drift(tmp_path, monkeypa
         door_install, "verify_installed_provenance", lambda _b: door_install.ProvenanceVerdict("ok", "fine"))
     calls: list[Path] = []
 
-    def fake_build(_root, output):
+    def fake_build(_root, output, python_bin=None):
         calls.append(output)
         return type("R", (), {"built": True, "advisory": ""})()
 

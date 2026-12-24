@@ -1,3 +1,4 @@
+import subprocess
 import jsonschema
 import pytest
 
@@ -56,7 +57,7 @@ def test_stage_recovery_preserves_explicit_empty_resume_rows():
       _gate = {resume_rows: null};
       console.log(JSON.stringify([empty, _stageRecoverParams()]));
     """
-    result = subprocess.run([node, "-e", program], check=True, capture_output=True, text=True)
+    result = subprocess.run([node, "-e", program], check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     empty, unspecific = json.loads(result.stdout)
     assert empty["plan_path"] == unspecific["plan_path"] == "docs/plans/retained.md"
     assert empty["only_rows"] == []

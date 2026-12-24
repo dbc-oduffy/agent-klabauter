@@ -289,7 +289,27 @@ def _plan_id(root: Path, plan: str) -> Optional[str]:
     return str(value) if value else None
 
 
-def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan: str, proofs: dict, session_id: Optional[str]) -> dict:
+def _apply_engine(
+    root: Path, run_id: str, plan: Optional[str], review: object, engine: Optional[dict] = None,
+) -> Optional[dict]:
+    """`apply_engine_verdict` over *review* for this run, with XS read off the plan; *engine* is this
+    call's earlier result, reused instead of a second run."""
+    from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+    from coordinator_core.ops.dispatch_emit.terminal_commit_closeout import _close_kind
+
+    try:
+        text = (root / plan).read_text(encoding="utf-8", errors="replace") if plan else None
+    except OSError:
+        text = None
+    return apply_engine_verdict(
+        root, run_id, plan, review, _close_kind(text) == ("xs-s-run", False), engine=engine,
+    )
+
+
+def _record_wired_rejudge(
+    root: Path, run_id: str, sha: str, marker: dict, plan: str, proofs: dict, session_id: Optional[str],
+    engine_out: Optional[dict] = None,
+) -> dict:
     """Write the one ``criterion-rejudge`` record the ledger's ``met_by_wired`` verdict stands for, so the judge-only review-stamp mints.
 
     Returns ``{"rejudge_record": <rel path>}``, or ``{"rejudge_error": <reason>}`` when the plan has no id, the
@@ -310,10 +330,17 @@ def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan:
         f"{' (recorded_at ' + entry['recorded_at'] + ')' if entry.get('recorded_at') else ''}".strip()
         for row, entry in proofs.items()
     )
+    criterion = {"status": "met", "observation": observation, "register_rows": rows}
+    engine_out = {} if engine_out is None else engine_out
+    engine_out["engine_run"] = _apply_engine(
+        root, run_id, plan, {"criterion": criterion}, engine_out.get("engine_run"),
+    )
+    if criterion["status"] != "met":
+        return {"rejudge_error": f"engine falsifier: {criterion['reason']}", "engine_refused": True}
     try:
         rel = record_criterion_rejudge(
             repo_root=root, plan_id=plan_id, head_sha=sha,
-            criterion={"status": "met", "observation": observation, "register_rows": rows},
+            criterion=criterion,
             session_id=session_id or "", run_base_sha=base if isinstance(base, str) and _FULL_SHA.fullmatch(base) else None,
             plan_path=plan,
         )
@@ -326,7 +353,8 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
     """Ids of the *plan*'s spine rows the landing at *sha* (or any of *shas*) does not carry; ``[]`` when the plan reads no rows.
 
     A row is landed when its disposition is non-dispatchable, when it declares ``writes``/``writes_under``
-    and *shas* together changed every one of them, or when an accepted ``em-discharge`` closes it. A row
+    and *shas*, with the plan's checkpoints on HEAD's history that name the row, together changed every one of them,
+    or when an accepted ``em-discharge`` closes it. A row
     declaring neither, with an open disposition, is unproven and counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before;
     with ``strict`` it raises, and so does a plan whose rows cannot be located.
     """
@@ -353,13 +381,13 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
     def _list(value: Any) -> list:
         return [str(v).replace("\\", "/").casefold().rstrip("/") for v in ([value] if isinstance(value, str) else value or [])]
 
-    unlanded = []
-    for row in pending:
+    def _holds(row: dict, paths: set) -> bool:
         files, dirs = _list(row.get("writes")), _list(row.get("writes_under"))
-        if not files and not dirs:
-            unlanded.append(str(row["id"]))
-        elif not all(f in carried for f in files) or not all(any(c.startswith(d + "/") for c in carried) for d in dirs):
-            unlanded.append(str(row["id"]))
+        return bool(files or dirs) and all(f in paths for f in files) and all(any(c.startswith(d + "/") for c in paths) for d in dirs)
+
+    open_rows = [r for r in pending if not _holds(r, carried)]
+    by_checkpoint = _checkpoint_carried(root, plan, plan_text, [str(r["id"]) for r in open_rows if r.get("writes") or r.get("writes_under")])
+    unlanded = [str(r["id"]) for r in open_rows if not _holds(r, carried | by_checkpoint.get(str(r["id"]), set()))]
     if unlanded:
         from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
 
@@ -368,6 +396,20 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
         except Exception:  # noqa: BLE001 -- an unreadable sidecar discharges nothing
             pass
     return unlanded
+
+
+def _checkpoint_carried(root: Path, plan: str, plan_text: str, row_ids: list) -> dict:
+    """``{row id: paths}`` its newest same-plan checkpoint on HEAD's first-parent history changed; a row no checkpoint names is absent."""
+    if not row_ids:
+        return {}
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.ops.dispatch_emit.checkpoint_stamp import checkpoint_rows_landed, plan_created_floor
+
+    try:
+        walk = checkpoint_rows_landed(root, plan, head_sha(root) or "", frozenset(row_ids), floor_epoch=plan_created_floor(plan_text))
+        return {i: paths for csha, ids in walk.landed.items() for paths in [_carried_paths(root, [csha])] for i in ids}
+    except Exception:  # noqa: BLE001 -- unreadable history proves nothing: the rows stay unlanded
+        return {}
 
 
 def _close_inputs(root: Path, plan: str, sha: str, shas: Optional[list]) -> dict:
@@ -379,6 +421,7 @@ def _close_inputs(root: Path, plan: str, sha: str, shas: Optional[list]) -> dict
 
 def _queue_close(
     root: Path, run_id: str, sha: str, marker: Optional[dict], session_id: Optional[str], shas: Optional[list] = None,
+    engine_run: Optional[dict] = None,
 ) -> dict:
     """The reply's ``close`` and ``withheld`` for a run just recorded landed at *sha*.
 
@@ -403,12 +446,15 @@ def _queue_close(
         proofs = _wired_proofs(root, run_id, marker)
         wired_ids = sorted(proofs)
         rejudge: dict = {}
+        engine_out: dict = {"engine_run": engine_run}
         if record is not None:
             queued, settled, inputs = CLOSE_LEGS, None, {"review_record": record}
         elif wired_ids:
-            rejudge = _record_wired_rejudge(root, run_id, sha, marker, plan, proofs, session_id)
+            rejudge = _record_wired_rejudge(root, run_id, sha, marker, plan, proofs, session_id, engine_out)
             queued, settled = CLOSE_LEGS, None
             inputs = {"ledger_met": "met: " + ", ".join(wired_ids), "ledger_judged": wired_ids}
+            if rejudge.get("engine_refused"):
+                inputs = {"ledger_judged": wired_ids}
         else:
             queued = tuple(leg for leg in CLOSE_LEGS if leg != "review-stamp")
             settled = {"review-stamp": run_close.review_skipped("no-review-outcome")}
@@ -416,6 +462,9 @@ def _queue_close(
         evidence = _close_inputs(root, plan, sha, shas)
         if evidence:
             inputs = {**(inputs or {}), **evidence}
+        # This job carries no criterion, so the flip reads the engine's result from its inputs.
+        engine_run = engine_out["engine_run"] or _apply_engine(root, run_id, plan, {"criterion": {}})
+        inputs = {**(inputs or {}), "engine_run": engine_run}
         job = run_close.write_close_job(
             root, run_id, queued, deadline,
             session_id=session_id,
@@ -511,7 +560,7 @@ def _with_next_action(root: Path, run_id: str, out: dict, reply: Optional[dict] 
 
 def _close_landed(
     root: Path, run_id: str, sha: str, session_id: Optional[str], verified: bool = False, claims: Optional[dict] = None,
-    shas: Optional[list] = None,
+    shas: Optional[list] = None, engine_run: Optional[dict] = None,
 ) -> dict:
     """Flip a still-``halted`` or ``resumed`` marker to landed and commit its records, then queue the close unless a job record exists."""
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, run_close
@@ -533,8 +582,8 @@ def _close_landed(
     shas = shas if shas is not None else (claims or {}).get("shas")
     stem = run_close.resolve_close_job_stem(root, run_id)
     if stem is not None:
-        return {**out, **_existing_close(root, run_id, stem, marker, shas)}
-    return {**out, **_queue_close(root, run_id, sha, marker, session_id, shas)}
+        return {**out, **_existing_close(root, run_id, stem, marker, shas, engine_run)}
+    return {**out, **_queue_close(root, run_id, sha, marker, session_id, shas, engine_run)}
 
 
 def _blocked_waiters(root: Path, run_id: str) -> list:
@@ -665,7 +714,27 @@ def _refresh_close_evidence(root: Path, stem: str, shas: Optional[list], legs: d
     return [leg for leg in _EVIDENCE_LEGS if leg in legs], unproven
 
 
-def _existing_close(root: Path, run_id: str, stem: str, marker: dict, shas: Optional[list] = None) -> dict:
+def _record_engine_on_job(root: Path, stem: str, marker: dict, engine_run: Optional[dict]) -> None:
+    """Give a close job with no engine result, or a failed or undecided one, a fresh result, so its requeued implemented flip can decide."""
+    from coordinator_core.ops.dispatch_emit import run_close
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_owed
+
+    record = run_close._load(root, stem) or {}
+    if not engine_run_owed(record):
+        return
+    held = record.get("criterion")
+    criterion = dict(held) if isinstance(held, dict) else {}
+    plan = record.get("plan_rel") or marker.get("plan")
+    result = _apply_engine(root, run_close.bare_run_id(stem), plan, {"criterion": criterion}, engine_run)
+    if isinstance(held, dict):
+        run_close.amend_close_job(root, stem, criterion=criterion)
+    else:
+        run_close.amend_close_job(root, stem, inputs={"engine_run": result})
+
+
+def _existing_close(
+    root: Path, run_id: str, stem: str, marker: dict, shas: Optional[list] = None, engine_run: Optional[dict] = None,
+) -> dict:
     """The reply's ``close`` and ``blocking_rows`` when a close-job record already exists.
 
     A leg that failed (including one still queued past the deadline) is requeued under a fresh deadline and the
@@ -695,6 +764,8 @@ def _existing_close(root: Path, run_id: str, stem: str, marker: dict, shas: Opti
         "--params '{\"claimed_batons\": [], \"source_memo\": null}'"
     )
     try:
+        if "plan-reconciliation" in unpaid:
+            _record_engine_on_job(root, stem, marker, engine_run)
         run_close.amend_close_job(
             root, stem, queue=[leg for leg in unpaid if leg in run_close.RUN_BOUND_LEGS],
             deadline=now + timedelta(minutes=_CLOSE_JOB_WINDOW_MINUTES),
@@ -818,7 +889,7 @@ def _own_tree_path(root: Path, path: str, _seen: Optional[dict] = None) -> Optio
     """
     if not _REPO_QUALIFIER.match(path):
         return path
-    qualifier = path.split(":", 1)[0]
+    qualifier = path.partition(":")[0]
     seen = _seen if _seen is not None else {}
     if qualifier not in seen:
         own = qualifier.casefold() == root.name.casefold()
@@ -1565,7 +1636,8 @@ def _unwired_problem(marker: dict, run_id: str, uncredited: list, named: dict, u
         f"pass met_by={shape} (sha an ancestor of HEAD at or after the halt commit; command read-only, single-stage, "
         "under 0.3s and not pytest, re-run by the op; `coordinator-invoke` is not an admitted head, write "
         "`python -m coordinator_core.invoke <read op>`; a row proven only by a test passes "
-        "{sha, pytest_node: \"<file>::<test>\", observed} instead, credited from the test_leg_run pass stored for that node at that sha); "
+        "{sha, pytest_node: \"<file>::<test>\", observed} instead, credited when a stored test_leg_run leg "
+        "at that sha ran and passed that node); "
         "any other check goes through the refire "
         f"(resume_run_id: {run_id}), or pending_oracle when an outside owner holds it"
     )
@@ -1573,6 +1645,7 @@ def _unwired_problem(marker: dict, run_id: str, uncredited: list, named: dict, u
 
 def _standing_halt_problem(
     root: Path, run_id: str, credited: dict, named: Optional[dict] = None, unwired: Optional[dict] = None,
+    engine_out: Optional[dict] = None,
 ) -> Optional[str]:
     """Refusal while the run's halt marker states a reason no evidence discharges, else None.
 
@@ -1624,6 +1697,9 @@ def _standing_halt_problem(
     ):
         outcome = ask_contract.read_run_outcome(root, run_id)
         review = outcome.get("inline_review") if isinstance(outcome, dict) else None
+        engine_run = _apply_engine(root, run_id, marker.get("plan") or _sizing_plan(root, run_id, marker), review)
+        if engine_out is not None:
+            engine_out["engine_run"] = engine_run
         blockers = completion_gate.completion_blockers(inline_review=review, halt_marker=None)
         if blockers:
             return f"halt reason stands: completion gate unmet ({'; '.join(blockers)})"
@@ -1912,17 +1988,20 @@ def _pytest_route(root: Path, run_id: Optional[str], sha: str, command: str) -> 
 
 
 def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str) -> tuple[Optional[str], Optional[str]]:
-    """``(output, None)`` when ``test_leg_run`` stored an exact all-pass measurement for *node* at *sha* under *run_id*, else ``(None, reason)``.
+    """``(output, None)`` when a ``test_leg_run`` leg stored under *run_id* ran and passed *node* at *sha*, else ``(None, reason)``.
 
-    The op's own measurement is the engine's stored verdict (``test_result_reuse``, one in-process read); it never spawns pytest
+    A leg that measured *node* alone must hold complete exact-node all-pass evidence. Without one, a leg that measured other
+    nodes too answers with the node's own outcome (`_combined_leg_verdict`). In-process reads only: it never spawns pytest
     and a caller cannot supply the result.
     """
     from coordinator_core.ops.dispatch_emit import test_result_reuse
 
     key = test_result_reuse.key_for(root, run_id, [node], head_sha=sha)
-    held = test_result_reuse.lookup(root, run_id, key, node_only=True)
+    held = test_result_reuse.lookup(root, run_id, key)
     if held is None:
-        return None, f"{PYTEST_NODE_UNMEASURED}: no test-leg verdict is stored for {node} at {sha[:12]}; run `{_measure_command(root, run_id or '<run_id>', sha, node)}` then call again"
+        return _combined_leg_verdict(root, run_id, sha, node)
+    if held.get("status") == "pass" and held.get("pytest_node_evidence") is None:
+        return None, f"{PYTEST_NODE_UNMEASURED}: the stored pass for {node} at {sha[:12]} holds no node evidence; run `{_measure_command(root, run_id or '<run_id>', sha, node)}` then call again"
     if held.get("status") != "pass":
         return None, f"{PYTEST_NODE_FAILED}: the stored test-leg verdict for {node} at {sha[:12]} is {held.get('status')}"
     evidence = held.get("pytest_node_evidence")
@@ -1958,11 +2037,31 @@ def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str)
     return f"test_leg_run pass at {sha[:12]}: {node} ({ran} tests run)", None
 
 
+def _combined_leg_verdict(root: Path, run_id: Optional[str], sha: str, node: str) -> tuple[Optional[str], Optional[str]]:
+    """`_pytest_node_verdict` for a node no leg measured alone: its own outcome in the newest stored leg that ran it
+    (``test_result_reuse.node_verdict``), whatever the leg's other nodes did."""
+    from coordinator_core.ops.dispatch_emit import test_result_reuse
+
+    state, matched = test_result_reuse.node_verdict(root, run_id, node, head_sha=sha)
+    if state == "passed":
+        return f"test_leg_run pass at {sha[:12]}: {node} (tests matched: {matched})", None
+    if state == "failed":
+        return None, f"{PYTEST_NODE_FAILED}: the stored test leg failed {node} at {sha[:12]}"
+    if state == "skipped":
+        return None, f"{PYTEST_NODE_UNMEASURED}: the stored leg at {sha[:12]} skipped {node} (for a group, at least one of its tests)"
+    if state == "not-run":
+        return None, f"{PYTEST_NODE_UNMEASURED}: a stored leg at {sha[:12]} covered {node} but did not run it"
+    return None, (
+        f"{PYTEST_NODE_UNMEASURED}: no test-leg verdict is stored for {node} at {sha[:12]}; run "
+        f"`{_measure_command(root, run_id or '<run_id>', sha, node)}` then call again; one call may name several nodes after --"
+    )
+
+
 def _prove_met_by(root: Path, met_by: dict, proofs: dict, run_id: Optional[str] = None) -> tuple[dict, dict, dict]:
     """``(credited {row: sha}, wired {row: {command, output, recorded_at}}, unwired {row: reason})`` for the full-sha *met_by* rows.
 
-    A row whose proof names ``pytest_node`` (not with a ``command``) credits on the stored ``test_leg_run`` pass for that node
-    at its sha with complete exact-node all-pass evidence (``_pytest_node_verdict``), keyed under *run_id*, and carries ``pytest_node`` in its ``wired`` entry.
+    A row whose proof names ``pytest_node`` (not with a ``command``) credits when a stored ``test_leg_run`` leg ran and passed
+    that node at its sha with complete exact-node all-pass evidence (``_pytest_node_verdict``), under *run_id*, and carries ``pytest_node`` in its ``wired`` entry.
 
     A row credits only when its ``command`` and ``observed`` are given, it is a live path, its evidence is not
     dated before its commit (``_evidence_problem``; an omitted ``recorded_at`` is this call's start time, and a
@@ -2405,11 +2504,15 @@ def _chain_off_head_problem(
     """The refusal when a kept or evicted blob in the run's chain is not at HEAD (``land_run.chain_blobs_off_head``), else None.
 
     A path the caller names in *foreign* or *dropped* is exempt; the refusal names that route. So is a path the
-    run's marker releases (``halted_hold_release.released_path_reasons``): only its holder's release passes it."""
+    run's marker releases (``halted_hold_release.released_path_reasons``): only its holder's release passes it.
+    Another run's record-dir file (``_predecessor_record``) is never owed."""
     from coordinator_core.ops.dispatch_emit.land_run import chain_blobs_off_head
 
     named = foreign | dropped
-    off = [p for p in chain_blobs_off_head(root, run_id) if _tree_path(p).replace("\\", "/").casefold() not in named]
+    off = [
+        p for p in chain_blobs_off_head(root, run_id)
+        if _tree_path(p).replace("\\", "/").casefold() not in named and not _predecessor_record(p, run_id)
+    ]
     if off:
         from coordinator_core.ops.dispatch_emit import halted_hold_release
 
@@ -2748,7 +2851,10 @@ def _record_solo_run(
     oracle, refusal = _oracle_gate(root, run_id, pending or {}, met_by)
     if refusal:
         return refusal
-    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired)
+    engine_out: dict = {}
+    problem = _standing_halt_problem(
+        root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired, engine_out,
+    )
     if problem:
         return _unproved(problem, proof)
     if oracle:
@@ -2766,7 +2872,7 @@ def _record_solo_run(
         **({"retired_successors": _retire_successors(root, run_id, retired, marker)} if retired else {}),
         **_commit_records(root, run_id, record_dir, sha, True, claims=echo),
         **_release_stage_waiters(root, run_id),
-        **_queue_close(root, run_id, sha, marker, session_id, echo.get("shas")),
+        **_queue_close(root, run_id, sha, marker, session_id, echo.get("shas"), engine_out.get("engine_run")),
     }
 
 
@@ -2866,7 +2972,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     oracle, refusal = _oracle_gate(root, run_id, pending, met_by)
     if refusal:
         return refusal
-    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired)
+    engine_out: dict = {}
+    problem = _standing_halt_problem(
+        root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired, engine_out,
+    )
     if problem:
         return _unproved(problem, proof)
     if oracle:
@@ -2882,5 +2991,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     out: dict = {"ok": True, "run_id": run_id, "sha": sha, "written": True, **echo}
     if reply is not None:
         out["siblings"] = reply
-    out.update(_close_landed(root, run_id, sha, session_id, True, claims=echo))
+    out.update(_close_landed(
+        root, run_id, sha, session_id, True, claims=echo, engine_run=engine_out.get("engine_run"),
+    ))
     return _with_next_action(root, run_id, out, reply)

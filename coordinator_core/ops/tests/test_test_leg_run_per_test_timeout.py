@@ -13,6 +13,7 @@ from coordinator_core.ops import dispatch_test_leg as dtl
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import retest_targeted as rt
+from coordinator_core.testing import git_setup
 
 REPO = Path(__file__).resolve().parents[3]
 TARGET = "tests/test_hang.py"
@@ -153,9 +154,9 @@ def hung_leg(tmp_path_factory) -> dict:
     (root / TARGET).write_text(_STUB, encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
-    subprocess.run([*git, "add", "-A"], check=True, creationflags=flags)
-    subprocess.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "-A"], check=True, creationflags=flags)
+    git_setup.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
     out = root / "leg.json"
     subprocess.run(
         [sys.executable, "-c", _RUNNER, "--repo-root", str(root), "--run-id", "per-test-timeout",
@@ -186,9 +187,9 @@ def test_a_passing_leg_in_the_same_repo_names_no_hung_test(tmp_path):
     (root / "tests/test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root)]
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
-    subprocess.run([*git, "add", "-A"], check=True, creationflags=flags)
-    subprocess.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "-A"], check=True, creationflags=flags)
+    git_setup.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
     out = root / "leg.json"
     subprocess.run(
         [sys.executable, "-c", _RUNNER, "--repo-root", str(root), "--run-id", "per-test-ok",

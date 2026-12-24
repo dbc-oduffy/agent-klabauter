@@ -488,7 +488,13 @@ async def exec_turn(thread_id, text, timeout=None) -> str:
     an explicit `timeout` returns NO_REPLY when it passes; a non-zero exit raises RuntimeError.
     """
     resume = not thread_id.startswith("-") and rollout_path(thread_id) is not None
-    with tempfile.TemporaryDirectory(prefix="unimatrix-codex-exec-") as scratch:
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
+    from coordinator_core.temp_layout import managed_tempdir
+
+    with tempfile.TemporaryDirectory(prefix="unimatrix-codex-exec-", dir=managed_tempdir()) as scratch:
         out = Path(scratch) / "last-message.txt"
         argv = [codex_binary(), "exec"] + (["resume"] if resume else []) + [
             "--skip-git-repo-check", "-o", str(out)] + ([thread_id] if resume else []) + ["-"]

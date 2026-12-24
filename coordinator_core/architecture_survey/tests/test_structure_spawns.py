@@ -1,4 +1,4 @@
-"""structure.fetch: file-index from git, edges from one graph call, dead-paths from a batched door; unfetched branches covered:false."""
+"""structure.fetch process cost: with the doors off, file-index is one git spawn and nothing else."""
 from __future__ import annotations
 
 import copy
@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.architecture_survey import structure
+from coordinator_core.testing import git_setup
 from coordinator_core.architecture_survey.structure import fetch
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -19,19 +20,10 @@ RUN_ID = "20261112T170000Z-ab12"
 PAGES = ["docs/architecture/a.md", "docs/architecture/b.md"]
 
 
-GRAPH = {"data": {"systems": [{"name": "coordinator_core"}, {"name": "docs"}],
-                  "edges": [{"from_system": "docs", "to_system": "coordinator_core", "weight": 3}],
-                  "limits": {"excludes": "dynamic imports"}},
-         "provenance": {"source_name": "agent-klabauter"}}
-
-
-def _costs(batched: bool = True, edges: bool = True) -> dict:
+def _doors_off() -> dict:
     costs = copy.deepcopy(REAL_COSTS)
-    if not edges:
-        costs["needs"]["edges"]["fetch"] = False
-    if batched:
-        costs["needs"]["dead-paths"]["batched_door"] = "project_doc_links_batch"
-        costs["doors"]["project_doc_links_batch"] = {"cost_class": "within", "timeout_ms": 700}
+    costs["needs"]["edges"]["fetch"] = False
+    costs["index_currency"]["fetch"] = False
     return costs
 
 
@@ -59,14 +51,14 @@ def test_file_index_is_tracked_files_only_one_spawn_under_the_bar(tmp_path, monk
 
     monkeypatch.setattr(git_run, "run_git", counting)
     start = time.process_time()
-    result = fetch(REPO_ROOT, tmp_path / RUN_ID, PAGES, costs=_costs(batched=False, edges=False))
+    result = fetch(REPO_ROOT, tmp_path / RUN_ID, PAGES, costs=_doors_off())
     elapsed_ms = (time.process_time() - start) * 1000
     need = result["needs"]["file-index"]
     assert need["covered"] is True and need["calls"] == 0
     rows = need["payload"]
     assert rows and all(set(r) == {"path", "system"} for r in rows)
     tracked = set(subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files"], capture_output=True, text=True,
-                                 check=True).stdout.splitlines())
+                                 check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.splitlines())
     assert {r["path"] for r in rows} <= tracked
     assert not [r for r in rows if "__pycache__" in r["path"] or ".mypy_cache" in r["path"]]
     assert len(spawns) == 1 and spawns[0][-2:] == ["ls-files", "-z"]
@@ -82,8 +74,8 @@ def test_file_index_never_lists_an_untracked_cache_dir(tmp_path):
     (repo / "coordinator" / "bin" / ".mypy_cache" / "junk.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "coordinator" / "bin" / "tool.py").write_text("x = 1\n", encoding="utf-8")
     for argv in (["init", "-q"], ["add", "docs", "coordinator/bin/tool.py"]):
-        subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True)
-    result = fetch(repo, tmp_path / RUN_ID, PAGES, costs=_costs(batched=False, edges=False))
+        git_setup.run(["git", "-C", str(repo), *argv], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = fetch(repo, tmp_path / RUN_ID, PAGES, costs=_doors_off())
     paths = {r["path"] for r in result["needs"]["file-index"]["payload"]}
     assert "coordinator/bin/tool.py" in paths
     assert not [p for p in paths if ".mypy_cache" in p]
@@ -98,5 +90,5 @@ def test_import_set_is_stdlib_plus_package():
         "print(sorted(m for m in new if m not in std and not m.startswith('_')))"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                         cwd=Path(__file__).resolve().parents[3])
+                         cwd=Path(__file__).resolve().parents[3], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.stdout.strip() == "[]"

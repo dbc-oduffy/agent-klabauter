@@ -116,6 +116,28 @@ def test_malformed_registry_is_empty(monkeypatch, tmp_path, body):
     assert rfr.registered_roots(_rag(tmp_path)) == set()
 
 
+def test_default_registry_is_under_settings_home_not_the_old_file(monkeypatch, tmp_path):
+    home, settings = tmp_path / "home", tmp_path / "settings"
+    listed, stale = tmp_path / "listed", tmp_path / "stale"
+    for d in (listed, stale, home / ".project-rag", settings / "project-rag"):
+        d.mkdir(parents=True)
+    for path, root in ((home / ".project-rag", stale), (settings / "project-rag", listed)):
+        (path / "projects.json").write_text(json.dumps({"sources": [{"path": str(root)}]}), encoding="utf-8")
+    monkeypatch.delenv("PROJECT_RAG_REGISTRY_PATH", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+
+    assert rfr.registered_roots(_rag(tmp_path)) == {listed.resolve()}
+
+    (settings / "project-rag" / "projects.json").unlink()
+    assert rfr.registered_roots(_rag(tmp_path)) == set()
+
+    monkeypatch.setenv("PROJECT_RAG_DATA_HOME", str(home / ".project-rag"))
+    assert rfr.registered_roots(_rag(tmp_path)) == {stale.resolve()}
+
+
 def test_remedy_line_is_runnable_script():
     line = rfr.remedy_line("foo")
     assert line == "unregistered with example-retrieval-repo: foo — fix: python scripts/setup.py"
@@ -134,28 +156,52 @@ def test_fleet_languages_depth_capped(tmp_path):
     assert rfr.fleet_languages([tmp_path]) == {"python", "typescript"}
 
 
-def test_extractor_argv_when_needed(monkeypatch, tmp_path):
-    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: False)
+def _pin(monkeypatch, value):
+    """Configure `coordinator.python` through the registry only (None: unconfigured)."""
+    from coordinator_core import machine_resolver
+
+    monkeypatch.delenv("COORDINATOR_PYTHON", raising=False)
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, **k: value)
+
+
+def test_extractor_installs_target_both_interpreters_when_setup_python_has_it(monkeypatch, tmp_path, no_spawn):
+    (tmp_path / "symbol_extract.py").write_text("", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _pin(monkeypatch, "/coord/python")
     rag = _rag(tmp_path)
-    argv = rfr.extractor_install_argv(rag, {"typescript"})
-    assert argv == ["/pin/python", "-m", "pip", "install", f"{rag.root / 'packaging' / 'symbol-extract'}[tree-sitter]"]
+    package = f"{rag.root / 'packaging' / 'symbol-extract'}[tree-sitter]"
+    assert rfr.extractor_install_argv(rag, {"typescript"}) == [
+        ["/pin/python", "-m", "pip", "install", package],
+        ["/coord/python", "-m", "pip", "install", package],
+    ]
 
 
-def test_extractor_argv_none_when_importable_or_unneeded(monkeypatch, tmp_path):
+def test_extractor_targets_env_pin_wins_and_duplicates_collapse(monkeypatch, tmp_path):
     rag = _rag(tmp_path)
-    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: True)
-    assert rfr.extractor_install_argv(rag, {"typescript"}) is None
-    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: False)
-    assert rfr.extractor_install_argv(rag, {"python"}) is None
+    _pin(monkeypatch, "/registry/python")
+    monkeypatch.setenv("COORDINATOR_PYTHON", "/pin/../pin/python")
+    assert [a[0] for a in rfr.extractor_install_argv(rag, {"typescript"})] == ["/pin/python"]
+    monkeypatch.setenv("COORDINATOR_PYTHON", "/env/python")
+    assert [a[0] for a in rfr.extractor_install_argv(rag, {"typescript"})] == ["/pin/python", "/env/python"]
 
 
-def test_registration_plan_is_json_and_covers_every_root(monkeypatch, tmp_path):
+def test_extractor_targets_only_rag_when_none_configured(monkeypatch, tmp_path):
+    _pin(monkeypatch, None)
+    assert [a[0] for a in rfr.extractor_install_argv(_rag(tmp_path), {"typescript"})] == ["/pin/python"]
+
+
+def test_extractor_argv_none_when_unneeded(monkeypatch, tmp_path):
+    _pin(monkeypatch, "/coord/python")
+    assert rfr.extractor_install_argv(_rag(tmp_path), {"python"}) is None
+
+
+def test_registration_plan_is_json_covers_every_root_and_spawns_nothing(monkeypatch, tmp_path, no_spawn):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
     b.mkdir()
     (b / "x.ts").write_text("")
     _fleet(monkeypatch, {"repos.a": str(a), "repos.b": str(b)})
-    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: False)
+    _pin(monkeypatch, None)
     rag = _rag(tmp_path)
     plan = rfr.registration_plan(rag)
     json.dumps(plan)
@@ -164,7 +210,7 @@ def test_registration_plan_is_json_and_covers_every_root(monkeypatch, tmp_path):
         assert plan["register_argv"][slug][-3:] == ["--register-only", "--project-root", root]
         assert "--non-interactive" in plan["index_argv"][slug]
         assert Path(plan["index_argv"][slug][1]).name == f"{plan['module_prefix']}_cli.py"
-    assert plan["extractor_argv"][:4] == ["/pin/python", "-m", "pip", "install"]
+    assert [a[:4] for a in plan["extractor_argvs"]] == [["/pin/python", "-m", "pip", "install"]]
 
 
 @pytest.mark.parametrize(
@@ -183,7 +229,6 @@ def test_is_index_host_true_only_for_role_host(flat, expected):
 
 def test_registration_plan_carries_index_host(monkeypatch, tmp_path):
     _fleet(monkeypatch, {"repos.a": str(tmp_path), "remote_serving.role": "host"})
-    monkeypatch.setattr(rfr, "_symbol_extract_importable", lambda: True)
     assert rfr.registration_plan(_rag(tmp_path))["index_host"] is True
     _fleet(monkeypatch, {"repos.a": str(tmp_path)})
     assert rfr.registration_plan(_rag(tmp_path))["index_host"] is False

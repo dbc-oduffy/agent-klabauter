@@ -662,10 +662,11 @@ def test_the_unsized_halt_writer_never_stamps_resume_paused(repo: Path) -> None:
     assert halt_pauses.RESUME_PAUSED_OP not in stamped and "engine_ask.submit" in stamped
 
 
-def test_an_unsized_halt_with_an_approved_plan_names_workflow_revise_bind_plan(repo: Path) -> None:
+def test_an_unsized_halt_with_an_approved_plan_names_the_plan_and_no_refused_bind(repo: Path) -> None:
     _unsized_halt(repo, plan_rel="docs/plans/2026-12/p.md")
     command = _listed(repo)[UNSIZED].resume_command
-    assert "workflow.revise" in command and '"bind_plan":"docs/plans/2026-12/p.md"' in command
+    assert "docs/plans/2026-12/p.md" in command and "engine_ask.submit" in command
+    assert "workflow.revise" not in command
     assert halt_pauses.RESUME_PAUSED_OP not in command
 
 

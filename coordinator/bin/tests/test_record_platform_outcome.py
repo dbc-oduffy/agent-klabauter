@@ -34,6 +34,7 @@ import unittest.mock
 from pathlib import Path
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -87,7 +88,7 @@ _SCHEMA_PATH = _REAL_SCHEMAS_DIR / "platform-outcome.schema.json"
 
 
 def _run_git(cwd: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", cwd, *args],
         capture_output=True, text=True, **no_console_creationflags(),
     )

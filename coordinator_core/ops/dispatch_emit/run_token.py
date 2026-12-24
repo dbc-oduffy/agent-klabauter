@@ -919,6 +919,19 @@ def escrowed(repo_root: Path, run_id: str) -> Optional[str]:
         return None
 
 
+def _escrow_in_claim(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]:
+    """The escrowed token while a commit started since the run's last halt holds its claim, else None."""
+    # trap: `mint` deletes the claim, so a re-mint here would void a landing in progress.
+    path = _record_path(repo_root, run_id, claimed=True)
+    claim = _read_rec(repo_root, run_id, claimed=True)
+    if claim is None or path is None or _claim_expirable(claim, path):
+        return None
+    if _predates_halt(repo_root, {**claim, "minted_at": claim.get("claimed_at")}):
+        return None
+    token = (_read_rec(repo_root, run_id, escrow=True) or {}).get("token")
+    return token if _matches(claim, run_id, token, script_rel, repo_root) else None
+
+
 def bind_resume_token(
     repo_root: Path,
     run_id: str,
@@ -935,6 +948,9 @@ def bind_resume_token(
     Trap: a re-mint bound to a new script retires the token a script already running on the old one holds
     (`mint` keeps prior digests only for the same script), so call this before the script launches and hand
     the returned token to it as `args.runToken`; the escrow alone never reaches the script."""
+    landing = _escrow_in_claim(repo_root, run_id, script_rel)
+    if landing:
+        return landing
     held = escrowed(repo_root, run_id)
     if held and admits(repo_root, run_id, held, script_rel):
         return held
@@ -1389,6 +1405,20 @@ def _claim_expirable(record: dict, path: Path) -> bool:
     return time.time() - stamp > CLAIM_MAX_AGE_SECONDS
 
 
+def landing_held(repo_root: Path, run_id: str) -> bool:
+    """True while the run has a claimed record whose holder is not provably gone (`_claim_expirable`
+    without the record's `deadline`: a landing past its op budget is late, not finished). False when
+    the record is absent or unreadable. Never raises."""
+    try:
+        record = _read_rec(repo_root, run_id, claimed=True)
+        path = _record_path(repo_root, run_id, claimed=True)
+        if record is None or path is None:
+            return False
+        return not _claim_expirable({k: v for k, v in record.items() if k != "deadline"}, path)
+    except Exception:  # noqa: BLE001 -- unknown reads as not held
+        return False
+
+
 def _adopt_expired_claim(
     claimed: Path,
     record: dict,
@@ -1678,10 +1708,24 @@ def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
     return records
 
 
-def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizing_rel: Optional[str] = None) -> list[dict]:
+def held_run_ids(repo_root: Path) -> list[str]:
+    """Run ids with a live or claimed pointer, sorted; reads no token record. A superset of the run ids
+    `held_records` returns: freshness and halt filters need the record."""
+    if _record_home(repo_root) is None:
+        return []
+    return sorted({p["run_id"] for p in run_pointers.held(repo_root, ("live", "claimed"), lister=_pointer_lister)})
+
+
+def held_records_for(
+    repo_root: Path,
+    *,
+    ask_sha256: Optional[str] = None,
+    sizing_rel: Optional[str] = None,
+    run_ids: Optional[frozenset] = None,
+) -> list[dict]:
     """The rows of `held_records(repo_root)` whose pointer carries `ask_sha256` and, when given, the same normalized
-    `sizing_rel`; each is read by its exact path, so a submit reads the records of its key and no others. Same freshness
-    and halt filters, same order (live, then claimed)."""
+    `sizing_rel`, and whose run id is in `run_ids` when given; each is read by its exact path, so a caller reads the
+    records of its key and no others. Same freshness and halt filters, same order (live, then claimed)."""
     home = _record_home(repo_root)
     if home is None:
         return []
@@ -1690,6 +1734,8 @@ def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizin
     for state in ("live", "claimed"):
         claimed = state == "claimed"
         for pointer in sorted(run_pointers.held(repo_root, (state,), lister=_pointer_lister), key=lambda p: f"{p['run_id']}.json"):
+            if run_ids is not None and pointer["run_id"] not in run_ids:
+                continue
             if ask_sha256 is not None and pointer.get("ask_sha256") != ask_sha256:
                 continue
             if want is not None and not (
@@ -1829,7 +1875,8 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
     run) frees every stage parked behind it (`stage_wait.wake_on_end`). Each freed waiter's token is
     retired, so the spool's live-token coalescing cannot swallow its refire, then its
     `engine-ask {sizing, resume_run_id}` refire is spooled for the warm server's own drain; no
-    drain, mint or spawn runs inside this call. Honors `run.hold`: a waiter whose run has an active or unreadable
+    drain, mint or spawn runs inside this call. A never-fired minted waiter keeps its token (see
+    `_refire_stage_waiter`). Honors `run.hold`: a waiter whose run has an active or unreadable
     `held.json` spools nothing and keeps its token and wait record (`_refire_stage_waiter` answers `REFIRE_HELD`),
     and the first sweep after the clear refires it once. Never raises: a failure is a logged advisory."""
     import logging
@@ -1936,7 +1983,9 @@ def _resume_notify(repo_root: Path, waiter: dict) -> bool:
 def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = None) -> bool:
     """Run the waiter's recorded `resume_action` (`refire`, `close_landed` at `sha`, `notify`) and stamp the
     record `resumed_by` (`engine`, or `pm` after an attention flag), `session: null`, `action`, `sha`,
-    `resumed_at`; True when the action did its work. A refused `close_landed` is held as attention, unstamped."""
+    `resumed_at`; True when the action did its work. A refused `close_landed` is held as attention, unstamped.
+    A spooled refire has started nothing: it is stamped `woken_at`, with no `resumed_by` or `resumed_at`."""
+    spooled = False
     action = waiter.get("resume_action")
     if action == "close_landed":
         done = _resume_close_landed(repo_root, waiter, sha)
@@ -1956,28 +2005,40 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
                 "attention": {"kind": "no_sizing", "ref": waiter["run_id"], "flagged_at": time.time()},
             })
         done = True if outcome in (REFIRE_SPOOLED, REFIRE_ESCROW) else None
+        spooled = outcome == REFIRE_SPOOLED
     _stamp_resume(repo_root, waiter["run_id"], {"settled_start": waiter.get("started_at")})
     if done is not None:
         now = time.time()
-        fields = {
-            "resumed_by": "pm" if waiter.get("pm_resolved") else "engine",
-            "session": None,
-            "action": action,
-            "sha": sha if action == "close_landed" else None,
-            "resumed_at": now,
-        }
-        if fields["resumed_by"] == "engine":
-            fields["em_notice"] = _notify_resume_owner(repo_root, waiter, action, now)
+        by = "pm" if waiter.get("pm_resolved") else "engine"
+        fields = {"session": None, "action": action, "sha": sha if action == "close_landed" else None}
+        if spooled:
+            fields["woken_at"] = now
+        else:
+            fields.update(resumed_by=by, resumed_at=now)
+        if by == "engine":
+            fields["em_notice"] = _notify_resume_owner(repo_root, waiter, action, now, spooled=spooled)
         _stamp_resume(repo_root, waiter["run_id"], fields)
     return bool(done)
 
 
-def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float) -> dict:
-    """Tell the waiter's owning session that the engine resumed its run: one bridge message, walking the waiter's
-    own `session_id` then `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery
-    stops the walk. Returns `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
+def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float, *, spooled: bool = False) -> dict:
+    """Tell the waiter's owning session that the engine resumed its run, or, for a `spooled` refire, woke it with
+    nothing started yet and the call that starts it: one bridge message, walking the waiter's own `session_id` then
+    `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery stops the walk. Returns
+    `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
     waited = max(0.0, now - float(waiter.get("parked_at") or now))
-    entry = {"line": f"run {waiter['run_id']} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
+    run_id = waiter["run_id"]
+    if spooled:
+        from coordinator_core.ops.dispatch_emit.stage_wait_status import _start_call
+
+        call = _start_call(Path(repo_root), run_id)
+        entry = {
+            "line": f"run {run_id} woken by the engine after {int(waited)}s: refire spooled, not started"
+            + ("; if no launch follows, start it with the call below" if call else ""),
+            "call": call or "none",
+        }
+    else:
+        entry = {"line": f"run {run_id} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
     target = _wake_resume_owner(repo_root, waiter, entry)
     return {"target": target, "sent_at": now if target else None}
 
@@ -2065,8 +2126,23 @@ def _ask_dir_sizing(repo_root: Path, run_id: str) -> Optional[str]:
         return None
 
 
+def _never_fired_minted(repo_root: Path, run_id: str) -> bool:
+    """True when the run never left stage minted and its live record names a written script: a submit of its
+    sizing starts it under its own id only while that token is held."""
+    from coordinator_core.ops.dispatch_emit import op, stage_wait_status
+
+    root = Path(repo_root)
+    record = _read_rec(root, run_id)
+    return (
+        record is not None
+        and stage_wait_status._minted_unstarted(root, run_id)
+        and op._script_written(root, record)
+    )
+
+
 def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
-    """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes.
+    """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes. A never-fired minted
+    run (`_never_fired_minted`) keeps its token and spools its sizing alone, with no `resume_run_id`.
 
     `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
     run's halt marker is superseded, closed or an accepted abandon) and `no_sizing` are terminal with no
@@ -2090,7 +2166,9 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
         repo_root, run_id
     )
-    discard(repo_root, run_id, wake=False)
+    minted = _never_fired_minted(repo_root, run_id)
+    if not minted:
+        discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
         return REFIRE_NO_SIZING
@@ -2109,7 +2187,11 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
         "tool_name": "Workflow",
         "tool_input": {
             "name": "coordinator:engine-ask",
-            "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": str(Path(repo_root).resolve())},
+            "args": {
+                "sizing": sizing_rel,
+                **({} if minted else {RESUME_RUN_ID_ARG: run_id}),
+                "repo": str(Path(repo_root).resolve()),
+            },
         },
     }
     session = waiter.get("session_id") or "stage-wait"

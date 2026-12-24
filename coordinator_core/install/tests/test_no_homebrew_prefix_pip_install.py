@@ -47,7 +47,7 @@ SANCTIONED = {
     ("coordinator_core/install/fleet_test_env.py", "_install_deps"): ("str(py)", None),
     ("coordinator_core/install/first_run.py", "_install_uv"): ("py", "--user"),
     ("coordinator_core/install/rag_fleet_registration.py", "extractor_install_argv"): (
-        "rag.interpreter",
+        "target",
         None,
     ),
 }

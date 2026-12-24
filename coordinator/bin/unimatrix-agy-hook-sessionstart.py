@@ -461,7 +461,7 @@ def reply(
     return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 
 
-def _refresh_vendored(here, engine_root) -> int:
+def _refresh_vendored(here: str | Path, engine_root: str | Path | None) -> int:
     """Replace each file vendored under `here` whose engine copy (`<engine_root>/coordinator/bin/<rel>`) differs.
 
     Each replace is temp file + os.replace in the same directory, so a concurrent reader sees the whole

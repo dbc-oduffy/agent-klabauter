@@ -38,6 +38,7 @@ import pytest
 # Import guard — fires @register_op("updatedocs.gates") as a side-effect.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.updatedocs_gates as udg  # noqa: F401
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -76,7 +77,7 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 def _git_repo_with_tasks(tmp_path, files, ignore_tasks: bool = False):
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel in files:
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -157,7 +158,7 @@ def _committed_repo_with_plans(root: Path, monkeypatch: pytest.MonkeyPatch, n: i
         ["add", "-A"],
         ["commit", "-q", "-m", "seed"],
     ):
-        subprocess.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
 
 
 def _drain_distill_runs(root: Path) -> None:

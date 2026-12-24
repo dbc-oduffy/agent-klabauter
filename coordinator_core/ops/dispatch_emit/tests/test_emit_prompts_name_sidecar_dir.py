@@ -1,4 +1,4 @@
-"""Every agent() call emit composes carries exactly one ``sidecar_dir:`` marker."""
+"""Every agent() call emit composes that does work carries exactly one ``sidecar_dir:`` marker."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 
 from coordinator_core.ops._workflow_contract import _AGENT_CALL_SITE, _find_matching_paren, scrub
 from coordinator_core.ops.dispatch_emit import emit
-from coordinator_core.ops.dispatch_emit.agent_sidecar import SIDECAR_DIR_MARKER_PREFIX, SIDECAR_ROOT
+from coordinator_core.ops.dispatch_emit.agent_sidecar import SIDECAR_DIR_MARKER_PREFIX, SIDECAR_ROOT, clause_applies
 from coordinator_core.ops.dispatch_emit.tests.test_leg_register_ratchet import _emit_scripts
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 
@@ -15,6 +15,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 _LABEL_RE = re.compile(r"label: ('[^']*'|\"[^\"]*\")")
+_AGENT_TYPE_RE = re.compile(r"agentType: ['\"]([^'\"]+)['\"]")
 
 
 def _calls(script: str) -> list[str]:
@@ -31,11 +32,24 @@ def _label(call: str) -> str:
     return found[-1] if found else call[:80]
 
 
+#: The one-line status re-asks, by label and the words that say they do no work.
+_STATUS_REASKS = {"'lost-reply-reask:": "Do no new work.", "'status-reask:": "no new work is owed"}
+
+
+def _expected_markers(call: str) -> int:
+    """One, except an op relay or a status-only re-ask: neither writes a sidecar, so neither is handed a dir."""
+    agent_type = _AGENT_TYPE_RE.findall(call)
+    if agent_type and agent_type[-1] == "coordinator:op-relay" and not clause_applies(agent_type[-1]):
+        return 0
+    label = _label(call)
+    return 0 if any(label.startswith(k) and v in call for k, v in _STATUS_REASKS.items()) else 1
+
+
 def _offenders(script: str) -> list[tuple[str, int]]:
     return [
         (_label(call), call.count(SIDECAR_DIR_MARKER_PREFIX))
         for call in _calls(script)
-        if call.count(SIDECAR_DIR_MARKER_PREFIX) != 1
+        if call.count(SIDECAR_DIR_MARKER_PREFIX) != _expected_markers(call)
     ]
 
 

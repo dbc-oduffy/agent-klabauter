@@ -194,9 +194,10 @@ def door(tmp_path_factory) -> Path:
 def cold_engine(tmp_path_factory):
     """(entrypoint, env) of a stamped hardlink clone of this tree: the cold child under test is the tree's own
     chain, never the ambient engine root (the suite pins COORDINATOR_ENGINE_ROOT at this repo, which refuses)."""
-    from coordinator_core.benchmarks import declare_benchmark_origin, isolated_clone
-
-    declare_benchmark_origin()
+    # The origin stamp lives in the returned child env only: left in os.environ it outlives the test.
+    with pytest.MonkeyPatch.context() as origin:
+        origin.setenv("COORDINATOR_INVOCATION_ORIGIN", "benchmark")
+        from coordinator_core.benchmarks import isolated_clone
     repo = _REAL_COLD_ENTRYPOINT.parents[2]
     parent = isolated_clone.mkdtemp_for_clone(repo, prefix="hcl-")
     try:
@@ -207,7 +208,7 @@ def cold_engine(tmp_path_factory):
         clone = clone.resolve()
         settings = parent / "settings"
         settings.mkdir()
-        env = isolated_clone.engine_env(clone)
+        env = {**isolated_clone.engine_env(clone), "COORDINATOR_INVOCATION_ORIGIN": "benchmark"}
         env.update({"COORDINATOR_ENGINE_ROOT": str(clone), "COORDINATOR_SETTINGS_HOME": str(settings)})
         with runtime_base_scope(prefix="c3rb-", also_named=(clone,)) as warm_base:
             env["COORDINATOR_WARM_RUNTIME_BASE"] = str(warm_base)
@@ -290,6 +291,7 @@ def test_the_caller_is_released_before_the_post_verdict_engine_ask_finishes(cold
         [sys.executable, "-c", _SLOW_ENGINE_BACK_DRIVER, str(entry), str(entry.parent)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         env={**env, "COORDINATOR_DOOR_STDIN_MODE": "hook"}, cwd=str(entry.parents[2]),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     started = time.perf_counter()
     try:
@@ -368,6 +370,7 @@ def _measure_cold_chain(runs: int, command: str = "echo hi") -> dict:
             proc = subprocess.run(
                 [sys.executable, str(_REAL_COLD_ENTRYPOINT), _OP], input=_payload(command),
                 capture_output=True, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             out = proc.stdout
             wall = (time.perf_counter() - started) * 1000

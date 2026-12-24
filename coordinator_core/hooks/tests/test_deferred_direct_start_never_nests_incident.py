@@ -33,10 +33,10 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const calls = [];
 async function runScript(path, args, depth) {
   const src = fs.readFileSync(path, 'utf8').replace(/^export const meta[^\\n]*\\n/, '');
-  const workflow = async (spec) => {
+  const workflow = async (spec, positional) => {
     calls.push({ depth, scriptPath: spec.scriptPath });
     if (depth >= 1) throw new Error(process.argv[4]);
-    return runScript(spec.scriptPath, spec.args, depth + 1);
+    return runScript(spec.scriptPath, positional !== undefined ? positional : spec.args, depth + 1);
   };
   return new AsyncFunction('workflow', 'args', 'agent', src)(workflow, args, async () => ({}));
 }

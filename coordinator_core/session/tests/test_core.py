@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import core
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 # Every test in this file builds its repo via `_make_repo(tmp_path)`, spawning
@@ -125,12 +126,12 @@ def test_session_dir_requires_sid():
 
 
 def _make_repo(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
 
 def test_sessions_dir_normal_repo_matches_legacy_dot_git_shape(tmp_path):
@@ -495,6 +496,10 @@ def _fake_kernel32(monkeypatch, *, handle, last_error=0, exit_code=259):
     )
     monkeypatch.setitem(__import__("sys").modules, "ctypes", fake)
     monkeypatch.setattr(core, "_IS_WINDOWS", True)
+    from coordinator_core.group_em import session_registry
+
+    # `pid_alive` routes on the registry module's `os.name`.
+    monkeypatch.setattr(session_registry, "os", types.SimpleNamespace(name="nt"))
     return record
 
 
@@ -1060,7 +1065,7 @@ class TestResolveSessionId:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
         sessions_dir = tmp_path / ".coordinator-local" / "coordinator-sessions"
         sessions_dir.mkdir(parents=True)
         (sessions_dir / ".current-session-id").write_text("legacy-sid")
@@ -1077,7 +1082,7 @@ class TestResolveSessionId:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
         sessions_dir = tmp_path / ".coordinator-local" / "coordinator-sessions"
         sdir = sessions_dir / "live-sid"
         sdir.mkdir(parents=True)
@@ -1092,7 +1097,7 @@ class TestResolveSessionId:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "tier3-sid")
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
         sessions_dir = tmp_path / ".coordinator-local" / "coordinator-sessions"
         sessions_dir.mkdir(parents=True)
         (sessions_dir / ".current-session-id").write_text("legacy-sid")
@@ -1218,12 +1223,12 @@ class TestSessionEnvPrecedenceSingleSource:
 
 class TestInit:
     def _make_repo(self, tmp_path):
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
         (tmp_path / "README.md").write_text("x")
-        subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
         return tmp_path
 
     def test_init_creates_session_files(self, tmp_path):
@@ -1302,12 +1307,12 @@ class TestInitWindowsGuard1:
     `psutil.Process`."""
 
     def _make_repo(self, tmp_path):
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
         (tmp_path / "README.md").write_text("x")
-        subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
         return tmp_path
 
     def test_windows_guard1_writes_stable_pid_with_exe_suffix_stripped(

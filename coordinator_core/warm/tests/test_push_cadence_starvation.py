@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm import push_cadence, push_sweep_order, telemetry
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -88,7 +89,7 @@ def test_repos_with_work_sweep_longest_since_pushed_first(tmp_path, monkeypatch)
     calls: list = []
 
     def recording_submit(self, fn, *args, **kwargs):
-        calls.append(args[0].name)
+        calls.append(args[-1].name)
         return real_submit(self, fn, *args, **kwargs)
 
     monkeypatch.setattr(

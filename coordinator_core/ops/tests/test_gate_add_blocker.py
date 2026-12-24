@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.handoff_transition  # noqa: F401 -- fires @register_op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.handoff_transition import _handler
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -45,7 +46,7 @@ class _Repo:
         self.root = root
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(self.root), capture_output=True, check=True, **_NO_CONSOLE
         )
 
@@ -83,7 +84,7 @@ def repo(tmp_path) -> _Repo:
     repo_root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(repo_root), capture_output=True, check=True, **_NO_CONSOLE
         )
 

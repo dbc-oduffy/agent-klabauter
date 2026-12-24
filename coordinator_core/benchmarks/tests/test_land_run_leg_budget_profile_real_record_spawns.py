@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.land_run_slow_disk_profile import _bind_session, build_land_fixture
 
 
@@ -82,7 +83,7 @@ def test_seed_parse_verdicts_fills_the_cache_for_dirty_py_only(tmp_path: Path) -
     root.mkdir()
 
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=str(root), capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        git_setup.run(["git", *a], cwd=str(root), capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     (root / "clean.py").write_bytes(b"x = 1\n")

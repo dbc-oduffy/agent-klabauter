@@ -327,6 +327,18 @@ def _report(
     return cast(CoverageReport, report)
 
 
+def _requirement_sites(command: str, repo_root: Path) -> tuple[list[tuple[str, str]], str]:
+    """(sites, reason): the scope's census, screened and run; reason is non-empty exactly when sites is empty."""
+    refusal = census.screen(command, repo_root)
+    if refusal is not None:
+        return [], f"sites_command refused: {refusal}"
+    stdout, reason = _run_sites(command, repo_root)
+    if stdout is None:
+        return [], reason
+    parsed = _parse_sites(stdout, repo_root)
+    return parsed, "" if parsed else "sites_command printed no site path"
+
+
 def instrument_coverage(
     instrument_source: str,
     filename: str,
@@ -336,6 +348,7 @@ def instrument_coverage(
     """Verdict on whether the instrument's own roots, and the declared `match` rule, reach every requirement site.
 
     invariant: roots and match are read from the instrument's AST; the declared match applies too and a site must pass both.
+    invariant: a usable scope whose census succeeds lists its requirement sites on every verdict, whatever the instrument declares.
     """
     if scope is None:
         return _report(REQUIREMENT_SCOPE_UNDECLARED, [], [], None, [], REQUIREMENT_SCOPE_UNDECLARED_REMEDY)
@@ -345,39 +358,37 @@ def instrument_coverage(
     except ValueError as exc:
         return _report(UNCHECKABLE, [], [], None, [], f"requirement_scope unusable: {exc}")
 
+    parsed, census_reason = _requirement_sites(spec.sites_command, root)
+    sites = [p for p, _ in parsed]
     declared = [_norm(r, root) for r in spec.roots]
+
+    def unread(why: str) -> CoverageReport:
+        detail = f"{why}; {census_reason}" if census_reason else why
+        return _report(UNCHECKABLE, sites, declared, spec.match, [], detail)
+
     if not filename.lower().endswith(".py"):
-        return _report(UNCHECKABLE, [], declared, spec.match, [], f"{filename!r} is not Python; roots unread")
+        return unread(f"{filename!r} is not Python; roots unread")
     try:
         tree = ast.parse(instrument_source, filename=filename)
     except (SyntaxError, ValueError) as exc:
-        return _report(
-            UNCHECKABLE, [], declared, spec.match, [], f"not readable as Python ({exc.__class__.__name__})"
-        )
+        return unread(f"not readable as Python ({exc.__class__.__name__})")
     found = [_norm(r, root) for r in _ast_roots(tree)]
     if not found:
-        return _report(UNCHECKABLE, [], declared, spec.match, [], "instrument carries no readable root constant")
+        return unread(
+            "instrument lacks a module-level ROOT*/SEARCH_* string-literal constant"
+        )
     roots = list(dict.fromkeys(found))
     own_match = _ast_match(tree)
     instrument_match = own_match if own_match is not None else spec.match
-
-    refusal = census.screen(spec.sites_command, root)
-    if refusal is not None:
-        return _report(UNCHECKABLE, [], roots, instrument_match, [], f"sites_command refused: {refusal}")
-    stdout, reason = _run_sites(spec.sites_command, root)
-    if stdout is None:
-        return _report(UNCHECKABLE, [], roots, instrument_match, [], reason)
-    parsed = _parse_sites(stdout, root)
-    if not parsed:
-        return _report(UNCHECKABLE, [], roots, instrument_match, [], "sites_command printed no site path")
+    if census_reason:
+        return _report(UNCHECKABLE, [], roots, instrument_match, [], census_reason)
 
     patterns = list(dict.fromkeys(m for m in (own_match, spec.match) if m is not None))
     for m in patterns:
         refusal = screen_pattern(m)
         if refusal is not None:
-            return _report(UNCHECKABLE, [], roots, instrument_match, [], f"match {m!r} {refusal}")
+            return _report(UNCHECKABLE, sites, roots, instrument_match, [], f"match {m!r} {refusal}")
     rules = [re.compile(m) for m in patterns]
-    sites = [p for p, _ in parsed]
     missed: list[str] = []
     scan_deadline = time.monotonic() + MATCH_SCAN_BUDGET_S
     for path, content in parsed:

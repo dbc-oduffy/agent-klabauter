@@ -226,6 +226,17 @@ def test_anchored_opcodes_line_budget_makes_remaining_segments_coarse():
         assert all(a[2] == b[1] and a[4] == b[3] for a, b in zip(ops, ops[1:]))
 
 
+def test_anchored_opcodes_identical_segments_spend_no_line_budget():
+    old = [ln for i in range(1500) for ln in (f"u{i}\n".encode(), b"a\n", b"b\n")]
+    new = list(old)
+    new[1], new[-1] = b"first\n", b"last\n"
+    ops, coarse = rhc.anchored_opcodes(old, new, line_budget=20)
+    assert not coarse
+    end = len(old)
+    assert [op for op in ops if op[0] != "equal"] == [("replace", 1, 2, 1, 2), ("replace", end - 1, end, end - 1, end)]
+    assert all(a[2] == b[1] and a[4] == b[3] for a, b in zip(ops, ops[1:]))
+
+
 def _numbered(n, edits=()):
     return "".join(f"{'EDIT' if i in edits else 'line'}{i}\n" for i in range(1, n + 1))
 

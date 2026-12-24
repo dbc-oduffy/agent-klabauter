@@ -31,8 +31,10 @@ actual string values under test.
 from __future__ import annotations
 
 
+import subprocess
 import pytest
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -75,10 +77,10 @@ _ROOT = "D:" + "\\cache\\runs"  # assembled so this file carries no literal root
 def _git_repo(tmp_path, files) -> None:
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel, text in files.items():
         (tmp_path / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    git_setup.run(["git", "add", "-A"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_scan_repo_enforces_registry_end_to_end(tmp_path: Path) -> None:

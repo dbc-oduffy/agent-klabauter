@@ -20,6 +20,7 @@ from coordinator_core.ops.tests.test_review_reverify import (
     _set_base,
     world,  # noqa: F401  (fixture)
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -27,7 +28,7 @@ NODE = "tests/test_plain.py::test_p"
 
 
 def _git(root, *argv) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *argv], check=True, capture_output=True, text=True, creationflags=_NOWIN
     ).stdout.strip()
 

@@ -137,7 +137,7 @@ def _windows_tui_owner(sid) -> "int | None":
     return None
 
 
-def _owner(sid):
+def _owner(sid) -> "dict | None":
     row = _read(_legs() / f"{sid}.json")
     if row.get("session_id") != sid or type(row.get("pid")) is not int:
         return None
@@ -150,6 +150,8 @@ def _owner(sid):
             return None
         if _registered_pid(Path(record), sid) != row["pid"]:
             return None
+    if _gone(row):
+        return None
     try:
         if row.get("proc_start") and proc.proc_start(row["pid"]) == row["proc_start"]:
             return row

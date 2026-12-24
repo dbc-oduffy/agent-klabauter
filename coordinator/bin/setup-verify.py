@@ -131,13 +131,14 @@ def cmd_layout(args: argparse.Namespace) -> int:
 
 def _default_settings_home() -> str:
     home = (
-        os.environ.get("HOME")
+        os.environ.get("CLAUDE_HOME")
+        or os.environ.get("HOME")
         or os.environ.get("USERPROFILE")
         or os.path.expanduser("~")
     )
     new = os.path.join(home, ".agent-coordinator-settings")
     legacy = os.path.join(home, ".coordinator-claude-settings")
-    explicit = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.environ.get("CLAUDE_HOME")
+    explicit = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if explicit and not (
         os.path.exists(new)
         and os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(legacy))
@@ -818,9 +819,10 @@ def _bridge_engine() -> "tuple[ModuleType, ModuleType]":
     try:
         import coordinator_core  # noqa: F401
     except ImportError:
-        engine = str(Path(__file__).resolve().parents[2])
-        if engine not in sys.path:
-            sys.path.insert(0, engine)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(__file__)
     from coordinator_core.install import door_install
     from coordinator_core.warm import skew
 

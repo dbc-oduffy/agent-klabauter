@@ -44,7 +44,7 @@ import io, json, re, shlex, sys, contextlib
 from pathlib import Path
 
 prompt = Path(sys.argv[1]).read_text(encoding="utf-8")
-line = next(l for l in prompt.splitlines() if "grind-row run-record" in l and l.startswith("${COORDINATOR_SETTINGS_HOME"))
+line = next(l for l in prompt.splitlines() if "grind-row run-record" in l and l.lstrip('"').startswith("${COORDINATOR_SETTINGS_HOME"))
 argv = shlex.split(line.split("grind-row ", 1)[1])
 dec_pieces = re.findall(r"^printf %s (\S+) >> \S+\.dec$", prompt, flags=re.M)
 argv = ["".join(dec_pieces) if a.startswith("$(cat ") else a for a in argv]

@@ -125,7 +125,10 @@ class TestOrderingLegSplitByGuard:
         assert "permissionDecision" not in hso
         text = hso["additionalContext"]
         assert "plan-tasks" in text
-        assert "disposition" in text and "backlogged" in text
+        assert "row 'C2' is in grouping 'do' but appears after row 'C1' in grouping 'defer'" in text
+        assert "do, then spun_off, then defer" in text
+        # The long hint gives way to the schema pointer under the message cap (77696fb294c).
+        assert "Schema: coordinator_core/frontmatter/schemas/plan.schema.json" in text
 
     def test_deny_does_not_block_on_ordering_violation(self, tmp_path: Path) -> None:
         result = _write_and_check(deny_guard, tmp_path, _ORDERING_VIOLATING)

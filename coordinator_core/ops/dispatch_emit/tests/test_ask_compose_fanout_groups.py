@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -10,7 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, shared_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
@@ -50,9 +51,12 @@ const logs = [];
 const log = (m) => logs.push(m);
 const REPO_ROOT = 'REPO';
 const _manifest = %(manifest)s;
+const _placeLeg = (leg, extra, localCall) => localCall('');
 const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => '';
 const _rowSidecar = () => '';
 const _runBase = 'a'.repeat(40);
+const _gate = {}; let _execLaunched = 0;
+const _execRetryNull = async (id, call) => call();
 const _rowPlan = {};
 const _verdictReports = [];
 const agent = async (prompt, opts) => {
@@ -76,9 +80,10 @@ main();
 
 def _hoisted(script: str) -> str:
     """The top-level consts the composer hoists out of prompt literals; a cut block references them."""
+    shared = "".join(f"{line}\n" for line in re.findall(r"^const (?:_BB\w*|_SCH\w+) = .*;$", script, flags=re.M))
     decl = f"const {ask_compose._PRECEDENCE_TAIL_FN} = "
     at = script.find(decl)
-    return "" if at < 0 else script[at : script.index("`;\n", at) + 3]
+    return shared_decls(script, stubbed=("_agentHead", "_agentRead")) + "\n" + shared + ("" if at < 0 else script[at : script.index("`;\n", at) + 3])
 
 
 def _run(rows: list[dict], reply: str) -> dict:

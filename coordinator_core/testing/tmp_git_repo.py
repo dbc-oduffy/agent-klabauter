@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _ENGINE_REPO = Path(__file__).resolve().parents[2]
@@ -34,7 +35,7 @@ def tmp_git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedP
         "GIT_DIR": str(resolved / ".git"),
         "GIT_WORK_TREE": str(resolved),
     }
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(resolved),
         env=env,

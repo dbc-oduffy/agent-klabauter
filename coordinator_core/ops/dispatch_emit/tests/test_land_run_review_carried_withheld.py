@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.landing_remedy import REVIEW_CARRIED_REASON
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -62,7 +63,10 @@ def repo(tmp_path, monkeypatch):
 
 def _land(repo: Path, carried: tuple) -> dict:
     base = _git(["rev-parse", "HEAD"], repo).strip()
-    _write(repo, CARRIED, "a = 2\n")
+    if carried:  # a carried path is not this run's write
+        _write(repo, CARRIED, "a = 2\n")
+    else:
+        journaled_write(repo, RUN, CARRIED, "a = 2\n")
     session_scope.touch(SELF, CARRIED, cwd=str(repo))
     sink = touch_record.sink_path(session_dir_for(repo / ".git", SELF))
     touch_record.append_event(

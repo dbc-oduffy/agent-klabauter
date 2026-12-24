@@ -266,9 +266,11 @@ def test_a_zero_test_reverify_names_the_pytest_process_and_the_unrun_files(tmp_p
     proc = out[tlr.PYTEST_PROCESS_KEY]
     assert (out["tests_run"], out["status"], out["status_after"]) == (0, "error", "fail")
     assert out["zero_run_cause"] == "collection-failure"
-    assert proc["exit_code"] == 4 and proc["cwd"] == str(root) == out["cwd"]
+    assert proc["exit_code"] == 4
+    # `tests/conftest.py` makes `tests/` its own pytest rootdir, so the leg runs from there.
+    assert proc["cwd"] == str(spawned[0][1]) == out["cwd"] == str(root / "tests")
     assert proc["interpreter"] == spawned[0][0][0] == out["interpreter"]
-    assert "tests/test_a.py::test_passes" in proc["argv"] and "--basetemp" in proc["argv"]
+    assert "test_a.py::test_passes" in proc["argv"] and "--basetemp" in proc["argv"]
     assert out["unrun_targets"] == ["tests/test_a.py"]
     assert "loading conftest '/shared/tests/conftest.py'" in out["first_setup_error"]
     assert "exit=4" in out["summary"] and "unrun test files: tests/test_a.py" in out["summary"]

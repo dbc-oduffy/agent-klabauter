@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -40,7 +41,7 @@ _CHANGED = "bin/notes.md"
 
 
 def _git(repo: Path, *args: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,
@@ -120,8 +121,8 @@ def _run_round(tmp_path: Path, repo: Path, monkeypatch) -> int:
 
     monkeypatch.setattr(_mod, "_run", _run_without_publish)
     monkeypatch.setattr(_mod, "_run_step", _fake_step)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(repo))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(repo))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     args = _mod._build_parser().parse_args(

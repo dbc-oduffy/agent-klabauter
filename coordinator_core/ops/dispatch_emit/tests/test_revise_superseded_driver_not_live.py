@@ -31,6 +31,7 @@ def _repo(tmp_path: Path) -> Path:
     (tmp_path / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
+    (record_dir(tmp_path, RUN) / "run-stage.json").write_text('{"stage": "plan"}', encoding="utf-8")
     return tmp_path
 
 

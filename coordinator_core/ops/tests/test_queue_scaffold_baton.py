@@ -37,6 +37,7 @@ from pathlib import Path
 # MUST precede all test functions.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.queue_scaffold_baton  # noqa: F401 — registration is a later
 # chunk's job; this module is not yet in _EAGER_OP_MODULES, so import it directly here
 # to fire its @register_op side effect.
@@ -73,15 +74,15 @@ _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def _make_git_repo(root: Path) -> Path:
     """Create a minimal git repo at ``root``; return its common_dir (.git path)."""
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(root), capture_output=True, check=True, creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "queue-scaffold-test@agent-klabauter.test"],
         cwd=str(root), capture_output=True, check=True, creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Queue Scaffold Test"],
         cwd=str(root), capture_output=True, check=True, creationflags=_NO_WIN,
     )

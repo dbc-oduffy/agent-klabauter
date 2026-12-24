@@ -64,6 +64,24 @@ def _paths(cmd, root, cwd=None) -> list[str]:
     return [os.path.relpath(w.abs_path, root).replace(os.sep, "/") for w in shell_writes(cmd, cwd or root, root, with_git=True)]
 
 
+def test_mkdir_operands_are_never_write_targets(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    assert _paths("mkdir -p pkg/cp-tools", root) == []
+    assert _paths("mkdir -p out/run && mv probe.py scratch/", root) == ["scratch"]
+    assert _paths("mkdir -p pkg/new && mv probe.py pkg/new/", root) == ["pkg/new"]
+    assert _paths("mkdir -p pkg && echo x > pkg/mod.py", root) == ["pkg/mod.py"]
+    assert _paths("mkdir -v pkg/new > pkg/log.py", root) == ["pkg/log.py"]
+
+
+def test_target_directory_flag_judges_the_directory_and_real_destinations(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    assert _paths("cp -t scratch probe.py", root) == ["scratch"]
+    assert _paths("install -oroot probe.py pkg/mod.py", root) == ["pkg/mod.py"]
+    assert "pkg/mod.py" in _paths("mv -t scratch pkg/mod.py && mv new.py pkg/mod.py", root)
+    for newlines in ("\n", "\n\n\n"):
+        assert "pkg/mod.py" in _paths(f"mv -t scratch probe.py{newlines}mv new.py pkg/mod.py", root)
+
+
 def test_git_targets_are_opt_in(tmp_path: Path) -> None:
     root = _root(tmp_path)
     assert shell_writes("git checkout -- pkg/a.py", root, root) == []

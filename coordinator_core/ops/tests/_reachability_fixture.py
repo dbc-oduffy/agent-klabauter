@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 VARIANTS = ("unwired", "wired", "undecidable")
 PLAN_REL = "docs/plans/2026-10-08-grant-permission.md"
@@ -97,7 +98,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
          "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True,

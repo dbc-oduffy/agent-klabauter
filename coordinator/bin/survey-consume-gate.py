@@ -149,7 +149,9 @@ def _invoke_op(agent_klabauter_root: str, op: str, params: dict[str, Any]) -> tu
 def _rag_registration(repo_root: str) -> dict[str, Any]:
     """`rag_registered` plus an unregistered-repo `defect` when example-retrieval-repo is on
     the box and `repo_root` is absent from its registry; `{}` (no keys) when
-    example-retrieval-repo is absent or anything fails. One JSON read, no subprocess.
+    example-retrieval-repo is absent. A failed check never raises: it returns
+    `rag_registration_error` naming why, read by whoever reads the gate
+    manifest (`rag_predicate`). One JSON read, no subprocess.
     """
     try:
         import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
@@ -170,14 +172,14 @@ def _rag_registration(repo_root: str) -> dict[str, Any]:
                 "fix": reg.remedy_line(root.name),
             }
         return out
-    except Exception:
-        return {}
+    except Exception as exc:  # noqa: BLE001 -- the gate never raises; the reason is reported
+        return {"rag_registration_error": f"{type(exc).__name__}: {exc}"}
 
 
 def _rag_predicate(repo_root: str) -> dict[str, Any]:
     """Single-authority RAG-present predicate — a disk check, no subprocess.
 
-    Adds `rag_registered`/`defect` only when example-retrieval-repo is detected.
+    Adds the `_rag_registration` keys, none when example-retrieval-repo is absent.
     """
     return {**_rag_index_state(repo_root), **_rag_registration(repo_root)}
 
@@ -487,9 +489,11 @@ def _measure_bucket_coverage(
     every run, thin or not — never turns a low ratio into `ok: false`. The
     caller decides what to do with `below_floor`; this function only measures.
     """
-    inventoried_by_bucket = {
-        entry.get("bucket_id"): len(entry.get("files") or []) for entry in census_shaped_results
-    }
+    inventoried_by_bucket: dict[str, int] = {}
+    for entry in census_shaped_results:
+        # A split sub-bucket (`<id>-s<n>`) counts toward its `owner`.
+        key = entry.get("owner") or entry.get("bucket_id")
+        inventoried_by_bucket[key] = inventoried_by_bucket.get(key, 0) + len(entry.get("files") or [])
 
     buckets: dict[str, Any] = {}
     total_inventoried = 0

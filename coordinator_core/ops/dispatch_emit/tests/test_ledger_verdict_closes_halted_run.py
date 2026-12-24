@@ -51,7 +51,7 @@ def repo(tmp_path: Path) -> Path:
 
 def _verdict(repo, status: str = "met", sha=None):
     ledger = rl.read_ledger(repo, rl.run_dir(repo, RUN))
-    out = {"items": [{"id": i.id, "status": status, "wired": True} for i in ledger.items]}
+    out = {"items": [{"id": i.id, "status": status, "wired": True, "evidence": "the landed commit carries it"} for i in ledger.items]}
     if sha:
         out["landed_sha"] = sha
     return out

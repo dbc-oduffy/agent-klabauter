@@ -102,7 +102,7 @@ def replay(routing: Mapping[str, dict]) -> dict:
             row = _engine_local("row")
             return _verify_reply(unit, getattr(row, "node", None), routing)
         if kind == "commit":
-            return {"committed": True, "sha": "0" * 40}
+            return _commit_reply(row_ids)
         if kind == "ledger-sweep":
             return {"outcome": "recorded", "swept": True}
         return {}
@@ -126,6 +126,11 @@ def replay(routing: Mapping[str, dict]) -> dict:
     }
 
 
+def _commit_reply(row_ids: list) -> dict:
+    sha = "0" * 40
+    return {"committed": True, "sha": sha, "rows": [{"row_id": r, "sha": sha, "outcome": "closed"} for r in row_ids]}
+
+
 def replay_covered_flip(routing: Mapping[str, dict]) -> dict:
     """One ``wiki-new`` row whose every pre-fix verify fails with ``covered_by``, even at the discard node
     (the live F10 sequence); returns the engine result and the row's own agent kinds called after triage
@@ -136,7 +141,7 @@ def replay_covered_flip(routing: Mapping[str, dict]) -> dict:
         if unit == "r0":
             calls.append(kind)
         if kind == "commit":
-            return {"committed": True, "sha": "0" * 40}
+            return _commit_reply(["r0"])
         if kind == "triage":
             return [{"row": "r0", "verdict": "wiki-new", "tshirt_size": "S", "tradeoff": ""}]
         if kind == "verify":

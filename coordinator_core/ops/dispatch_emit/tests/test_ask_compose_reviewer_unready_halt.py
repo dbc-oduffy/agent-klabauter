@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("m_plus_known_arm")
 
 _NODE = shutil.which("node")
 _SIZING = "docs/s.yaml"
-_HEAD = "if (!_planRel) { _halted = "
+_HEAD = "if (!_planRel) { const _pulledPivot = "
 _TAIL = "if (_halted && _halted.halted === 'split')"
 
 

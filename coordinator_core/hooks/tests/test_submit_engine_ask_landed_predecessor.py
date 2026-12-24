@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.hooks import submit_engine_ask as sea
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

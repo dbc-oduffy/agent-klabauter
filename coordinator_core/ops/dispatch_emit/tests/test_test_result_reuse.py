@@ -163,3 +163,111 @@ def test_legacy_node_pass_is_a_miss_for_cli_and_store_reader(repo, tmp_path, mon
     assert first["pytest_node_evidence"] is None
     second, calls = _run_leg(repo, tmp_path, monkeypatch, GREEN, targets=node)
     assert len(calls) == 1 and not second.get("reused")
+
+
+def test_a_real_two_node_leg_stores_both_outcomes_outside_the_printed_verdict(repo, tmp_path, monkeypatch):
+    """The `leg-node-outcomes` seam: test_leg_run.main stores each node's outcome beside the verdict."""
+    from coordinator_core.warm import breadcrumb
+
+    svc = tmp_path / "svc"
+    monkeypatch.setattr(breadcrumb, "svc_dir", lambda engine_root=None: svc)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_a.py").write_text(
+        "def test_one():\n    assert True\n\ndef test_two():\n    assert True\n", encoding="utf-8")
+    nodes = ["tests/test_a.py::test_one", "tests/test_a.py::test_two"]
+    out = tmp_path / "leg" / "out.json"
+    tlr.main(["--repo-root", str(repo), "--run-id", RUN, "--out", str(out), "--", *nodes])
+
+    printed = json.loads(out.read_text(encoding="utf-8"))
+    assert printed["status"] == "pass" and printed["tests_run"] == 2, printed
+    assert "nodes" not in printed and all("outcomes" not in batch for batch in printed.get("batches", []))
+    store = json.loads((repo / "state" / "warp" / RUN / reuse.STORE_FILE).read_text(encoding="utf-8"))
+    [entry] = store["entries"].values()
+    assert entry["nodes"] == dict.fromkeys(nodes, "passed") and entry["targets"] == nodes
+    assert "nodes" not in entry["result"]
+    for node in nodes:
+        assert reuse.node_verdict(repo, RUN, node, head_sha=HEAD) == ("passed", 1)
+
+
+def test_an_entry_without_nodes_is_a_miss_and_measured_again(repo, tmp_path, monkeypatch):
+    _run_leg(repo, tmp_path, monkeypatch, GREEN)
+    path = repo / "state" / "warp" / RUN / reuse.STORE_FILE
+    store = json.loads(path.read_text(encoding="utf-8"))
+    for entry in store["entries"].values():
+        del entry["nodes"]
+    path.write_text(json.dumps(store), encoding="utf-8")
+    _, calls = _run_leg(repo, tmp_path, monkeypatch, GREEN)
+    assert len(calls) == 1
+
+
+def test_an_ungraded_verdict_is_not_stored_so_the_next_call_measures(repo, tmp_path, monkeypatch):
+    _run_leg(repo, tmp_path, monkeypatch, {**GREEN, "incomplete_evidence": "revision mismatch"})
+    _, calls = _run_leg(repo, tmp_path, monkeypatch, GREEN)
+    assert len(calls) == 1
+
+
+def _store(repo: _Repo, targets: list[str], nodes: dict, result: dict = GREEN) -> None:
+    key = reuse.key_for(repo, RUN, targets)
+    assert reuse.record(repo, RUN, key, result, targets=targets, nodes=nodes)
+
+
+def _verdict(repo: _Repo, node: str, head: str = HEAD) -> tuple[str, int]:
+    return reuse.node_verdict(repo, RUN, node, head_sha=head)
+
+
+def test_node_verdict_answers_exact_parametrized_and_class_nodes(repo):
+    _store(repo, ["tests/test_a.py"], {
+        "tests/test_a.py::test_x[a]": "passed", "tests/test_a.py::test_x[b]": "passed",
+        "tests/test_a.py::TestC::test_y": "passed", "tests/test_a.py::TestC::test_z": "skipped",
+        "tests/test_a.py::test_p[1]": "passed", "tests/test_a.py::test_p[2]": "not-run",
+        "tests/test_a.py::test_f[1]": "skipped", "tests/test_a.py::test_f[2]": "failed"}, RED)
+    assert _verdict(repo, "tests/test_a.py::test_x[a]") == ("passed", 1)
+    assert _verdict(repo, "tests/test_a.py::test_x") == ("passed", 2)
+    assert _verdict(repo, "tests/test_a.py::TestC") == ("skipped", 2)
+    assert _verdict(repo, "tests/test_a.py::test_p") == ("not-run", 2)
+    assert _verdict(repo, "tests/test_a.py::test_f") == ("failed", 2)
+    assert _verdict(repo, "tests/test_a.py::test_absent") == ("unmeasured", 0)
+
+
+def test_a_leg_given_one_case_does_not_answer_for_the_whole_function(repo):
+    _store(repo, ["tests/test_a.py::test_x[a]"], {"tests/test_a.py::test_x[a]": "passed"})
+    assert _verdict(repo, "tests/test_a.py::test_x") == ("unmeasured", 0)
+    assert _verdict(repo, "tests/test_a.py::test_x[a]") == ("passed", 1)
+
+
+def test_the_newest_entry_that_ran_the_node_wins(repo):
+    node = "tests/test_a.py::test_one"
+    _store(repo, [node], {node: "passed"})
+    _store(repo, ["tests/test_a.py"], {node: "failed"}, RED)
+    assert _verdict(repo, node) == ("failed", 1)
+
+
+def test_a_changed_head_or_overlay_leaves_the_node_unmeasured(repo):
+    node = "tests/test_a.py::test_one"
+    repo.state["overlay"] = (["src/x.py"], {"src/x.py": b"one"})
+    _store(repo, [node], {node: "passed"})
+    assert _verdict(repo, node) == ("passed", 1)
+    assert _verdict(repo, node, OTHER_HEAD) == ("unmeasured", 0)
+    repo.state["overlay"] = (["src/x.py"], {"src/x.py": b"two"})
+    assert _verdict(repo, node) == ("unmeasured", 0)
+
+
+def test_a_newer_partial_failure_is_not_outvoted_by_an_older_full_pass(repo):
+    cases = {"tests/test_a.py::test_x[a]": "passed", "tests/test_a.py::test_x[b]": "passed"}
+    _store(repo, ["tests/test_a.py"], cases)
+    _store(repo, ["tests/test_a.py::test_x[a]"], {"tests/test_a.py::test_x[a]": "failed"}, RED)
+    assert _verdict(repo, "tests/test_a.py::test_x") == ("failed", 1)
+
+
+def test_an_entry_keyed_with_removed_paths_still_answers(repo):
+    node = "tests/test_a.py::test_one"
+    extra = ["removed:tests/test_old.py"]
+    key = reuse.key_for(repo, RUN, [node], extra=extra)
+    assert reuse.record(repo, RUN, key, GREEN, targets=[node], nodes={node: "passed"}, extra=extra)
+    assert _verdict(repo, node) == ("passed", 1)
+
+
+def test_a_reselected_entry_reports_its_handed_node_as_not_run(repo):
+    node = "tests/test_a.py::test_gone"
+    _store(repo, [node], {"tests/test_a.py::test_other": "passed"})
+    assert _verdict(repo, node) == ("not-run", 0)

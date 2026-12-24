@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workstream_complete import review_scale_inputs as rsi
 from coordinator_core.workstream_complete import session_history as sh
@@ -19,7 +20,7 @@ PEER = "99999999-8888-7777-6666-555555555555"
 
 
 def _git(root, *args):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=root, capture_output=True, text=True, check=True, **no_console_creationflags(),
     )

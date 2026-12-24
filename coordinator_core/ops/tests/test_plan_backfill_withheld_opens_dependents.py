@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops import plan_backfill_warp_executing as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.spine_read import coded_or_withheld
 from coordinator_core.roadmap import gate_v2
 from coordinator_core.win_portability import no_console_creationflags
@@ -35,7 +36,7 @@ CLEARED = GATED.replace("blocks: execution", "blocks: execution\n      cleared: 
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

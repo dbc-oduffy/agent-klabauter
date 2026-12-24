@@ -217,7 +217,7 @@ if _legs_connect_pipe is not None:
 
 def installed_door() -> Optional[Path]:
     """The installed `hook-run` door (the image the PreToolUse hook wiring runs) under the settings home, or None."""
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     for name in (f"{ENTRYPOINT}.exe", ENTRYPOINT):
         door = Path(home) / "bin" / name
         if door.is_file():
@@ -518,7 +518,7 @@ def measure(concurrent_runs: int = DEFAULT_CONCURRENT_RUNS, runs: int = DEFAULT_
 
 
 def _fail_open_log() -> Path:
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     return Path(home) / "state" / "door-fail-open.log"
 
 

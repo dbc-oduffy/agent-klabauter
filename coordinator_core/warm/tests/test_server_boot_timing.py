@@ -135,7 +135,7 @@ def test_the_emit_prewarm_runs_off_the_calling_thread_and_returns_at_once(monkey
 
 def test_only_the_dispatch_pool_asks_for_the_emit_prewarm() -> None:
     assert "forward_queue, True)" in inspect.getsource(server._ServerContext._ensure_dispatch_pool)
-    assert "True)" not in inspect.getsource(server._ServerContext._ensure_guard_pool).split("initargs")[1]
+    assert "forward_queue, False," in inspect.getsource(server._ServerContext._build_guard_pool)
 
 
 def test_a_dispatch_on_a_module_mid_import_still_opens_the_import_phase(monkeypatch, tmp_path) -> None:

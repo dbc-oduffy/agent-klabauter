@@ -22,6 +22,8 @@ criteria, and the timing.
 **Write per-topic output to:** {{scratch_dir}}/{{subject}}-scout-<topic id>.md (one file per topic; topic ids are in the brief)
 **Write a one-line-per-file index to:** {{scratch_dir}}/scout-index.md
 
+**example-retrieval-repo.** When your working directory is in a repo with example-retrieval-repo (a `.project-rag` directory at or above it; a studied clone does not count), make at least one example-retrieval-repo call (`mcp__project-rag__*`; load it through ToolSearch if it is deferred (or on Agy, read `<appDataDir>/mcp/example-retrieval-repo/<tool>.json` and call `call_mcp_tool`)) before you search or read code another way, and before you return even when your stage asks no code question. A failed call counts as an attempt: report it as a gap and continue with Grep and Read. In a repo without example-retrieval-repo, use Grep (where your tools include it) and Read.
+
 ## Timing
 
 Record `date +%s` as your first action (START_EPOCH); measure all elapsed time from it.

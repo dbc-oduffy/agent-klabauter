@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import own_hunk_stage
 
@@ -18,7 +19,7 @@ HEAD = "".join(f"line{i}\n" for i in range(1, 21))
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, creationflags=_NOWIN
     )
 

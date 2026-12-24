@@ -56,7 +56,9 @@ def test_without_a_rejudge_record_the_unmet_criterion_stands(env):
     out = env.reland()
 
     assert out["criterion_status"] == "not_met"
-    assert env.record()["criterion"] == _UNMET
+    record = dict(env.record()["criterion"])
+    assert record.pop("falsifier")["engine_run"]["status"] == "not_applicable"
+    assert record == _UNMET
 
 
 def test_a_not_met_rejudge_record_does_not_flip_the_criterion(env):

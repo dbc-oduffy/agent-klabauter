@@ -53,7 +53,7 @@ def _plan(root: Path, claims: str, sizing_object: str = "", cites: str | None = 
         "census: []",
         "capabilities: []",
         "prime_exit_criterion:",
-        "  statement: the register resolves",
+        "  statement: '`coordinator-invoke plan.prep_gate` resolves the register; `python -m pytest tests/test_a.py` passes'",
         f"  derived_from: {_SIZING_REL}",
     ]
     if sizing_object:

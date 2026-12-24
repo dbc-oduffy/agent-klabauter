@@ -305,3 +305,53 @@ def test_console_sibling_returns_empty_when_sibling_missing(monkeypatch: pytest.
 
 def test_console_sibling_returns_empty_for_non_windowless_basename() -> None:
     assert pyresolve._console_sibling(r"C:\Program Files\Python313\python.exe") == ""
+
+
+def test_door_interpreter_without_a_pin_is_the_running_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pyresolve, "pinned_python_bin", lambda: None)
+
+    assert pyresolve.door_interpreter() == (Path(pyresolve.sys.executable), False)
+
+
+def test_door_interpreter_reports_a_broken_pin(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(pyresolve, "pinned_python_bin", lambda: "/no/such/python")
+    monkeypatch.setattr(pyresolve, "_validate_interpreter", lambda path: False)
+
+    assert pyresolve.door_interpreter() == (Path(pyresolve.sys.executable), True)
+    assert "/no/such/python" in capsys.readouterr().err
+
+
+def test_door_interpreter_makes_a_bare_pin_absolute(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    found = str(tmp_path / "pinned-python")
+    monkeypatch.setattr(pyresolve, "pinned_python_bin", lambda: "pinned-python")
+    monkeypatch.setattr(pyresolve, "_validate_interpreter", lambda path: True)
+    monkeypatch.setattr(pyresolve, "_which", lambda name: found)
+
+    assert pyresolve.door_interpreter() == (Path(found), False)
+
+
+@pytest.mark.parametrize("platform,swapped", [("win32", True), ("linux", False)])
+def test_normalised_interpreter_swaps_a_windowless_pin_only_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str, swapped: bool
+) -> None:
+    windowless = str(tmp_path / "pythonw.exe")
+    console = str(tmp_path / "python.exe")
+    monkeypatch.setattr(pyresolve.sys, "platform", platform)
+    monkeypatch.setattr(pyresolve, "_console_sibling", lambda path: console)
+
+    got = pyresolve.normalised_interpreter(windowless)
+
+    assert Path(got).name == ("python.exe" if swapped else "pythonw.exe")
+
+
+@pytest.mark.parametrize(
+    "env_pin,machine_pin,expected",
+    [("/env/python", "/ml/python", "/env/python"), ("", "/ml/python", "/ml/python"), ("", None, None)],
+)
+def test_pinned_python_bin_is_env_then_machine_local_unvalidated(
+    monkeypatch: pytest.MonkeyPatch, env_pin: str, machine_pin, expected
+) -> None:
+    monkeypatch.setenv("COORDINATOR_PYTHON", env_pin)
+    monkeypatch.setattr(pyresolve, "_machine_local_get", lambda key: machine_pin)
+
+    assert pyresolve.pinned_python_bin() == expected

@@ -1,7 +1,7 @@
 """Exact-equality spawn count for `dispatch.emit`'s plan route.
 
-The emitter batches the whole run's declared writes into one `git check-ignore`; the host
-commit-trailer read parses the git config files and starts no process. The figure is read
+The ignore check over the run's declared writes is answered in process, and the host
+commit-trailer read parses the git config files; neither starts a process. The figure is read
 from the budget manifest, never chosen here.
 """
 
@@ -22,9 +22,7 @@ def _budget() -> dict:
     return load_manifest()["overrides"]["dispatch.emit"]["spawn_count_budget"]
 
 
-def test_plan_route_spawns_exactly_the_budgeted_check_ignore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("COORDINATOR_AGENT_TYPE_HOST", raising=False)
-    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+def test_plan_route_spawns_exactly_the_budgeted_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plan_path = _write_fixture_plan(tmp_path)
     output_path = tmp_path / "out" / "emitted.mjs"
     output_path.parent.mkdir()
@@ -34,8 +32,6 @@ def test_plan_route_spawns_exactly_the_budgeted_check_ignore(tmp_path: Path, mon
 
     assert result["ok"] is True, result
     assert len(spawns) == _budget()["plan_route_gitignore_filter"], [s.argv for s in spawns]
-    assert [s.origin for s in spawns] == ["run_git"] * len(spawns)
-    assert all("check-ignore" in s.argv for s in spawns), [s.argv for s in spawns]
 
 
 def test_review_only_route_spawns_exactly_the_budgeted_terminal_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,4 +55,5 @@ def test_review_only_route_spawns_exactly_the_budgeted_terminal_pin(tmp_path: Pa
     assert len(pin) == _budget()["review_only_terminal_pin"], [s.argv for s in spawns]
     assert len(spawns) - len(pin) == _budget()["plan_route_gitignore_filter"]
     assert all(s.origin == "run_git" for s in spawns)
-    assert [s.argv[1] for s in pin] == ["rev-parse", "merge-base"], [s.argv for s in pin]
+    assert [s.argv[1:3] for s in pin] == [("-c", "gc.auto=0")] * 2, [s.argv for s in pin]
+    assert [s.argv[3] for s in pin] == ["rev-parse", "merge-base"], [s.argv for s in pin]

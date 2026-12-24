@@ -132,7 +132,6 @@ HOLDERS: tuple[tuple[str, str, str], ...] = (
 
 RATCHET: dict[str, int] = {
     'ops/ceremony/branch_resolution.py::_scan_session_scratch::os.walk': 1,
-    'ops/ceremony/close_review.py::_plan_tips::glob': 1,
     'ops/ceremony/close_review.py::_record_tips::glob': 1,
     'ops/ceremony/commit_admission.py::skill_weight_check_worktree.changed::rglob': 1,
     'ops/ceremony/detached_render_commit.py::_run_git::subprocess.run': 1,
@@ -176,7 +175,6 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/plan_linked_handoffs.py::_plan_id_index::glob': 1,
     'ops/dispatch_emit/plan_linked_handoffs.py::linked_handoffs::glob': 1,
     'ops/dispatch_emit/post_commit_observation.py::_observations::glob': 1,
-    'ops/dispatch_emit/predecessor_state.py::resolve_predecessor_state::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_emit_receipt_witness::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_parent_lists_run::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_recorded_emit_params::glob': 2,

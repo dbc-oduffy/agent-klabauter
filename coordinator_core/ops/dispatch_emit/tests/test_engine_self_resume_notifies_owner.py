@@ -35,10 +35,10 @@ def test_an_engine_refire_wakes_the_waiter_session_once_and_stamps_em_notice(roo
     assert run_token._resume_stage_waiter(root, _park(root)) is True
     assert [t for t, _ in sent] == ["sess-owner"]
     line = sent[0][1]["line"]
-    assert line.startswith(f"run {RUN} resumed by the engine (action refire) after ")
-    assert line.endswith("s")
+    assert line.startswith(f"run {RUN} woken by the engine after ")
+    assert "not started" in line and "resumed" not in line
     record = stage_wait.read(root, RUN)
-    assert record["resumed_by"] == "engine"
+    assert "resumed_by" not in record and "resumed_at" not in record and record["woken_at"]
     assert record["em_notice"]["target"] == "sess-owner" and record["em_notice"]["sent_at"] is not None
 
 
@@ -70,4 +70,4 @@ def test_a_pm_resolved_resume_sends_no_notice(root, monkeypatch) -> None:
     run_token._resume_stage_waiter(root, _park(root, pm_resolved=True))
     assert sent == []
     record = stage_wait.read(root, RUN)
-    assert record["resumed_by"] == "pm" and "em_notice" not in record
+    assert "resumed_by" not in record and "em_notice" not in record and record["woken_at"]

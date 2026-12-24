@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -21,7 +22,7 @@ _RUN = "warp-2026-12-11-blobs-from-test-aaaaaa-20261211T000000-bbbbbb"
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         input=stdin, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

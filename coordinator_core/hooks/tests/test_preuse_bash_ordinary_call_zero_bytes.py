@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.bash_guards import dispatch
 from coordinator_core.hooks import preuse_bash_dispatch as mod
 
 _ORDINARY = [
@@ -35,6 +36,15 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
+#: The leading `_MISBEHAVING` shapes cost a process spawn only on Windows and are silent elsewhere.
+_WINDOWS_COST_ONLY = _MISBEHAVING[:3]
+
+
+@pytest.fixture(autouse=True)
+def windows_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dispatch, "_resolve_host_is_windows_public", lambda override=None: True)
+
+
 def _context(command: str, cwd: Path, session_id: str) -> str:
     out = mod._handler({"payload": {"tool_name": "Bash", "tool_input": {"command": command},
                                     "session_id": session_id, "cwd": str(cwd)}})
@@ -59,6 +69,12 @@ def test_misbehaving_call_advises_one_line_once_per_session(repo: Path, command:
     assert first.strip()
     assert "\n" not in first.strip()
     assert _context(command, repo, "misbehave-sess") == ""
+
+
+@pytest.mark.parametrize("command", _WINDOWS_COST_ONLY)
+def test_windows_cost_only_shape_is_silent_off_windows(repo: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    monkeypatch.setattr(dispatch, "_resolve_host_is_windows_public", lambda override=None: False)
+    assert _context(command, repo, "off-windows-sess") == ""
 
 
 def test_misbehaving_advisory_returns_in_a_new_session(repo: Path) -> None:

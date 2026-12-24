@@ -19,6 +19,7 @@ from coordinator_core.git.tests.test_commit_sshsig_agent import (
     FakeAgent,
     PipeServer,
     UnixServer,
+    sock_path,
     _git,
     _isolated,  # noqa: F401 -- autouse fixture
     _repo,
@@ -60,7 +61,7 @@ def _serve(tmp_path, agent):
         return name, PipeServer(name, agent)
     if not _HAS_UNIX:
         pytest.skip("no AF_UNIX in this Python")
-    sock = str(tmp_path / "a.sock")
+    sock = sock_path("a.sock")
     return sock, UnixServer(sock, agent)
 
 
@@ -234,7 +235,8 @@ def test_tampered_agent_signature_falls_back_to_git(tmp_path: Path, key, monkeyp
     class Forger(FakeAgent):
         def respond(self, msg) -> bytes:
             reply = super().respond(msg)
-            if msg[0] == 13:
+            # Forge only the first signature: ssh-keygen in the git fallback dials this agent too.
+            if msg[0] == 13 and len(self.signed) == 1:
                 sig = bytearray(reply)
                 sig[-1] ^= 1
                 return bytes(sig)
@@ -248,10 +250,19 @@ def test_tampered_agent_signature_falls_back_to_git(tmp_path: Path, key, monkeyp
         monkeypatch.setenv("SSH_AUTH_SOCK", sock)
         monkeypatch.setattr(sshsig, "_SLOT_DIR", tmp_path / "slots")
         seen = _popens(monkeypatch)
+        asked_before_spawn: list = []
+
+        class Marking(subprocess.Popen):  # type: ignore[misc,valid-type,type-arg]
+            def __init__(self, cmd, *a, **kw) -> None:
+                asked_before_spawn.append(list(agent.requests))
+                super().__init__(cmd, *a, **kw)
+
+        monkeypatch.setattr(subprocess, "Popen", Marking)
         sha, warning = write_signed_commit_object(repo, tree, head, "msg", "t", "t@local", _STAMP)
         spawned = list(seen)
         assert warning is None and sha
-        assert agent.requests == [11, 13]
+        # The fallback's own ssh-keygen also dials SSH_AUTH_SOCK, so count what was asked before git ran.
+        assert asked_before_spawn == [[11, 13]]
         assert len(spawned) == 1 and spawned[0][3:5] == ["commit-tree", "-S"]
         assert _git(repo, "verify-commit", sha, check=False).returncode == 0
     finally:

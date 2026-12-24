@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -28,7 +29,7 @@ PEER_MOD = "KEEP = 1\n\n\ndef added():\n    return 3\n"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -110,7 +111,9 @@ def test_a_peer_module_whose_pair_cannot_travel_stays_at_head(tmp_env, monkeypat
 
     assert MOD not in closure
     assert MOD in tlr._dirty_closure(root, [OWNED])
-    assert _leg(root, base, tmp_env / "o.json", [OWNED])["tests_run"] >= 1
+    receipt = _leg(root, base, tmp_env / "o.json", [OWNED])
+    assert receipt["tests_run"] == 0 and receipt["status_after"] == "fail", receipt
+    assert "No module named 'pkg.dep'" in json.dumps(receipt["failing_detail"]), receipt
 
 
 def test_a_peer_pair_group_past_the_cap_stays_at_head(tmp_env, monkeypatch):
@@ -126,7 +129,7 @@ def test_a_peer_pair_group_past_the_cap_stays_at_head(tmp_env, monkeypatch):
     assert MOD not in tlr._dirty_closure(root, [OWNED], own=frozenset({OWNED}))
 
 
-def test_foreign_split_on_a_peer_importer_drops_it_and_tests_the_rest(tmp_env, monkeypatch):
+def test_a_peer_edit_that_leaves_the_owned_test_importable_drops_nothing(tmp_env, monkeypatch):
     root = tmp_env / "repo"
     base = build_two_co_tenant_repo(root, clean_importer=True)
     monkeypatch.chdir(root)
@@ -138,12 +141,12 @@ def test_foreign_split_on_a_peer_importer_drops_it_and_tests_the_rest(tmp_env, m
     receipt_elapsed = time.monotonic() - started
 
     assert receipt["tests_run"] >= 1, receipt
-    assert receipt.get("foreign_dropped") == [CLEAN_IMPORTER], receipt
+    assert receipt["status"] == "pass" and "foreign_dropped" not in receipt, receipt
     assert receipt.get(ltt.ZERO_RUN_CAUSE_KEY) is None, receipt
     assert receipt_elapsed < 120
 
 
-def test_an_unavoidable_split_is_a_foreign_dependency_naming_the_peer_path(tmp_env, monkeypatch):
+def test_a_peer_edit_that_breaks_the_owned_import_stays_red_and_names_the_peer_path(tmp_env, monkeypatch):
     root = tmp_env / "repo"
     base = build_two_co_tenant_repo(root)
     monkeypatch.chdir(root)
@@ -152,19 +155,20 @@ def test_an_unavoidable_split_is_a_foreign_dependency_naming_the_peer_path(tmp_e
 
     receipt = _leg(root, base, tmp_env / "o.json", [OWNED])
 
-    assert receipt[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_FOREIGN_DEPENDENCY, receipt
-    assert receipt["foreign_split"]["peer_path"] == MOD, receipt
-    assert receipt["tests_run"] == 0 and receipt["failing"] == [], receipt
+    assert receipt["tests_run"] == 0 and receipt["status_after"] == "fail", receipt
+    detail = json.dumps(receipt["failing_detail"])
+    assert "cannot import name 'gone'" in detail and "m.py" in detail, receipt
 
 
-def test_an_own_only_split_still_is_a_process_error(tmp_env, monkeypatch):
+def test_an_own_only_break_is_red_and_never_called_foreign(tmp_env, monkeypatch):
     root = tmp_env / "repo"
     base = build_two_co_tenant_repo(root, clean_importer=True)
     monkeypatch.chdir(root)
     _put(root, MOD, PEER_MOD)
-    _put(root, OWNED, "def test_owned():\n    assert True\n")
+    _put(root, OWNED, "from pkg.m import gone\n\n\ndef test_owned():\n    assert gone() == 2\n")
 
     receipt = _leg(root, base, tmp_env / "o.json", [OWNED, MOD])
 
-    assert receipt[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_PROCESS_ERROR, receipt
+    assert receipt["tests_run"] == 0 and receipt["status_after"] == "fail", receipt
+    assert receipt[ltt.ZERO_RUN_CAUSE_KEY] != ltt.ZERO_RUN_FOREIGN_DEPENDENCY, receipt
     assert "foreign_split" not in receipt, receipt

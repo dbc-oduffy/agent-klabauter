@@ -32,10 +32,16 @@ def _note(*paths: str) -> str:
     return "# Delivery\n\n## What shipped\n\n" + "".join(f"- `{p}`\n" for p in paths)
 
 
+def _met_verdict() -> dict:
+    """A verdict the ledger passes, so the call reaches the shipped-claim gate: the sizing holds PM words,
+    so the changelog row is mandatory and is departed with a reason."""
+    return _verdict({"status": "departed", "departure_reason": "no changelog in this fixture"})
+
+
 def _call(root, incomplete=("C9",), token=None) -> dict:
     params = {
         "script_path": "run.mjs", "incomplete_chunks": list(incomplete), "inline_review": _REVIEWED,
-        "session_id": _SID, "ledger_verdict": _verdict({"essential": False}), "run_id": RUN,
+        "session_id": _SID, "ledger_verdict": _met_verdict(), "run_id": RUN,
     }
     if token:
         params["run_token"] = token

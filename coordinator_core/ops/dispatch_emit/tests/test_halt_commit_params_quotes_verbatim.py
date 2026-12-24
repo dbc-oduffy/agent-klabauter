@@ -42,6 +42,7 @@ def _composed_prompt(repo_root: Path, halted: dict) -> str:
         "const _runId = " + json.dumps(_RUN_ID) + ", _RUN_TOKEN = 'tok', _consumedReturns = [], _planRel = null;\n"
         "const _nextAction = null, _testResult = null;\n"
         "const _halted = " + json.dumps(halted) + ";\n"
+        "const _baselineRedNodes = [], _docs = [], _recoveryRecordDoc = {};\n"
         "const _refireNextAction = () => {};\n"
         "const agent = async (prompt) => prompt;\n"
         f"{fn}\n"

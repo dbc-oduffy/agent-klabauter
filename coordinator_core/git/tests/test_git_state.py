@@ -33,6 +33,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from coordinator_core.testing import git_setup  # noqa: E402
 from coordinator_core.git.git_state import (  # noqa: E402
     IndexParseError,
     head_blobs,
@@ -665,12 +666,35 @@ def _git(repo: Path, *args: str) -> None:
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True,
         capture_output=True,
         **no_console_creationflags(),
     )
+
+
+def test_read_ref_tips_reads_nested_loose_refs_and_skips_locks_and_linked_dirs(tmp_path):
+    heads = tmp_path / ".git" / "refs" / "heads"
+    (heads / "a" / "b").mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (heads / "a" / "b" / "deep").write_text("1" * 40 + "\r\n", encoding="utf-8", newline="")
+    (heads / "main.lock").write_text("2" * 40 + "\n", encoding="utf-8")
+    long_ref = "ref: refs/heads/" + "x" * 5000
+    (heads / "long").write_text(long_ref + "\n", encoding="utf-8")
+    try:
+        (heads / "linked").symlink_to(heads / "a", target_is_directory=True)
+    except OSError:
+        pass
+
+    from coordinator_core.git import git_state
+
+    head, loose, packed = git_state.read_ref_tips(tmp_path)
+
+    assert head == "ref: refs/heads/main"
+    assert loose == {"refs/heads/a/b/deep": "1" * 40, "refs/heads/long": long_ref}
+    assert packed == {}
+    assert git_state.digest_ref_tips(head, loose, packed) == ref_tips_digest(tmp_path)
 
 
 @pytest.fixture

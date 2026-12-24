@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import repo_root as _git_repo_root
+from coordinator_core.testing import git_setup
 from coordinator_core.write_guards import _repo_root
 from coordinator_core.write_guards import block_consumed_handoff_edit as _handoff_guard
 from coordinator_core.write_guards import (
@@ -41,7 +42,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 def scratch_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, **_NO_CONSOLE)
     return repo
 
 

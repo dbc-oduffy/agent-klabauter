@@ -92,6 +92,7 @@ from typing import Optional, Tuple
 import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.testing.golden import assert_matches_golden, is_capturing, load_golden
 
 # Real-git spawn is load-bearing: fixtures build a real git repo
@@ -283,7 +284,7 @@ Body text.
 def _init_git_repo(path: Path) -> None:
     """Initialise a minimal git repo at path (silent, no initial commit needed)."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main", str(path)],
         capture_output=True, check=True,
         creationflags=_CFLAGS,  # popup-safe-env-suppressed
@@ -293,7 +294,7 @@ def _init_git_repo(path: Path) -> None:
         ["user.name", "Parity Test"],
         ["commit.gpgsign", "false"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "config"] + cfg_args,
             cwd=str(path), capture_output=True, check=True,
             creationflags=_CFLAGS,  # popup-safe-env-suppressed

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.orient_brief import _work
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -38,7 +39,7 @@ def _quiet_environment(monkeypatch, tmp_path_factory):
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *args],
         check=True,
         capture_output=True,

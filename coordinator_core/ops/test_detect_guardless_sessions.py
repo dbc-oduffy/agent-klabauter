@@ -277,7 +277,7 @@ def test_main_returns_0_on_clean(monkeypatch, capsys):
         lambda: observed,
     )
     monkeypatch.setattr(
-        "coordinator_core.ops.detect_guardless_sessions.platform.system", lambda: "Windows"
+        "coordinator_core.host_facts.system", lambda: "Windows"
     )
     rc = main([])
     out = capsys.readouterr().out
@@ -297,7 +297,7 @@ def test_main_returns_1_when_guardless_present(monkeypatch, capsys):
         lambda: observed,
     )
     monkeypatch.setattr(
-        "coordinator_core.ops.detect_guardless_sessions.platform.system", lambda: "Windows"
+        "coordinator_core.host_facts.system", lambda: "Windows"
     )
     rc = main([])
     payload = json.loads(capsys.readouterr().out)
@@ -440,7 +440,7 @@ def test_parent_is_interactive_none_when_no_ppid():
 
 def test_main_returns_2_when_cannot_determine(monkeypatch, capsys):
     monkeypatch.setattr(
-        "coordinator_core.ops.detect_guardless_sessions.platform.system", lambda: "Darwin"
+        "coordinator_core.host_facts.system", lambda: "Darwin"
     )
     rc = main([])
     payload = json.loads(capsys.readouterr().out)

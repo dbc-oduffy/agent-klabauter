@@ -15,6 +15,15 @@ from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    """These tests read the composed script by its source spelling, so the identifier rename and the minify stay off."""
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 _TARGETED_TESTS = ask_compose._TARGETED_TESTS_GUARDED_JS

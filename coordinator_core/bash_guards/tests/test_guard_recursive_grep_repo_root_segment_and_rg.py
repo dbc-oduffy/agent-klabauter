@@ -95,6 +95,36 @@ def test_root_wide_and_recursive_forms_stay_denied(repo: str, command: str) -> N
     assert _check(command, repo) is not None
 
 
+@pytest.mark.parametrize("command", [
+    "rg -n -o '<foo>' docs/README.md",
+    "rg -n '<a href' docs/plans",
+    'rg -n ">" docs/plans',
+    "rg -n '&' docs/plans",
+    "rg -n \\<foo docs/plans",
+    "rg -n '&>x' docs/plans",
+    "grep -rn '<foo>' docs/plans",
+    "rg -n foo docs/plans 2>/dev/null",
+    "rg -n foo docs/plans 2> /dev/null",
+    "rg -n foo docs/plans > out.txt",
+])
+def test_quoted_redirect_characters_are_the_pattern(repo: str, command: str) -> None:
+    assert _check(command, repo) is None
+
+
+@pytest.mark.parametrize("command", [
+    "rg -n -o '<foo>' .",
+    "rg '<foo>'",
+    "rg foo . 2>/dev/null",
+    "rg '<foo>' ..",
+    "grep -rn '<foo>' .",
+    "grep -rn X '>' .",
+    "rg '<foo>'> out.txt",
+    "echo 'x>'& grep -rn foo .",
+])
+def test_quoted_redirect_characters_do_not_hide_a_root_target(repo: str, command: str) -> None:
+    assert _check(command, repo) is not None
+
+
 def test_nested_shell_segment_is_named(repo: str) -> None:
     record = _check("echo ok; bash -c 'grep -rn foo .'", repo)
     assert record is not None

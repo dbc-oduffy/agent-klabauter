@@ -61,8 +61,12 @@ def ssh_repo(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_incident_shaped_halted_call_lands_its_record(repo) -> None:
     out = terminal_commit._handler(_params(), repo_root=repo / ".git")
 
-    assert out["committed"] is True
-    assert _git(repo, "merge-base", "--is-ancestor", out["sha"], "HEAD") == ""
+    # the record lands; `committed` speaks for product only, and product.py is withheld
+    assert out["committed"] is False and out["withheld"] == {"product.py": "halt-record-only"}, out
+    halt = out["halt_commit"]
+    assert halt["committed"] is True and "state/warp/ask-bench/halted.json" in halt["paths"], out
+    assert _git(repo, "merge-base", "--is-ancestor", halt["sha"], "HEAD") == ""
+    assert "product.py" not in _git(repo, "show", "--name-only", "--format=", halt["sha"]).split()
 
 
 def test_short_deadline_before_commit_v2_replies_committed_false_naming_the_step(repo) -> None:

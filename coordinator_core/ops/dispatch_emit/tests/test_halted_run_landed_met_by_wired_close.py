@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,13 @@ def _repo(root: Path, terminal_message: str) -> str:
         json.dumps({"status": "halted", "halted": "ledger-check", "plan": _PLAN, "sizing_rel": _SIZING, "blocking": ["R1"]}),
     )
     _commit(root, "halt", _PLAN, _SIZING, f"state/warp/{RUN}/halted.json")
+    _write(
+        root, f"state/warp/{RUN}/falsifier.json",
+        json.dumps({
+            "run_id": RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+            "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
+        }),
+    )
     _write(root, "landed.txt", "landed\n")
     return _commit(root, terminal_message, "landed.txt")
 
@@ -118,6 +126,7 @@ def test_met_by_wired_landing_queues_review_stamp_and_closes_without_refusal(tmp
 
     job = _job(root)
     assert "review-stamp" in job["legs"] and job["settled"] == {}
+    assert job["inputs"].pop("engine_run")["status"] == "pass"
     assert job["inputs"] == {"ledger_met": "met: R1", "ledger_judged": ["R1"], "landed_shas": [sha]}
     assert "review-stamp" in reply["close"]["queued"]
 
@@ -160,7 +169,7 @@ def test_landing_with_no_met_by_wired_keeps_the_no_review_outcome_path(tmp_path)
     job = _job(root)
     assert "review-stamp" not in job["legs"]
     assert job["settled"]["review-stamp"]["detail"] == "review skipped: no-review-outcome"
-    assert not job.get("inputs")
+    assert set(job["inputs"]) == {"engine_run"}
 
 
 def test_queue_close_reads_the_wired_proof_from_the_landed_marker_when_the_passed_marker_lacks_it(tmp_path):
@@ -176,7 +185,9 @@ def test_queue_close_reads_the_wired_proof_from_the_landed_marker_when_the_passe
     out = op._queue_close(root, RUN, "a" * 40, {"status": "halted", "plan": _PLAN, "blocking": ["R7"]}, None)
 
     assert out["close"]["launched"] is True
-    assert _job(root)["inputs"] == {"ledger_met": "met: R7", "ledger_judged": ["R7"]}
+    inputs = _job(root)["inputs"]
+    assert inputs.pop("engine_run")["status"] == "indeterminate"
+    assert inputs == {"ledger_met": "met: R7", "ledger_judged": ["R7"]}
 
 
 PRED = "ask-20261203T100000-aaaaaa"

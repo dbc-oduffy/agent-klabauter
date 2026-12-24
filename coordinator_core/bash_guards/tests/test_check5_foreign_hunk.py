@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import subprocess
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -48,7 +49,7 @@ pytestmark = [
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> str:

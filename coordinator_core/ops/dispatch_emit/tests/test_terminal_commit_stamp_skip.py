@@ -72,9 +72,11 @@ def test_no_record_dir_lands_without_a_stamp(repo):
 
 def test_only_record_dir_paths_landing_leaves_the_stage_unstamped(repo):
     note = _record_file(repo)
+    head = _git(["rev-parse", "HEAD"], repo)
     out = _run(repo, note)
-    assert out["committed"] is True, out
-    assert ask_contract.RUN_STAGE_FILE not in " ".join(_names(repo, out["sha"]))
+    assert out["committed"] is False and out["nothing_to_commit"] is True, out
+    assert note in out["run_artifacts"]["ignored_excluded"], out
+    assert _git(["rev-parse", "HEAD"], repo) == head
     assert ask_contract.read_run_stage(repo, RUN) is None
 
 

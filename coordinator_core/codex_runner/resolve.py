@@ -121,7 +121,7 @@ def _resolve_fnm_versions(platform: Optional[str], env: Optional[dict], tried: l
 
 def darwin_observed_exec(prefix: list[str]) -> list[str]:
     """Spawn the native exec directly so the broker observes the worker PID, not npm's shim."""
-    import platform
+    from coordinator_core import host_facts
 
     entry = Path(prefix[-1]).resolve(strict=True)
     if entry.name != 'codex.js':
@@ -129,10 +129,10 @@ def darwin_observed_exec(prefix: list[str]) -> list[str]:
             return [str(entry)]
         raise CodexUnavailable('cannot identify native Codex behind launcher')
     package = entry.parent.parent
-    arch = {'arm64': ('arm64', 'aarch64'), 'x86_64': ('x64', 'x86_64')}[platform.machine()]
+    arch = {'arm64': ('arm64', 'aarch64'), 'x86_64': ('x64', 'x86_64')}[host_facts.machine()]
     native = (package / 'node_modules' / '@openai' / ('codex-darwin-' + arch[0]) /
               'vendor' / (arch[1] + '-apple-darwin') / 'bin' / 'codex')
-    if not native.is_file() or not os.access(native, os.X_OK):
+    if not native.is_file() or (os.name != "nt" and not os.access(native, os.X_OK)):
         raise CodexUnavailable('native Codex executable absent beside npm launcher')
     return [str(native.resolve(strict=True))]
 
@@ -225,7 +225,7 @@ _warned_dirs: set[str] = set()
 
 
 def _warn_untraversable(directory: str) -> bool:
-    if not (os.path.isdir(directory) and not os.access(directory, os.X_OK)):
+    if not (os.path.isdir(directory) and os.name != "nt" and not os.access(directory, os.X_OK)):
         return False
     if directory not in _warned_dirs:
         _warned_dirs.add(directory)
@@ -267,7 +267,7 @@ def _search_user_prefixes(family: str, e: dict, home: Optional[Path], which) -> 
         if _warn_untraversable(directory):
             continue
         exe = os.path.join(directory, family)
-        if os.path.isfile(exe) and os.access(exe, os.X_OK):
+        if os.path.isfile(exe) and (os.name == "nt" or os.access(exe, os.X_OK)):
             return exe
     return None
 
@@ -304,9 +304,9 @@ def _home_bin_exe(family: str, windows: bool, env: Optional[dict], home: Optiona
 
 def _native_npm_codex(shim: Path) -> str:
     """Resolve npm's optional native package without executing its .cmd shim."""
-    import platform
+    from coordinator_core import host_facts
 
-    arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
+    arch = "arm64" if host_facts.machine().lower() in {"arm64", "aarch64"} else "x64"
     triple = "aarch64-pc-windows-msvc" if arch == "arm64" else "x86_64-pc-windows-msvc"
     package = shim.parent / "node_modules" / "@openai" / "codex"
     candidates = (

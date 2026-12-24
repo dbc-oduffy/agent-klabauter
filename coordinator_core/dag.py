@@ -944,15 +944,33 @@ def _git_out(repo_root: str, argv: List[str]) -> Optional[str]:
     return proc.stdout
 
 
+def _reachable_cached_paths(repo_root: str, old: Optional[dict]) -> Optional[Set[str]]:
+    """`old`'s paths that reachable history still vouches for, plus the new commits'; None when unknown.
+
+    Walks only the commits on either side of the old tips, never whole history.
+    """
+    if old is None or not old['tips']:
+        return None
+    log = ['log', '--name-only', '--no-renames', '--pretty=format:']
+    dropped = _git_out(repo_root, [*log, *old['tips'], '--not', '--all'])
+    added = _git_out(repo_root, [*log, '--all', '--not', *old['tips']])
+    if dropped is None or added is None:
+        return None
+    paths = set(old['paths']) - {ln.strip() for ln in dropped.splitlines()}
+    paths.update(ln.strip() for ln in added.splitlines() if ln.strip())
+    return paths
+
+
 def build_persisted_git_history_cache(repo_root: str) -> Optional[GitHistoryCache]:
     """`build_git_history_cache`, kept across runs in `.git/agent-klabauter-history-paths.json`.
 
     Keyed on the set of ref tips: an unchanged repo reads the file; a moved tip
-    adds only the commits not reachable from the old tips. The old tips must all
-    still be reachable from a current ref (`rev-list <old> --not --all` empty) or
-    the cache is discarded and rebuilt whole, so a rewritten history never leaves
-    a path that no reachable commit touches reading as tracked. Falls back to the
-    uncached build when `.git` is not a directory.
+    adds only the commits not reachable from the old tips. When an old tip is no
+    longer reachable from a current ref the cache is rebuilt whole; when that
+    rebuild does not finish, the paths the orphaned commits touched are dropped
+    and the result is stored as incomplete. Either way a rewritten history never
+    leaves a path that no reachable commit touches reading as tracked. Falls back
+    to the uncached build when `.git` is not a directory.
     """
     git_dir = os.path.join(repo_root, '.git') if repo_root else ''
     if not git_dir or not os.path.isdir(git_dir):
@@ -989,9 +1007,13 @@ def build_persisted_git_history_cache(repo_root: str) -> Optional[GitHistoryCach
                 complete = bool(old.get('complete'))
     if paths is None:
         full = build_git_history_cache(repo_root)
-        if full is None:
-            return None
-        paths, complete = set(full), full.complete
+        if full is not None:
+            paths, complete = set(full), full.complete
+        else:
+            paths = _reachable_cached_paths(repo_root, old)
+            complete = False
+            if paths is None:
+                return None
 
     try:
         tmp = f'{cache_file}.{os.getpid()}.tmp'

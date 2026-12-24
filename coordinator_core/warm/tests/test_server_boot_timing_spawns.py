@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import subprocess
 import pytest
 
 from coordinator_core.warm import server
@@ -29,7 +30,8 @@ def test_the_idle_sweep_import_closure_stays_off_the_boot_path():
 
     root = Path(server.__file__).resolve().parents[2]
     out = subprocess.run(
-        [sys.executable, "-c", _PROBE], cwd=root, capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", _PROBE], cwd=root, capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ["False", "True", "coordinator_core.warm.push_cadence"]
@@ -44,7 +46,7 @@ def test_a_worker_resolves_a_first_op_through_the_targeted_lookup_not_a_full_reg
         "ipc.get_op_handler('ceremony.commit_v2');"
         "print(len(ipc._REGISTRY), len([m for m in sys.modules if m.startswith('coordinator_core.ops.')]))"
     )
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     registered, ops_modules = (int(x) for x in out.stdout.split())
     assert registered >= 1
@@ -64,7 +66,7 @@ def test_a_cold_guard_op_resolves_within_the_process_time_budget_and_imports_no_
         "print(h is not None, time.process_time(),"
         " 'coordinator_core.ops.post_run_finish' in sys.modules)"
     )
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     resolved, process_s, whole_tree = out.stdout.split()
     assert resolved == "True"

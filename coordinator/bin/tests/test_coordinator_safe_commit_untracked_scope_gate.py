@@ -18,6 +18,7 @@ import subprocess
 import pytest
 from pathlib import Path
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -40,7 +41,7 @@ def _load_cli_module() -> ModuleType:
 def _tiny_repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    run = lambda *a: subprocess.run(
+    run = lambda *a: git_setup.run(
         ["git", *a], cwd=root, capture_output=True, text=True, check=True
     )
     run("init", "-q")

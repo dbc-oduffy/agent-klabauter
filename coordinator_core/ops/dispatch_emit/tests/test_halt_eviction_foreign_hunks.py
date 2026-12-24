@@ -31,13 +31,14 @@ def _world(tmp_path, monkeypatch, baseline_edits, tree_edits):
     there when the run started); the tree carries ``tree_edits``."""
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / PATH).write_bytes(_text({}))
-    subprocess.run(["git", "add", PATH], cwd=root, check=True)
+    subprocess.run(["git", "add", PATH], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"],
         cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     base_sha = git_objects.write_object(resolve_git_common_dir(root), b"blob", _text(baseline_edits))
     rdir = root / "state" / "warp" / RUN
@@ -66,7 +67,8 @@ def test_foreign_and_own_hunks_both_stay_in_the_tree_and_the_record_holds_the_tr
     ev.apply()
     assert (root / PATH).read_bytes() == tree
     index = json.loads((root / REC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
-    assert index[PATH] == {"blob": halt_tree_evict.blob_sha(tree), "head": halt_tree_evict.blob_sha(tree)}
+    head_blob = halt_tree_evict.blob_sha(_text({}))
+    assert index[PATH] == {"blob": halt_tree_evict.blob_sha(tree), "head": head_blob, "base": head_blob}
     assert ev.evicted == [PATH]
     assert ev.unimportable == [PATH]
 

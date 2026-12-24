@@ -55,6 +55,7 @@ _cli = _load_module(
 _cli.cc_invoke.ensure_engine_on_path(_cli.__file__)
 
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.testing import git_setup
 
 _GIT_ENV_KEYS = {
     "GIT_AUTHOR_NAME": "test",
@@ -79,12 +80,12 @@ def _init_git_repo(tmp_path: Path) -> None:
             **no_console_creationflags(),
         )
     (tmp_path / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", ".gitkeep"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "initial commit"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -174,10 +175,13 @@ class AbandonSuccessTest(_AbandonHarness):
         print(f"abandon process_time: {elapsed_ms:.2f}ms")
 
         self.assertEqual(rc, 0)
-        self.assertEqual(len(self.route_calls), 1)
-        self.assertEqual(self.route_calls[0]["params"]["mode"], "stamp_shipped")
+        # The close door archives in the same call, so no chain transition follows.
+        self.assertEqual(self.route_calls, [])
+        self.assertFalse(self.handoff_path.exists())
 
-        text = self.handoff_path.read_text(encoding="utf-8")
+        archived = list((self.repo_root / "archive" / "handoffs").rglob(self.handoff_path.name))
+        self.assertEqual(len(archived), 1, archived)
+        text = archived[0].read_text(encoding="utf-8")
         self.assertIn("deployment_state: closed", text)
         self.assertIn("closed_reason: cancelled", text)
         self.assertNotIn("continued_into:", text)
@@ -186,16 +190,23 @@ class AbandonSuccessTest(_AbandonHarness):
     def test_live_holder_retains_stays_closed_but_unarchived_rc0(self) -> None:
         """A retained stamp_shipped envelope (live claim holder) is not a
         failure: the baton stays closed on disk, unarchived, rc 0."""
-        self.route_result = {
+        from coordinator_core import archive_stamp
+
+        retained = {
+            "exit_code": 0,
             "moved": False,
             "retained": True,
             "retain_reason": "live claim holder",
             "retain_kind": "live-holder",
         }
+        original = archive_stamp._call_handoff_archive_transition
+        archive_stamp._call_handoff_archive_transition = lambda *a, **k: retained
+        self.addCleanup(setattr, archive_stamp, "_call_handoff_archive_transition", original)
+
         rc = _cli.cmd_abandon(str(self.handoff_path), "cancelled")
 
         self.assertEqual(rc, 0)
-        self.assertEqual(self.route_calls[0]["params"]["mode"], "stamp_shipped")
+        self.assertIn("deployment_state: closed", self.handoff_path.read_text(encoding="utf-8"))
         self.assertTrue(self.handoff_path.exists())
         self.assertIn(
             "deployment_state: closed", self.handoff_path.read_text(encoding="utf-8")

@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import shared_path_landing
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -32,7 +33,7 @@ SIZING = "state/sizings/20260101-a.yaml"
 OTHER_SIZING = "state/sizings/20260101-b.yaml"
 F = "pkg/shared.py"
 REVIEWED = reviewed()
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 DLV = "dlv-alpha-aaaaaa"
 PLAN = "docs/plans/p.md"
 NODE = "tests/test_a.py::test_x"
@@ -137,6 +138,7 @@ def test_a_refire_lands_past_a_same_sizing_predecessor_holding_a_fresh_token(rep
     _declare_run(repo, PRED, (F,))
     time.sleep(0.05)
     token = _declare_run(repo, REFIRE, (F,), resumed_from=PRED)
+    journaled_write(repo, REFIRE, F, EDITED)
     _author(repo, F, EDITED)
 
     out = _land(repo, REFIRE, token)

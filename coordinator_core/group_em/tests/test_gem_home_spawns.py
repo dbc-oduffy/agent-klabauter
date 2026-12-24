@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.group_em import gem_home
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -52,7 +53,7 @@ def _git(cwd, *args):
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags())
 
 
 def test_ignore_list_ignores_box_runtime_and_tracks_inbox(migrate_env):

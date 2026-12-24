@@ -556,8 +556,13 @@ def _probe_env() -> dict:
     quarantine, CI, or any other environment this file runs under -- not a
     test-only workaround.
     """
+    from coordinator_core.testing import hub_witness
+
     env = dict(os.environ)
     env["COORDINATOR_ENGINE_ROOT"] = str(_REPO_ROOT)
+    # trap: conftest's hub witness loads itself and multiprocessing into every child; no real hook carries it.
+    for name in (hub_witness.FILE_ENV, hub_witness.HUB_ENV):
+        env.pop(name, None)
     return env
 
 

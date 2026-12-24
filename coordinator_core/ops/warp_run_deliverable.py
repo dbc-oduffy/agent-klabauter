@@ -1248,30 +1248,83 @@ def _scoped_peer_views() -> Optional[dict]:
     return held[1]
 
 
+def may_skip_unweighed(run_id: str) -> bool:
+    """True when `run_id`'s id stamp is at most `RUN_WALL_TIMEOUT_SECONDS` old. Only such a run may be left out
+    of a path-selected claim scan unweighed: weighing is what halts an older or unstamped one."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
+
+    stamp = halted_withheld_index._stamp_ns(run_id)
+    return stamp is not None and time.time_ns() - stamp <= RUN_WALL_TIMEOUT_SECONDS * 1_000_000_000
+
+
+def _claim_covers(path: str, declared, prefixes, own_exact) -> bool:
+    """Whether a run declaring `declared` and `prefixes` claims `path` against a run naming `own_exact` exactly."""
+    return path in declared or (
+        path not in own_exact and any(path.startswith(pre + "/") or path == pre for pre in prefixes)
+    )
+
+
+def _records_claiming(root: Path, wanted: frozenset, own_exact: frozenset) -> tuple:
+    """`(rows, narrowed)`: the `run_token.held_records` rows that can claim a path of `wanted`, and whether any run
+    was left out. A run younger than the wall timeout whose valid claim row is readable and names none of them is
+    dropped with no record of it opened."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
+
+    keep: set = set()
+    dropped = False
+    with contextlib.nullcontext() if call_io_scope.scope_open() else call_io_scope.call_io_scope():
+        for run_id in run_token.held_run_ids(root):
+            if may_skip_unweighed(run_id):
+                row = halted_withheld_index.claim_footprint(root, run_id, live=True)
+                if row is not None and not row["u"]:
+                    declared = set(row["p"])
+                    if not any(_claim_covers(p, declared, row["x"], own_exact) for p in wanted):
+                        dropped = True
+                        continue
+            keep.add(run_id)
+    halted_withheld_index.claims_flush(root)
+    if not dropped:
+        return run_token.held_records(root), False
+    return (run_token.held_records_for(root, run_ids=frozenset(keep)) if keep else []), True
+
+
 def _peer_view(
     root: Path, exclude_session: str, cwd: Optional[str], minted_before: Optional[tuple], exclude_run: Optional[str],
+    wanted: Optional[frozenset] = None,
 ) -> Optional[list]:
     """`[(minted_at, run_id, session_id, declared_set, prefixes, withheld)]` per live peer run, in
     `held_records` order; None when a live peer's declaration is unreadable (contest unknown).
+    With `wanted`, runs that cannot claim one of those paths may be absent (`_records_claiming`).
     Inside a `land_deadline.scope` it is built once per argument tuple, so the land_run's several claim
-    readers share one `held_records` pass and one verdict, manifest and withheld read per run."""
+    readers share one token pass and one verdict, manifest and withheld read per run."""
     views = _scoped_peer_views()
     key = (str(root), exclude_session, cwd, None if minted_before is None else tuple(minted_before), exclude_run)
-    if views is not None and key in views:
-        return views[key]
-    view = _build_peer_view(root, exclude_session, cwd, minted_before, exclude_run)
     if views is not None:
-        views[key] = view
+        for held in ((key, None), (key, wanted)):
+            if held in views:
+                return views[held]
+    if wanted is None:
+        records, narrowed = run_token.held_records(root), False
+    else:
+        own_exact = frozenset(_manifest_declared(exclude_run, root)[0]) if exclude_run else frozenset()
+        records, narrowed = _records_claiming(root, wanted, own_exact)
+    view = _build_peer_view(root, exclude_session, cwd, minted_before, exclude_run, records)
+    if views is not None:
+        views[(key, wanted if narrowed else None)] = view
     return view
 
 
 def _build_peer_view(
     root: Path, exclude_session: str, cwd: Optional[str], minted_before: Optional[tuple], exclude_run: Optional[str],
+    records: list,
 ) -> Optional[list]:
     own_sizing, predecessors = _own_lineage(root, exclude_run)
     ancestors = chain_ancestors(root, exclude_run)
     view: list = []
-    for record in run_token.held_records(root):
+    for record in records:
         run_id = record["run_id"]
         if exclude_run is not None and run_id == exclude_run:
             continue
@@ -1302,14 +1355,14 @@ def _live_claim_scan(
     exclude_run: Optional[str],
 ) -> Optional[dict]:
     """`{path: [(minted_at, run_id, session_id)]}` oldest first; None when contest unknown.
-    The single `run_token.held_records` pass behind both claim readers; filters as `live_run_write_claims`."""
+    The single token pass behind both claim readers; filters as `live_run_write_claims`."""
     root = Path(repo_root)
     wanted = {_norm(p) for p in paths if p}
     wanted.discard("")
     claims: dict = {}
     if not wanted:
         return claims
-    view = _peer_view(root, exclude_session, cwd, minted_before, exclude_run)
+    view = _peer_view(root, exclude_session, cwd, minted_before, exclude_run, frozenset(wanted))
     if view is None:
         return None
     # A peer's bare prefix (`writes_under`, as wide as `coordinator_core/`) never holds a path the
@@ -1318,9 +1371,7 @@ def _live_claim_scan(
     own_exact = set(_manifest_declared(exclude_run, root)[0]) if exclude_run else set()
     for minted_at, run_id, sid, declared_set, prefixes, withheld in view:
         for path in wanted - withheld:
-            if path in declared_set or (
-                path not in own_exact and any(path.startswith(pre + "/") or path == pre for pre in prefixes)
-            ):
+            if _claim_covers(path, declared_set, prefixes, own_exact):
                 claims.setdefault(path, []).append((minted_at, run_id, sid))
     for entries in claims.values():
         entries.sort()

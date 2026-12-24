@@ -122,7 +122,7 @@ def write_withheld_patch(worktree_root: Path, record_dir_rel: str, paths: list[s
         for p in leftovers:
             if p in untracked:
                 full = root / p
-                patch += _new_file_hunk(p, full.read_bytes(), os.access(full, os.X_OK) and os.name != "nt")
+                patch += _new_file_hunk(p, full.read_bytes(), os.name != "nt" and os.access(full, os.X_OK))
     if not patch:
         return None
     rel = (PurePosixPath(record_dir_rel.replace("\\", "/")) / WITHHELD_PATCH_FILE).as_posix()

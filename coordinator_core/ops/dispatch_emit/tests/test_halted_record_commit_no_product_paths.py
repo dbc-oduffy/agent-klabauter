@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record
     _write_record,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -51,8 +52,8 @@ def test_a_halt_commit_with_dirty_product_files_stages_none_of_them(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    names = set(_git(["show", "--name-only", "--format=", out["sha"]], repo).split())
+    sha = records_commit_sha(out)
+    names = set(_git(["show", "--name-only", "--format=", sha], repo).split())
     assert not names & {"done.py", "product.py", "docs/guide.md"}, names
     assert all(hrc.is_halt_record_path(n) for n in names), names
     assert "product.py" in dirty and (repo / "product.py").read_text(encoding="utf-8") == "x = 2000\n"

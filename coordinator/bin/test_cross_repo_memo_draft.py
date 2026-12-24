@@ -47,6 +47,7 @@ import tempfile
 import textwrap
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -89,7 +90,7 @@ def _sibling_content_root_probe() -> str:
         agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -252,6 +253,8 @@ def _write_registry_toml(settings_home: str, entries: dict[str, str]) -> None:
     import json as _json
     reg_dir = os.path.join(settings_home, "machine-local")
     os.makedirs(reg_dir, exist_ok=True)
+    for path in entries.values():
+        os.makedirs(os.path.join(path, ".git"), exist_ok=True)
     with open(os.path.join(reg_dir, "registry.toml"), "w", encoding="utf-8") as f:
         for key, path in entries.items():
             f.write(f'"{key}" = {_json.dumps(path)}\n')
@@ -292,12 +295,12 @@ def _make_mock_machine_local(tmpdir: str, return_value: str | None) -> str:
 def _make_git_repo(parent_dir: str, name: str = "sender_repo") -> str:
     repo_dir = os.path.join(parent_dir, name)
     os.makedirs(repo_dir)
-    subprocess.run(["git", "init", repo_dir], capture_output=True, check=False)
-    subprocess.run(
+    git_setup.run(["git", "init", repo_dir], capture_output=True, check=False)
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.email", "test@test.com"],
         capture_output=True, check=False,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.name", "Test"],
         capture_output=True, check=False,
     )
@@ -978,7 +981,7 @@ _KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "example-retrieval-repo-em", "
 
 def test_repo_name_folds_to_canonical_receiver_id() -> None:
     mod = _load_dispatcher_module()
-    for spelled in ("DoE-claude", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
+    for spelled in ("coordinator-content-repo", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
         got = mod._canonical_receiver_for(spelled, _KNOWN_FOR_FOLD)
         want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "example-retrieval-repo-em"
         assert got == want, f"{spelled!r} -> {got!r}, want {want!r}"
@@ -1002,7 +1005,7 @@ def test_unresolved_error_names_canonical_id() -> None:
     mod._is_central_receiver = lambda to: False
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
-        rc = mod._print_receiver_unresolved_error("DoE-claude")
+        rc = mod._print_receiver_unresolved_error("coordinator-content-repo")
     assert rc == 1
     assert "'coordinator-content-repo-em'" in buf.getvalue() and "Did you mean" in buf.getvalue()
     buf = io.StringIO()

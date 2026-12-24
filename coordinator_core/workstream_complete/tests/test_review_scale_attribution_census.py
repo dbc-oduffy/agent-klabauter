@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.ops.ceremony import wsc_disposition
 
@@ -17,7 +18,7 @@ _SID = "66666666-6666-4666-8666-666666666666"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True, **_NO_WINDOW
     ).stdout.strip()
 

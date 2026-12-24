@@ -1,7 +1,7 @@
-"""Denies a Bash write to a product path a live Workflow run owns, for the EM session that fired it.
+"""Advises on a Bash write to a product path a live Workflow run owns, for the EM session that fired it.
 
-The Bash twin of the Edit/Write post-fire deny: both decide through `_em_post_fire`, whose
-`GUARD_NAME` is in `deny_registry`, so the hit is a real deny envelope. One tmp read answers "has
+The Bash twin of the Edit/Write post-fire advisory: both decide through `_em_post_fire`, whose
+`GUARD_NAME` is advisory by ruling in `deny_registry`, so the hit is an allow plus context. One tmp read answers "has
 this session fired" before any command parsing; an unfired session, a subagent or inside-engine
 worker payload, an authorized terminal engine-failure recovery and an empty session id return at
 once. No subprocess. Fail-open on a crash.
@@ -15,9 +15,8 @@ _PREFILTER_TOKENS = (">", "tee", "<<", "-c", "sed", "cp", "mv", "git", "rm", "pe
 
 
 def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Any:
-    """The deny record for the first product write target of `cmd` that a live run of this session
-    owns, else None (also None, with the fire recorded, while the guard is advisory). Fail-open on a
-    crash."""
+    """The advisory record for the first product write target of `cmd` that a live run of this session
+    owns, else None. Fail-open on a crash."""
     from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
     payload = payload or {}

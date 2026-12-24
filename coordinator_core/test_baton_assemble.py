@@ -52,6 +52,7 @@ from coordinator_core.session import shape as session_shape
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 from coordinator_core.session.touch_record import append_event
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Real-git spawn is load-bearing: the CLI smoke tests round-trip a real
 # subprocess against baton_assemble's own trampoline, and apply_base runner
@@ -135,7 +136,7 @@ def _seed_claimed_predecessor(
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -3270,7 +3271,7 @@ class TestHandoffAuthorForkRegressionLandsInsideTheRepo:
         wrong_handoffs_dir = repo.parent / "state" / "handoffs"
 
         assert expected_handoffs_dir.is_dir()
-        created = list(expected_handoffs_dir.glob("*.md"))
+        created = list(expected_handoffs_dir.rglob("*.md"))
         assert created, f"expected a new handoff under {expected_handoffs_dir}"
         assert not wrong_handoffs_dir.exists(), (
             f"handoff.author_fork wrote outside the repo at {wrong_handoffs_dir}"
@@ -8602,7 +8603,7 @@ class TestFanInCarriedItemsBlockedVisibility:
 
 
 def _init_stamp_repo(repo: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "work/test/2026-01-01", str(repo)],
         capture_output=True,
         text=True,
@@ -8615,7 +8616,7 @@ def _init_stamp_repo(repo: Path) -> None:
         ["config", "user.email", "test@example.com"],
         ["config", "user.name", "Test"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
@@ -8624,7 +8625,7 @@ def _init_stamp_repo(repo: Path) -> None:
             **no_console_creationflags(),
         )
     (repo / "README.md").write_text("init\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "add", "README.md"],
         capture_output=True,
         text=True,
@@ -8632,7 +8633,7 @@ def _init_stamp_repo(repo: Path) -> None:
         stdin=subprocess.DEVNULL,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-m", "init"],
         capture_output=True,
         text=True,

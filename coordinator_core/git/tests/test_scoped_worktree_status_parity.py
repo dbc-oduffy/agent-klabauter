@@ -11,14 +11,15 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import scoped_worktree_status as sws
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
+    done = git_setup.real_git(
+        ["git", "-C", str(root), *args], reason="parity against git status over git's own index bytes", capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
     return done.stdout

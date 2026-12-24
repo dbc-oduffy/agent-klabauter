@@ -86,6 +86,44 @@ def test_content_that_is_not_toml_is_refused(reg):
     assert _leftovers(reg) == []
 
 
+@pytest.mark.parametrize("old", [None, b"\xff\xfe not utf-8"], ids=["missing", "not-utf8"])
+def test_replace_refuses_non_toml_without_a_readable_old_file(reg, tmp_path, old):
+    target = reg / "registry.local.toml"
+    if old is None:
+        target.unlink()
+        expect = "absent"
+    else:
+        target.write_bytes(old)
+        expect = _sha(target)
+    src = tmp_path / "new.toml"
+    src.write_text("schema = 1\n[repos\nbroken", encoding="utf-8")
+    proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", expect)
+    assert proc.returncode == 1, proc.stderr
+    assert "not valid TOML" in proc.stderr
+    assert (target.read_bytes() if target.exists() else None) == old
+    assert _leftovers(reg) == []
+    src.write_text("schema = 1\n", encoding="utf-8")
+    proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", expect)
+    assert proc.returncode == 0, proc.stderr
+    assert target.read_text(encoding="utf-8") == "schema = 1\n"
+
+
+@pytest.mark.parametrize("is_new", [True, False])
+def test_refused_content_creates_no_directory(tmp_path, is_new):
+    mod = _load_impl()
+    target = tmp_path / "fresh" / "registry.local.toml"
+    assert mod._write_registry_file(str(target), "[broken", is_new) == 1
+    assert not target.parent.exists()
+
+
+def test_bare_cr_in_a_broken_old_file_is_not_carried_into_the_write(reg):
+    mod = _load_impl()
+    path = reg / "registry.local.toml"
+    path.write_bytes(b"schema = 1\rbroken")
+    assert mod._write_registry_file(str(path), "schema = 1\nx = 2\n", False) == 0
+    assert path.read_bytes() == b"schema = 1\nx = 2\n"
+
+
 def test_write_that_loses_a_key_is_refused_without_a_declared_removal(reg):
     mod = _load_impl()
     path = reg / "registry.local.toml"
@@ -101,7 +139,7 @@ def test_declared_removal_is_exempt_but_other_losses_still_refused(reg):
     text = path.read_text(encoding="utf-8")
     only_band_gone = text.replace("band = 'ue'\n", "")
     assert mod._write_registry_file(str(path), only_band_gone, False, removes=("example_retrieval_repo.band",)) == 0
-    assert "band" not in tomllib.loads(path.read_text(encoding="utf-8"))["example_retrieval_repo"]
+    assert "band" not in tomllib.loads(path.read_text(encoding="utf-8"))["project_rag"]
     before = path.read_bytes()
     both_gone = only_band_gone.replace("serve_root = '/srv/rag'\n", "")
     assert mod._write_registry_file(str(path), both_gone, False, removes=("example_retrieval_repo.band",)) != 0
@@ -112,8 +150,8 @@ def test_unset_through_the_cli_removes_only_the_named_key(reg):
     proc = _run(reg, "unset", "example_retrieval_repo.band")
     assert proc.returncode == 0, proc.stderr
     data = tomllib.loads((reg / "registry.local.toml").read_text(encoding="utf-8"))
-    assert "band" not in data["example_retrieval_repo"]
-    assert data["example_retrieval_repo"]["serve_root"] == "/srv/rag"
+    assert "band" not in data["project_rag"]
+    assert data["project_rag"]["serve_root"] == "/srv/rag"
     assert len(data["repos"]) == 40
 
 
@@ -149,6 +187,20 @@ def test_failing_temp_write_leaves_original_and_no_temp_file(reg, monkeypatch):
     monkeypatch.setitem(mod._write_registry_file.__globals__, "open", _open)
     new = path.read_text(encoding="utf-8") + "extra = 1\n"
     assert mod._write_registry_file(str(path), new, False) != 0
+    assert path.read_bytes() == before
+    assert _leftovers(reg) == []
+
+
+def test_unreadable_existing_file_refuses_the_write(reg, monkeypatch):
+    mod = _load_impl()
+    path = reg / "registry.local.toml"
+    before = path.read_bytes()
+
+    def _denied(_path):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(mod, "_read_bytes_shared", _denied)
+    assert mod._write_registry_file(str(path), "schema = 1\n", False) != 0
     assert path.read_bytes() == before
     assert _leftovers(reg) == []
 
@@ -192,7 +244,7 @@ def test_temp_file_is_fsynced_before_replace_and_directory_after(reg, monkeypatc
     assert events[:2] == ["fsync-file", "replace"]
     if os.name != "nt":
         assert events[2:] == ["fsync-dir"]
-    assert tomllib.loads(path.read_text(encoding="utf-8"))["example_retrieval_repo"]["extra"] == 1
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["project_rag"]["extra"] == 1
 
 
 def test_new_file_is_created_durably(tmp_path):
@@ -214,7 +266,7 @@ def test_replace_with_matching_hash_swaps_the_file(reg, tmp_path):
     src.write_text(_registry_text() + "extra = 1\n", encoding="utf-8")
     proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", _sha(target))
     assert proc.returncode == 0, proc.stderr
-    assert tomllib.loads(target.read_text(encoding="utf-8"))["example_retrieval_repo"]["extra"] == 1
+    assert tomllib.loads(target.read_text(encoding="utf-8"))["project_rag"]["extra"] == 1
 
 
 def test_replace_with_stale_hash_exits_5_and_leaves_target(reg, tmp_path):
@@ -249,4 +301,4 @@ def test_replace_dropping_a_key_is_refused_unless_removed(reg, tmp_path):
     proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", _sha(target),
                 "--remove", "example_retrieval_repo.band")
     assert proc.returncode == 0, proc.stderr
-    assert "band" not in tomllib.loads(target.read_text(encoding="utf-8"))["example_retrieval_repo"]
+    assert "band" not in tomllib.loads(target.read_text(encoding="utf-8"))["project_rag"]

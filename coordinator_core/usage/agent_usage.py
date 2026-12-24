@@ -1,9 +1,10 @@
-"""Per-agent token split, model tag and list-price USD over a Workflow run dir.
+"""Per-agent token split, model tag and list-price USD over Workflow run dirs.
 
-Reads the run's journal for `started` agents and each agent transcript in full (a
+Reads a journal for `started` agents and each counted agent's transcript in full (a
 `"usage"` substring prefilter keeps json.loads off non-usage lines). Pricing is per
 message through price_table.estimate_usd and summed, never priced on an aggregate.
-No subprocess, no writes.
+One journal can hold several runs: scan_own counts only the agents own_agents
+attributes to the run; scan_run counts the whole journal. No subprocess, no writes.
 """
 
 from __future__ import annotations
@@ -11,18 +12,32 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Iterable, Optional
 
 from coordinator_core.session.record_homes import home_rel
 from coordinator_core.usage.price_table import TOKEN_FIELDS, estimate_usd
+from coordinator_core.usage.run_locate import _unsettled_agent_ids
 from coordinator_core.usage.session_cost import usage_line
 
 UNKNOWN = "unknown"
 
+#: A journal phase with this prefix is one child workflow, so one run.
+_CHILD_PHASE = "\u25b8"
+_ATTRIBUTION_HEAD_BYTES = 65536
+_STAGED_PROMPT = re.compile(home_rel("warp") + r"/([A-Za-z0-9._-]+)/prompts/")
+_RUN_MENTION = re.compile(r"(?:state|scratch)/warp/([A-Za-z0-9._-]+)/")
+_ASSISTANT_LINE = re.compile(r'"type"\s*:\s*"assistant"')
+
 
 def started_agents(journal_path: str) -> list[tuple[str, str]]:
     """(agentId, label) of every `started` event, in journal order, one per agent id."""
-    seen: dict[str, str] = {}
+    return [(agent_id, label) for agent_id, label, _phase in started_agents_with_phase(journal_path)]
+
+
+def started_agents_with_phase(journal_path: str) -> list[tuple[str, str, str]]:
+    """started_agents plus each event's `phase` ("" when it has none)."""
+    seen: dict[str, tuple[str, str]] = {}
     try:
         with open(journal_path, encoding="utf-8", errors="replace") as handle:
             for raw in handle:
@@ -38,10 +53,12 @@ def started_agents(journal_path: str) -> list[tuple[str, str]]:
                 if not isinstance(agent_id, str) or agent_id in seen:
                     continue
                 label = event.get("label")
-                seen[agent_id] = label if isinstance(label, str) and label else agent_id
+                phase = event.get("phase")
+                seen[agent_id] = (label if isinstance(label, str) and label else agent_id,
+                                  phase if isinstance(phase, str) else "")
     except OSError:
         return []
-    return list(seen.items())
+    return [(agent_id, label, phase) for agent_id, (label, phase) in seen.items()]
 
 
 def agent_meta(run_dir: str, agent_id: str, transcript: Optional[str]) -> dict:
@@ -357,27 +374,37 @@ def role_of(label: Any) -> str:
     return head or UNKNOWN
 
 
-def scan_run(run_dir: str) -> dict[str, Any]:
-    """{agents, by_model, by_role, run_total} for the `started` agents of run_dir/journal.jsonl.
+def roll_up(agents: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """{by_model, by_role, run_total} token and USD sums of agent rows.
 
-    usd sums priced messages only; unpriced tokens are counted in tokens and in
-    unpriced_tokens, never priced as 0.
-    """
-    agents = [_agent_row(run_dir, aid, label)
-              for aid, label in started_agents(os.path.join(run_dir, "journal.jsonl"))]
+    Every bucket carries unpriced_tokens. usd is the priced part, and None when the
+    bucket used tokens and none of them were priced."""
     by_model: dict[str, dict[str, Any]] = {}
     by_role: dict[str, dict[str, Any]] = {}
     total: dict[str, Any] = {**_zero(), "unpriced_tokens": 0}
     for a in agents:
         tokens = {f: a[f] for f in TOKEN_FIELDS}
-        bucket = by_model.setdefault(a["model"] or UNKNOWN, {**_zero(), "agents": 0})
+        usd = a.get("usd")
+        unpriced = a.get("unpriced_tokens") or (sum(tokens.values()) if usd is None else 0)
+        bucket = by_model.setdefault(a.get("model") or UNKNOWN,
+                                     {**_zero(), "unpriced_tokens": 0, "agents": 0})
+        rbucket = by_role.setdefault(role_of(a.get("label")),
+                                     {**_zero(), "unpriced_tokens": 0, "agents": 0})
         bucket["agents"] += 1
-        _add(bucket, tokens, a["usd"])
-        rbucket = by_role.setdefault(role_of(a["label"]), {**_zero(), "agents": 0})
         rbucket["agents"] += 1
-        _add(rbucket, tokens, a["usd"])
-        _add(total, tokens, a["usd"])
-        total["unpriced_tokens"] += a["unpriced_tokens"]
+        for into in (bucket, rbucket, total):
+            _add(into, tokens, usd)
+            into["unpriced_tokens"] += unpriced
+    for into in (*by_model.values(), *by_role.values(), total):
+        if into["total_tokens"] and into["unpriced_tokens"] >= into["total_tokens"]:
+            into["usd"] = None
+    return {"by_model": by_model, "by_role": by_role, "run_total": total}
+
+
+def _assemble(agents: list[dict[str, Any]]) -> dict[str, Any]:
+    """The scan_run shape of `agents`: roll_up plus the tool-use counters on run_total."""
+    rolled = roll_up(agents)
+    total = rolled["run_total"]
     searching = sum(1 for a in agents if a["search_calls"] or a["rag_calls"])
     rag_agents = sum(1 for a in agents if a["rag_calls"])
     total["grep_calls"] = sum(a["grep_calls"] for a in agents)
@@ -385,4 +412,110 @@ def scan_run(run_dir: str) -> dict[str, Any]:
     total["rag_uptake"] = {"searching_agents": searching, "rag_agents": rag_agents,
                            "fallback_agents": sum(1 for a in agents if a["rag_fallback"]),
                            "ratio": rag_agents / searching if searching else None}
-    return {"agents": agents, "by_model": by_model, "by_role": by_role, "run_total": total}
+    return {"agents": agents, **rolled}
+
+
+def scan_run(run_dir: str) -> dict[str, Any]:
+    """{agents, by_model, by_role, run_total} for every `started` agent of run_dir/journal.jsonl.
+
+    usd sums priced messages only; unpriced tokens are counted in tokens and in
+    unpriced_tokens, never priced as 0.
+    """
+    return _assemble([_agent_row(run_dir, aid, label)
+                      for aid, label in started_agents(os.path.join(run_dir, "journal.jsonl"))])
+
+
+def _attribution_head(run_dir: str, agent_id: str) -> str:
+    """The transcript up to its first assistant line, at most 64 KB, with `/` separators."""
+    # Lazy: stall's package init reaches run_report, which imports this module.
+    from coordinator_core.workflow_watch.stall import _transcript_path
+    path = _transcript_path(run_dir, agent_id)
+    if not path:
+        return ""
+    lines: list[str] = []
+    left = _ATTRIBUTION_HEAD_BYTES
+    try:
+        with open(path, "rb") as handle:
+            while left > 0:
+                raw = handle.readline(left)
+                if not raw:
+                    break
+                left -= len(raw)
+                line = raw.decode("utf-8", errors="replace")
+                if _ASSISTANT_LINE.search(line):
+                    break
+                lines.append(line)
+    except OSError:
+        return ""
+    return "".join(lines).replace("\\\\", "/").replace("\\/", "/")
+
+
+def _group_owner(run_dir: str, agent_ids: list[str]) -> Optional[str]:
+    """The run id one journal group belongs to, or None.
+
+    The first agent, in start order, whose head names a staged-prompt path decides and
+    ends the reading. Without one, each agent votes for the run id it names most; a tie
+    at either level counts for nobody."""
+    votes: list[str] = []
+    for agent_id in agent_ids:
+        head = _attribution_head(run_dir, agent_id)
+        staged = _STAGED_PROMPT.search(head)
+        if staged:
+            return staged.group(1)
+        named = _leader(_RUN_MENTION.findall(head))
+        if named:
+            votes.append(named)
+    return _leader(votes)
+
+
+def _leader(names: Iterable[str]) -> Optional[str]:
+    """The strictly most frequent name; None when there is none or the top is tied."""
+    counts: dict[str, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    top = max(counts.values(), default=0)
+    leaders = [name for name, count in counts.items() if count == top]
+    return leaders[0] if len(leaders) == 1 else None
+
+
+def _attribute(run_dir: str, run_id: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """(the run's own (agent_id, label) in journal order, ids of agents nobody owns)."""
+    started = started_agents_with_phase(os.path.join(run_dir, "journal.jsonl"))
+    groups: dict[str, list[str]] = {}
+    for agent_id, _label, phase in started:
+        groups.setdefault(phase if phase.startswith(_CHILD_PHASE) else "", []).append(agent_id)
+    owners: dict[str, Optional[str]] = {}
+    for ids in groups.values():
+        owner = _group_owner(run_dir, ids)
+        owners.update({agent_id: owner for agent_id in ids})
+    own = [(agent_id, label) for agent_id, label, _phase in started if owners[agent_id] == run_id]
+    return own, [agent_id for agent_id, _label, _phase in started if owners[agent_id] is None]
+
+
+def own_agents(run_dir: str, run_id: str) -> tuple[list[tuple[str, str]], int]:
+    """(the run's own (agent_id, label), count of agents whose group has no owner).
+
+    Agents of a group another run owns are in neither."""
+    own, orphans = _attribute(str(run_dir), run_id)
+    return own, len(orphans)
+
+
+def scan_own(run_dirs: Iterable[Any], run_id: str) -> dict[str, Any]:
+    """scan_run's shape over the run's own agents across run_dirs, deduplicated by agent id,
+    plus `unattributed_agents` (count) and `unsettled` (own agent ids started, not returned)."""
+    rows: dict[str, dict[str, Any]] = {}
+    orphans: set[str] = set()
+    unsettled: set[str] = set()
+    for run_dir in (str(d) for d in run_dirs):
+        own, unowned = _attribute(run_dir, run_id)
+        orphans.update(unowned)
+        live = _unsettled_agent_ids(Path(run_dir) / "journal.jsonl")
+        for agent_id, label in own:
+            if agent_id in live:
+                unsettled.add(agent_id)
+            if agent_id not in rows or not rows[agent_id]["total_tokens"]:
+                rows[agent_id] = _agent_row(run_dir, agent_id, label)
+    scan = _assemble(list(rows.values()))
+    scan["unattributed_agents"] = len(orphans - rows.keys())
+    scan["unsettled"] = sorted(unsettled)
+    return scan

@@ -43,7 +43,7 @@ def test_copy_lands_outside_any_bundle_with_the_sources_bytes(tmp_path: Path) ->
     assert chosen is not None
     assert ".app" not in Path(chosen).parts and not any(p.endswith(".app") for p in Path(chosen).parts)
     assert Path(chosen).read_bytes() == bundle_exe.read_bytes()
-    assert os.access(chosen, os.X_OK)
+    assert (os.name == "nt" or os.access(chosen, os.X_OK))
 
 
 def test_a_changed_source_refreshes_the_copy(tmp_path: Path) -> None:

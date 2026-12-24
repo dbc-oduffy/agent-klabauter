@@ -1,6 +1,6 @@
-"""A round given --source-ref runs its publisher from that commit, never the checkout HEAD, and
-refuses (naming both shas) when the checkout does not hold the ref. The clone is real: it is
-materialised from a tmp_path repo whose publish.py differs between HEAD and the source ref."""
+"""A round given --source-ref reads its publisher from that commit, never the checkout HEAD or the
+working tree, and refuses (naming both shas) when the checkout does not hold the ref. The pin is
+real: a tmp_path repo whose publish.py differs between HEAD and the source ref."""
 
 from __future__ import annotations
 
@@ -18,15 +18,18 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 
 _BIN = Path(__file__).resolve().parent.parent
 _PUBLISH = "coordinator/bin/publish.py"
+_LOADER = "coordinator/bin/lib/pinned_source.py"
 
 
 @pytest.fixture()
-def rnd():
+def rnd(monkeypatch):
+    monkeypatch.delitem(sys.modules, "pinned_source", raising=False)
     spec = importlib.util.spec_from_file_location("_pr_publisher_from_source_ref", _BIN / "percolate-round.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
+    yield module
+    sys.modules.pop("pinned_source", None)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +40,7 @@ def _managed_temp_under_tmp_path(tmp_path, monkeypatch):
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -45,48 +48,54 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture()
 def checkout(tmp_path):
-    """(repo, shipped_sha, head_sha): publish.py reads SHIPPED at the source ref, HEAD-PUBLISHER at HEAD."""
+    """(repo, shipped_sha, head_sha): publish.py reads SHIPPED at the source ref, HEAD-PUBLISHER at HEAD,
+    and DIRTY in the working tree."""
     repo = tmp_path / "checkout"
-    (repo / "coordinator" / "bin").mkdir(parents=True)
+    (repo / "coordinator" / "bin" / "lib").mkdir(parents=True)
     _git(repo, "init", "-q")
-    entry = repo / "coordinator" / "bin" / "percolate-round.py"
-    entry.write_text("# entry\n", encoding="utf-8")
+    (repo / "coordinator" / "bin" / "percolate-round.py").write_text("# entry\n", encoding="utf-8")
+    (repo / _LOADER).write_bytes((_BIN.parents[1] / _LOADER).read_bytes())
     (repo / _PUBLISH).write_text("PUBLISHER = 'SHIPPED'\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "shipped")
     shipped = _git(repo, "rev-parse", "HEAD")
     (repo / _PUBLISH).write_text("PUBLISHER = 'HEAD-PUBLISHER'\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "head")
-    return repo, shipped, _git(repo, "rev-parse", "HEAD")
+    head = _git(repo, "rev-parse", "HEAD")
+    (repo / _PUBLISH).write_text("PUBLISHER = 'DIRTY'\n", encoding="utf-8")
+    return repo, shipped, head
 
 
-def _delegate(rnd, repo: Path, monkeypatch, source_ref):
-    """Drive `_delegate_to_commit_clone` with the clone's entry run captured rather than executed."""
-    cc = rnd._commit_clone_module()
+def _delegate(rnd, repo: Path, monkeypatch, source_ref, target=None):
+    """Drive `_delegate_to_pinned_source` under a real pin, with the entry run captured: each run
+    records (pinned sha, publish.py as read then, the publisher head the round would stamp)."""
     monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
-    ran: list[Path] = []
-    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: ran.append(clone) or 0)
-    return rnd._delegate_to_commit_clone(["mirror"], source_ref), ran
+    loader = rnd._load_pinned_source(repo, "HEAD")
+    ran: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        loader, "run_entry",
+        lambda root, sha, entry, argv: ran.append((sha, (repo / _PUBLISH).read_text(), rnd._publisher_head())) or 0,
+    )
+    label = target or "mirror"
+    return rnd._delegate_to_pinned_source([label], source_ref, label, target, None), ran
 
 
-def test_publisher_runs_from_the_source_ref_clone_not_head(rnd, checkout, monkeypatch):
+def test_publisher_runs_from_the_source_ref_not_head_or_the_working_tree(rnd, checkout, monkeypatch):
     repo, shipped, head = checkout
     rc, ran = _delegate(rnd, repo, monkeypatch, shipped)
 
     assert rc == 0
-    [clone] = ran
-    assert clone.name == shipped != head
-    assert (clone / _PUBLISH).read_text(encoding="utf-8") == "PUBLISHER = 'SHIPPED'\n"
+    assert ran == [(shipped, "PUBLISHER = 'SHIPPED'\n", shipped)] and shipped != head
+    assert (repo / _PUBLISH).read_text() == "PUBLISHER = 'DIRTY'\n"
+    assert not (Path(tempfile.gettempdir()) / "agent-klabauter-commit-clone").exists()
 
 
 def test_publish_trailer_names_the_commit_the_publisher_ran_from(rnd, checkout, monkeypatch):
     repo, shipped, _head = checkout
     _rc, ran = _delegate(rnd, repo, monkeypatch, shipped)
-    monkeypatch.setattr(rnd, "_REPO_ROOT", ran[0])
 
-    assert rnd._publisher_head() == shipped
     message = "subject" + format_publish_trailers(
-        round_id="r1", source_head=shipped, signature=None, publisher_head=rnd._publisher_head()
+        round_id="r1", source_head=shipped, signature=None, publisher_head=ran[0][2]
     )
     assert parse_publish_trailers(message).publisher_head == shipped
 
@@ -106,13 +115,12 @@ def test_a_source_ref_the_checkout_lacks_refuses_naming_both_shas(rnd, checkout,
     assert rc == rnd._EXIT_FAIL
     assert not ran
     assert missing in err and head in err
-    assert not (Path(tempfile.gettempdir()) / "agent-klabauter-commit-clone" / head).exists()
 
 
 def test_no_source_ref_still_runs_from_head(rnd, checkout, monkeypatch):
     repo, _shipped, head = checkout
     _rc, ran = _delegate(rnd, repo, monkeypatch, None)
-    assert ran[0].name == head
+    assert ran == [(head, "PUBLISHER = 'HEAD-PUBLISHER'\n", head)]
 
 
 def test_engine_stamp_pins_the_shipped_ref_not_the_checkout_head(tmp_path, monkeypatch):
@@ -159,14 +167,10 @@ def target_repo(tmp_path):
 
 
 def _delegate_target(rnd, repo: Path, source_dir, monkeypatch, source_ref):
-    cc = rnd._commit_clone_module()
-    monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
     monkeypatch.setattr(rnd, "_bootstrap_engine", lambda: None)
     monkeypatch.setattr(rnd, "_resolve_percolate_root", lambda override: "root")
-    monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root: str(source_dir))
-    ran: list[Path] = []
-    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: ran.append(clone) or 0)
-    return rnd._delegate_to_commit_clone(["agent-coordinator"], source_ref, "agent-coordinator", "agent-coordinator", None), ran
+    monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    return _delegate(rnd, repo, monkeypatch, source_ref, "agent-coordinator")
 
 
 def test_a_ref_held_only_by_the_target_source_repo_runs_the_code_from_checkout_head(
@@ -177,8 +181,7 @@ def test_a_ref_held_only_by_the_target_source_repo_runs_the_code_from_checkout_h
     rc, ran = _delegate_target(rnd, repo, source_dir, monkeypatch, target_sha)
 
     assert rc == 0
-    [clone] = ran
-    assert clone.name == head != target_sha
+    assert [sha for sha, _, _ in ran] == [head] and head != target_sha
 
 
 def test_a_ref_absent_from_checkout_and_target_source_repo_refuses_naming_that_repo(

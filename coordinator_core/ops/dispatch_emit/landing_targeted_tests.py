@@ -48,6 +48,8 @@ ZERO_RUN_EMPTY = "empty-selection"
 ZERO_RUN_FOREIGN_FOOTPRINT = "foreign-footprint"
 ZERO_RUN_IMPORT_ERROR = "import-error"
 ZERO_RUN_KILLED = "killed"
+#: Equal to `halt_remedy_class.PACK_READ_STALL_HALT_KIND`, which imports too much to be read here.
+ZERO_RUN_PACK_READ_STALL = "pack-read-stall"
 ZERO_RUN_FOREIGN_DEPENDENCY = "uncommitted-foreign-dependency"
 #: Engine-side: every handed target was absent from disk (evicted or parked by the run itself), so no pytest ran.
 ZERO_RUN_MISSING_TARGET = "missing-target"
@@ -75,6 +77,7 @@ _ZERO_RUN_CAUSES = {
     ZERO_RUN_ENGINE_PATH_FAULT: "pytest reported a target not found and ran zero tests: an engine path fault, not test infra or a code failure",
     ZERO_RUN_SELECTED_TEST_MISSING: "a selected test file is absent at the measured tree, so the verdict is indeterminate (not a test failure)",
     ZERO_RUN_KILLED: "the test process was killed before any test completed",
+    ZERO_RUN_PACK_READ_STALL: "a git pack read passed its deadline before any test completed (slow disk; re-run, not a test failure)",
     ZERO_RUN_BUDGET: "the verify budget was spent before any test ran",
     ZERO_RUN_COLLECTION: "pytest collection failed, so no test ran",
     ZERO_RUN_PROCESS_ERROR: "pytest exited unsuccessfully without a collection error",
@@ -391,7 +394,7 @@ def targeted_test_verdict(params: Mapping) -> Optional[Mapping]:
             return {
                 "status": tests["status"], "tests_failed": tests.get("failed"),
                 "tests_run": tests.get("run"), "baseline": None,
-                **({"status_before": tests["status_before"]} if "status_before" in tests else {}),
+                **{k: tests[k] for k in ("status_before", "measured_at") if k in tests},
             }
     return None
 
@@ -1165,6 +1168,8 @@ def verdict_disagreement(params: Mapping, *, fresh: Optional[Mapping] = None) ->
         record.get("status_after") is None and verdict in ("pass", "fail") and (verdict == "fail") != bool(agg_fails)
     )
     only_agg, only_rv = sorted(agg_ids - rv_ids), sorted(rv_ids - agg_ids)
+    if agg_fails and not ids_failing and verdict == "fail":
+        only_rv = []  # an aggregate that fails without naming ids cannot contradict the ids the record names
     if not (status_gap or only_agg or only_rv):
         return None
     differing = only_agg + only_rv

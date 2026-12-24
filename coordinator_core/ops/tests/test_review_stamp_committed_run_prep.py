@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core.ops import review_prep
 from coordinator_core.ops import review_stamp as m
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -19,7 +21,7 @@ FILES = ["src/a.py", "src/b.py", "src/c.py"]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -41,11 +43,12 @@ def _engine_record(share: Path, base: str, files: list[str], *, run: str = RUN) 
         "agent_type": "engine:prep-freeze", "plan_id": "manifest", "share_dir": str(share),
         "run_base_sha": base, "verdict": "ok", "basis": "worktree", "whole_diff_path": "d.diff",
         "product_files": len(files), "foreign_claims": [], "whole_diff_sidecars": [],
-        "slices": [{"files": files}], "sidecar_path": "x",
+        "slices": [{"files": files}], "sidecar_path": "x", "excluded": [], "review_skip": None,
     }
-    (share / f"manifest-{run}-{base[:12]}-prep.review-prep.md").write_text(
-        "---\n" + yaml.safe_dump(fm) + "---\n", encoding="utf-8"
-    )
+    prefix = f"manifest-{run}-{base[:12]}-prep"
+    sidecar = share / f"{prefix}.review-prep.md"
+    sidecar.write_text("---\n" + yaml.safe_dump(fm) + "---\n", encoding="utf-8")
+    review_prep._write_pointers(share, sidecar, base, prefix, "manifest")
 
 
 def _fixture(tmp_path: Path, *, relay_base: bool = False, engine_files=None, change=FILES, engine=True):

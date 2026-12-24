@@ -30,6 +30,8 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cade
 def _scratch_root(tmp_path, monkeypatch):
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(tmp_path / "scratch-root"))
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", str(tmp_path / "build-root"))
+    monkeypatch.delenv(run_scratch.SCRATCH_PIN_ENV, raising=False)
+    monkeypatch.delenv(run_scratch.BUILD_PIN_ENV, raising=False)
 
 
 class _Shim:
@@ -51,12 +53,13 @@ def _native_proc_start(pid):
 @pytest.fixture(params=["posix", "windows"])
 def branch(request, monkeypatch):
     """`run_scratch` on the real POSIX branch, or on its Windows branch (`os.name`, `sys.platform`, the pid and start-token
-    probes stubbed to the live pid); only `run_scratch` sees the patched platform, so pathlib stays native."""
+    probes stubbed to the live pid off Windows); only `run_scratch` sees the patched platform, so pathlib stays native."""
     if request.param == "windows":
         monkeypatch.setattr(run_scratch, "os", _Shim(os, name="nt"))
         monkeypatch.setattr(run_scratch, "sys", _Shim(sys, platform="win32"))
-        monkeypatch.setattr(run_scratch, "_pid_alive_windows", run_scratch._pid_alive_posix)
-        monkeypatch.setattr(run_scratch, "_proc_start_windows", _native_proc_start)
+        if sys.platform != "win32":
+            monkeypatch.setattr(run_scratch, "_pid_alive_windows", run_scratch._pid_alive_posix)
+            monkeypatch.setattr(run_scratch, "_proc_start_windows", _native_proc_start)
         assert run_scratch.proc_start_scheme() == "win-filetime" and run_scratch.pid_alive(os.getpid())
     return request.param
 
@@ -177,6 +180,32 @@ def test_a_partial_remove_of_the_live_holder_is_healed_and_never_leaves_a_dead_m
             run_scratch.sweep_kind(holder.parent)
         finally:
             flip["on"] = False
+
+    seen = _watch_claim(monkeypatch, doomed_sweep)
+    _spy_launch(monkeypatch, seen)
+
+    out = cov.verify(root, "run1", _candidate(root), [READER])
+
+    _assert_survived(out, seen, branch)
+
+
+def test_one_false_dead_verdict_on_the_live_holder_does_not_cost_the_claim(tmp_path, monkeypatch, branch):
+    """The verdict reads dead once, and the remove it leads to drops `bt`, raises and cannot re-mark."""
+    root, _ = _repo(tmp_path)
+    real_verdict = run_scratch.owner_verdict
+    first = {"flip": True}
+
+    def flaky_verdict(mark):
+        if first["flip"] and mark.get("pid") == os.getpid() and not mark.get("complete"):
+            first["flip"] = False
+            return "dead"
+        return real_verdict(mark)
+
+    def doomed_sweep(holder):
+        _partial_remove(monkeypatch, holder, remark_lands=False)
+        monkeypatch.setattr(run_scratch, "owner_verdict", flaky_verdict)
+        run_scratch.sweep_kind(holder.parent, keep=0)
+        assert not first["flip"]
 
     seen = _watch_claim(monkeypatch, doomed_sweep)
     _spy_launch(monkeypatch, seen)

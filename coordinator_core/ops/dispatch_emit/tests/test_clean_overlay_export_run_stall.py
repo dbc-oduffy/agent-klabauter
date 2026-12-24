@@ -54,7 +54,8 @@ def _own_delta_refusal(monkeypatch, cause: str) -> None:
     def refuse(*_args, **_kwargs):
         raise cov.CoTenantDependency("pkg/mine.py", "pkg/peer.py", "peer_only", "absent at HEAD", module="pkg.peer", missing="symbol")
 
-    monkeypatch.setattr(cov, "_prepare_guarded", refuse)
+    monkeypatch.setattr(cov, "_with_importers", refuse)
+    monkeypatch.setattr(cov, "own_paths_missing", lambda root, dest, run_id: [])
     monkeypatch.setattr(cov, "own_delta", lambda root, run_id, paths: (list(paths), {}))
     monkeypatch.setattr(cov, "run_in_export", refuse)
     monkeypatch.setattr(co_tenant_owner, "resolve", lambda root, run_id, exc: {"cause": cause, "owner": None})

@@ -529,7 +529,7 @@ class Serve:
         self._news = threading.Condition()
         self.proc = subprocess.Popen(
             [str(rig.launcher), "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={**rig.env(), **(env or {})}, **{"cwd": str(rig.tmp), **no_console_creationflags(), **popen})
+            env={**rig.env(), **(env or {})}, **no_console_creationflags(), **{"cwd": str(rig.tmp), **popen})
         self._readers = [threading.Thread(target=self._read, args=args, daemon=True)
                          for args in ((self.proc.stdout, self._take_answer), (self.proc.stderr, self._take_error))]
         for reader in self._readers:
@@ -1013,7 +1013,7 @@ def last_line_whole(launcher: Path, tmp: Path) -> list[str]:
     rig.wipe()
     request = {"id": 1, "args": _python("print('x' * 300000)"), "stdin": "", "env": rig.env(), "cwd": str(rig.work)}
     process = subprocess.Popen([str(rig.launcher), "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env={**rig.env(), _TEST_END_MS: "500"})
+                               stderr=subprocess.PIPE, env={**rig.env(), _TEST_END_MS: "500"}, **no_console_creationflags())
     try:
         process.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
         process.stdin.flush()

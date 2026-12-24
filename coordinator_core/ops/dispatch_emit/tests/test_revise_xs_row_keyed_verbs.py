@@ -119,4 +119,4 @@ def test_an_xs_stage_carrying_a_writes_key_stages_with_that_write_set(tmp_path: 
     write_run_scripts(tmp_path, "r1")
     m = stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=[INSIDE, OUTSIDE])
     assert [r.id for r in m.rows] == ["X1"]
-    assert set(m.rows[0].writes) == {INSIDE, OUTSIDE}
+    assert set(m.rows[0].writes) == {INSIDE, OUTSIDE, "pkg/test_inside.py"}

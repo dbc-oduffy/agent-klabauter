@@ -124,6 +124,10 @@ Wire params:
                                      exists; every other fan-out agent is not spawned.
                                      Absent, the script is unchanged. Needs a
                                      non-empty list of non-empty strings.
+    code_lookup (str | {mode, commit}, optional) — research and pipeline routes:
+                                     ``example_retrieval_repo_first`` or ``engine_corpus_only``
+                                     (``code_lookup.resolve``). The latter is reported
+                                     under the reply and receipt key ``code_lookup``.
     revision_kinds (dict, optional) — research route with ``from_sizing``:
                                      ``{revision id: question|note|constraint|direction}``;
                                      an unmarked revision is a note.
@@ -275,7 +279,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Optional, Sequence
+from typing import Collection, Any, Callable, Optional, Sequence
 
 from coordinator_core._content_root_primitive import content_root_for
 from coordinator_core.atomic_replace import atomic_write_bytes
@@ -310,6 +314,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     write_stop_after_clear,
     write_stop_after_marker,
 )
+from coordinator_core.ops.dispatch_emit import code_lookup as _code_lookup
 from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit import run_pins as _run_pins
@@ -337,6 +342,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
     NoReviewStageError,  # noqa: F401 -- re-exported for callers
     NoWavesError,
     ScriptOverCapError,
+    UnresolvedAgentTypeError,
     emit_script,
     resolve_agent_type_host,
     resolve_script_agent_types,
@@ -876,6 +882,8 @@ def _reserved_run(root: Path, reserved: object, sizing_doc: Optional[dict], sizi
         from coordinator_core import warp_live
 
         live = warp_live.live_run_for_sizing(root, sizing_rel)
+        if live is not None and live == _OWN_MINT.get():
+            return run_id, marker[0]
         if live is not None:
             raise ValueError(f"Run {live} is already working {sizing_rel}; its completion is your one wake.")
         from coordinator_core.ops.dispatch_emit import run_close
@@ -1024,6 +1032,12 @@ def _resent_live_emit(
     from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger, run_token
 
     held = run_token._read_rec(root, holder) or {}
+    # trap: the submit hook records the submission before the detached emit, so a mint with no script reads live;
+    # a refire's script on disk is the halted attempt's.
+    if holder == params.get("preminted_run_id") and (
+        not _script_written(root, held) or (record_dir(root, holder) / "halted.json").is_file()
+    ):
+        return None
     if (
         sizing_rel and held.get("run_id") == holder and minted_run._never_staged(record_dir(root, holder))
         and warp_live._unfired(root, held, warp_live._launch_dirs(None))
@@ -1188,7 +1202,7 @@ def _unfired_bind(status: Path, root: Path, run_id: str, sizing_rel: Optional[st
 
     if not isinstance(prior, dict) or prior.get("status") != STATUS_RUNNING or prior.get("run_id") != run_id:
         return False
-    return warp_live.live_run_for_sizing(root, sizing_rel) is None
+    return warp_live.live_run_for_sizing(root, sizing_rel) in (None, _OWN_MINT.get())
 
 
 def _bind_reserved_run(root: Path, run_id: str, parent_id: str, sizing_rel: Optional[str] = None) -> None:
@@ -1267,6 +1281,32 @@ def _inherited_note_id(note: dict, run_id: str) -> str:
     return note["id"] if note["run"] == run_id else f"{note['run']}:{note['id']}"
 
 
+def _inherited_rows(bound: Optional[Any], notes: list[dict], run_id: str) -> list[dict]:
+    """The revisions and notes a refire carries, as the submitting session is told them."""
+    return [
+        {"id": i.id, "first_line": i.text.split("\n", 1)[0].strip(), "kind": "revision"}
+        for i in (bound.items if bound is not None else ())
+        if i.origin == "revision"
+    ] + [
+        {"id": _inherited_note_id(n, run_id), "first_line": n["note"].split("\n", 1)[0].strip(), "kind": "note"}
+        for n in notes
+    ]
+
+
+def _mint_reply(ask_ctx: dict) -> dict:
+    """The mint-only reply, with every notice the submitting hook shows from a full emit's reply."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import OUTPUT_PATH_REDIRECT_KEY
+
+    reply = {"ok": True, "run_id": ask_ctx["run_id"], "ask_source": ask_ctx["ask_source"]}
+    for key, name in (
+        ("pm_verification", "pm_verification"), ("pm_advisory", "pm_advisory"),
+        ("output_redirect", OUTPUT_PATH_REDIRECT_KEY), ("revisions_inherited", "revisions_inherited"),
+    ):
+        if ask_ctx.get(key):
+            reply[name] = ask_ctx[key]
+    return reply
+
+
 def _gate_resume(root: Path, run_id: str, params: dict, sizing_rel: Optional[str]) -> None:
     """Refuse (`ResumeRefused`, a ValueError) a resume of `run_id` under its existing id that is cancelled, superseded,
     closed or foreign-driven; the caller session is the receipt session, none behaves as legacy."""
@@ -1325,6 +1365,9 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
         root, ask_ctx["run_id"], all_of_pm_ask=all_of_pm_ask or pm_raw_ask,
         resumed_from=None if resumed_from == ask_ctx["run_id"] else resumed_from,
         chain_parent=ask_ctx.get("chain_parent") or None, em_family=ask_ctx.get("em_family"),
+        supersedes=ask_ctx.get("predecessor_run") or None,
+        # invariant: a resume alone never makes a record owed; the close reads the mark of the runs it resumes.
+        falsifier_step=not (ask_ctx.get("stop_after") or ask_ctx.get("rebound") or resumed_from),
     )
     if ask_ctx.get("stop_after_clear"):
         write_stop_after_clear(root, run_dir_)
@@ -1339,7 +1382,7 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
         prompt = ask_ctx.get("prompt")
         relayed = ask_ctx.get("ask_source") == ASK_SOURCE_RELAYED
         try:
-            return ledger.bind(
+            bound = ledger.bind(
                 root, ask_ctx["run_id"], ask_ctx["sizing_rel"],
                 ask_text=None if relayed else prompt, relayed_text=prompt if relayed else None,
             )
@@ -1349,6 +1392,14 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
             if ask_ctx.get("rebound") and _run_pins.resolve(root, ask_ctx["run_id"], ask_ctx["sizing_rel"]) is not None:
                 return None
             raise
+        predecessor = ask_ctx.get("predecessor_run")
+        lost = ledger.register_shrinks(root, predecessor, ask_ctx["run_id"]) if predecessor else []
+        if lost:  # checked after the bind's carry: a fresh mint is smaller than its predecessor until then
+            raise ledger.LedgerRefused(
+                f"the new run would drop {predecessor}'s requirement register: {', '.join(lost)}. "
+                "Resubmit with the predecessor's sizing."
+            )
+        return bound
     return None
 
 
@@ -1457,6 +1508,7 @@ def _unstamped_stem(sizing_rel: str) -> str:
 FRESH_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_fresh_run_id", default=None)
 SUBMITTED_EM_ROUTE: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("submitted_em_route", default=None)
 PRE_GATE_ASK_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_pre_gate_ask_run_id", default=None)
+_OWN_MINT: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_own_mint", default=None)
 
 
 def fresh_run_stamp() -> str:
@@ -1755,7 +1807,8 @@ _UNTYPED_PARAM_KEYS = frozenset({
     "cloud_spawn", "cross_repo_approved", "reserved_run_id", "resume_run_id", "chatty", "max_rows", "skip_landed",
     "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "permanence", "audience", "out_path", "session_id", "repo_root",
     "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover", "launcher_id",
-    "halted_resolved", "revision_kinds", "question_source",
+    "halted_resolved", "revision_kinds", "question_source", "code_lookup", "resume_in_place",
+    "predecessor_run",
 })
 
 
@@ -2071,8 +2124,91 @@ def _append_code_rank_line(root: Path, scratch_rel: str, members_brief: str) -> 
 
 _RESEARCH_REPLAY_PARAMS = (
     "from_sizing", "ask", "topic_slug", "lists", "flags", "context", "scout_mode", "scout_questions", "fanout_group",
-    "revision_kinds", "question_source",
+    "revision_kinds", "question_source", "code_lookup",
 )
+
+
+def _resolve_code_lookup(
+    params: dict, repo_root: Optional[Path], from_sizing: object, *, routed: bool
+) -> tuple[Optional[_code_lookup.CodeLookup], Optional[dict]]:
+    """`(engine-corpus-only policy or None, error reply or None)` for this emit.
+
+    ``routed`` is True on the research and pipeline routes; any other route refuses an explicit param.
+    """
+    given = params.get("code_lookup")
+    if given is not None and not routed:
+        return None, {"error": "dispatch.emit params.code_lookup applies to the research and pipeline routes only"}
+    if from_sizing:
+        root = _sizing_root(params, repo_root, str(from_sizing))
+    else:
+        plan = aliased_param(params, "plan_path", "plan")
+        root = (
+            repo_root or params.get("target_root") or (_repo_root_for_plan(plan) if plan else None)
+            or _caller_root(params, repo_root)
+        )
+    if root is None:
+        if given is None:
+            return None, None
+        return None, {"error": "dispatch.emit code_lookup needs repo_root or target_root"}
+    try:
+        policy = _code_lookup.resolve(root, given)
+    except ValueError as exc:
+        return None, {"error": f"dispatch.emit {exc}"}
+    return (policy if policy.mode == _code_lookup.ENGINE_CORPUS_ONLY else None), None
+
+
+def _run_block_waiver(
+    params: dict, repo_root: Optional[Path], research_ready: Optional[tuple]
+) -> tuple[bool, Optional[dict]]:
+    """`(the UE run block is waived, error reply or None)`: waived only for an engine-corpus-only research or
+    pipeline emit, which owes no belt."""
+    if research_ready is not None:
+        return research_ready[0].get("code_lookup") is not None, None
+    from_sizing = params.get("from_sizing")
+    if not (from_sizing or params.get("research") is True or params.get("pipeline")):
+        return False, None
+    lookup, refusal = _resolve_code_lookup(params, repo_root, from_sizing, routed=True)
+    return lookup is not None, refusal
+
+
+def _code_lookup_report(
+    policy: _code_lookup.CodeLookup, root: object, belts: object, tshirt: object = None
+) -> dict:
+    """The `code_lookup` block of an engine-corpus-only research or pipeline reply and receipt.
+
+    ``belts`` is the run's resolution without the policy: the providers it would otherwise have run.
+    A mandatory slot at size ``tshirt`` with no installed provider is listed with ``provider`` None.
+    """
+    from coordinator_core.ops.dispatch_emit import rag_prefetch, research_belts, ue_mandatory_belt
+
+    skipped = [
+        {
+            "provider": provider.get("plugin"), "slot": slot, "status": "skipped",
+            "reason": "engine_corpus_only: a research belt can reach this repo's code through example-retrieval-repo",
+        }
+        for slot, attr in ((research_belts.SLOT_PRE_PLANNING, "pre"), (research_belts.SLOT_END_OF_RUN, "end"))
+        for provider in getattr(belts, attr, ())
+    ]
+    provided = {entry["slot"] for entry in skipped}
+    skipped += [
+        {
+            "provider": None, "slot": slot, "status": "skipped",
+            "reason": "engine_corpus_only: no belt is owed, and no installed plugin provides this mandatory slot",
+        }
+        for slot in ue_mandatory_belt.mandatory_slots(root, str(tshirt) if tshirt else None)
+        if slot not in provided
+    ]
+    return {
+        "mode": policy.mode, "commit": policy.commit, "source": policy.source, "applied": True,
+        "prefetch": "skipped" if rag_prefetch.prefetch_applies(Path(root).as_posix()) else "not_applicable",
+        "belts": skipped,
+        "enforcement": {
+            "claude_code": "repo-reaching example-retrieval-repo calls are withheld by a PreToolUse hook",
+            "headless_claude": "repo-reaching example-retrieval-repo tools are withheld from the tool grant, and shell "
+                               "commands that start by running example-retrieval-repo are denied",
+            "codex_and_other_backends": "prompt text only",
+        },
+    }
 
 
 def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[dict]:
@@ -2113,6 +2249,7 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
         **({"flags": dict(inputs.flags)} if inputs.flags else {}),
         **({"lists": {k: list(v) for k, v in inputs.lists.items()}} if inputs.lists else {}),
         **({"fanout_group": params["fanout_group"]} if params.get("fanout_group") not in (None, "auto") else {}),
+        **({"code_lookup": params["code_lookup"]} if params.get("code_lookup") else {}),
     }
 
 
@@ -2453,6 +2590,7 @@ def _research_route_setup(
     ask: object,
     group: Optional[dict] = None,
     manifests: Optional[dict] = None,
+    policy: Optional[_code_lookup.CodeLookup] = None,
 ) -> tuple[dict, dict, dict]:
     """Resolve the research route: shape, scratch dir, ask file, loaded and validated segments.
 
@@ -2615,9 +2753,14 @@ def _research_route_setup(
         digest_parts["scout_questions"] = questions
         digest_parts["scout_mode"] = mode
     digest = research_emit.ask_digest(root, digest_parts)
-    run_id = research_emit.run_id_for(
-        root, RUN_DIR_ROOT, f"{RUN_ID_PREFIX}research-", digest, datetime.now().strftime("%Y%m%dT%H%M%S")
-    )
+    research_prefix = f"{RUN_ID_PREFIX}research-"
+    premint = params.get("preminted_run_id")
+    if isinstance(premint, str) and re.fullmatch(re.escape(research_prefix) + r"[0-9A-Za-z-]+", premint):
+        run_id = premint
+    else:
+        run_id = research_emit.run_id_for(
+            root, RUN_DIR_ROOT, research_prefix, digest, datetime.now().strftime("%Y%m%dT%H%M%S")
+        )
     websearch_warning = research_emit.websearch_budget_warning(
         research_emit.live_research_runs(root, RUN_DIR_ROOT, f"{RUN_ID_PREFIX}research-", run_id, time.time())
     )
@@ -2626,6 +2769,12 @@ def _research_route_setup(
         scratch_rel = _pipeline_scratch_rel(root, params.get("scratch_dir"), run_id)
     else:
         scratch_rel = _local_only_scratch(local_root, params.get("scratch_dir"), run_id)
+    # Workers may start in any directory: every scratch and brief path below is absolute.
+    run_root = Path(root).absolute()
+    repo_scratch_rel = scratch_rel
+    scratch_rel = (run_root / scratch_rel).as_posix()
+    if brief_rel:
+        brief_rel = (run_root / brief_rel).as_posix()
     if research_emit.REPO_PIPELINE in shape["pipelines"] and (research.get("targets") or questions) and not any(
         t.get("source") == research_emit.REPO_PIPELINE for t in research.get("targets") or () if isinstance(t, dict)
     ) and not any(
@@ -2719,6 +2868,7 @@ def _research_route_setup(
         gap_briefs=gap_briefs,
         ue_route=research_emit.ue_route_state(root)[0],
     )
+    pairs = [(pipeline, replace(inputs, run_root=run_root.as_posix())) for pipeline, inputs in pairs]
     given_flags ={str(k): str(v) for k, v in (params.get("flags") or {}).items()}
     segments = []
     reasons: list[str] = []
@@ -2839,7 +2989,13 @@ def _research_route_setup(
     if any(m.pipeline == rc.SCOUTS_PIPELINE for m, _, _ in segments):
         slugs = [rc.COMBINED_SCOUT_ITEM] * len(questions) if mode == "combine" else research_emit.scout_slugs(questions)
         scout_targets = [{"slug": s, "targets": q["targets"]} for s, q in zip(slugs, questions)]
-    rerun_emit = _cadence_rerun_emit(root, segments, {**params, "local_only": bool(params.get("local_only")) or local_root is not None})
+    if policy is not None:
+        close_params["code_lookup"] = policy.mode
+    rerun_emit = _cadence_rerun_emit(root, segments, {
+        **params,
+        "local_only": bool(params.get("local_only")) or local_root is not None,
+        "code_lookup": {"mode": policy.mode, "commit": policy.commit} if policy is not None else None,
+    })
     if rerun_emit:
         close_params["rerun_emit"] = rerun_emit
     depth = str(research.get("depth") or "standard")
@@ -2847,6 +3003,7 @@ def _research_route_setup(
         from coordinator_core.ops.dispatch_emit.pipeline_compose import scouts_at_depth
 
         segments = scouts_at_depth(segments, depth)
+    tshirt = (loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None
     research_ctx = {
         "root": root,
         "run_id": run_id,
@@ -2882,12 +3039,14 @@ def _research_route_setup(
         "next_action": {"op": "research.close", "params": close_params},
         "legs": research_emit.halt_legs([m.pipeline for m, _, _ in segments]),
         "stage_family_binding": stage_family_binding,
+        "code_lookup": policy,
+        "tshirt": tshirt,
         "belts": _research_belts_for(
             root,
-            sizing_rel=sizing_rel or brief_rel,
-            tshirt=(loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None,
-            ask_text=str(ask or sizing_intent or brief_rel),
-            writes=[*_cited_research_paths(root, research), scratch_rel],
+            sizing_rel=sizing_rel or _repo_relative(root, brief_rel),
+            tshirt=tshirt,
+            ask_text=str(ask or sizing_intent or _repo_relative(root, brief_rel)),
+            writes=[*_cited_research_paths(root, research), repo_scratch_rel],
         ),
     }
     pipeline_ctx = {"root": root, "run_id": run_id, "resume_missing": False, "inputs": segments[0][1]}
@@ -2934,12 +3093,15 @@ def _research_belts_for(
     from coordinator_core.ops.dispatch_emit.pipeline_compose import resolve_research_belts
 
     return resolve_research_belts(
-        Path(root).as_posix(), sizing_rel=sizing_rel, tshirt=str(tshirt) if tshirt else None,
+        Path(root).absolute().as_posix(), sizing_rel=sizing_rel, tshirt=str(tshirt) if tshirt else None,
         ask_text=ask_text, writes=writes, research=True,
     )
 
 
-def _emit_per_group(params: dict, repo_root: Optional[Path], from_sizing: object, emit: Callable) -> dict:
+def _emit_per_group(
+    params: dict, repo_root: Optional[Path], from_sizing: object, emit: Callable,
+    policy: Optional[_code_lookup.CodeLookup] = None,
+) -> dict:
     """One single-group research emit per notebooklm target of the sizing; the reply is the fan-out plan.
 
     Every group of the sizing is set up first so each close names all sibling run ids (a ``group_refs``
@@ -2979,20 +3141,23 @@ def _emit_per_group(params: dict, repo_root: Optional[Path], from_sizing: object
     prepared = [
         _research_route_setup(
             base, repo_root, from_sizing, None,
-            group={"ref": s.ref, "topic_slug": s.topic_slug}, manifests=manifests,
+            group={"ref": s.ref, "topic_slug": s.topic_slug}, manifests=manifests, policy=policy,
         )
         for s in specs
     ]
     run_ids = [ctx["run_id"] for ctx, _, _ in prepared]
     entries = []
-    for spec, ready in zip(specs, prepared):
-        if selected and spec.ref not in selected:
-            continue
-        ready[0]["next_action"]["params"][GROUP_RUNS_CLOSE_PARAM] = run_ids
-        sub = emit(ready[2], repo_root, _research_ready=ready)
-        if "path" not in sub:
-            return sub
-        entries.append((spec, sub))
+    from coordinator_core.ops.dispatch_emit import em_family
+
+    with em_family.family_scope():
+        for spec, ready in zip(specs, prepared):
+            if selected and spec.ref not in selected:
+                continue
+            ready[0]["next_action"]["params"][GROUP_RUNS_CLOSE_PARAM] = run_ids
+            sub = emit(ready[2], repo_root, _research_ready=ready)
+            if "path" not in sub:
+                return sub
+            entries.append((spec, sub))
     first = entries[0][1]
     return {
         **first,
@@ -3143,6 +3308,28 @@ def _write_staged_prompt(path: Path, data: bytes, deadline_ms: float = STAGED_WR
         raise StagedPromptWriteIndeterminate(path)
 
 
+def _bind_agent_types(script: str, session_id: str, agent_type_host: Optional[str]) -> tuple:
+    """``(script, loaded)`` as written: the one agent-type rewrite both the size measure and the writer apply."""
+    return resolve_script_agent_types(
+        script,
+        session_id=session_id,
+        claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT") or _installed_plugin_root(),
+        agent_type_host=agent_type_host,
+    )
+
+
+def _agent_types_bound(session_id: str, agent_type_host: Optional[str]) -> Callable[[str], str]:
+    """`_bind_agent_types` as a `measured_as` form; a refused type is left for `_emit_script_file` to raise."""
+
+    def bind(script: str) -> str:
+        try:
+            return _bind_agent_types(script, session_id, agent_type_host)[0]
+        except UnresolvedAgentTypeError:
+            return script
+
+    return bind
+
+
 def _emit_script_file(
     path: Path,
     script: str,
@@ -3164,12 +3351,7 @@ def _emit_script_file(
     marks a path the halted run being refired already owns: its bytes are overwritten whichever
     session emitted them, since a halted run has no live emission to protect. A path no halted
     run owns still refuses a differing emission."""
-    script, loaded = resolve_script_agent_types(
-        script,
-        session_id=session_id,
-        claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT") or _installed_plugin_root(),
-        agent_type_host=agent_type_host,
-    )
+    script, loaded = _bind_agent_types(script, session_id, agent_type_host)
     check_agent_types_resolve(
         script,
         claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT"),
@@ -3196,14 +3378,13 @@ def _emit_script_file(
     cap = _emit_mod.runner_byte_cap()
     if cap is not None and len(script_bytes) > cap:
         row_count = script.count("] = _runRow(")
-        if row_count or params.get("inventory_path") or tranche_record:
-            remedy = (
-                "split the inventory into parts of fewer rows "
-                "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)"
-            )
+        if params.get("plan_path") and not (params.get("inventory_path") or tranche_record):
+            remedy = _emit_mod.OVER_CAP_PLAN_REMEDY
+        elif row_count or params.get("inventory_path") or tranche_record:
+            remedy = _emit_mod.OVER_CAP_INVENTORY_REMEDY
         else:
             remedy = (
-                "the composed ask script is over the cap with no inventory rows: "
+                "the composed ask script names no inventory and has no inventory rows to split: "
                 "an engine defect in the composition, report it (or submit through the headless executor to run this ask)"
             )
         over = ScriptOverCapError(
@@ -3742,9 +3923,13 @@ def _dispatch_emit(
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
     _own_run_chain_verified: bool = False,
+    _mint_only: bool = False,
 ) -> dict:
     """JSON-RPC "dispatch.emit". `_own_run_chain_verified` is an in-process flag only `ask_gate`'s chain_emit sets after verifying
-    the caller's own assigned fire; it is never read from `params`."""
+    the caller's own assigned fire; it is never read from `params`.
+
+    `_mint_only` (ask, sizing and research routes; in-process callers only) mints the run and its records, composes no
+    script and replies `{ok, run_id}`; a later emit with `preminted_run_id` writes the script onto that record."""
     from coordinator_core.session.caller_env import effective_caller_env
     from coordinator_core.session.engine_fire_caller import (
         engine_fire_refusal, engine_fire_refused_message, workflow_agent_emit_exempt)
@@ -3855,17 +4040,24 @@ def _dispatch_emit(
         from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
 
         pins_token = _EXACT_PINS_MADE.set(pins_made)
+        from coordinator_core.ops.dispatch_emit.em_family import family_scope
+
         try:
-            reply = _dispatch_emit_body(
-                params,
-                repo_root,
-                only_review_plans=only_review_plans,
-                _research_ready=_research_ready,
-                _tagged_row_ids=_tagged_row_ids,
-                _writes=writes,
-            )
+            with family_scope():
+                reply = _dispatch_emit_body(
+                    params,
+                    repo_root,
+                    only_review_plans=only_review_plans,
+                    _research_ready=_research_ready,
+                    _tagged_row_ids=_tagged_row_ids,
+                    _writes=writes,
+                    _mint_only=_mint_only,
+                )
             if isinstance(reply, dict) and reply.get("error") and not reply.get("path"):
                 _drop_exact_pins(pins_made)
+            unapplied = getattr(writes, "code_lookup_unapplied", None)
+            if unapplied and isinstance(reply, dict) and not reply.get("error"):
+                reply = {**reply, "code_lookup": unapplied}
             if (
                 carry_id is not None
                 and (params.get("ask") or params.get("sizing_path"))
@@ -4039,8 +4231,12 @@ def _keep_refused_ask(params: dict, root: Path, run_id: str) -> None:
 def _record_failed_reply(
     params: dict, root: Optional[Path], premint: Optional[str], reply: Any, before: Optional[str]
 ) -> None:
-    """Record an `error` reply (not `retry_safe`) of an announced run, and an ok reply naming a run whose script file is absent."""
+    """Record an `error` reply (not `retry_safe`) of an announced run, and an ok reply naming a run whose script file is absent.
+
+    A parked `not-started` reply minted nothing, so it is recorded only for a run id a caller already holds."""
     if not isinstance(reply, dict) or reply.get("retry_safe") or root is None:
+        return
+    if reply.get("parked") is True and reply.get("status") == "not-started" and not (premint or _announced_param_id(params)):
         return
     if reply.get("error"):
         _record_failed_emit(params, root, premint, str(reply["error"]), before)
@@ -4069,14 +4265,14 @@ def _emit_liveness_root(params: dict, repo_root: Optional[Path]) -> Optional[Pat
 
 
 def _native_xs_preassembly(ask_ctx: dict, params: dict) -> Optional[Any]:
-    """The `NativeXsPreassembly` of a native raw XS ask, or None when the full script composes.
+    """The `NativeXsPreassembly` of a native raw or intake-sizing XS ask, or None when nothing is settled here.
 
-    Only a raw, non-headless ask that no EM steer, resume, plan-only stop, launcher child or chain hop moved off
-    the XS lane is settled here; any other ask (a headless fire keeps its engineOp legs) returns None.
+    Only a non-headless ask that no EM steer, resume, plan-only stop or chain hop moved off the XS lane is settled
+    here, a launcher child included; any other ask (a headless fire keeps its engineOp legs) returns None.
     """
     if (
-        ask_ctx["sizing_rel"] is not None or not ask_ctx["prompt"] or params.get("headless_runner") is True
-        or params.get("launcher_child") is True or params.get("review_only") is True or params.get("objective")
+        (ask_ctx["sizing_rel"] is None and not ask_ctx["prompt"]) or params.get("headless_runner") is True
+        or params.get("review_only") is True or params.get("objective")
         or ask_ctx.get("stop_after") or ask_ctx.get("chain_parent") or ask_ctx.get("reserved_parent")
         or ask_ctx.get("rebound") or ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
         or ask_ctx["route_preference"].route_preference is not None
@@ -4089,12 +4285,12 @@ def _native_xs_preassembly(ask_ctx: dict, params: dict) -> Optional[Any]:
     root = Path(ask_ctx["root"])
     relayed_file = (
         (record_dir(root, ask_ctx["run_id"]) / RELAYED_ASK_FILE).as_posix()
-        if ask_ctx["ask_source"] == ASK_SOURCE_RELAYED else None
+        if ask_ctx["ask_source"] == ASK_SOURCE_RELAYED and ask_ctx["sizing_rel"] is None else None
     )
     return preassemble_native_xs(
         root.as_posix(), ask_ctx["prompt"], ask_ctx["run_id"], relayed_ask_file=relayed_file,
         deliverable_id=str(baton["deliverable_id"]) if baton and baton.get("deliverable_id") else "",
-        em_size=ask_ctx.get("em_size"), family=ask_ctx.get("family"),
+        em_size=ask_ctx.get("em_size"), family=ask_ctx.get("family"), intake_rel=ask_ctx["sizing_rel"],
     )
 
 
@@ -4107,6 +4303,48 @@ def _hold_emit_liveness(root: Path, run_id: str) -> None:
         stack.enter_context(minted_run.emit_scope(root, run_id))
 
 
+def _ask_run_base(ask_ctx: dict) -> Optional[str]:
+    """The run's base sha: the one already recorded, else the inherited or halted one, else HEAD."""
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
+
+    root, run_id = Path(ask_ctx["root"]), ask_ctx["run_id"]
+    return (
+        _recorded_run_base(root, run_id)
+        or ask_ctx.get("inherited_base")
+        or halted_run_base(record_dir(root, run_id))
+        or head_sha(root.as_posix())
+    )
+
+
+def _mint_research_run(params: dict, research_ctx: dict, sizing_rel: Optional[str]) -> dict:
+    """Mint a research run's token and `minted` stage, composing nothing; the reply names the run."""
+    from coordinator_core.ops.dispatch_emit import resume_gate, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_stage
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
+    from coordinator_core.ops.dispatch_emit.run_token_retire import mint_retiring_terminal_holder
+    from coordinator_core.warm import breadcrumb
+
+    held_secs = breadcrumb.handover_pending_remaining_secs()
+    if held_secs > 0.0:
+        return HandoverPending(held_secs).reply
+    root, run_id = Path(research_ctx["root"]), research_ctx["run_id"]
+    session = _receipt_session_id(params)
+    _hold_emit_liveness(root, run_id)
+    script_path = _script_path_under(Path(aliased_param(params, "output_path", "out_path")), root.as_posix())
+    try:
+        mint_retiring_terminal_holder(
+            root, run_id, script_path or "", caller_session=session or None, params=params,
+            session_id=session, sizing_rel=sizing_rel, carry_prior=True,
+        )
+    except run_token.RunInFlight as exc:
+        raise resume_gate.run_in_flight_refusal(exc) from exc
+    except (OSError, ValueError):
+        pass
+    stamp_run_stage(root, run_id, "minted", session_id=session)
+    return {"ok": True, "run_id": run_id}
+
+
 def _dispatch_emit_body(
     params: dict,
     repo_root: Optional[Path] = None,
@@ -4115,6 +4353,7 @@ def _dispatch_emit_body(
     _research_ready: Optional[tuple] = None,
     _writes: _EmitWrites,
     _tagged_row_ids: Optional[frozenset[str]] = None,
+    _mint_only: bool = False,
 ) -> dict:
     """JSON-RPC "dispatch.emit" handler.
 
@@ -4240,7 +4479,11 @@ def _dispatch_emit_body(
         return refusal
     blocked = _ue_run_block_refusal(params, repo_root)
     if blocked is not None:
-        return {"error": blocked}
+        waived, lookup_refusal = _run_block_waiver(params, repo_root, _research_ready)
+        if lookup_refusal is not None:
+            return lookup_refusal
+        if not waived:
+            return {"error": blocked}
     from coordinator_core.ops.dispatch_emit.fanout_cost import FANOUT_GROUP_MODES, read_fanout
 
     fanout_group = params.get("fanout_group")
@@ -4319,10 +4562,21 @@ def _dispatch_emit_body(
     if not isinstance(research_flag, bool):
         raise ValueError("dispatch.emit research must be a boolean")
     research_route = bool(from_sizing) or research_flag
+    lookup = None
+    if _research_ready is None:
+        routed = research_route or bool(pipeline_name)
+        lookup, lookup_refusal = _resolve_code_lookup(params, repo_root, from_sizing, routed=routed)
+        if lookup_refusal is not None:
+            return lookup_refusal
+        if lookup is not None and not routed and _writes is not None:
+            _writes.code_lookup_unapplied = {
+                "mode": lookup.mode, "applied": False,
+                "reason": "code_lookup applies to the research and pipeline routes only; this emit is unchanged",
+            }
     if _research_ready is None and (params.get("per_group") or params.get("group_refs")):
         if params.get("per_group") is False:
             raise ValueError("dispatch.emit group_refs needs per_group")
-        return _emit_per_group(params, repo_root, from_sizing, _dispatch_emit)
+        return _emit_per_group(params, repo_root, from_sizing, _dispatch_emit, policy=lookup)
     if fanout_group == "split" and not (research_route or pipeline_name or plan_path or inventory_path):
         return {
             "error": "dispatch.emit params.fanout_group 'split' is honoured by the plan, pipeline and "
@@ -4340,8 +4594,18 @@ def _dispatch_emit_body(
                 "dispatch.emit research route accepts from_sizing, or research with an ask, "
                 "alone -- not with plan_path/inventory_path/queue/profile/pipeline/sizing_path/cloud_spawn"
             )
-        research_ctx, pipeline_ctx, params = _research_ready or _research_route_setup(params, repo_root, from_sizing, ask)
+        research_ctx, pipeline_ctx, params = _research_ready or _research_route_setup(
+            params, repo_root, from_sizing, ask, policy=lookup
+        )
+        lookup = research_ctx.get("code_lookup")
         repo_root = repo_root or research_ctx["root"]
+        if _mint_only:
+            return _mint_research_run(
+                params, research_ctx,
+                normalize_sizing_rel(Path(research_ctx["root"]), str(from_sizing)) if from_sizing else None,
+            )
+    elif _mint_only and not (ask or sizing_path):
+        raise ValueError("dispatch.emit mint-only is an ask, sizing or research route mode")
 
     if pipeline_name:
         if plan_path or inventory_path or queue or profile_name or ask or sizing_path or params.get("cloud_spawn") is not None:
@@ -4361,7 +4625,8 @@ def _dispatch_emit_body(
             os.stat(brief_path if brief_path.is_absolute() else pipeline_root / brief_path)
         except OSError:
             raise ValueError(f"dispatch.emit pipeline brief path does not exist: {brief}") from None
-        brief = brief_path.as_posix()
+        run_root = pipeline_root.absolute()
+        brief = (run_root / brief_path).as_posix()
         run_id = (
             f"{RUN_ID_PREFIX}{pipeline_name}-{datetime.now().strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
         )
@@ -4382,10 +4647,11 @@ def _dispatch_emit_body(
             "inputs": PipelineInputs(
                 brief=brief,
                 subjects=subjects,
-                scratch_dir=_pipeline_scratch_rel(pipeline_root, params.get("scratch_dir"), run_id),
+                scratch_dir=(run_root / _pipeline_scratch_rel(pipeline_root, params.get("scratch_dir"), run_id)).as_posix(),
                 flags=dict(params.get("flags") or {}),
                 lists=dict(params.get("lists") or {}),
                 validator=params.get("validator"),
+                run_root=run_root.as_posix(),
             ),
         }
         if not aliased_param(params, "output_path", "out_path"):
@@ -4513,9 +4779,17 @@ def _dispatch_emit_body(
         reserved_param = None if chain_hop else params.get("reserved_run_id")
         run_stamp = fresh_run_stamp()
         run_id = f"warp-{_unstamped_stem(sizing_rel)}-{run_stamp}" if sizing_rel else f"ask-{run_stamp}"
-        if not chain_hop and params.get("preminted_run_id") is not None:
-            run_id = _preminted_run_id(params["preminted_run_id"], sizing_rel)
+        premint = params.get("preminted_run_id")
+        # trap: a fan-out child's premint is its `ask-` reservation, which is not the sizing's warp shape.
+        if not chain_hop and premint is not None and (premint != reserved_param or str(premint).startswith("warp-")):
+            run_id = _preminted_run_id(premint, sizing_rel)
         FRESH_RUN_ID.set(None if chain_hop else run_id)
+        from coordinator_core.ops.dispatch_emit import minted_run as _own
+
+        _OWN_MINT.set(
+            premint if isinstance(premint, str) and premint == reserved_param
+            and _own.is_minted_only(record_dir(ask_root, premint)) else None
+        )
         reserved_parent = None
         rebound = False
         output_redirect = None
@@ -4587,8 +4861,10 @@ def _dispatch_emit_body(
             if chain_parent is not None and halted_id == chain_parent:
                 halted_id = None  # a successor never rebinds onto the run it chains from
             closed_halt = None  # the halt this refire closed as superseded-by-refire: still its predecessor
+            swap_closes = params.get("resume_in_place") is not True
             if halted_id and (
-                _closed_for_fresh_refire(ask_root, halted_id, run_id) or _terminal_under_fresh(ask_root, halted_id, params)
+                (swap_closes and _closed_for_fresh_refire(ask_root, halted_id, run_id))
+                or _terminal_under_fresh(ask_root, halted_id, params)
             ):
                 closed_halt, halted_id = halted_id, None
             if preferred_ask and (
@@ -4660,6 +4936,15 @@ def _dispatch_emit_body(
                 pass
         from coordinator_core.ops.dispatch_emit import requirements_ledger as route_ledger
 
+        if params.get("preminted_run_id") == run_id and not (resumes_ask or resumed_from):
+            # trap: the mint already flipped the predecessor's halt, so the lookups above no longer find it.
+            recorded = route_ledger.read_run(route_ledger.run_dir(ask_root, run_id)) or {}
+            resumed_from = recorded.get(route_ledger.RESUMED_FROM_FIELD)
+            from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+
+            # invariant: a run minted over its own halt composes the resume's full script, wherever it is composed.
+            rebound = rebound or (record_dir(ask_root, run_id) / HALTED_FILE).is_file()
+
         verified = route_ledger.route_from_lineage(
             ask_root, run_id, chain_parent, resumes_ask, resumed_real, reserved_parent,
         )
@@ -4715,6 +5000,7 @@ def _dispatch_emit_body(
             "stop_after": effective_stop,
             "stop_after_clear": stop_clear,
             "chain_parent": chain_parent,
+            "predecessor_run": params.get("predecessor_run"),
             "root": ask_root, "prompt": prompt, "sizing_rel": sizing_rel, "run_id": run_id,
             "reserved_parent": reserved_parent, "rebound": rebound, "output_redirect": output_redirect,
             "launcher_child": params.get("launcher_child") is True,
@@ -5122,9 +5408,11 @@ def _dispatch_emit_body(
             agent_type_host=agent_type_host,
             next_action=research_ctx["next_action"],
             legs=research_ctx["legs"],
+            repo_root=Path(research_ctx["root"]).absolute().as_posix(),
             rag_root=Path(research_ctx["root"]).as_posix(),
             belts=research_ctx.get("belts"),
             rerun_labels=rerun_labels,
+            **({"code_lookup": lookup} if lookup is not None else {}),
             **family_kwargs,
             **({**fanout_kwargs, "fanout_group": "split"} if research_ctx.get("scouts_per_question") else fanout_kwargs),
         )
@@ -5143,6 +5431,9 @@ def _dispatch_emit_body(
             **research_ctx["shape"],
             **({"labels": list(rerun_labels)} if rerun_labels is not None else {}),
             **({"stage_families": {f"{p}.{s}": f for (p, s), f in family_kwargs["stage_families"].items()}} if family_kwargs else {}),
+            **({"code_lookup": _code_lookup_report(
+                lookup, research_ctx["root"], research_ctx.get("belts"), research_ctx.get("tshirt"))}
+               if lookup is not None else {}),
         }
         receipt_plan_path = None
     elif pipeline_ctx is not None:
@@ -5168,21 +5459,24 @@ def _dispatch_emit_body(
             )
             pipeline_ctx["inputs"] = pipeline_inputs
             pipeline_ctx["resume_report"] = resume_report
+        pipeline_belts = _research_belts_for(
+            pipeline_ctx["root"],
+            sizing_rel=_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
+            tshirt=None,
+            ask_text=_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
+            writes=[_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].scratch_dir)],
+        )
         script = compose_pipeline_script(
             manifest,
             pipeline_inputs,
             schedule,
             run_id=pipeline_ctx["run_id"],
             agent_type_host=agent_type_host,
+            repo_root=Path(pipeline_ctx["root"]).absolute().as_posix(),
             rag_root=Path(pipeline_ctx["root"]).as_posix(),
-            belts=_research_belts_for(
-                pipeline_ctx["root"],
-                sizing_rel=_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
-                tshirt=None,
-                ask_text=pipeline_ctx["inputs"].brief,
-                writes=[pipeline_ctx["inputs"].scratch_dir],
-            ),
+            belts=pipeline_belts,
             rerun_labels=rerun_labels,
+            **({"code_lookup": lookup} if lookup is not None else {}),
             **fanout_kwargs,
         )
         _carry_halted_revisions_once(
@@ -5201,12 +5495,16 @@ def _dispatch_emit_body(
             **({"validator": pipeline_ctx["inputs"].validator} if pipeline_ctx["inputs"].validator else {}),
             **({"resume_missing": pipeline_ctx["resume_report"]} if pipeline_ctx["resume_missing"] else {}),
             **({"labels": list(rerun_labels)} if rerun_labels is not None else {}),
+            **({"code_lookup": _code_lookup_report(lookup, pipeline_ctx["root"], pipeline_belts)}
+               if lookup is not None else {}),
         }
         receipt_plan_path = None
     elif ask_ctx is not None:
         from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 
-        review_roster_fragment, review_stage_schemas = _load_review_inputs(EMIT_ROUTE_PLAN)
+        review_roster_fragment, review_stage_schemas = (
+            (None, None) if _mint_only else _load_review_inputs(EMIT_ROUTE_PLAN)
+        )
         ask_script_path = _script_path_under(guarded_path, ask_ctx["root"])
         from coordinator_core.ops.dispatch_emit import run_token as _run_token
 
@@ -5246,6 +5544,17 @@ def _dispatch_emit_body(
                 and params.get("launcher_child") is True
                 and _run_token.escrow(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_run_token)
             )
+            if _mint_only:
+                ask_ctx["run_base"] = _ask_run_base(ask_ctx)
+                minted_rows = _start_requirements(ask_ctx, all_of_pm_ask=bool(params.get("all_of_pm_ask")))
+                record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).mkdir(parents=True, exist_ok=True)
+                _pin_run_records(
+                    Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], ask_ctx.get("baton")
+                )
+                ask_ctx["revisions_inherited"] = _inherited_rows(minted_rows, _live_carried_notes(
+                    Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
+                ), ask_ctx["run_id"])
+                return _mint_reply(ask_ctx)
             ask_exact = _ask_exact_pin_list(params, Path(ask_ctx["root"]), ask_ctx["run_id"])
             if ask_exact:
                 _pin_exact_tests(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_exact)
@@ -5253,20 +5562,26 @@ def _dispatch_emit_body(
             ask_ctx["carried_notes"] = _live_carried_notes(
                 Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
             )
-            native_xs = _native_xs_preassembly(ask_ctx, params)
+            review_only = params.get("review_only") is True or bool(
+                ask_ctx["sizing_rel"]
+                and _pending_oracle_sizing_scope(Path(ask_ctx["root"]), ask_ctx["sizing_rel"]) == "review-only"
+            )
+            native_xs = _native_xs_preassembly(ask_ctx, {**params, "review_only": review_only})
             if native_xs is not None:
                 ask_ctx["preassembled_sizing"] = native_xs.sizing_rel
-            from coordinator_core.git.git_state import head_sha
-            from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
-
+                ask_ctx["preassembled_original"] = native_xs.original
             # invariant: the script and the run-base file carry this one read, however HEAD moves.
-            ask_ctx["run_base"] = (
-                _recorded_run_base(Path(ask_ctx["root"]), ask_ctx["run_id"])
-                or ask_ctx.get("inherited_base")
-                or halted_run_base(record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]))
-                or head_sha(Path(ask_ctx["root"]).as_posix())
+            ask_ctx["run_base"] = _ask_run_base(ask_ctx)
+            headless = params.get("headless_runner") is True
+            composed_xs: list = []
+            # A native resume or review-only fire keeps the full script's legs.
+            xs_minimal = headless or native_xs is not None or not (
+                review_only
+                or any(ask_ctx.get(k) for k in ("resumes_ask", "resumed_from", "reserved_parent", "rebound"))
             )
-            script = compose_ask_script(
+            script = _asp.measured_as(
+                _agent_types_bound(emitting_session_id, agent_type_host), compose_ask_script
+            )(
                 staged_out=staged_prompts,
                 review_roster_fragment=review_roster_fragment,
                 review_stage_schemas=review_stage_schemas,
@@ -5294,17 +5609,16 @@ def _dispatch_emit_body(
                 em_size=ask_ctx.get("em_size"),
                 family=ask_ctx.get("family"),
                 stop_after=ask_ctx.get("stop_after"),
-                in_run_commit=ask_run_token is not None and native_xs is None,
+                in_run_commit=ask_run_token is not None,
                 ask_source=ask_ctx["ask_source"],
                 route_preference=ask_ctx["route_preference"],
                 required_reviewers=ask_ctx["required_reviewers"],
                 launcher_child=params.get("launcher_child") is True,
                 chain_hop=bool(ask_ctx.get("chain_parent")),
-                xs_minimal=params.get("headless_runner") is True or native_xs is not None,
-                review_only=params.get("review_only") is True or bool(
-                    ask_ctx["sizing_rel"]
-                    and _pending_oracle_sizing_scope(Path(ask_ctx["root"]), ask_ctx["sizing_rel"]) == "review-only"
-                ),
+                xs_minimal=xs_minimal,
+                xs_native=not headless,
+                composed_xs=composed_xs,
+                review_only=review_only,
                 run_base_sha=ask_ctx["run_base"],
             )
             second_key = (
@@ -5312,6 +5626,10 @@ def _dispatch_emit_body(
             )
             if persisted_ask is None or second_key != persisted_key:
                 _write_ask_record(Path(second_key[0]), *second_key[1:])
+            if composed_xs:
+                from coordinator_core.ops.dispatch_emit import xs_prompt_scope
+
+                staged_prompts = xs_prompt_scope.narrow(staged_prompts, script)
             if staged_prompts:
                 _asp.publish_bodies(
                     record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / PROMPTS_DIR, staged_prompts, _write_staged_prompt
@@ -5329,8 +5647,11 @@ def _dispatch_emit_body(
                 Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], ask_ctx.get("baton")
             )
         except BaseException as exc:
-            from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused
+            from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, undo_native_xs
 
+            # An intake sizing is restored whatever the record dir held; a minted one goes with a fresh record dir.
+            if ask_ctx.get("preassembled_sizing") and (ask_ctx["preassembled_original"] is not None or dir_absent_at_entry):
+                undo_native_xs(ask_ctx["root"], ask_ctx["preassembled_sizing"], ask_ctx["preassembled_original"])
             if (
                 isinstance(exc, AskComposeRefused)
                 and dir_absent_at_entry
@@ -5347,8 +5668,6 @@ def _dispatch_emit_body(
                 import shutil
 
                 shutil.rmtree(record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]), ignore_errors=True)
-                if ask_ctx.get("preassembled_sizing"):
-                    (Path(ask_ctx["root"]) / ask_ctx["preassembled_sizing"]).unlink(missing_ok=True)
             from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
 
             if isinstance(exc, StagedPromptWriteIndeterminate):
@@ -5361,14 +5680,7 @@ def _dispatch_emit_body(
             if isinstance(exc, (HandoverPending, StagedPromptWriteIndeterminate)):
                 return exc.reply
             raise
-        ask_ctx["revisions_inherited"] = [
-            {"id": i.id, "first_line": i.text.split("\n", 1)[0].strip(), "kind": "revision"}
-            for i in (bound.items if bound is not None else ())
-            if i.origin == "revision"
-        ] + [
-            {"id": _inherited_note_id(n, ask_ctx["run_id"]), "first_line": n["note"].split("\n", 1)[0].strip(), "kind": "note"}
-            for n in ask_ctx["carried_notes"]
-        ]
+        ask_ctx["revisions_inherited"] = _inherited_rows(bound, ask_ctx["carried_notes"], ask_ctx["run_id"])
         receipt_plan_path = None
     else:
         # AC22: the plan route loads the roster fragment and DoE's stage
@@ -5449,7 +5761,11 @@ def _dispatch_emit_body(
             if dropped:
                 raise NoWavesError(f"{empty}; read_spine excluded: {dropped}") from empty
             raise
-        runtime_grants = _plan_runtime_grants(plan_path, repo_root or _repo_root_for_plan(plan_path))
+        # A held, landed or review-only row is given no worker, so it gets no write grant.
+        runtime_grants = [] if params.get("review_only_rows") is not None else _plan_runtime_grants(
+            plan_path, repo_root or _repo_root_for_plan(plan_path),
+            skip={str(i) for i in (*(params.get("hold_rows") or ()), *(params.get("landed_rows") or ()))},
+        )
         if inventory_path and params.get("review_only_rows") is None:
             inventory_accounting = _account_inventory(
                 plan_path,
@@ -5583,6 +5899,8 @@ def _dispatch_emit_body(
         reply["hold"] = receipt_extras["hold"]
     if receipt_extras and "prelaunch" in receipt_extras:
         reply["prelaunch"] = receipt_extras["prelaunch"]
+    if receipt_extras and "code_lookup" in receipt_extras:
+        reply["code_lookup"] = receipt_extras["code_lookup"]
 
     if ask_ctx is not None:
         reply["run_id"] = ask_ctx["run_id"]
@@ -5801,7 +6119,7 @@ def _runtime_grant_run_id(plan_path: Optional[str]) -> str:
     return f"emit-{stem}"
 
 
-def _plan_runtime_grants(plan_path: Optional[str], root: Optional[Path]) -> list:
+def _plan_runtime_grants(plan_path: Optional[str], root: Optional[Path], skip: Collection[str] = ()) -> list:
     """`(row_id, index, resolved path)` for every open row's `runtime_writes:`; a refusal or an unreadable plan propagates.
 
     Row ids are sanitised into the declaration id; `index` keeps them distinct per root.
@@ -5819,6 +6137,8 @@ def _plan_runtime_grants(plan_path: Optional[str], root: Optional[Path]) -> list
         if not isinstance(raw, dict) or not raw.get("runtime_writes") or raw.get("disposition") not in (None, "open"):
             continue
         row_id = str(raw.get("id"))
+        if row_id in skip:
+            continue
         paths = runtime_writes.resolve(row_id, runtime_writes.parse(row_id, raw["runtime_writes"]))
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", row_id)
         grants.extend((safe_id, index, p) for index, p in enumerate(paths))

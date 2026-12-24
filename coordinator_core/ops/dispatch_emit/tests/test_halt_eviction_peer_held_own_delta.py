@@ -25,11 +25,11 @@ BOTH_BYTES = OWN_BYTES.replace(b"line 18\n", b"line 18 peer edit\n")
 def _root(tmp_path: Path, tree: bytes) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / SHARED).write_bytes(HEAD_BYTES)
-    subprocess.run(["git", "add", SHARED], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True)
+    subprocess.run(["git", "add", SHARED], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / SHARED).write_bytes(tree)
     return root
 
@@ -37,6 +37,7 @@ def _root(tmp_path: Path, tree: bytes) -> Path:
 def _record_own_delta(root: Path, data: bytes) -> str:
     blob = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"], cwd=root, input=data, capture_output=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()
     (root / REC / "withheld-own-delta.json").write_text(json.dumps({"paths": {SHARED: {"blob": blob}}}), encoding="utf-8")
     return blob

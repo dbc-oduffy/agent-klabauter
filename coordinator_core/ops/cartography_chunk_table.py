@@ -25,7 +25,7 @@ last-writer-wins overwrite race is tolerable by construction, same as
 ``curation_status``.
 
 Target-resolution model: mirrors the rest of the ``cartography.*`` family
-(``cartography.tree`` et al, ``op_scopes.py``'s "cartography.* — fleet-generic,
+(``cartography.file_index`` et al, ``op_scopes.py``'s "cartography.* — fleet-generic,
 COMPUTE_ONLY ops" comment) — an explicit caller-supplied ``target_root`` wire
 param, ANY repo, not the caller's own dispatching tree; ``repo_root`` is
 ignored entirely; scope "none". The one difference from its COMPUTE_ONLY

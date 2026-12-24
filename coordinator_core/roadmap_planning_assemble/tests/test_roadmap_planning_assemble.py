@@ -223,7 +223,7 @@ class TestRealCliStructuralAndPerf(unittest.TestCase):
     def test_no_module_scope_coordinator_core_ops_import(self):
         probe = (
             "import sys, os; "
-            f"sys.path.insert(0, {os.path.join(_ENGINE_ROOT, 'coordinator', 'bin', 'lib')!r}); "
+            f"sys.path.insert(0, {os.path.dirname(_CLI_PATH)!r}); "
             f"sys.argv = [{_CLI_PATH!r}, '--run-id', 'r1', '--input-corpus', 'docs/corpus']; "
             f"exec(open({_CLI_PATH!r}).read(), {{'__name__': '__main__', '__file__': {_CLI_PATH!r}}}); "
             "assert 'coordinator_core.ops' not in sys.modules, "

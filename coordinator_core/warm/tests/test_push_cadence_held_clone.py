@@ -7,6 +7,8 @@ import subprocess
 import pytest
 
 from coordinator_core.warm import push_cadence
+from coordinator_core.testing import git_setup
+from coordinator_core.warm.tests._push_sweep_helpers import sweep_and_finish
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -14,7 +16,7 @@ BRANCH = "work/m/2026-11-22"
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -54,7 +56,7 @@ def _remote_is_behind(root, bare) -> bool:
 
 def test_unheld_clone_still_pushes(tmp_path):
     root, bare = _make_clone(tmp_path, "plain")
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert not _remote_is_behind(root, bare)
 
 
@@ -70,7 +72,7 @@ def test_reconcile_scratch_clone_is_never_pushed(tmp_path):
 
 def test_reconcile_name_outside_scratch_is_not_held(tmp_path):
     root, bare = _make_clone(tmp_path, "reconcile-20261122T063203Z")
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert not _remote_is_behind(root, bare)
 
 

@@ -7,7 +7,9 @@ import subprocess
 import pytest
 
 from coordinator_core import push_hold
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import push_cadence
+from coordinator_core.warm.tests._push_sweep_helpers import sweep_and_finish
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -15,7 +17,7 @@ BRANCH = "work/m/2026-10-10"
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -71,7 +73,7 @@ def test_branch_hold_leaves_commit_unpushed(repo):
 def test_hold_on_other_branch_does_not_block(repo):
     root, bare = repo
     assert push_hold.set_hold(root, "some/other-branch", "unrelated")
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert not _remote_is_behind(root, bare)
 
 
@@ -105,13 +107,16 @@ def test_foreign_delivery_to_held_branch_is_not_pushed_and_stays_queued(repo):
     assert _git(bare, "rev-parse", BRANCH) == _git(root, "rev-parse", BRANCH)
 
 
-def test_push_pending_record_to_held_branch_is_not_pushed(repo, monkeypatch):
+def test_push_pending_record_to_held_branch_is_not_pushed(repo, monkeypatch, tmp_path):
     root, bare = repo
     before = _git(bare, "rev-parse", BRANCH)
     assert push_hold.set_hold(root, BRANCH, "red")
     called = []
     monkeypatch.setattr(push_cadence, "push_refspec", lambda *a, **k: called.append(a))
+    record_file = tmp_path / "record.json"
+    record_file.write_text("{}", encoding="utf-8")
     record = {
+        "record_path": str(record_file),
         "receiver_root": str(root), "branch": BRANCH, "remote": "origin",
         "commit_sha": _git(root, "rev-parse", "HEAD"), "parent_sha": before,
     }
@@ -125,5 +130,5 @@ def test_clearing_hold_releases_push(repo, branch):
     assert push_hold.set_hold(root, branch, "awaiting suite")
     assert push_cadence._sweep_one(root) == "skipped"
     assert push_hold.clear_hold(root, branch)
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert not _remote_is_behind(root, bare)

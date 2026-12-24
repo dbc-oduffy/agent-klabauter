@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_publish_stamp_names_the_copied_tree as base  # noqa: E402
 from test_publish_writes_expected_manifest import _blob  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -24,7 +25,7 @@ _MANIFEST_REL = ".coordinator/expected-manifest.json"
 def _git(root: Path, *args: str) -> str:
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

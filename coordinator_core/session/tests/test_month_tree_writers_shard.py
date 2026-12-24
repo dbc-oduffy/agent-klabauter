@@ -72,6 +72,7 @@ _PINS: dict[str, tuple[int, str]] = {
     "coordinator_core/housekeeping/handoff_layout.py::live_tree": (1, "the migration's flat source"),
     "coordinator_core/frontmatter/schema_validate.py::index_dir": (1, _ORIGIN),
     "coordinator_core/ops/deliverable_cascade.py::_plan_origin": (1, _ORIGIN),
+    "coordinator_core/ops/plan_run_state.py::build_run_index": (1, "reads run folders, which lie flat"),
     "coordinator_core/ops/coordinator_complete_entry.py::_entry_scope_paths": (1, _BOTH_FORMS),
     "coordinator_core/ops/plan_seam_check.py::_open_outside_plans": (3, "lists the month folders itself"),
     "coordinator_core/ops/dispatch_emit/ask_gate.py::_baton_plan_paths": (1, _BOTH_FORMS),

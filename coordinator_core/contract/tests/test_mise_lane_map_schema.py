@@ -90,10 +90,6 @@ def test_stage_defs_load(name):
 
 def test_stage_defs_accept_valid_results():
     review = json.loads(wake_digest.stage_schema_literal("falsifier_integrity_result"))
-    jsonschema.validate(
-        {"verdict": "SOUND", "tells": [{"tell": "t", "status": "clear", "note": ""}],
-         "contamination": "none", "body": ""},
-        review,
-    )
+    jsonschema.validate({"verdict": "SOUND", "tells": [{"tell": "t", "status": "clear"}]}, review)
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate({"verdict": "MAYBE", "tells": [], "contamination": "", "body": ""}, review)
+        jsonschema.validate({"verdict": "MAYBE", "tells": []}, review)

@@ -17,6 +17,7 @@ import time
 import pytest
 
 from coordinator_core.ops.ceremony import commit_admission, git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 from .fixtures.real_git import real_git_repo
@@ -65,7 +66,7 @@ _BASELINE_REL = "coordinator/tests/baselines/skill-weight-budget.json"
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import held, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import blocker_check, halt_split_tree, pending_oracle, stage_wait
 
 pytestmark = pytest.mark.complete
@@ -20,9 +21,10 @@ DEAD_HALT = "dependents_unstarted"
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", str(repo), *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return done.stdout.strip()
 

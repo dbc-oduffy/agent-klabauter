@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from coordinator_core.git import commit
+from coordinator_core.testing import git_setup
 
 import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ def _git(root: Path, *args: str) -> None:
         os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.example", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t.example",
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], env=env, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

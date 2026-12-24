@@ -82,6 +82,8 @@ import functools
 from pathlib import Path
 from typing import NamedTuple
 
+import sys
+
 import pytest
 
 pytestmark = pytest.mark.complete
@@ -117,7 +119,7 @@ def _is_engine_import(module: str) -> bool:
     """True for a module name that only resolves once `coordinator/bin/lib`
     is on `sys.path` -- `lib` itself is the bootstrap primitive, not a risky
     use of one, so it is explicitly excluded."""
-    if not module or module == "lib":
+    if not module or module == "lib" or module.split(".")[0] in sys.stdlib_module_names:
         return False
     if module.startswith("_"):
         return True

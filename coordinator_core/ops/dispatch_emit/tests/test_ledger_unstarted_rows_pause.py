@@ -15,6 +15,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 RUN = "ask-20261015T000000-abc123"
 REL = "state/sizings/2026-10-15-late.yaml"
 
+REFIRE = f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": "{REL}", "resume_run_id": "{RUN}"}}}})'
+
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -47,7 +49,7 @@ def test_undispatched_rows_halt_the_run_as_a_pause_naming_them(root: Path) -> No
     marker = halted_run.read_strict(record_dir(root, RUN))
     assert marker["halted"] == rl.HALT_LEDGER_ROWS_UNSTARTED == "ledger_rows_unstarted"
     assert all(i in marker["reason"] for i in ids)
-    assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)
+    assert marker["resume_command"] == REFIRE
     pauses = {p.run_id: p for p in halt_pauses.open_pauses(root)}
     assert pauses[RUN].halt_kind == "ledger_rows_unstarted"
     assert pauses[RUN].resume_command == marker["resume_command"]
@@ -72,7 +74,7 @@ def test_verify_read_with_an_unserved_row_writes_the_pause(root: Path) -> None:
     assert first in reply[rl.LATE_ROWS_FIELD]
     marker = halted_run.read_strict(record_dir(root, RUN))
     assert marker["halted"] == rl.HALT_LEDGER_ROWS_UNSTARTED
-    assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)
+    assert marker["resume_command"] == REFIRE
     assert RUN in {p.run_id for p in halt_pauses.open_pauses(root)}
 
 

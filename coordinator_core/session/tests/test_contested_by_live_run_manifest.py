@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import warp_run_deliverable
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.session import core, scope, touch_record
 
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
         cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

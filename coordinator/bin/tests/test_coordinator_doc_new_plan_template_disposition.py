@@ -166,10 +166,15 @@ class TestPlanTemplateEmitsLiveDispositionVocabulary(unittest.TestCase):
         # 3.23.0 -> 3.24.0 (086111d644) re-looked: optional boolean
         # `expect_partial`, and `register_rows` loses `minItems: 1` (a pure
         # loosening); no row-level `required` delta.
+        # 3.24.0 -> 3.28.0 re-looked: optional `test_criterion`, `box_requires`,
+        # `scratch_outputs` and `runtime_writes`; no row-level `required` delta.
         # Two optional properties landed with no version bump: `disjoint_parallel`
         # (aa613642fd) and `em_run` (29de62970c); no row-level `required` delta.
+        # 3.24.0 -> 3.27.0 re-looked: optional `artifact_outputs`, `box_requires`,
+        # `runtime_writes`, `scratch_outputs`, `test_criterion`; no row-level
+        # `required` delta.
         # Equality, never a range -- see the docstring note.
-        self.assertEqual(schema.get("x-schema-version"), "3.24.0")
+        self.assertEqual(schema.get("x-schema-version"), "3.28.0")
         for row in rows:
             jsonschema.validate(instance=row, schema=schema)
 
@@ -179,12 +184,15 @@ class TestPlanTemplateEmitsLiveDispositionVocabulary(unittest.TestCase):
             self.assertEqual(row.get("disposition"), "open")
 
 
-def test_plan_out_is_written_verbatim_not_relocated_into_a_month_dir(tmp_path, monkeypatch):
+def test_plan_out_naming_a_month_dir_is_written_verbatim(tmp_path, monkeypatch):
     import sys
 
     flat = tmp_path / "docs" / "plans" / "2026-11-12-x.md"
+    flat.parent.mkdir(parents=True)
+    flat.write_text("twin\n", encoding="utf-8")
+    shard = flat.parent / "2026-11" / flat.name
     monkeypatch.setattr(
-        sys, "argv", ["coordinator-doc-new", "--type", "plan", "--title", "X", "--no-sizing-object", "--out", str(flat)]
+        sys, "argv", ["coordinator-doc-new", "--type", "plan", "--title", "X", "--no-sizing-object", "--out", str(shard)]
     )
     monkeypatch.chdir(tmp_path)
     # Containment is not under test: the run's temp layout decides whether pytest's tmp_path is an allowed root.
@@ -194,8 +202,8 @@ def test_plan_out_is_written_verbatim_not_relocated_into_a_month_dir(tmp_path, m
     except SystemExit as exc:
         code = int(exc.code or 0)
     assert code == 0
-    assert flat.is_file()
-    assert not (tmp_path / "docs" / "plans" / "2026-11").exists()
+    assert shard.is_file()
+    assert flat.read_text(encoding="utf-8") == "twin\n"
 
 
 def test_plan_default_path_still_shards_into_a_month_dir(tmp_path, monkeypatch):

@@ -1,7 +1,8 @@
-"""A red with no recorded baseline is measured at the run base by the isolated-export retest child, and
-``landing_test_gate`` at default arguments attributes it from that record: red at base lands with a
-``failing_at_base`` advisory, green at base still refuses ``targeted-tests-failed``. A real git repo (run
-base commit, later HEAD) and real exports; only the pytest runner is a stub that reads the export's files."""
+"""A red with no recorded baseline is judged by the working-tree retest against the clean suite-run
+record banked at the run base, and ``landing_test_gate`` at default arguments attributes it from that
+record: red at base lands, recorded ``pre_existing``; green at base still refuses
+``targeted-tests-failed``. A real git repo (HEAD is the run base, the run's edits uncommitted); only the
+pytest runner is a stub that reads the files."""
 from __future__ import annotations
 
 import json
@@ -39,7 +40,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """``(root, base_sha)``: base commit has RED_AT_BASE red and MADE_RED green; HEAD flips MADE_RED red."""
+    """``(root, base_sha)``: HEAD has RED_AT_BASE red and MADE_RED green, banked clean; the worktree flips MADE_RED."""
     monkeypatch.setenv("COORDINATOR_FAST_TEST_CMD", "pytest -q")
     root = tmp_path / "repo"
     root.mkdir()
@@ -52,9 +53,11 @@ def repo(tmp_path, monkeypatch):
     base = _git(root, "rev-parse", "HEAD")
     _write(root, MADE_RED, "RED\n")
     _write(root, OWN, "v = 2\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "landing")
-    _write(root, f"state/warp/{RUN_ID}/manifest.json", json.dumps({"review_declared_paths": [OWN]}))
+    _write(root, f"state/warp/{RUN_ID}/manifest.json", json.dumps({"review_declared_paths": [OWN, MADE_RED]}))
+    _write(
+        root, ".coordinator-local/suite-runs/fast/current.json",
+        json.dumps({"head_sha": base, "dirty_paths": [], "failed_ids": [NODE_RED_AT_BASE]}),
+    )
     return root, base
 
 
@@ -80,7 +83,7 @@ def _retest(root: Path, base: str, tests: list[str]) -> dict:
     task_output = root.parent / "task.output"
     task_output.write_text(json.dumps({"next_action": {"params": params}}), encoding="utf-8")
     retest_targeted.main(
-        ["--from-task-output", str(task_output), "--repo-root", str(root), "--isolated-export", "--detached-child"],
+        ["--from-task-output", str(task_output), "--repo-root", str(root), "--detached-child"],
         run=_stub_run, dirty=lambda r: [],
     )
     return json.loads(landing_retest.fresh_verdict_path(root, RUN_ID).read_text(encoding="utf-8"))
@@ -100,26 +103,27 @@ def test_before_the_retest_an_unevidenced_red_refuses_and_names_the_retest(repo)
     assert ltt.retest_step(list(findings), _gate_params(base))
 
 
-def test_red_at_the_run_base_lands_with_a_failing_at_base_advisory(repo):
+def test_red_at_the_run_base_lands_recorded_pre_existing(repo):
     root, base = repo
     record = _retest(root, base, [RED_AT_BASE])
 
-    assert record["baseline"]["base_sha"] == base
-    assert record["baseline"]["foreign"] == [NODE_RED_AT_BASE] and record["baseline"]["caused"] == []
+    assert record["baseline"]["head_sha"] == base
+    assert record["baseline"]["pre_existing"] == [NODE_RED_AT_BASE] and record["baseline"]["caused"] == []
 
     findings, check = li.landing_test_gate(root, _gate_params(base), RUN_ID)
 
     assert not [f for f in findings if f.reason == ltt.TARGETED_TESTS_FAILED]
-    assert check == "pre-existing-only"
-    assert findings.foreign_evidence == {NODE_RED_AT_BASE: [li.FAILING_AT_BASE]}
+    assert check == "pass-on-retest"
+    assert record["status"] == "pass" and record[retest_targeted.PYTEST_STATUS_KEY] == "fail"
+    assert record[retest_targeted.NODE_VERDICTS_KEY] == {NODE_RED_AT_BASE: "pre_existing"}
 
 
 def test_green_at_the_run_base_and_red_after_still_refuses(repo):
     root, base = repo
     record = _retest(root, base, [MADE_RED])
 
-    assert record["baseline"]["base_sha"] == base
-    assert record["baseline"]["caused"] == [NODE_MADE_RED] and record["baseline"]["foreign"] == []
+    assert record["baseline"]["head_sha"] == base
+    assert record["baseline"]["caused"] == [NODE_MADE_RED] and record["baseline"]["pre_existing"] == []
 
     findings, check = li.landing_test_gate(root, _gate_params(base), RUN_ID)
 
@@ -133,7 +137,7 @@ def test_a_base_red_beside_a_caused_red_refuses_naming_only_the_caused(repo):
     root, base = repo
     record = _retest(root, base, [RED_AT_BASE, MADE_RED])
 
-    assert record["baseline"]["foreign"] == [NODE_RED_AT_BASE]
+    assert record["baseline"]["pre_existing"] == [NODE_RED_AT_BASE]
     assert record["baseline"]["caused"] == [NODE_MADE_RED]
 
     findings, check = li.landing_test_gate(root, _gate_params(base), RUN_ID)

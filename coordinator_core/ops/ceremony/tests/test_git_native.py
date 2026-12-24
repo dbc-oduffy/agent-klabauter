@@ -49,6 +49,7 @@ from pathlib import Path
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -428,12 +429,12 @@ def test_patch_id_matches_across_a_clean_rebase_and_differs_across_a_different_d
     no-test-exercises-push-with-retry-s-reba-cc84495b2bb1.yaml)."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_creationflags())
-    subprocess.run(["git", "config", "user.email", "t@t.example"], cwd=str(repo), check=True, **no_console_creationflags())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.email", "t@t.example"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True, **no_console_creationflags())
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-q", "-m", "base"], cwd=str(repo), check=True, **no_console_creationflags())
 
     base_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True,
@@ -441,8 +442,8 @@ def test_patch_id_matches_across_a_clean_rebase_and_differs_across_a_different_d
     ).stdout.strip()
 
     (repo / "ours.txt").write_text("ours\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "ours"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-q", "-m", "ours"], cwd=str(repo), check=True, **no_console_creationflags())
     original_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
@@ -453,13 +454,13 @@ def test_patch_id_matches_across_a_clean_rebase_and_differs_across_a_different_d
     # commit, then a cherry-pick of "ours" back on top: a clean reparent
     # that carries the identical diff onto a different (and so differently-
     # treed) parent, exactly what a real `rebase --onto` performs.
-    subprocess.run(
+    git_setup.run(
         ["git", "checkout", "-q", "-b", "peer-branch", base_sha], cwd=str(repo), check=True,
         **no_console_creationflags(),
     )
     (repo / "peer.txt").write_text("peer\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "peer"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-A"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-q", "-m", "peer"], cwd=str(repo), check=True, **no_console_creationflags())
     subprocess.run(
         ["git", "cherry-pick", original_sha], cwd=str(repo), check=True,
         capture_output=True, **no_console_creationflags(),
@@ -873,7 +874,7 @@ def test_no_bash_or_node_argv() -> None:
 
 
 def _real_git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -2238,20 +2239,20 @@ def _spine_repo(tmp_path, files):
     test is agreement WITH git, so a stand-in would assert nothing."""
     root = tmp_path / "spine"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", "."], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@t"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "."], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@t"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=root, check=True, **no_console_passthrough_kwargs())
     for rel, content in files.items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
-        subprocess.run(["git", "add", "--", rel], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "--", rel], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-qm", "base"], cwd=root, check=True, **no_console_passthrough_kwargs())
     return root, root / ".git"
 
 
 def _git_out(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=root,
         capture_output=True,
@@ -2316,8 +2317,8 @@ def test_rewrite_head_spine_prunes_emptied_dirs_like_git(
     (root / dest).parent.mkdir(parents=True, exist_ok=True)
     (root / dest).write_text((root / moved).read_text(encoding="utf-8"), encoding="utf-8")
     (root / moved).unlink()
-    subprocess.run(["git", "add", "--", dest], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "add", "-u", "--", moved], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", dest], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-u", "--", moved], cwd=root, check=True, **no_console_passthrough_kwargs())
     theirs = _git_out(root, "write-tree")
 
     assert ours == theirs, (
@@ -2459,7 +2460,7 @@ def test_agree_branch_commits_correctly_immediately_after_pack_refs(tmp_path: Pa
 
 
 def _real_git_out(cwd, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

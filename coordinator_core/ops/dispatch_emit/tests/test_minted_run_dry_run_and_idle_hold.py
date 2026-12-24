@@ -154,4 +154,8 @@ def test_a_staged_run_that_still_writes_holds_its_waiters_though_its_stamp_is_ol
     assert blocker_check._run_end(repo, RUN).state == blocker_check.LIVE
     old = time.time() - 2 * co_tenant_owner._HEARTBEAT_WINDOW_S
     os.utime(journal, (old, old))
+    assert co_tenant_owner._recent_heartbeat(repo, RUN) is False
+    assert blocker_check._run_end(repo, RUN).state == blocker_check.LIVE, "a worked run whose owner is alive still holds"
+    # The token names this process as its launcher; report that launcher gone.
+    monkeypatch.setattr("coordinator_core.session.core.pid_alive", lambda pid: False)
     assert blocker_check._run_end(repo, RUN).state == blocker_check.CLEARED

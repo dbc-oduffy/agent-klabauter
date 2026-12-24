@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import json
 import subprocess
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import commit_paths
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import co_declared_settle as cds
@@ -19,14 +21,15 @@ from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-FIRST = "ask-20261027T000000-aaaaaa"
-SECOND = "ask-20261027T000000-bbbbbb"
+_STAMP = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+FIRST = f"ask-{_STAMP}-aaaaaa"
+SECOND = f"ask-{_STAMP}-bbbbbb"
 DELIVERY = "DELIVERY.md"
 HALTED = f"ask-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-8f2097"  # a stale mint stamp frees the hold
 
 
 def _git(root, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -145,7 +148,8 @@ def test_land_run_lands_a_halted_hold_only_after_a_per_path_release_with_a_reaso
     }
 
     held = prod._land(repo, inline_review=review)
-    assert held.get("refused") is None, held
+    assert held["committed"] is False and held["refused"] == "land-not-landed", held
+    assert held["unlanded_paths"] == [LANDED_PATH], held
     assert held["withheld"] == {LANDED_PATH: f"withheld by {HALTED}"}, held
     assert [(f["path"], f["reason"]) for f in held["provenance"]] == [
         (LANDED_PATH, peer_hunk_gate.PEER_HUNKS_CO_DECLARED),

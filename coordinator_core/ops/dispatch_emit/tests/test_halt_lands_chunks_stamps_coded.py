@@ -12,7 +12,9 @@ import yaml
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -86,15 +88,15 @@ def test_ledger_halt_lands_no_product_and_stamps_no_row(repo):
 
     out = _call(repo, _params(**PASSING))
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert out["lands_chunks_stamp"] is None
     assert "landed_chunks" not in out
-    assert out["withheld"]["a.py"] == "halt-record-only"
-    assert "Lands-Chunks" not in _git(repo, "log", "-1", "--format=%B", out["sha"])
-    assert _git(repo, "rev-parse", "HEAD") == out["sha"]
-    landed = _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    assert out["withheld"]["a.py"] == "foreign-hunk-unproduced"  # tests passed; no write baseline, so provenance holds it
+    assert "Lands-Chunks" not in _git(repo, "log", "-1", "--format=%B", sha)
+    assert _git(repo, "rev-parse", "HEAD") == sha
+    landed = _git(repo, "show", "--name-only", "--format=", sha).split()
     assert "a.py" not in landed and "reports/C1.md" not in landed
-    assert all(p.startswith(RECORD_DIR_ROOT + "/") for p in landed), landed
+    assert all(p.startswith(RECORD_DIR_ROOT + "/") or p == outcome_rel(RUN) for p in landed), landed
     assert "a.py" in _git(repo, "status", "--porcelain", "-uall")
     assert _rows(repo)["C1"]["disposition"] == "open"
 
@@ -115,8 +117,8 @@ def test_a_non_ledger_halt_withholds_product_the_same_way(repo):
 
     out = _call(repo, params)
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert out["lands_chunks_stamp"] is None
     assert out["withheld"]["a.py"] == "halt-record-only"
-    assert "a.py" not in _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    assert "a.py" not in _git(repo, "show", "--name-only", "--format=", sha).split()
     assert _rows(repo)["C1"]["disposition"] == "open"

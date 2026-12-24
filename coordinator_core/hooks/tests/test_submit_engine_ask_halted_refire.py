@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from coordinator_core._settings_home import default_settings_home
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, halted_record_message
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
@@ -47,7 +48,7 @@ _ACCEPTED = {"pm_quote": "yes", "on": "2026-10-28", "mode": "pm"}
 
 
 def _git(repo: Path, *argv: str) -> None:
-    subprocess.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _plan(repo: Path, rel: str) -> None:
@@ -969,6 +970,9 @@ def refire_root(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SESSION_ID", _SESSION)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(_SESSION, "em", {}))
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
+    from coordinator_core.ops import engine_ask_submit as _op
+
+    monkeypatch.setattr(_op, "_with_bound_identity", lambda params, root: {"session_id": _SESSION, "caller": "claude-em", "cwd": str(root)})
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
     monkeypatch.setattr(hook, "_default_emit", mint)
     monkeypatch.setattr(hook, "_start_emit_hand_off", lambda *a, **k: True)

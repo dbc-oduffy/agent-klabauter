@@ -25,6 +25,7 @@ Spec backlink: coordinator_core/ops/completion_ops.py::day_coverage_sweep
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import datetime
 import subprocess
@@ -48,7 +49,7 @@ _ORPHAN_SESSION = "e1111111-2222-3333-4444-555555555555"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git"] + list(args),
         cwd=str(repo),
         capture_output=True,
@@ -70,7 +71,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     (repo / "state" / "handoffs" / ".gitkeep").write_text("", encoding="utf-8")
     (repo / "archive" / "completed" / ".gitkeep").write_text("", encoding="utf-8")
     _git(repo, "add", "-A")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "chore: initial skeleton"],
         cwd=str(repo),
         capture_output=True,
@@ -101,7 +102,7 @@ def _commit_with_session_trailer(repo: Path, fname: str, session_id: str, day: s
     (repo / fname).write_text(f"content for {fname}\n", encoding="utf-8")
     _git(repo, "add", fname)
     ts = f"{day}T12:00:00+00:00"
-    subprocess.run(
+    git_setup.run(
         [
             "git",
             "commit",

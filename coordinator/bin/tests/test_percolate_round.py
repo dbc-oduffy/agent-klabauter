@@ -84,15 +84,14 @@ def _no_origin_slot(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _never_clone_the_live_repo(monkeypatch):
-    """A cold commit clone of the live repo costs seconds; a test reaching one fails fast
-    instead of stalling the leg. Build the repo under tmp_path or stub the clone."""
-    commit_clone = _mod._commit_clone_module()
+def _never_pin_the_live_repo(monkeypatch):
+    """Pinning the live repo would run its committed code, not this tree's; a test reaching it
+    fails fast. Stub `_pinned_source_for` to drive the delegation."""
 
     def _refuse(*_a, **_k):
-        raise AssertionError("test reached materialise_commit_clone; stub it or use a tmp_path repo")
+        raise AssertionError("test reached _pinned_source_for; stub it")
 
-    monkeypatch.setattr(commit_clone, "materialise_commit_clone", _refuse)
+    monkeypatch.setattr(_mod, "_pinned_source_for", _refuse)
 
 
 def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -2860,6 +2859,7 @@ def _wire_lock_test_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[s
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_identity_check", lambda *a, **k: True)
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_install_doc_payload_check", lambda *a, **k: True)
     monkeypatch.setattr(publish_mod, "dispatch_end_of_run_unscanned_published_check", lambda *a, **k: True)
+    monkeypatch.setattr(publish_mod, "dispatch_end_of_run_private_name_gate", lambda *a, **k: True)
 
     def fake_process_target(target, setup_dir, totals, **kwargs):
         rows_reached.append(target.name)

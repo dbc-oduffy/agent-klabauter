@@ -5,6 +5,7 @@ import json
 import os
 import time
 
+from coordinator_core.distill import warp_consumed
 from coordinator_core.git import git_state
 from coordinator_core.ops import cruft_sweep
 from coordinator_core.ops.dispatch_emit import run_clearable
@@ -156,6 +157,9 @@ def test_run_distill_has_not_read_keeps_every_file(
     _mark_read(tmp_path, name)
     cruft_sweep.sweep_warp_prompts(tmp_path, now=time.time(), dry_run=False, quiet=True)
     _, n = _sweep(tmp_path)
+    if disposition == "PRESERVE":
+        assert n == 0 and _files(run) == before
+        return
     assert n == 1
     assert _files(run) == {"ask.md"}
     assert _sweep(tmp_path) == (0, 0)
@@ -165,10 +169,11 @@ def test_permanent_files_survive_and_the_rest_goes(tmp_path: Path) -> None:
     run = _run(tmp_path, "ask-20260101T000000-aaaaaa", outcome_age_days=30)
     for f in PERMANENT + ("run.json",):
         (run / f).write_text("x")
+    (run / warp_consumed.RECORD_FILE).write_text(warp_consumed.source_digest_line(run) + "\n")
     _, dry = _sweep(tmp_path, dry_run=True)
     b, n = _sweep(tmp_path)
     assert dry == n == 1 and b >= 10
-    assert _files(run) == set(PERMANENT)
+    assert _files(run) == {*PERMANENT, warp_consumed.RECORD_FILE}
 
 
 def test_unreadable_distillation_log_deletes_nothing(tmp_path: Path) -> None:

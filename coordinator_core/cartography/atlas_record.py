@@ -16,7 +16,7 @@ recorded prose/tables, not recomputed from a live tree walk — `last_mapped`
 freezes the reference point a consumer compares against
 (coordinator_core.cartography.churn.compare_against_recorded_atlas).
 
-Rules 2, 3, 4-9, 11, 12, 13 are hardcoded here from the recorded table's literal
+Rules 2-9 (including 8a), 11-14 are hardcoded here from the recorded table's literal
 text (docs/architecture/file-index.md:23-37) — they do not vary run to run
 without a doc edit, and parsing free-form English glob prose out of a
 markdown table cell for those rows would add fragility with no benefit. Only
@@ -32,7 +32,8 @@ set" (ruled: derive from the artifact, not the mapping-rule implementation).
 Negative-spec:
   - Does NOT walk the live tree or shell out to git — `load_recorded_atlas`
     reads exactly two things: file-index.md and systems/*.md, both under the
-    given root. `expand_recorded_mapping` takes an already-enumerated
+    given root. `parse_recorded_atlas` reads nothing at all.
+    `expand_recorded_mapping` takes an already-enumerated
     tracked-path list from the caller; it never calls git itself, keeping it
     independently testable without a git fixture.
   - Does NOT raise on a missing/unreadable/unparseable atlas — always
@@ -56,7 +57,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Sequence
+from typing import Iterable, Sequence
 
 ATLAS_UNREADABLE = "atlas_unreadable"
 #: File parsed (readable, `## Directory → system` section found) but the
@@ -87,9 +88,12 @@ _EXCLUDED_BASENAME_PATTERNS = (
     re.compile(r"^scratch_.*\.py$"),
 )
 
+_EXCLUDED_BASENAME = re.compile("|".join(f"(?:{p.pattern})" for p in _EXCLUDED_BASENAME_PATTERNS))
+
 #: Path-prefix directories the recorded input filter excludes outright.
 #: `docs/plans/` and `docs/problems/` hold session-authored falsifiers, repros
-#: and one-shot migration scripts (same class as `docs/research/`); `setup/dist/`
+#: and one-shot migration scripts (same class as `docs/research/`, as are the
+#: one-off helpers under `docs/design/` and `docs/handoff-support/`); `setup/dist/`
 #: is the OSS publish payload (same class as `dist/`, `pip/`).
 _EXCLUDED_DIR_PREFIXES = (
     "archive/",
@@ -99,12 +103,14 @@ _EXCLUDED_DIR_PREFIXES = (
     "docs/research/",
     "docs/plans/",
     "docs/problems/",
+    "docs/design/",
+    "docs/handoff-support/",
     "setup/dist/",
 )
 
-#: Rules 2-9, 11, 12 — literal, hardcoded from file-index.md:26-36. Rule 1
-#: (state/**, not a system) and rule 10 (<pkg> table) are handled specially
-#: in recorded_system_for_path / _build_rules, not listed here.
+#: Rules 2-9 and 8a — literal, hardcoded from file-index.md:26-36. Rule 1
+#: (state/**, not a system) and rules 10-12 are handled specially in
+#: recorded_system_for_path / _build_rules, not listed here.
 _HARDCODED_RULE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("coordinator/", "bin/"), "operator-cli"),
     (("scripts/",), "install-substrate"),
@@ -113,11 +119,12 @@ _HARDCODED_RULE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("coordinator_core/ops/fleet/",), "fleet-ops"),
     (("coordinator_core/ops/session/",), "session-ops"),
     (("coordinator_core/ops/docgen/",), "docgen"),
+    (("coordinator_core/ops/dispatch_emit/",), "dispatch-emit"),
     (("coordinator_core/ops/",), "ops-flat"),
 )
 
 #: Rules 13-14 — repo-root plugin file; CI glue that gates the cockpit-contract release tag; appended
-#: after rule 12 so it never shadows a lower-ordinal rule.
+#: after rule 12 so they never shadow a lower-ordinal rule.
 _TRAILING_RULE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((".github/scripts/",), "contract-schemas"),
     (("drive_root_write_guard.py",), "install-substrate"),
@@ -257,6 +264,7 @@ def _parse_package_systems(text: str) -> tuple[dict[str, str], bool]:
 
 
 def _build_rules(package_systems: dict[str, str]) -> tuple[MappingRule, ...]:
+    # `ordinal` is list position; past rule 8a it is one more than the file-index rule number.
     rules: list[MappingRule] = [MappingRule(ordinal=1, patterns=("state/",), system=None)]
     ordinal = 2
     for patterns, system in _HARDCODED_RULE_SPECS:
@@ -316,6 +324,35 @@ def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
             return _empty_atlas(f"missing atlas file: {file_index_path}")
 
         text = file_index_path.read_text(encoding="utf-8")
+        systems_dir = root_path / _SYSTEMS_DIR_RELPATH
+        page_texts = (
+            [p.read_text(encoding="utf-8") for p in sorted(systems_dir.glob("*.md"))]
+            if systems_dir.is_dir()
+            else []
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _empty_atlas(f"failed to parse atlas: {exc}")
+    return parse_recorded_atlas(text, page_texts, source=str(file_index_path))
+
+
+def parse_page_fingerprint(page_text: str) -> tuple[str, int] | None:
+    """`(system, files)` recorded by one system page, or None when it lacks either key."""
+    system_match = re.search(r"^system:\s*(\S+)\s*$", page_text, re.MULTILINE)
+    files_match = re.search(r"^files:\s*(\d+)\s*$", page_text, re.MULTILINE)
+    if not (system_match and files_match):
+        return None
+    return system_match.group(1).strip(), int(files_match.group(1))
+
+
+def parse_recorded_atlas(
+    file_index_text: str, page_texts: Sequence[str], *, source: str = _FILE_INDEX_RELPATH
+) -> RecordedAtlas:
+    """`load_recorded_atlas` over already-read text (a commit's blobs); never raises.
+
+    `source` names the file-index in `error_detail`.
+    """
+    try:
+        text = file_index_text.replace("\r\n", "\n")
         last_mapped = _parse_last_mapped(text)
         ordered_rules = _parse_ordered_prefix_rules(text)
         if ordered_rules is None:
@@ -325,15 +362,9 @@ def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
             package_systems, section_found = {}, True
             rules = ordered_rules
 
-        systems_dir = root_path / _SYSTEMS_DIR_RELPATH
-        system_files: dict[str, int] = {}
-        if systems_dir.is_dir():
-            for page_path in sorted(systems_dir.glob("*.md")):
-                page_text = page_path.read_text(encoding="utf-8")
-                system_match = re.search(r"^system:\s*(\S+)\s*$", page_text, re.MULTILINE)
-                files_match = re.search(r"^files:\s*(\d+)\s*$", page_text, re.MULTILINE)
-                if system_match and files_match:
-                    system_files[system_match.group(1).strip()] = int(files_match.group(1))
+        system_files: dict[str, int] = dict(
+            fingerprint for fingerprint in map(parse_page_fingerprint, page_texts) if fingerprint
+        )
 
         if not section_found:
             return RecordedAtlas(
@@ -343,7 +374,7 @@ def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
                 system_files=system_files,
                 error=ATLAS_PARSED_ZERO_RULES,
                 error_detail=(
-                    f"{file_index_path} parsed but no '## Directory → system' "
+                    f"{source} parsed but no '## Directory → system' "
                     "section was found; zero rule-10 packages extracted"
                 ),
             )
@@ -366,7 +397,7 @@ def is_source_candidate(relpath: str) -> bool:
 
     `.py`/`.js` only, excluding ``archive/``, ``tasks/``, ``dist/``,
     ``pip/``, ``docs/research/``, ``docs/plans/``, ``docs/problems/``,
-    ``setup/dist/``, and excluding any file whose basename is ``test_*``,
+    ``docs/design/``, ``docs/handoff-support/``, ``setup/dist/``, and excluding any file whose basename is ``test_*``,
     ``*_test.py``, ``conftest.py``, ``*.test.js``, or whose path contains
     ``/tests/``.
     """
@@ -383,6 +414,24 @@ def is_source_candidate(relpath: str) -> bool:
         if pattern.match(basename):
             return False
     return True
+
+
+def mapped_path_prefixes(atlas: RecordedAtlas) -> tuple[str, ...]:
+    """The literal directories and files outside which no rule of `atlas` names a system.
+
+    Sorted, without trailing slashes, and with no entry nested inside another.
+    """
+    found: set[str] = set()
+    for rule in atlas.rules:
+        if rule.ordinal == 1 and not atlas.ordered_prefix_table:
+            continue
+        for pattern in rule.patterns:
+            found.add(re.split(r"[<*]", pattern, maxsplit=1)[0].rstrip("/"))
+    kept: list[str] = []
+    for prefix in sorted(found):
+        if not any(prefix == k or prefix.startswith(f"{k}/") for k in kept):
+            kept.append(prefix)
+    return tuple(kept)
 
 
 def _matches_prefix(normalized: str, prefix: str) -> bool:
@@ -440,7 +489,7 @@ def recorded_system_for_path(relpath: str, atlas: RecordedAtlas) -> str | None:
                     return rule.system
             continue
 
-        # Rules 2-9: plain path-prefix patterns.
+        # Rules 2-9, 8a, 13, 14: plain path-prefix patterns.
         for pattern in rule.patterns:
             if _matches_prefix(normalized, pattern):
                 return rule.system
@@ -507,6 +556,37 @@ def expand_recorded_mapping(
         uncatalogued=tuple(sorted(uncatalogued)),
         considered_count=considered_count,
     )
+
+
+def count_recorded_mapping(tracked: Iterable[str], atlas: RecordedAtlas) -> dict[str, int]:
+    """`{system: file count}` of `expand_recorded_mapping(tracked, atlas).by_system`, deciding
+    exclusion and system once per directory."""
+    if atlas.ordered_prefix_table:
+        expansion = expand_recorded_mapping(list(tracked), atlas)
+        return {system: len(paths) for system, paths in expansion.by_system.items()}
+
+    counts: dict[str, int] = {}
+    # Keyed by suffix too: rule 12 takes a flat `.py` and not a flat `.js`.
+    decided: dict[tuple[str, bool], str | None] = {}
+    excluded_name = _EXCLUDED_BASENAME.match
+    for path in tracked:
+        if not path.endswith((".py", ".js")):
+            continue
+        if "\\" in path or path.startswith("/"):
+            path = path.replace("\\", "/").lstrip("/")
+        directory, _, name = path.rpartition("/")
+        if excluded_name(name):
+            continue
+        key = (directory, path.endswith(".py"))
+        # A root-level file can be named by a single-file rule, so it is never shared.
+        if directory and key in decided:
+            system = decided[key]
+        else:
+            system = recorded_system_for_path(path, atlas) if is_source_candidate(path) else None
+            decided[key] = system
+        if system is not None:
+            counts[system] = counts.get(system, 0) + 1
+    return counts
 
 
 def _is_rule1_covered(relpath: str) -> bool:

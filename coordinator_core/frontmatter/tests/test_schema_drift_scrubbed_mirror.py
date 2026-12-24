@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import schema_validate
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -42,9 +43,10 @@ def _git(cwd: Path, *args: str) -> None:
         GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
         GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid',
     )
-    subprocess.run(
+    git_setup.run(
         ['git', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', *args],
         cwd=cwd, env=env, check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

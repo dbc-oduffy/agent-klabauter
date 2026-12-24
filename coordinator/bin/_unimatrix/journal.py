@@ -1,4 +1,6 @@
 """Shared bounded JSONL journals for Unimatrix delivery and receipt writers."""
+
+from __future__ import annotations
 import json
 import os
 import tempfile

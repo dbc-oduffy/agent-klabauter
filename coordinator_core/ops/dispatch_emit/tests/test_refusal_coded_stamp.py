@@ -85,7 +85,7 @@ def test_outside_commit_above_the_halt_codes_at_its_own_sha(tmp_path, fake_commi
     halt = _build(tmp_path)
     (tmp_path / "b.py").write_text("later\n")
     _git(tmp_path, "add", "b.py")
-    _git(tmp_path, "commit", "-qm", "later scoped commit")
+    _git(tmp_path, "commit", "-qm", "later scoped commit", "-m", f"Halt-Plan: {REL}")
     later = _git(tmp_path, "rev-parse", "HEAD")
     params = {"plan_path": REL, terminal_commit.TERMINAL_RESUME_LEDGER_PARAM: {"halt_sha": halt}}
     out = refusal_coded_stamp.stamp_landed_rows_on_refusal(tmp_path, tmp_path, params, {}, None)

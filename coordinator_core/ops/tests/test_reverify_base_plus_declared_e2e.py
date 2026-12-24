@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,10 +14,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_findings_ledger
+from coordinator_core.testing import git_setup
+from coordinator_core.ops import reverify_base_measure as rbm
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit import review_edits
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path, record_dir
+from coordinator_core.ops.tests.test_reverify_base_measure_spawns import EXPORT_LAUNCH
 from coordinator_core.session.machinery_paths import share_dir
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -26,7 +28,6 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 SESSION = "sess-e2e"
 PREFIX = "prep-e2e"
 RUN = "ask-20261116T000000-bbbbbb"
-ENGINE_ROOT = Path(__file__).resolve().parents[3]
 
 HEAD_RED = "tests/test_head_red.py::test_red_at_head"
 PEER = "tests/test_peer.py::test_peer_dirty"
@@ -41,19 +42,11 @@ DECLARED_PRE_RUN = "# left in the tree by a halted run\n" + DECLARED_HEAD
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         input=data, capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return out.stdout.decode().strip()
-
-
-def _engine(root: Path, module: str, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONPATH": str(ENGINE_ROOT)}
-    return subprocess.run(
-        [sys.executable, "-m", module, *args], cwd=root, env=env, capture_output=True, text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=300,
-    )
 
 
 @pytest.fixture
@@ -106,15 +99,25 @@ def _reverify(root: Path, base: str, **extra) -> dict:
     )
 
 
-def _measure_files(root: Path, base: str) -> tuple[str, str]:
-    """The two files the reverify prompt saves: base reds via the base-measure CLI, failing-id reds in the export."""
-    done = _engine(root, "coordinator_core.ops.reverify_base_measure", "--sha", base, "--out", "scratch/base.txt", "--", HEAD_RED, PEER)
-    assert done.returncode == 0, done.stderr
+def _measure_files(root: Path, base: str, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """The two files the reverify prompt saves: base reds via the base-measure CLI, failing-id reds in a base-plus-declared export (built here: the engine export-run now runs in the live tree)."""
+    monkeypatch.setattr(rbm, "_LAUNCH", EXPORT_LAUNCH)
+    monkeypatch.chdir(root)
+    assert rbm.main(["--sha", base, "--out", "scratch/base.txt", "--", HEAD_RED, PEER]) == 0
     measured = mr.measured_rev(RUN, [DECLARED], repo_root=root)
     assert measured["paths"] == [DECLARED]
-    ran = _engine(
-        root, "coordinator_core.ops.dispatch_emit.clean_overlay_verify", "--export-run", "--run-id", RUN,
-        "--repo-root", str(root), "--", sys.executable, "-m", "pytest", "-q", "-rf", "-p", "no:cacheprovider", HEAD_RED, PEER,
+    export = root.parent / "clean-export"
+    export.mkdir()
+    archive = subprocess.run(
+        ["git", "-C", str(root), "archive", base], capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    subprocess.run(
+        ["tar", "-x", "-C", str(export)], input=archive, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    (export / DECLARED).write_bytes(DECLARED_PRE_RUN.encode("utf-8"))
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rf", "-p", "no:cacheprovider", HEAD_RED, PEER], cwd=export,
+        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=300,
     )
     assert ran.returncode == 1, ran.stdout + ran.stderr
     trailer = json.dumps({"baseline_export": {"export": "ok", "runner_exit": ran.returncode}})
@@ -131,9 +134,9 @@ def test_without_the_measurements_the_reds_are_neither_pre_existing_nor_peer_dir
     assert [t for e in out["kept"] for t in e["tests"]] == [HEAD_RED]
 
 
-def test_head_red_is_pre_existing_peer_dirt_is_peer_dirt_and_nothing_is_unattributed(world) -> None:
+def test_head_red_is_pre_existing_peer_dirt_is_peer_dirt_and_nothing_is_unattributed(world, monkeypatch) -> None:
     root, base = world
-    base_file, export_file = _measure_files(root, base)
+    base_file, export_file = _measure_files(root, base, monkeypatch)
     out = _reverify(root, base, base_export_path=base_file, export_failing_path=export_file)
     assert out["error"] is None
     assert out["unattributed"] == [] and out["reverted"] == [] and out["unmeasured"] == []

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import session_hub_path
+from coordinator_core.testing import git_setup
 from coordinator_core.codex_runner import workflow as native_agents
 from coordinator_core.ops.dispatch_emit import ask_gate, minted_run, staged_stall
 from coordinator_core.ops.dispatch_emit import op as emit_op
@@ -209,7 +210,7 @@ def real_fire(tmp_path: Path) -> dict:
     main.mkdir()
 
     def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=main, check=True, capture_output=True,
+        git_setup.run(["git", *args], cwd=main, check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")

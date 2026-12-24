@@ -3,16 +3,27 @@ from __future__ import annotations
 
 import getpass
 import os
+import tempfile
 import threading
+import time
+from types import SimpleNamespace
+
+import pytest
 
 from coordinator_core.temp_layout import PYTEST_KEPT_MARKER
 from coordinator_core.warm import pytest_basetemp_sweep as sw
 
 NOW = 1_000_000_000.0
 OLD = NOW - 7 * 3600
-YOUNG = NOW - 3600
+YOUNG = NOW - 600
 DAY = 86400.0
 DEAD_PID = 2_000_000_000
+
+
+def _age(d, mtime):
+    for child in d.iterdir():
+        os.utime(child, (mtime, mtime))
+    os.utime(d, (mtime, mtime))
 
 
 def _mk(tmp_path, name, mtime, lock=None, files=3):
@@ -23,8 +34,13 @@ def _mk(tmp_path, name, mtime, lock=None, files=3):
         (d / "sub" / f"f{i}").write_text("x")
     if lock is not None:
         (d / ".lock").write_text(str(lock))
-    os.utime(d, (mtime, mtime))
+    _age(d, mtime)
     return d
+
+
+def _newer(tmp_path, count=3):
+    """``count`` leftovers newer than OLD, filling the kept places."""
+    return [_mk(tmp_path, f"pytest-{900 + i}", NOW - 2 * 3600 + i) for i in range(count)]
 
 
 def _sweep(tmp_path, alive=lambda pid: False, **kw):
@@ -35,34 +51,173 @@ def _sweep(tmp_path, alive=lambda pid: False, **kw):
     return report, sleeps
 
 
-def test_old_dead_lock_removed_and_young_kept(tmp_path):
-    old = _mk(tmp_path, "pytest-1", OLD, lock=111)
-    young = _mk(tmp_path, "pytest-2", YOUNG, lock=222)
-    report, _ = _sweep(tmp_path)
-    assert not old.exists()
-    assert young.exists()
-    assert report["removed"] == ["pytest-1"]
-    assert report["kept"] == 1
+def _root(tmp_path):
+    return tmp_path / f"pytest-of-{getpass.getuser()}"
 
 
-def test_old_live_pid_dir_is_kept(tmp_path):
-    live = _mk(tmp_path, "pytest-3", OLD, lock=333)
+def test_dead_lock_folder_goes_once_idle_for_the_grace_and_not_before(tmp_path):
+    assert sw.MAX_AGE_SECS <= 3600
+    idle = _mk(tmp_path, "pytest-1", NOW - sw.MAX_AGE_SECS - 1, lock=111)
+    recent = _mk(tmp_path, "pytest-2", YOUNG, lock=222)
+    report, _ = _sweep(tmp_path, keep_newest=0)
+    assert not idle.exists() and recent.exists()
+    assert report == {"removed": ["pytest-1"], "kept": 1, "failed": []}
+
+
+def test_live_pid_folder_is_kept_at_any_age(tmp_path):
+    live = _mk(tmp_path, "pytest-3", NOW - 30 * DAY, lock=333)
+    _newer(tmp_path)
     dead = _mk(tmp_path, "pytest-4", OLD, lock=444)
     _sweep(tmp_path, alive=lambda pid: pid == 333)
     assert live.exists()
     assert not dead.exists()
 
 
-def test_old_dir_without_lock_is_removed(tmp_path):
-    d = _mk(tmp_path, "pytest-5", OLD)
+@pytest.mark.parametrize(
+    "scheme,token_of",
+    [
+        ("posix-ns", lambda secs: str(int(secs * 1e9))),
+        ("win-filetime", lambda secs: str(int((secs + 11_644_473_600) * 1e7))),
+    ],
+)
+def test_a_reused_pid_counts_as_dead_on_both_clocks(tmp_path, monkeypatch, scheme, token_of):
+    monkeypatch.setattr(sw.run_scratch, "proc_start_scheme", lambda: scheme)
+    written = OLD
+    reused = _mk(tmp_path, "pytest-1", written, lock=111)
+    original = _mk(tmp_path, "pytest-2", written, lock=222)
+    rounded = _mk(tmp_path, "pytest-3", written, lock=333)
+    unreadable = _mk(tmp_path, "pytest-4", written, lock=444)
+    starts = {111: token_of(written + 600), 222: token_of(written - 1), 333: token_of(written + 1), 444: None}
+    _sweep(tmp_path, alive=lambda pid: True, proc_start=starts.get, keep_newest=0)
+    assert not reused.exists()
+    assert original.exists() and rounded.exists() and unreadable.exists()
+
+
+@pytest.mark.parametrize("lock", [None, "not-a-pid"])
+def test_unlocked_folder_stays_while_recent_and_goes_when_old(tmp_path, lock):
+    recent = _mk(tmp_path, "pytest-5", YOUNG, lock=lock)
+    old = _mk(tmp_path, "pytest-6", OLD, lock=lock)
+    _sweep(tmp_path, keep_newest=0)
+    assert recent.exists() and not old.exists()
+
+
+def test_a_change_inside_a_direct_child_keeps_a_dead_folder(tmp_path):
+    d = _mk(tmp_path, "pytest-1", OLD, lock=111)
+    os.utime(d / "sub", (NOW - 60, NOW - 60))
+    _sweep(tmp_path, keep_newest=0)
+    assert d.exists()
+
+
+def test_newest_three_leftovers_stay_and_live_folders_use_no_place(tmp_path):
+    dirs = [
+        _mk(tmp_path, f"pytest-{i}", NOW - (10 - i) * DAY, lock=None if i % 2 else 100 + i)
+        for i in range(5)
+    ]
+    live = [_mk(tmp_path, f"pytest-{i}", NOW - DAY, lock=333) for i in (7, 8, 9)]
+    _sweep(tmp_path, alive=lambda pid: pid == 333)
+    assert [d.exists() for d in dirs] == [False, False, True, True, True]
+    assert all(d.exists() for d in live)
+
+
+def test_a_cut_short_deletion_takes_no_place_and_is_finished_later(tmp_path, monkeypatch):
+    kept = _newer(tmp_path)
+    doomed = _mk(tmp_path, "pytest-1", OLD)
+
+    def cut(*a, **k):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(sw, "_rmtree_bounded", cut)
     _sweep(tmp_path)
+    monkeypatch.undo()
+    assert not doomed.exists()
+    assert len(list(_root(tmp_path).glob("reaping-pytest-1-*"))) == 1
+    report, _ = _sweep(tmp_path)
+    assert not list(_root(tmp_path).glob("reaping-*"))
+    assert all(d.exists() for d in kept)
+    assert report["kept"] == 3
+
+
+@pytest.mark.parametrize("change", ["written", "locked"])
+def test_state_is_read_again_just_before_a_folder_is_deleted(tmp_path, change):
+    first = _mk(tmp_path, "pytest-2", OLD + 60)
+    second = _mk(tmp_path, "pytest-1", OLD)
+
+    def alive(pid):
+        return pid == 333
+
+    def during_first_deletion(_secs):
+        if change == "written":
+            os.utime(second / "sub", (NOW - 1, NOW - 1))
+        else:
+            (second / ".lock").write_text("333")
+
+    sw.sweep_once(temp_root=str(tmp_path), now=NOW, pid_alive=alive, sleep=during_first_deletion, keep_newest=0)
+    assert not first.exists()
+    assert second.exists()
+
+
+def test_pytest_garbage_folders_go_once_idle(tmp_path):
+    old = _mk(tmp_path, "garbage-0a1b-2c3d", OLD)
+    recent = _mk(tmp_path, "garbage-ffff", YOUNG)
+    _sweep(tmp_path)
+    assert not old.exists() and recent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs a privilege on Windows")
+def test_no_link_is_followed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("x")
+    os.utime(outside, (OLD, OLD))
+    d = _mk(tmp_path, "pytest-1", OLD)
+    os.symlink(outside, d / "link")
+    os.utime(d / "link", (OLD, OLD), follow_symlinks=False)
+    os.utime(d, (OLD, OLD))
+    os.symlink(outside, _root(tmp_path) / "pytest-2")
+    _sweep(tmp_path, keep_newest=0)
     assert not d.exists()
+    assert (outside / "precious").exists()
+
+
+def test_start_sweeper_with_no_arguments_clears_dead_folders_and_keeps_the_rest(tmp_path, monkeypatch):
+    from coordinator_core import quiet_window
+    from coordinator_core.warm import breadcrumb
+
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(breadcrumb, "svc_dir", lambda *a, **k: tmp_path / "service" / "svc")
+    monkeypatch.setattr(quiet_window, "held", lambda work, now=None: None)
+
+    class OneSweep(threading.Event):
+        def wait(self, timeout=None):
+            if timeout:
+                self.set()
+
+    monkeypatch.setattr(sw, "threading", SimpleNamespace(Thread=threading.Thread, Event=OneSweep))
+    monkeypatch.setattr(sw, "sweep_coordinator_roots", lambda **_kw: {"removed": [], "failed": []})
+
+    now = time.time()
+    dead = [_mk(temp, f"pytest-{i}", now - (10 - i) * DAY, lock=DEAD_PID) for i in range(5)]
+    own_start = sw.run_scratch.proc_start(os.getpid())
+    live = _mk(temp, "pytest-20", now - 20 * DAY, lock=os.getpid())
+    if own_start:
+        at = sw._start_epoch_secs(own_start) + 1
+        os.utime(live / ".lock", (at, at))
+    recent = _mk(temp, "pytest-21", now - 60)
+    written = _mk(temp, "pytest-22", now - 20 * DAY, lock=DEAD_PID)
+    os.utime(written / "sub", (now, now))
+
+    sw.start_sweeper().join(timeout=30)
+
+    assert [d.exists() for d in dead] == [False, False, False, False, True]
+    assert live.exists() and recent.exists() and written.exists()
 
 
 def test_non_basetemp_names_are_untouched(tmp_path):
     other = _mk(tmp_path, "keep-me", OLD)
     current = _mk(tmp_path, "pytest-current", OLD)
-    _sweep(tmp_path)
+    _sweep(tmp_path, keep_newest=0)
     assert other.exists() and current.exists()
 
 
@@ -71,8 +226,8 @@ def test_deletes_pause_between_batches(tmp_path):
     d = tmp_path / f"pytest-of-{getpass.getuser()}" / "pytest-6"
     for i in range(5):
         (d / f"extra{i}").write_text("x")
-    os.utime(d, (OLD, OLD))  # creating children bumped mtime; restore age
-    _, sleeps = _sweep(tmp_path, batch_size=2)
+    _age(d, OLD)  # creating children bumped mtime; restore age
+    _, sleeps = _sweep(tmp_path, batch_size=2, keep_newest=0)
     assert not d.exists()
     assert len(sleeps) >= 3
 
@@ -89,9 +244,13 @@ def test_failure_is_caught_and_reported(tmp_path, monkeypatch):
         raise OSError("locked")
 
     monkeypatch.setattr(sw, "_rmtree_bounded", boom)
-    report, _ = _sweep(tmp_path)
+    other = _mk(tmp_path, "pytest-8", OLD, files=0)
+    (other / "sub").rmdir()
+    os.utime(other, (OLD, OLD))
+    report, _ = _sweep(tmp_path, keep_newest=0)
     assert report["failed"] == ["pytest-7"]
-    assert d.exists()
+    assert report["removed"] == ["pytest-8"]
+    assert not d.exists() and list(_root(tmp_path).glob("reaping-pytest-7-*"))
 
 
 def test_loop_sweeps_at_start_then_waits_interval(tmp_path, monkeypatch):

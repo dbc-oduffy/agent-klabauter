@@ -95,6 +95,7 @@ def test_verdict_stays_deny_for_the_admitted_caller(box):
 
 def test_unpatched_policy_point_keeps_the_class_floor_and_demotes_the_rest(box, monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-BASH-WRITE", "strict")
     monkeypatch.setattr(doctrine, "feature_enabled", lambda name: True)
     monkeypatch.setattr(doctrine, "_is_onboarding_write", lambda *a, **k: False)
     monkeypatch.setattr(doctrine, "sentinel_present", lambda cwd, targets=(): False)
@@ -106,3 +107,13 @@ def test_unpatched_policy_point_keeps_the_class_floor_and_demotes_the_rest(box, 
     result = doctrine.check(other, [_SURFACE])
     assert isinstance(result, dict)
     assert result["hookSpecificOutput"].get("permissionDecision") != "deny"
+
+
+@pytest.fixture(autouse=True)
+def _strict_doctrine_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctrine guards read only their own per-guard level (default warn); these tests assert the deny."""
+    from coordinator_core import machine_profile
+
+    for name in ("EDITS", "BASH-WRITE"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-" + name, "strict")
+    machine_profile.reset_cache()

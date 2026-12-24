@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import scope
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workstream_complete import close_residue as cr
@@ -20,7 +21,7 @@ SID = "sid-mine"
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

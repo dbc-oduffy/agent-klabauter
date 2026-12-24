@@ -82,13 +82,13 @@ _PLUMBING_UNRECOGNIZED_CMD = "xargs -n1 stat | head -n 20"
 _PLUMBING_SINGLE_PROCESS_CMD = "docker ps | head -n 20"
 
 
-def _payload(command):
+def _payload(command, cwd="/repo"):
     return json.dumps(
         {
             "tool_name": "Bash",
             "tool_input": {"command": command},
             "session_id": "sess1",
-            "cwd": "/repo",
+            "cwd": str(cwd),
         }
     )
 
@@ -161,21 +161,29 @@ class TestMultiprobeBannerChainReachability:
 
 
 class TestPlumbingAndLoopsChainReachability:
-    def test_fully_recognized_shape_windows_auto_rewrite_wins(self):
+    def test_fully_recognized_shape_windows_auto_rewrite_wins(self, tmp_path):
+        # The rewrite reads `find .` against the session folder, so that folder must exist.
+        (tmp_path / "a.txt").write_text("x", encoding="utf-8")
         out = evaluate_payload_json(
-            _payload(_PLUMBING_CONFIRMED_CMD), host_is_windows=True
+            _payload(_PLUMBING_CONFIRMED_CMD, tmp_path), host_is_windows=True
         )
         assert _decision(out) == "allow"
         assert "updatedInput" in out["hookSpecificOutput"]
 
-    def test_fully_recognized_shape_override_set_no_deny(self):
+    def test_unresolvable_find_root_is_not_rewritten(self, tmp_path):
+        out = evaluate_payload_json(
+            _payload(_PLUMBING_CONFIRMED_CMD, tmp_path / "absent"), host_is_windows=True
+        )
+        assert out is None
+
+    def test_fully_recognized_shape_override_set_no_deny(self, tmp_path):
         import os
 
         prior = os.environ.get("COORDINATOR_ALLOW_HEAD_TAIL_PLUMBING")
         os.environ["COORDINATOR_ALLOW_HEAD_TAIL_PLUMBING"] = "1"
         try:
             out = evaluate_payload_json(
-                _payload(_PLUMBING_CONFIRMED_CMD), host_is_windows=True
+                _payload(_PLUMBING_CONFIRMED_CMD, tmp_path), host_is_windows=True
             )
         finally:
             if prior is None:
@@ -199,9 +207,9 @@ class TestPlumbingAndLoopsChainReachability:
         )
         assert out is None
 
-    def test_macos_leg_never_denies(self):
+    def test_macos_leg_never_denies(self, tmp_path):
         out = evaluate_payload_json(
-            _payload(_PLUMBING_CONFIRMED_CMD), host_is_windows=False
+            _payload(_PLUMBING_CONFIRMED_CMD, tmp_path), host_is_windows=False
         )
         assert out is None or _decision(out) != "deny"
 
@@ -240,6 +248,14 @@ def _fire_rows():
                 "refuse-unrecordable-detached-spawn",
                 "refuse-unrecordable-detached-spawn-fire",
                 "nohup $CMD &",
+                True,
+                dispatch.GuardBand.CONFINEMENT_DENY,
+                False,
+            ),
+            corpus.CorpusRow(
+                "block-doctrine-guard-lowering",
+                "block-doctrine-guard-lowering-fire",
+                "machine-local set coordinator.guard_level.guard-doctrine-surface-edits warn",
                 True,
                 dispatch.GuardBand.CONFINEMENT_DENY,
                 False,

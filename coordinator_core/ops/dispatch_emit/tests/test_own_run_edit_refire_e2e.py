@@ -42,7 +42,7 @@ def _readiness_plan(repo):
         "census:\n  - question: q\n    command: echo a\n    result: '1'\n"
         "capabilities: []\nanchor_premises: []\n"
         f"sizing_object: {REL}\n"
-        f"prime_exit_criterion:\n  statement: the op reports per class\n  derived_from: {REL}\n"
+        f"prime_exit_criterion:\n  statement: \"`coordinator-invoke plan.prep_gate` reports per class; `python -m pytest tests/test_x.py` passes\"\n  derived_from: {REL}\n"
         "---\n\n# Fixture\n\n## Tasks\n\n```yaml plan-tasks\n" + _SPINE + "```\n",
         encoding="utf-8",
     )

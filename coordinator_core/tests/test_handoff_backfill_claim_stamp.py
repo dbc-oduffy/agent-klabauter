@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import coordinator_core.ops.handoff_backfill_claim_stamp  # noqa: F401 — fires @register_op
 from coordinator_core.frontmatter.primitives import read_fm_field, read_fm_field_unquoted, split_frontmatter
@@ -61,7 +62,7 @@ class _Repo:
         self.root = root
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(self.root), capture_output=True, check=True,
             **no_console_creationflags(),
         )
@@ -128,7 +129,7 @@ def repo(tmp_path) -> _Repo:
     root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(root), capture_output=True, check=True,
             **no_console_creationflags(),
         )

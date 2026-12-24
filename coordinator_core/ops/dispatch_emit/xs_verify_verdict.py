@@ -10,6 +10,8 @@ from coordinator_core.ops.dispatch_emit.xs_review_waiver import xs_falsifier_ran
 
 OP_NAME = "dispatch.xs_verify_verdict"
 _DEFAULT_COMMAND = "verify.host_test_leg"
+#: Test-leg statuses that count as a pass; a skipped test is not a failure.
+_PASS_STATUSES = ("pass", "pass-with-skips")
 _JUDGE_REASON = "XS host test leg and review passed"
 #: A code-touching XS run with no scoped test target: a refire re-derives the same empty target set.
 NO_TARGET_WHY = "the XS run names no scoped test target (set test_targets in the run sizing)"
@@ -85,7 +87,7 @@ def _verify(params: dict) -> dict:
     judged = bool(params.get("judged"))
     passed = bool(
         tests is not None
-        and tests.get("status") == "pass"
+        and tests.get("status") in _PASS_STATUSES
         and _num(tests.get("tests_run")) > 0
         and _num(tests.get("tests_failed") or 0) == 0
     )
@@ -152,7 +154,7 @@ def _verify(params: dict) -> dict:
         why = NO_TARGET_WHY
     elif tests is None:
         why = "the scoped test leg returned no result"
-    elif tests.get("status") != "pass":
+    elif tests.get("status") not in _PASS_STATUSES:
         why = f"scoped tests {tests.get('status')}"
     elif not _num(tests.get("tests_run")) > 0:
         why = "scoped tests ran zero tests"
@@ -162,7 +164,10 @@ def _verify(params: dict) -> dict:
         why = "review left unapplied or failing findings"
     command = _text((tests or {}).get("command"), _DEFAULT_COMMAND)
     verdict["items"] = [
-        {"id": i, "status": "not_met", "wired": False, "command": command, "observed": why, "evidence": why}
+        {
+            "id": i, "status": "not_met", "wired": False, "command": command,
+            "observed": why, "evidence": why, "remaining": [why],
+        }
         for i in owed
     ]
     if judged:

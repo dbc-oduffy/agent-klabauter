@@ -12,6 +12,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -155,7 +156,7 @@ def test_spinoff_workstream_resolves_through_the_cli() -> None:
     mocks at the point of use.
     """
     with tempfile.TemporaryDirectory(prefix="coordinator-doc-new-spinoff-workstream-cli-") as tmp_repo:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", "-q", tmp_repo],
             capture_output=True,
             text=True,

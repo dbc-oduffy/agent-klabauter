@@ -7,6 +7,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("_claim_path_never_reaches_real_origin")]
 
@@ -97,7 +98,7 @@ def test_memo_class_against_a_local_bare_remote_lands_its_claim_ref_only_on_the_
     flags = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
 
     def git(cwd, *args):
-        subprocess.run(
+        git_setup.run(
             ["git", *flags, *args], cwd=str(cwd), check=True, capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

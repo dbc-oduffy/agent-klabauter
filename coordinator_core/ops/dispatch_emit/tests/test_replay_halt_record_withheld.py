@@ -86,8 +86,9 @@ def test_halt_record_does_not_commit_another_runs_withheld_untracked_file(tmp_pa
         repo_root=root / ".git",
     )
 
-    assert out.get("committed") is True, out
-    landed = _git(root, "show", "--name-only", "--format=", out["sha"]).splitlines()
+    # LIVE_CELL is declared here and left out, so the reply is the records-only "not landed" one.
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    landed = _git(root, "show", "--name-only", "--format=", out["halt_commit"]["sha"]).splitlines()
     assert LIVE_CELL not in landed, f"halt-record committed {LIVE_CELL} held by {HALTED_RUN}: {landed}"
 
 

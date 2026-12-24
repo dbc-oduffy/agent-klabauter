@@ -13,6 +13,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     _RESUME_REVIEW_PATHS_JS,
     _RESUME_REVIEW_SLICE_FILTER_JS,
     _RESUME_SLICE_IDS_FN,
+    _SHARED_REVIEW_THUNKS,
     compose_ask_script,
 )
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _ratio_kw
@@ -111,6 +112,7 @@ const _prepLeg = '', _codeReviewOwed = false, _briefPrecedenceTail = '';
 const _planRel = 'p.md', _sizingRel = 's.yaml', _SESSION_ID = 'sid', _deliveryNotes = null, _reviewPaths = ['a.py'];
 const _manifest = { rows: Array.from({ length: 9 }, (_, i) => ({ id: 'R' + i })) };
 const _ragGate = async () => {};
+const _cancelCheck = async () => {};
 const _gateEvidence = null;
 const _gate = %(gate)s;
 const _reusePhase = (n) => !_halted && Array.isArray(_gate.resume_phases?.reuse) && _gate.resume_phases.reuse.includes(n);
@@ -146,6 +148,8 @@ def _run_wave(gate: dict) -> dict:
     script = _compose()
     consts = "\n".join(re.findall(r"^\s*const _[A-Z]{2}\d+ =.*;$", script, flags=re.M))
     consts += "\n" + "\n".join(re.findall(r"^const _SCH = `.*`;$", script, flags=re.M))
+    thunks = "|".join(fn for _, fn in _SHARED_REVIEW_THUNKS)
+    consts += "\n" + "\n".join(re.findall(rf"^\s*const (?:{thunks}) = .*;$", script, flags=re.M))
     start = script.index(_WAVE_START)
     end_at = script.index(_WAVE_END)
     region = script[start: script.index("\n", end_at)]
@@ -158,7 +162,7 @@ def _run_wave(gate: dict) -> dict:
 
 def _resumed_gate():
     return {
-        "arm": "s",
+        "arm": "m",
         "resume_phases": {"reuse": ["size"], "rerun": ["review"], "verdicts": {"review": {"wave": _THREE}}},
     }
 
@@ -171,8 +175,14 @@ def test_resumed_wave_spawns_one_reviewer_told_to_review_only_the_blocked_slice(
 
 
 def test_fresh_wave_spawns_a_reviewer_per_group_and_reviews_every_slice() -> None:
-    got = _run_wave({"arm": "s"})
+    got = _run_wave({"arm": "m"})
     assert got["halted"] is None
     assert [c["only"] for c in got["calls"]] == [None, None, None]
     assert sorted(i for c in got["calls"] for i in c["ids"]) == ["s1", "s2", "s3"]
     assert sorted(got["wave"]) == ["s1", "s2", "s3"]
+
+
+def test_fresh_small_arm_wave_spawns_one_reviewer_for_every_slice() -> None:
+    got = _run_wave({"arm": "s"})
+    assert got["halted"] is None
+    assert got["calls"] == [{"i": 0, "n": 1, "ids": ["s1", "s2", "s3"], "only": None}]

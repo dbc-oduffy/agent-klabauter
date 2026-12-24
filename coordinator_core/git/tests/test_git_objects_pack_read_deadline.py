@@ -141,6 +141,7 @@ def test_alternates_share_one_wall_not_one_each(monkeypatch, tmp_path: Path, _sh
 
     monkeypatch.setattr(go, "_read_local_object", slow_local)
     monkeypatch.setattr(go, "_alternate_common_dirs", lambda c: [tmp_path / "a1", tmp_path / "a2"])
+    token = go._NO_INNER_RETRY.set(True)  # one attempt, so the bound below counts walls per read
     t0 = time.monotonic()
     try:
         with pytest.raises(go.PackReadDeadline):
@@ -150,6 +151,7 @@ def test_alternates_share_one_wall_not_one_each(monkeypatch, tmp_path: Path, _sh
         assert go._object_cache_get((str(tmp_path), "a" * 40)) is go._CACHE_MISS
     finally:
         release.set()
+        go._NO_INNER_RETRY.reset(token)
 
 
 def test_nested_read_object_runs_inline_inside_the_wall(monkeypatch, tmp_path: Path, _short_wall) -> None:

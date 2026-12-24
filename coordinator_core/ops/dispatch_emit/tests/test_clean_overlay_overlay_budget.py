@@ -99,7 +99,7 @@ def test_the_pre_child_deadline_is_typed_overlay(tmp_path: Path, monkeypatch) ->
 
 def test_a_verify_whose_overlay_times_out_carries_an_overlay_cause(tmp_path: Path, monkeypatch) -> None:
     @contextmanager
-    def lock(*_a, **_k):
+    def checkout(root, run_id, paths, leg=None, argv=(), overrides=None):
         yield tmp_path
 
     def timed_out(*_a, **_k):
@@ -107,7 +107,7 @@ def test_a_verify_whose_overlay_times_out_carries_an_overlay_cause(tmp_path: Pat
 
     monkeypatch.setattr(cov, "config_excluded_seeds", lambda root, seeds: (seeds, ()))
     monkeypatch.setattr(cov, "is_foreign", lambda _root: False)
-    monkeypatch.setattr(cov, "_mirror_lock", lock)
+    monkeypatch.setattr(cov, "clean_export", checkout)
     monkeypatch.setattr(cov, "_commit_sha", timed_out)
     outcome = cov._verify_seeds(tmp_path, _RUN, "abc", ("tests/test_a.py",))
     assert outcome.verdict == "inconclusive"

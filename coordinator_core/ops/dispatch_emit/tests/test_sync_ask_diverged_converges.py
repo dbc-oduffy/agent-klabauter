@@ -77,7 +77,8 @@ def test_a_sync_ask_on_a_clean_diverged_branch_arms_then_the_effected_close_conv
 
     gate = _fire_gate(root)
 
-    assert LAND_REF_REFUSAL not in str(gate)
+    assert gate["land_ref"]["state"] == upstream_behind.DIVERGED and gate["land_ref"]["remedy"]
+    assert LAND_REF_REFUSAL not in str({k: v for k, v in gate.items() if k != "land_ref"})
     assert git(root, "rev-parse", "HEAD") == head
 
     closed = effected._handler({"run_id": RUN, "effect": "synced the land ref"}, root)
@@ -98,7 +99,8 @@ def test_a_sync_ask_on_a_conflicting_diverged_branch_closes_with_a_diverged_rece
 
     gate = _fire_gate(root)
 
-    assert LAND_REF_REFUSAL not in str(gate)
+    assert gate["land_ref"]["state"] == upstream_behind.DIVERGED and gate["land_ref"]["remedy"]
+    assert LAND_REF_REFUSAL not in str({k: v for k, v in gate.items() if k != "land_ref"})
 
     closed = effected._handler({"run_id": RUN, "effect": "sync attempted"}, root)
 

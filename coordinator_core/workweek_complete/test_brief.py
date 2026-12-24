@@ -26,8 +26,6 @@ import pytest
 
 from coordinator_core.workweek_complete import brief as wwc_brief
 
-backfill_scan = wwc_brief.backfill_scan
-
 
 def test_step2_directive_repointed_at_validate_gate_fast_subcommand() -> None:
     directive = next(
@@ -205,10 +203,8 @@ def test_header_without_a_dated_anchor_keeps_the_concluding_ceremony(
 
 
 @pytest.fixture(autouse=True)
-def _no_git_scan(monkeypatch) -> None:
-    from coordinator_core.ops.workday_complete_backfill_scan import GapScan
-
-    monkeypatch.setattr(wwc_brief.backfill_scan, "scan", lambda root, *a, **k: GapScan())
+def _no_missed_days(monkeypatch) -> None:
+    monkeypatch.setattr(wwc_brief.changelog_ops, "missed_days", lambda root, **k: {})
 
 
 def _write_dailies(tmp_path: Path, *names: str) -> None:
@@ -268,26 +264,21 @@ def test_catch_up_archive_detail_names_the_week_and_the_invocation_detail_names_
 
 
 def test_catch_up_lead_reports_the_daily_gap_count(monkeypatch, tmp_path: Path) -> None:
-    from coordinator_core.ops.workday_complete_backfill_scan import GapRow, GapScan
-
-    rows = [GapRow("2026-10-01", 2, "a", "b"), GapRow("2026-10-02", 1, "c", "d")]
     calls = []
 
-    def scan(root, *args, **kwargs):
-        calls.append((root, args, kwargs))
-        return GapScan(rows, ["2026-08-01", "2026-08-05"])
+    def missed(root, **kwargs):
+        calls.append((root, kwargs))
+        return {"2026-08-01": [], "2026-10-01": [], "2026-10-02": []}
 
-    monkeypatch.setattr(wwc_brief.backfill_scan, "scan", scan)
+    monkeypatch.setattr(wwc_brief.changelog_ops, "missed_days", missed)
     _, env = _brief_at(monkeypatch, tmp_path, "2026-09-28", datetime(2026, 10, 14, 10, 0), catch_up=True)
-    assert calls == [(tmp_path.as_posix(), (), {"today": "2026-10-14"})]
-    assert "Daily backfill-scan gaps: 2 day(s) plus 2 older (2026-08-01..2026-08-05)." in env["narration"]
+    assert calls == [(tmp_path, {"today": "2026-10-14"})]
+    assert env["missed_days"] == ["2026-08-01", "2026-10-01", "2026-10-02"]
+    assert "Missed changelog days: 3 (2026-08-01..2026-10-02)." in env["narration"]
     _, concluding = _brief_at(
         monkeypatch, tmp_path, "2026-10-12", datetime(2026, 10, 16, 10, 0)
     )
-    assert "backfill-scan gaps" not in concluding["narration"]
-
-
-_REAL_GAP_SCAN = backfill_scan.scan
+    assert "Missed changelog days" not in concluding["narration"]
 
 
 def test_catch_up_step_cost_row_exists() -> None:

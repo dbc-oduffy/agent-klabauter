@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.handoff_transition as ht
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_BATON_FILE
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ SUCCESSOR = "state/handoffs/20261218-successor.md"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=15,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),
     )

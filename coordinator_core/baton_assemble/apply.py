@@ -2823,6 +2823,18 @@ def _scoped_commit(repo_root: Path, artifact_rel_path: str, kind: str, basename:
     return apply_base.scoped_commit(repo_root, artifact_rel_path, message, _run_git)
 
 
+def _scratch_citation_advisory(root: Path, artifact_rel_path: str) -> Optional[str]:
+    """The scratch-citation advisory for the artifact as it sits on disk; None when
+    it cites nothing or cannot be read."""
+    from coordinator_core.session import scratch_citations
+
+    try:
+        text = (root / artifact_rel_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return scratch_citations.advisory(artifact_rel_path, text, root)
+
+
 def _cleanup_orphan_on_commit_pipeline_error(root: Path, artifact_rel_path: str) -> None:
     """Removes the just-scaffolded (and, for spinoff, already-stamped)
     successor artifact when `_scoped_commit` raises AFTER every directive
@@ -3265,6 +3277,9 @@ def apply(
                         "sha": report["commit_sha"],
                     }
                 )
+        report["scratch_citations"] = _scratch_citation_advisory(root, committed_artifact_path)
+        if report["scratch_citations"]:
+            print(report["scratch_citations"], file=sys.stderr)
         # Present unconditionally, including as [] -- an absent key would leave
         # "this run committed nothing" and "this report does not say" the same
         # read, which is the ambiguity this field exists to remove.

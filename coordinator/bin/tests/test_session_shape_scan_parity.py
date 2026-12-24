@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -400,7 +401,7 @@ CASES = {
 
 def _init_repo(root: Path, *, seed_started_at: bool) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "init", "-q"],
         check=True,
         capture_output=True,

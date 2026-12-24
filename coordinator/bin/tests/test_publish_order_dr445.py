@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -36,7 +37,7 @@ _END_OF_RUN_GATE_NAMES = (
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(root),
         capture_output=True,

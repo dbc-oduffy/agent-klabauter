@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import research_close
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import op as op_module, rag_use
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import is_mechanical
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
@@ -64,7 +65,7 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
     for batch in BATCHES:
         (r / f"scratch/run/batch-{batch}.json").write_text("{}", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"]):
-        subprocess.run(["git", *args], cwd=r, check=True, capture_output=True, creationflags=_NOWIN)
+        git_setup.run(["git", *args], cwd=r, check=True, capture_output=True, creationflags=_NOWIN)
     return r
 
 

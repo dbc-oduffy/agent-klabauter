@@ -74,6 +74,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import log_append as _log_append
+from coordinator_core.testing import git_setup
 from coordinator_core.distill import manifest_schema as _schema
 from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_apply_disposal import (
@@ -116,7 +117,7 @@ def _run(coro):
 
 
 def _git(*args: str, cwd: Path) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,

@@ -30,6 +30,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -154,6 +155,8 @@ def _parser() -> argparse.ArgumentParser:
 
 # (stderr, stdout) of each `_pytest` child since the last `_cwd_phase` start; the CLI runs one phase at a time.
 _RAW: list[tuple[str, str]] = []
+#: `{node id: outcome}` of the current leg; stored beside its verdict, never part of the result.
+_NODE_OUTCOMES: dict[str, str] = {}
 #: The run's repo root, set by `run`; the interpreter pin is read from it.
 _LEG_ROOT: list[Path] = []
 #: The interpreter the last pytest of this leg ran under; `_tally` records it as `interpreter`.
@@ -337,6 +340,57 @@ _EXACT_PIN: "contextvars.ContextVar[Optional[tuple[str, ...]]]" = contextvars.Co
 _EXACT_NOT_RUN: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("test_leg_exact_not_run", default=None)
 
 
+class _Fire:
+    """One invocation's credit identity (`run_id`, `fire` id) and the files it has credited, keyed by path."""
+
+    def __init__(self, run_id: str, fire: str) -> None:
+        self.run_id, self.fire = run_id, fire
+        self.credited: dict[str, dict] = {}
+
+    def add(self, entries: Sequence[dict]) -> None:
+        self.credited.update({e["file"]: e for e in entries})
+
+
+#: The fire of the `main` in flight; unset without a run id, and then nothing is credited or recorded.
+_FIRE: "contextvars.ContextVar[Optional[_Fire]]" = contextvars.ContextVar("test_leg_fire", default=None)
+
+
+def _take_fire(root: Path, run_id: Optional[str]) -> Optional[_Fire]:
+    """The run's next fire; None without a run id or when the counter cannot be stored."""
+    if not run_id:
+        return None
+    from coordinator_core.testing import leg_credit
+
+    fire = leg_credit.next_fire(root, run_id)
+    return _Fire(run_id, fire) if fire else None
+
+
+def _forget_fire_credit(root: Path) -> None:
+    """Drop the credit the fire in flight used and stored: a pass that read a peer's edit is no proof for a later fire."""
+    fire = _FIRE.get()
+    if fire is None:
+        return
+    from coordinator_core.testing import leg_credit
+
+    fire.credited.clear()
+    store = leg_credit._store_path(root, fire.run_id)
+    if store is None:
+        return
+    data = leg_credit._read_store(store)
+    kept = {k: e for k, e in data["entries"].items() if not (isinstance(e, dict) and e.get("fire") == fire.fire)}
+    if len(kept) != len(data["entries"]):
+        leg_credit._write_store(store, {**data, "entries": kept})
+
+
+def _stamp_credited(result: dict) -> None:
+    """`credited_files` and `tests_credited` for the fire's credited files; neither key when there are none."""
+    fire = _FIRE.get()
+    if fire is None or not fire.credited:
+        return
+    result["credited_files"] = list(fire.credited.values())
+    result["tests_credited"] = sum(e["passed"] for e in fire.credited.values())
+
+
 def _exact_pin_for_leg(cwd: Path, run_id: Optional[str]) -> Optional[tuple[str, ...]]:
     """The run's exact test list, paths relative to `cwd`; None only when the run has no pin. The pin is read
     from the checkout that holds the run's record, as `_leg_declared_targets` does, so a sub-project `cwd`
@@ -439,11 +493,11 @@ def _undeclared_selected_paths(root: Path, run_id: Optional[str], dropped: Seque
     a file the run needs but never declared writing. Empty with no `run_id` or no readable manifest."""
     if not run_id:
         return set()
-    selected = {_file_part(t).replace("\\", "/") for t in _declared_test_targets(root, run_id)}
-    written = {w.replace("\\", "/") for w in _declared_writes(root, run_id)}
+    selected = {posixpath.normpath(_file_part(t).replace("\\", "/")) for t in _declared_test_targets(root, run_id)}
+    written = {posixpath.normpath(w.replace("\\", "/")) for w in _declared_writes(root, run_id)}
     return {
         p for p in (str(d["path"]).replace("\\", "/") for d in dropped)
-        if _file_part(p) in selected and p not in written
+        if posixpath.normpath(_file_part(p)) in selected - written
     }
 
 
@@ -452,14 +506,17 @@ def _stamp_selected_test_missing(
 ) -> None:
     """Indeterminate verdict: a selected test is absent at the measured tree. One `selected-test-missing: <path>`
     detail per path, or `undeclared run write: <path>` when the run selects that path and no row declares it;
-    never `pass`, never a test failure."""
+    one of those makes the cause `overlay_incomplete`, whose remedy is to declare the path. Never `pass`, never
+    a test failure."""
     lines = [
         f"{UNDECLARED_RUN_WRITE_PREFIX}{d['path']}"
         if str(d["path"]).replace("\\", "/") in undeclared else f"selected-test-missing: {d['path']}"
         for d in dropped
     ]
     result["status_after"] = "indeterminate"
-    result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_SELECTED_TEST_MISSING
+    result[ltt.ZERO_RUN_CAUSE_KEY] = (
+        cov.OVERLAY_INCOMPLETE if any(ln.startswith(UNDECLARED_RUN_WRITE_PREFIX) for ln in lines)
+        else ltt.ZERO_RUN_SELECTED_TEST_MISSING)
     result["summary"] = "; ".join(lines)
     result["failing_detail"] = [*result.get("failing_detail", []),
                                 *({"node_id": "test_leg_run", "message": ln} for ln in lines)]
@@ -1161,6 +1218,8 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
         cause = ltt.ZERO_RUN_KILLED
     elif rc == 0 or rc == 5:
         cause = ltt.ZERO_RUN_EMPTY
+    elif cov.zero_run_cause("\n".join(lines)) == ltt.ZERO_RUN_PACK_READ_STALL:
+        cause = ltt.ZERO_RUN_PACK_READ_STALL
     elif rc == 4 and cov.first_setup_error("\n".join(lines)):
         cause = ltt.ZERO_RUN_COLLECTION
     elif any(_PATH_NOT_FOUND.search(ln) for ln in lines):
@@ -1504,12 +1563,31 @@ def _cwd_phase(targets: list[str], cwd: str, left, all_reds: dict, shown: dict,
     shared maps. The targets run as sequential legs sized to the cap (`leg_batch`); over-cap files land in
     `batch["slow"]`."""
     _RAW.clear()
-    rc, lines, info = leg_batch.run_legs(targets, cwd, _pytest, left, TEST_LEG_MINUTES_BUDGET * 60.0,
-                                         temp_layout.fleet_temp_root() / "test-leg" / scoped_pytest.new_run_slug())
+    fire, credit = _FIRE.get(), None
+    # invariant: a pass that serves files at other bytes neither uses nor records credit, whose digest is the worktree's.
+    if fire is not None and _LEG_ROOT and not _BYTES_PLAN.get("served"):
+        from coordinator_core.testing import leg_credit
+
+        root = _LEG_ROOT[0]
+        py = _RAN_PY[0] if _RAN_PY else _python(root)
+        _RAN_PY[:] = [py]
+        credit = leg_credit.for_run(root, Path(cwd), fire.run_id, fire.fire,
+                                    [py, *_PYTEST, *_ALL_MARKERS, *_timeout_flags(py)])
+    try:
+        rc, lines, info = leg_batch.run_legs(targets, cwd, _pytest, left, TEST_LEG_MINUTES_BUDGET * 60.0,
+                                             temp_layout.fleet_temp_root() / "test-leg" / scoped_pytest.new_run_slug(),
+                                             credit=credit)
+    except leg_batch.LegTimeout as exc:
+        if fire is not None:
+            fire.add(exc.credit.get("credited", ()))
+        raise
+    if fire is not None:
+        fire.add(info.get("credited", ()))
     stderr, stdout = "\n".join(e for e, _ in _RAW if e), "".join(o for _, o in _RAW)
     if batch is not None:
         batch.setdefault("slow", []).extend(info["slow"])
         batch.setdefault("missing", []).extend(info.get("missing", ()))
+        batch.setdefault("outcomes", {}).update(info.get("outcomes", {}))
     found = _reds(lines)
     kept, non = _split_not_a_test(list(found))
     red_non.extend(non)
@@ -1524,6 +1602,15 @@ def _rootdir_groups(targets: Sequence[str], tree: Path) -> dict[Path, list[str]]
     if any(t.startswith("-") for t in targets):
         return {tree: list(targets)}
     return tpr.group_by_rootdir(tree, targets)
+
+
+def _repo_node_id(node: str, group: Path, tree: Path) -> str:
+    """`node` repo-relative. Trap: a reporter nodeid is relative to pytest's rootdir, which can sit above the
+    group directory the run started in (a `conftest.py` there, the ini higher up)."""
+    path = node.split("::", 1)[0]
+    inside = (d for d in (group, *group.parents) if d == tree or tree in d.parents)
+    base = next((d for d in inside if (d / path).is_file()), group)
+    return node if base == tree else f"{base.relative_to(tree).as_posix()}/{node}"
 
 
 def _rooted_phase(targets: list[str], run_cwd: str, left, all_reds: dict, shown: dict,
@@ -1552,6 +1639,8 @@ def _rooted_phase(targets: list[str], run_cwd: str, left, all_reds: dict, shown:
         if batch is not None:
             batch.setdefault("slow", []).extend(g_batch.get("slow", []))
             batch.setdefault("missing", []).extend(prefix + n for n in g_batch.get("missing", ()))
+            batch.setdefault("outcomes", {}).update(
+                {_repo_node_id(n, rootdir, tree): v for n, v in g_batch.get("outcomes", {}).items()})
         all_reds.update({prefix + n: v for n, v in g_reds.items()})
         shown.update({prefix + n: v for n, v in g_shown.items()})
         red_non.extend(prefix + n for n in g_non)
@@ -1977,7 +2066,7 @@ def _stamp_leg_infra(result: dict) -> None:
 
 
 _RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR, ZERO_RUN_SELECTOR_ERROR,
-                      ltt.ZERO_RUN_CAP_HIT)
+                      ltt.ZERO_RUN_CAP_HIT, ltt.ZERO_RUN_PACK_READ_STALL)
 _EXCLUDED_TIER_MARK = "every collected test is in an excluded tier ("
 LEG_RETRIED_KEY = "leg_retried"
 EXPORT_FAILED_KEY = "export_failed"
@@ -2576,10 +2665,10 @@ def _peer_edits(root: Path, read: Collection[str], nodes: Sequence[str], touched
     """`(served, claims, notes)`: `claims` is `{path: run ids}` of other runs, `notes` the `PEER_EDITS_NOTES` that apply
     and `served` is `{path: bytes the run's commit would leave there}` of the uncommitted files of others among `read` and the
     Python the files of `nodes` import: HEAD's bytes (None when HEAD has no such file), plus the run's own hunks in a
-    file it shares with a halted peer. A file the run recorded as touched is its own, as is a test file of `nodes` no
-    other run claims. Engine records (`state/`, `.coordinator-local/`) are no one's edit. A file a peer deleted
-    is not seen."""
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_sibling
+    file it shares with a halted peer. A file the run recorded as touched is its own, as is a file it withheld at its
+    halt or a test file of `nodes`, when no other run claims it. Engine records (`state/`, `.coordinator-local/`)
+    are no one's edit. A file a peer deleted is not seen."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_withheld_index, review_edits, stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import changed_python_paths, worktree_snapshot
 
@@ -2603,6 +2692,14 @@ def _peer_edits(root: Path, read: Collection[str], nodes: Sequence[str], touched
     own = {p.replace("\\", "/") for p in (*owned, *touched, *_own_whole_paths(root, run_id),
                                           *_reviewed_scope(root, run_id),
                                           *(stranded_sibling.read(record_dir(root, run_id)) or ()))}
+    # trap: a halt also withholds files because a sibling claims them, so a claimed one is not the run's own; a
+    # live run's review declarations are not in the claim index.
+    halted = halted_withheld_index.run_entry(root, run_id)
+    withheld = set(halted.paths) - own if halted is not None else set()
+    if withheld:
+        declared = review_edits.live_sibling_declared(root, run_id)
+        claims = {**{p: (declared[p],) for p in withheld if p in declared}, **claims}
+        own |= withheld - claims.keys()
     shared = sorted(p for p in reached & own if p in claims and p not in overrides)
     unclaimed = sorted(f for f in reached.intersection(files) - own if f not in claims)
     notes.update({k: v for k, v in (("peer_edits_shared", shared), ("peer_edits_unclaimed_tests", unclaimed)) if v})
@@ -2650,7 +2747,7 @@ def _without_peer_edits(targets: list[str], kwargs: dict) -> dict:
     touched = list(kwargs.get("touched") or ())
     with tempfile.TemporaryDirectory(prefix="test-leg-bytes-") as holder:
         result, read, _ = _observed_pass(targets, kwargs, Path(holder), "first", {})
-        if result.get("status_after") != "pass" or not result.get("tests_run"):
+        if result.get("status_after") != "pass" or not (result.get("tests_run") or result.get("tests_credited")):
             return result
         try:
             served, claims, notes = _peer_edits(root, read, [*(result.get("targets_run") or targets), *touched],
@@ -2658,6 +2755,7 @@ def _without_peer_edits(targets: list[str], kwargs: dict) -> dict:
             found = _holders(root, claims, served) if served else []
         except Exception as exc:  # noqa: BLE001 -- a green nobody could check is not a pass
             why = f"{type(exc).__name__}: {exc}"[:300]
+            _forget_fire_credit(root)
             result.update(status="error", status_after=ltt.REVERIFY_INDETERMINATE, peer_edits_unread=why,
                           summary=f"green not proven, the check for uncommitted edits of others failed: {why}")
             result[PEER_EDITS_VERDICT_KEY] = "unproven"
@@ -2665,6 +2763,7 @@ def _without_peer_edits(targets: list[str], kwargs: dict) -> dict:
         result.update(notes)
         if not served:
             return result
+        _forget_fire_credit(root)
         named = ", ".join(f"{f['path']} (held by {f['holder'] or 'no recorded run'})" for f in found)
         spent = float(result.get("elapsed_s") or 0.0)
         left = kwargs["budget_s"] - spent
@@ -2692,6 +2791,72 @@ def _without_peer_edits(targets: list[str], kwargs: dict) -> dict:
         second["elapsed_s"] = round(spent + float(second.get("elapsed_s") or 0.0), 3)
         second["budget_s"] = kwargs["budget_s"]
     return second
+
+
+def _bytes_at(root: Path, rev: str) -> dict[str, Optional[tuple[str, bytes]]]:
+    """`{path: (blob sha, bytes) at `rev`}` of every file whose worktree state differs from `rev`; None for one that
+    `rev` does not hold. Engine records (`state/`, `.coordinator-local/`) are left out."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+
+    names: set[str] = set()
+    for args in (["diff", "--name-only", "--no-renames", "-z", rev, "--"], ["ls-files", "-o", "--exclude-standard", "-z"]):
+        out = cov._run([cov._git_exe(), *args], root, cov.export_step_timeout_s())
+        if out.returncode:
+            raise cov.ExportError(f"git {args[0]} failed: {out.stderr.strip()[-300:]}")
+        names.update(n for n in out.stdout.split("\0") if n and not n.startswith(("state/", ".coordinator-local/")))
+    common = resolve_git_common_dir(root)
+    held: dict[str, Optional[tuple[str, bytes]]] = dict.fromkeys(sorted(names))
+    for path, _mode, oid in cov._ls_tree(root, rev, sorted(names)):
+        obj = read_object(common, oid)
+        if obj is None:
+            raise cov.ExportError(f"{path} at {rev[:12]} is unreadable")
+        held[path] = (oid, obj[1])
+    return held
+
+
+def failing_at_commit(root: Path, targets: Sequence[str], rev: str, budget_s: float,
+                      own: Collection[str] = ()) -> Optional[frozenset[str]]:
+    """The red ids of `targets` when every file that differs from the commit `rev` is read at `rev`'s bytes, in one
+    pytest pass over the live worktree. A target whose file `rev` does not hold is not red there. None when the pass
+    proves nothing: it did not finish or collect, a Python process the tests start could read the worktree, or `rev`
+    leaves out an uncommitted edit to one of `own`."""
+    deadline = time.monotonic() + budget_s
+    plan_before, holder = dict(_BYTES_PLAN), None
+    try:
+        held = _bytes_at(root, rev)
+        mine = {p.replace("\\", "/") for p in own} & held.keys()
+        heads = git_state.head_blobs(root, sorted(mine)) if mine else {}
+        if any((held[p][0] if held[p] else None) == (heads[p][1] if p in heads else None) for p in mine):
+            return None
+        targets = [t for t in targets if held.get(_file_part(t).replace("\\", "/"), True)]
+        if not targets:
+            return frozenset()
+        holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, scoped_pytest.new_run_slug())
+        report = holder / "reads.jsonl"
+        served: dict[str, Optional[str]] = {}
+        for index, (path, entry) in enumerate(held.items()):
+            served[str(root / path)] = str(holder / f"at-{index}{Path(path).suffix}") if entry else None
+            if entry:
+                Path(served[str(root / path)]).write_bytes(entry[1])
+        _BYTES_PLAN.clear()
+        _BYTES_PLAN.update(root=str(root), report=str(report), served=served)
+        _LEG_DEADLINE[:] = [deadline]
+        env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), root), root, cwd=root)
+        argv = _argv(root, root, basetemp, targets, named=True)
+        ran = cov._run(argv, root, max(1.0, deadline - time.monotonic()), env=env)
+        rows = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()]
+        ids = _with_junit(cov.failing_ids(ran.stdout + ran.stderr), holder, root)
+    except (cov.ExportError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        _BYTES_PLAN.clear()
+        _BYTES_PLAN.update(plan_before)
+        if holder is not None:
+            shutil.rmtree(holder, ignore_errors=True)
+    if not rows or any(row["python"] for row in rows) or any("::" not in i for i in ids):
+        return None
+    return frozenset(ids) if ran.returncode == (1 if ids else 0) else None
 
 
 def _run_once(targets: list[str], **kwargs) -> dict:
@@ -2725,6 +2890,7 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
     _PROCESS.clear()
     _RAW.clear()
     _HUNG.clear()
+    _NODE_OUTCOMES.clear()
     _PLUGIN_GAP.clear()
     repo_gate_env.clear_cache()
     _LEG_DEADLINE[:] = [started + budget_s]
@@ -2865,6 +3031,9 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
         if "own_tree" in result and not measured and result["failing"]:
             _recheck_in_place(result, Path(cwd), run_id, decl, left())
             _fault_messageless(result)
+        # The recheck above runs its own leg, which clears the map.
+        _NODE_OUTCOMES.clear()
+        _NODE_OUTCOMES.update(batch.get("outcomes", {}))
         result["over_budget"] = False
         _tally(result, rc, lines, stderr)
         if _HUNG:
@@ -2936,6 +3105,8 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
         result["over_budget"] = False
         result["summary"] = str(exc)
         result["engine_root_detail"] = str(exc)
+        # The run was refused before it started; name the command it was about to run.
+        result.setdefault("pytest_argv", [[sys.executable, *_PYTEST, *targets]])
         result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
         _tally(result, 2, ())
         result[ltt.ZERO_RUN_CAUSE_KEY] = "test_infra_failure"
@@ -2962,6 +3133,7 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
     _own_import_error(result, Path(cwd))
     result["elapsed_s"] = round(time.monotonic() - started, 3)
     result["budget_s"] = budget_s
+    _stamp_credited(result)
     _stamp_plugin_gap(result)
     _stamp_zero_run_process(result, targets)
     _normalise_green(result)
@@ -3309,10 +3481,11 @@ def _main(argv: list[str]) -> int:
     reuse_run = _declared_run(args) if not (args.touched or args.measured_tree) else None
     _BOUNDED_PHASES.clear()
     _PRE_PYTEST_DEADLINE[:] = [time.monotonic() + budget_s * PRE_PYTEST_SHARE]
+    reuse_extra = [f"removed:{r}" for r in removed]
     try:
         reuse_key = _bounded_stage(
             "reuse_key", test_result_reuse.key_for,
-            root, reuse_run, targets, head_sha=head_at_start, extra=[f"removed:{r}" for r in removed])
+            root, reuse_run, targets, head_sha=head_at_start, extra=reuse_extra)
     except cov.ExportError:  # an unfinished key reads as an unreadable input: no reuse
         reuse_key = None
     node_only = test_result_reuse.node_only(targets)
@@ -3326,10 +3499,16 @@ def _main(argv: list[str]) -> int:
         print(json.dumps(result))
         return EXIT_OK
     actual_head_before = git_state.head_sha(root, fresh=True) if node_only else None
-    result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
-                 base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
-                 run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
-                 removed=removed, exact_run=exact_run if exact_pin is not None else None)
+    _NODE_OUTCOMES.clear()
+    fire_token = _FIRE.set(_take_fire(root, _declared_run(args)))
+    try:
+        result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
+                     base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
+                     run_id=_run_id(args), measured=args.measured or args.measured_tree,
+                     declared_run=_declared_run(args), removed=removed,
+                     exact_run=exact_run if exact_pin is not None else None)
+    finally:
+        _FIRE.reset(fire_token)
     if exact_skipped:
         result["not_run"] = [*(result.get("not_run") or []), *_exact_skip_entries(exact_skipped)]
     folded = _fold_not_found(result, measured=args.measured or args.measured_tree, touched=args.touched)
@@ -3366,9 +3545,12 @@ def _main(argv: list[str]) -> int:
             result = stamp_green_leg(result, root, targets)
         result.setdefault(TESTS_RAN_AT_KEY, datetime.now(timezone.utc).isoformat())
     own_tree_current = args.measured or mirror_at is None or mirror_at == head_at_start
+    graded = "incomplete_evidence" not in result
     # A folded verdict answers only a leg that asked for those ids: never replayed to a measured one.
-    if not folded and not result.get("over_budget") and not result.get(EXPORT_FAILED_KEY) and own_tree_current:
-        test_result_reuse.record(root, reuse_run, reuse_key, result, base_sha=args.base_sha)
+    if (graded and not folded and not result.get("over_budget") and not result.get(EXPORT_FAILED_KEY)
+            and own_tree_current):
+        test_result_reuse.record(root, reuse_run, reuse_key, result, base_sha=args.base_sha, targets=targets,
+                                 nodes=dict(_NODE_OUTCOMES), extra=reuse_extra)
     body = json.dumps(result)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

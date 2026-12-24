@@ -9,7 +9,7 @@ inputs:
 stages:
   - id: scope
     phase: Scope
-    agent_type: general-purpose
+    agent_type: coordinator:lean-research-file
     model: sonnet
     template: structured-scope-prompt-template.md
     produces_brief: true
@@ -75,7 +75,7 @@ stages:
   - id: synthesize
     phase: Synthesize
     agent_type: coordinator:structured-synthesizer
-    model: opus
+    model: sonnet
     template: structured-synthesizer-prompt-template.md
     fan_out: none
     web_caller: false
@@ -83,8 +83,8 @@ stages:
     output: "{{scratch_dir}}/synthesis-annotations.md"
   - id: coverage
     phase: Coverage
-    agent_type: coordinator:coverage-auditor
-    model: sonnet
+    agent_type: coordinator:lean-research-shell
+    effort: low
     template: structured-coverage-prompt-template.md
     fan_out: none
     web_caller: false

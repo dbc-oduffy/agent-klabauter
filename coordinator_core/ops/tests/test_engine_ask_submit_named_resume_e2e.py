@@ -94,6 +94,32 @@ def test_ask_form_submit_naming_a_halted_run_resumes_it_and_mints_no_run(tmp_pat
     assert _record_dirs(root) == before
 
 
+@pytest.mark.parametrize(("executor", "uncapped"), [("headless", True), ("claude", False)])
+def test_a_halted_run_with_no_stored_script_resumes_headless_under_its_own_id_with_no_size_cap(
+    tmp_path: Path, stubs, monkeypatch: pytest.MonkeyPatch, executor: str, uncapped: bool
+) -> None:
+    """The route the over-cap refusal names: the resume script could not be composed for the Workflow tool."""
+    fired, _ = stubs
+    root = _repo(tmp_path)
+    for stored in root.rglob("*.mjs"):
+        stored.unlink()
+    emits: list = []
+
+    def resume_emit(params, emit_root):
+        emits.append(params)
+        script = Path(emit_root) / "emitted.js"
+        script.write_text("// resume\n", encoding="utf-8")
+        return {"path": str(script), "run_id": HALTED_ID, "fire_args": {}}
+
+    monkeypatch.setattr(hook, "_default_emit", resume_emit)
+    before = _record_dirs(root)
+    reply = _submit(root, HALTED_ID, executor=executor)
+    assert "refused" not in reply, reply
+    assert reply["run_id"] == HALTED_ID and [f["executor"] for f in fired] == [executor]
+    assert [(p["sizing_path"], p.get("headless_runner") is True) for p in emits] == [(SIZING_REL, uncapped)]
+    assert _record_dirs(root) == before
+
+
 OTHER_ENGINE = "f" * 40
 
 

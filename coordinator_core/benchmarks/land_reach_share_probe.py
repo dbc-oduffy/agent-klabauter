@@ -39,6 +39,7 @@ if str(_REPO) not in sys.path:
 
 from coordinator_core.benchmarks import fixture_settings_home  # noqa: E402
 from coordinator_core.testing import spawn_depth  # noqa: E402
+from coordinator_core.testing.nested_session_guard import guarded_child_env  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
 TEST_FILE = "coordinator_core/benchmarks/tests/test_land_reach_share_probe.py"
@@ -73,7 +74,7 @@ def run_probe(repo: Path = _REPO) -> dict:
         )
         if refusal:
             raise RuntimeError(refusal)
-        env = {**spawn_depth.child_env(os.environ), OUT_ENV: str(out)}
+        env = {**guarded_child_env(os.environ, repo), OUT_ENV: str(out)}
         ran = subprocess.run(
             [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", TEST_FILE, "-k", ROW_SELECTOR],
             cwd=str(repo), env=env, capture_output=True, text=True, timeout=TIMEOUT_SECS,
@@ -106,4 +107,7 @@ def main(argv: list | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

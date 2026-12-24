@@ -16,8 +16,9 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import ask_contract, land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
-from coordinator_core.session import liveness
+from coordinator_core.session import host_session_registry, liveness
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
@@ -102,6 +103,8 @@ def repo(tmp_path, monkeypatch):
     session_core.init(FIRING, cwd=str(root))
     monkeypatch.setattr(land_run, "_launch_close_job", lambda *a, **k: True)
     monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd: False)
+    # A claim lookup slower than this deadline answers "no hold", which a loaded host hits.
+    monkeypatch.setattr(land_run, "PEER_CLAIM_LOOKUP_DEADLINE_S", 30.0)
     return root
 
 
@@ -109,7 +112,7 @@ def _scenario(root: Path, *, touchers: dict) -> str:
     """A run fired and token-claimed by FIRING; ``touchers`` maps ``(path, session)`` pairs to a ``live`` pid flag."""
     base = _git(["rev-parse", "HEAD"], root).strip()
     for rel in (P, Q):
-        _write(root, rel, f"{Path(rel).stem} = 1\n")
+        journaled_write(root, RUN, rel, f"{Path(rel).stem} = 1\n")
     for (rel, sid), live in touchers.items():
         _touch(root, sid, rel)
         _stamp_pid(root, sid, live=live)
@@ -141,9 +144,11 @@ def _peer_held(root: Path) -> dict:
     return land_run._peer_held(root, [P], FIRING, RUN, None, self_sessions={FIRING})
 
 
-def test_own_exited_agy_child_without_a_pid_does_not_withhold_the_run_path(repo, tmp_path):
+def test_own_exited_agy_child_without_a_pid_does_not_withhold_the_run_path(repo, tmp_path, monkeypatch) -> None:
     _register_child(tmp_path / "home", CHILD, FIRING)
     base = _scenario(repo, touchers={(P, CHILD): False})
+    # The dead host row reads DEAD as host-gone; hold that off so the child's own-run exemption is what decides.
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda *a, **k: False)
     assert liveness.session_live(CHILD, str(repo)), "the child must read live on Layer-2 recency alone"
 
     assert _peer_held(repo) == {}

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.plan_chain import driver, phase1_checks, phase1_gates
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_chain.contract import ChainManifest
 from coordinator_core.ops.plan_chain.tests.conftest import (
     _GATE_STUBS,
@@ -27,7 +28,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

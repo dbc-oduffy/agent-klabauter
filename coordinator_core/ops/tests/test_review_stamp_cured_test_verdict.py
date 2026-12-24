@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.completion_receipts.test_verdict import record_test_verdict
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_stamp as m
 from coordinator_core.ops.dispatch_emit.verdict_supersession import record_tests_supersession
 from coordinator_core.win_portability import no_console_creationflags
@@ -24,7 +25,7 @@ _PASS = {"status": "pass", "run": 5, "failed": 0, "sidecar": None}
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 
@@ -103,10 +104,14 @@ def _tests_record(repo: Path, tests: dict, plan_id: str = _PLAN_ID) -> str:
     return record_tests_supersession(repo_root=repo, plan_id=plan_id, tests=tests)
 
 
-def test_a_build_test_sidecar_of_all_pre_existing_failures_mints(tmp_path):
-    repo, head = _repo(tmp_path)
+def _sidecar_of_pre_existing_failures(repo: Path, *, evidenced: bool) -> Path:
     sidecar = repo / ".coordinator-local" / "subagent-share" / "s1" / "test-runner.md"
     _frontmatter(sidecar, {"status": "open", "agent_type": "test-runner"})
+    baseline = {"pre_existing": ["t.py::a", "t.py::b"], "caused": [], "unverified": []}
+    if evidenced:
+        log = sidecar.with_name("base.log")
+        log.write_text("FAILED t.py::a - boom\nFAILED t.py::b - boom\n", encoding="utf-8")
+        baseline.update(evidence=["t.py::a", "t.py::b"], base_log=str(log))
     record_test_verdict(
         repo,
         {
@@ -115,11 +120,24 @@ def test_a_build_test_sidecar_of_all_pre_existing_failures_mints(tmp_path):
             "tests_failed": 2,
             "sidecar_path": str(sidecar),
             "baseline_method": "export",
-            "baseline": {"pre_existing": ["a", "b"], "caused": [], "unverified": []},
+            "baseline": baseline,
         },
     )
+    return sidecar
+
+
+def test_a_build_test_sidecar_of_all_pre_existing_failures_mints(tmp_path):
+    repo, head = _repo(tmp_path)
+    sidecar = _sidecar_of_pre_existing_failures(repo, evidenced=True)
     stamp = _mint(repo, _record(repo, head, tests=_FAIL), build_test_path=str(sidecar))
     assert stamp["build_test"]["verdict"] == "pass"
+
+
+def test_pre_existing_failures_with_no_base_log_evidence_refuse(tmp_path):
+    repo, head = _repo(tmp_path)
+    sidecar = _sidecar_of_pre_existing_failures(repo, evidenced=False)
+    with pytest.raises(m.MintRefusal, match="not pass"):
+        _mint(repo, _record(repo, head, tests=_FAIL), build_test_path=str(sidecar))
 
 
 def test_a_later_plan_bound_pass_cures_a_stale_run_record_fail(tmp_path):

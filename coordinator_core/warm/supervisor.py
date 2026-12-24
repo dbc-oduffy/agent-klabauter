@@ -662,8 +662,8 @@ def _elect_supervisor_slot(engine_root: Path) -> Any:
     because every test of this election is `skipif(sys.platform != "win32")`.
     """
     if sys.platform == "win32":
-        sid = election.current_user_sid()
-        name = supervisor_pipe_name(engine_root, user_sid=sid)
+        sid = election.require_engine_owner(engine_root)
+        name = supervisor_pipe_name(engine_root)
         return election.elect(name, user_sid=sid)
 
     return election.elect_exclusive_lock(supervisor_lock_path(engine_root))
@@ -805,11 +805,25 @@ def ensure_listener(engine_root: Optional[Path] = None, *, now: Optional[float] 
 
         if _listener_autostart_disabled():
             return None
-        if should_spawn(root, now=now):
+        if not _not_engine_owner(root) and should_spawn(root, now=now):
             spawn_detached(str(root), ENTRY_SCRIPT)
         return None
     except Exception:  # noqa: BLE001 -- fail-open parity (P12): never fail the caller
         return None
+
+
+def _not_engine_owner(root: Path) -> bool:
+    """True only when Windows shows this user is not the engine owner. An unreadable SID answers False:
+    the election makes the binding check."""
+    if sys.platform != "win32":
+        return False
+    try:
+        election.require_engine_owner(root)
+    except election.NotEngineOwner:
+        return True
+    except Exception:  # noqa: BLE001 -- spawn as before
+        return False
+    return False
 
 
 def _listener_autostart_disabled() -> bool:
@@ -1532,6 +1546,10 @@ def main() -> int:
 
     try:
         handle = _elect_supervisor_slot(root)
+    except election.NotEngineOwner as exc:
+        print(f"[warm-http-supervisor] {exc}; not starting", file=sys.stderr)
+        _record_refusal(root, exc.reason, str(exc))
+        return 0
     except election.ElectionLost as exc:
         print(
             f"[warm-http-supervisor] election lost for {exc.endpoint!r}; another "

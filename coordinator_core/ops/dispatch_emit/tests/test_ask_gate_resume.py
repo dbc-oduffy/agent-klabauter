@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused, resumable_plan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -151,7 +152,7 @@ def test_refire_with_stale_row_reports_still_resumes(repo):  # noqa: F811
 @pytest.mark.spawns_process
 def test_checkpoint_landed_rows_are_not_resumed(repo):  # noqa: F811
     def git(*a):
-        subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
     git("init", "-q")
     git("config", "user.email", "t@t.example")
@@ -206,7 +207,7 @@ def _accepted_plan(repo, disposition="open"):
 def test_accepted_plan_with_empty_plan_edge_is_bound_and_resumed(repo):  # noqa: F811
     import yaml
 
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED)
     _accepted_plan(repo)
     v = gate(repo, REL)
@@ -219,7 +220,7 @@ def test_accepted_plan_with_empty_plan_edge_is_bound_and_resumed(repo):  # noqa:
 def test_accepted_plan_all_landed_is_bound_and_never_the_exists_refusal(repo):  # noqa: F811
     import yaml
 
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED)
     _accepted_plan(repo, disposition="coded")
     v = gate(repo, REL)
@@ -232,7 +233,7 @@ def test_accepted_plan_all_landed_is_bound_and_never_the_exists_refusal(repo):  
 def test_unaccepted_plan_on_disk_is_not_bound(repo):  # noqa: F811
     import yaml
 
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED)
     _plan(repo, rel=ACCEPTED_PLAN_REL)
     gate(repo, REL)
@@ -256,7 +257,7 @@ def test_all_landed_refire_no_longer_names_unread_revise_notes(repo):  # noqa: F
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_m_with_plan_edge_returns_resume_plan_and_baton(repo):  # noqa: F811
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED, plan=PLAN_REL)
     _plan(repo)
     v = gate(repo, REL)

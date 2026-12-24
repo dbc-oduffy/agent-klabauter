@@ -46,6 +46,44 @@ def claimants(root: Path, run_id: str, path: str, tip: bytes, data: bytes) -> Tu
     return tuple(sorted({*(s[2] for s in found.spans), *found.deleted, *found.unreadable}))
 
 
+def peer_only_remainders(root: Path, run_id: Optional[str], paths: Collection[str]) -> frozenset:
+    """The ``paths`` of which HEAD holds the run's whole own image and the worktree changes only peer runs' recorded
+    lines. A path with any doubt is left out: a line nobody recorded may be the run's own unlanded work."""
+    wanted = sorted(set(paths))
+    if not run_id or not wanted:
+        return frozenset()
+    try:
+        return _peer_only_remainders(Path(root), run_id, wanted)
+    except Exception:  # noqa: BLE001 -- an unreadable record proves nothing: every path stays unlanded
+        return frozenset()
+
+
+def _peer_only_remainders(root: Path, run_id: str, wanted: list) -> frozenset:
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.ops.dispatch_emit.own_delta_live import derive_own_delta
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
+
+    head, own, cache, out = HeadView(root, wanted), derive_own_delta(root, run_id, wanted), {}, set()
+    for path in wanted:
+        tip, mine = head.head_bytes(path) if head.entry(path) is not None else None, own.get(path)
+        if tip is None or mine is None or mine.image is None or _lf(mine.image) != _lf(tip):
+            continue
+        tip, tree = _lf(tip), _lf((root / path).read_bytes())
+        claims = peer_claims(root, run_id, path, tip, tree, cache=cache)
+        if claims.unreadable or claims.deleted:
+            continue
+        changes = [
+            code for code in difflib.SequenceMatcher(
+                None, tip.splitlines(), tree.splitlines(), autojunk=False).get_opcodes() if code[0] != "equal"
+        ]
+        if all(
+            tag == "insert" and all(any(s[0] <= n < s[1] for s in claims.spans) for n in range(j1, j2))
+            for tag, _i1, _i2, j1, j2 in changes
+        ):
+            out.add(path)
+    return frozenset(out)
+
+
 def _beyond(tip: bytes, image: bytes, staged: bytes) -> bool:
     """Whether `staged` adds a line to `tip`, or drops one of its lines, that `image` does not."""
     def change(new: bytes) -> tuple:
@@ -125,7 +163,6 @@ def unproven(
     created = [p for p in left if head.entry(p) is None and p not in journaled]
     written = set(own_bytes(created)) if created and own_bytes is not None else set()
     sourced = _work_entry_images(root, run_id, left)
-    sourced = _work_entry_images(root, run_id, left)
     if set(created) - written:
         in_folder = set(hand_edit_record.new_in_folders(root, run_id))
         for p in sorted(set(created) - written):
@@ -138,8 +175,6 @@ def unproven(
     for p, data in left.items():
         tip = (head.head_bytes(p) or b"") if head.entry(p) is not None else b""
         if p in written or (head.entry(p) is not None and _lf(tip) == _lf(data)):
-            continue
-        if p in sourced and (_lf(sourced[p]) == _lf(data) or not whole and p in given and not _beyond(tip, sourced[p], data)):
             continue
         if p in sourced and (_lf(sourced[p]) == _lf(data) or not whole and p in given and not _beyond(tip, sourced[p], data)):
             continue

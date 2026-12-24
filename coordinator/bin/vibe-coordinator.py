@@ -31,6 +31,18 @@ from types import ModuleType
 BAR_OWNED_ENV = "COORDINATOR_STATUS_BAR_OWNED"
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def vibe_binary() -> str:
     found = shutil.which("vibe")
     if not found:
@@ -251,7 +263,7 @@ def start_status_follower() -> bool:
         if not admission.admitted:
             return False
         follower = subprocess.Popen(
-            [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
+            [_python(), companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             close_fds=True, creationflags=follower_flags, **kwargs,
         )
@@ -336,7 +348,7 @@ def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
     try:
         if os.name != "nt":
             os.execvp(argv[0], argv)
-        return subprocess.run(argv, **_redirected_streams()).returncode
+        return subprocess.run(argv, creationflags=0, **_redirected_streams()).returncode  # popup-intentional-last-resort: vibe shares the invoking console
     finally:
         spawn_admission.release_spawn(admission, os.getpid())
         if follower_started:

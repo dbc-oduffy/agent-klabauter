@@ -9,7 +9,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit.ask_contract import OP_SIZING_ASSEMBLE_SCOUTED
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _FULL, _drive
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _BLANK_EXIT_1 = {**_FULL, "exec_status": "ran", "exit_code": 1, "stdout": "", "stderr": ""}
 

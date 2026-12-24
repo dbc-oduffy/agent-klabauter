@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, held, record
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.postuse_advisory_dispatch import _ask_spool_notice_sync
 from coordinator_core.ops.dispatch_emit import blocker_check, requirements_ledger
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
@@ -1271,11 +1273,11 @@ def test_same_handle_recovery_can_launch_the_exact_halt_at_its_mint_head(tmp_pat
     import subprocess
 
     sid, path, marker, script = _same_halt_recovery_fixture(tmp_path, monkeypatch, run_id, suffix)
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "--", marker.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True)
-    subprocess.run(["git", "-c", "user.name=Recovery fixture", "-c", "user.email=recovery@example.invalid",
-                    "-c", "commit.gpgsign=false", "commit", "-qm", "Record the historical halt"], cwd=tmp_path, check=True)
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "add", "--", marker.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-c", "user.name=Recovery fixture", "-c", "user.email=recovery@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "Record the historical halt"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
     _stamp_fixture_submission(tmp_path, sid, run_id, script, head)
     launched = []
 

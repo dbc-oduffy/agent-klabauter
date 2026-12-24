@@ -43,6 +43,7 @@ import pytest
 # Import guard — MUST precede any test so @register_op fires first (mirrors
 # test_handoff_stamp.py's own guard; this module reaches the same registry).
 import coordinator_core.ops.handoff_stamp  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.frontmatter.schema_validate import _cf_shipped_in_required
 from coordinator_core.ops.handoff_stamp import (
@@ -70,7 +71,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args), cwd=str(repo), capture_output=True, check=True,
             **no_console_creationflags(),
         )

@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, kept_work, peer_hunk_gate, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -35,7 +36,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, input=None if stdin is None else stdin.encode("utf-8"),
         **no_console_creationflags(),
@@ -119,14 +120,14 @@ def test_own_delta_overrides_a_claims_split_path_with_the_blob_a_peer_also_keeps
     assert overrides.get(SPLIT, (repo / SPLIT).read_bytes()) == _text(BOTH_LINES).encode("utf-8")
 
 
-def test_a_peer_kept_whole_in_one_overlay_path_is_not_split_out_of_another(repo):
-    _keep(repo, RUN, {SPLIT: _blob(repo, OWN_LINES)})
-    _keep(repo, PEER, {SPLIT: _blob(repo, PEER_ONLY_LINES)})
+def test_a_peer_kept_whole_in_one_overlay_path_is_not_split_out_of_another() -> None:
+    def peers(_path) -> tuple:
+        return (PEER,)
 
-    _paths, overrides = _delta(repo)
+    dirty = {SPLIT, WHOLE}
 
-    assert overrides.get(WHOLE, (repo / WHOLE).read_bytes()) == _text(BOTH_LINES).encode("utf-8")
-    assert overrides.get(SPLIT, (repo / SPLIT).read_bytes()) == _text(BOTH_LINES).encode("utf-8")
+    assert cov._restore_kept_peers([SPLIT, WHOLE], {WHOLE}, dirty, peers) == {WHOLE}
+    assert cov._restore_kept_peers([SPLIT, WHOLE], {SPLIT, WHOLE}, dirty, peers) == set()
 
 
 def test_a_peer_with_a_different_blob_is_still_trimmed_when_no_path_keeps_it_whole(repo):

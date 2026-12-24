@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import ask_stage
 from coordinator_core.ops.dispatch_emit.ask_contract import ManifestRow
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha, fingerprint
+from coordinator_core.testing import git_setup
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -186,7 +187,7 @@ def _real_repo(tmp_path, attrs=None):
     root.mkdir()
 
     def git(*a) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(root), *a], check=True, capture_output=True, text=True, creationflags=flags
         ).stdout.strip()
 
@@ -295,7 +296,7 @@ def test_refire_baseline_is_in_the_fingerprint_domain_under_an_eol_rule(tmp_path
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def git(*a) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(tmp_path), "-c", "core.autocrlf=false", *a],
             check=True,
             capture_output=True,

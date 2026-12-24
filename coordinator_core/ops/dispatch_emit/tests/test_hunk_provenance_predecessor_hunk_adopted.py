@@ -1,6 +1,7 @@
 """peer_split keeps a declared path's ownerless hunk a same-sizing predecessor recorded as its own
 (measured-touched.json, withheld-own-delta.json) in the overlay candidate; a live peer's hunk, an
-undeclared path and a different sizing's run stay split out."""
+undeclared path and a different sizing's run stay split out once another writer is proven. With no such proof the
+path stays whole."""
 
 from __future__ import annotations
 
@@ -93,8 +94,19 @@ def _split(world):
     return hp.peer_split(world.root, ME, [PATH], own_plan="plan-a")
 
 
-def test_a_hunk_with_no_predecessor_record_is_split_as_unknown(world):
+def _foreign_at_baseline(world, monkeypatch) -> None:
+    """Prove another writer: the baseline bytes were already dirty when the run started."""
+    monkeypatch.setattr(hp.RunInvariants, "foreign_at_baseline", lambda self: {PATH: world.st["baseline"]})
+
+
+def test_a_hunk_with_no_other_writer_evidence_is_not_split(world):
     world.setup_worktree_hunk()
+    assert _split(world) == ({}, {})
+
+
+def test_a_hunk_with_no_predecessor_record_is_split_as_unknown(world, monkeypatch):
+    world.setup_worktree_hunk()
+    _foreign_at_baseline(world, monkeypatch)
     split, unsettled = _split(world)
     assert split[PATH]["owner"] == hp.UNKNOWN_OWNER and not unsettled
 
@@ -111,8 +123,9 @@ def test_a_hunk_in_the_predecessors_withheld_own_delta_blob_stays_in_the_candida
     assert _split(world) == ({}, {})
 
 
-def test_a_withheld_own_delta_blob_carrying_a_different_hunk_does_not_adopt_this_one(world):
+def test_a_withheld_own_delta_blob_carrying_a_different_hunk_does_not_adopt_this_one(world, monkeypatch):
     world.setup_worktree_hunk()
+    _foreign_at_baseline(world, monkeypatch)
     world.record(PRED, "withheld-own-delta.json", {"paths": {PATH: {"blob": world.store(_text({9: "ELSE"}))}}})
     split, _unsettled = _split(world)
     assert split[PATH]["owner"] == hp.UNKNOWN_OWNER
@@ -126,16 +139,18 @@ def test_a_live_peers_hunk_is_still_split_though_a_predecessor_measured_the_path
     assert split[PATH]["owner"] == PEER and not unsettled
 
 
-def test_a_run_outside_the_sizing_chain_is_never_adopted(world):
+def test_a_run_outside_the_sizing_chain_is_never_adopted(world, monkeypatch):
     world.setup_worktree_hunk()
+    _foreign_at_baseline(world, monkeypatch)
     world.st["preds"] = []
     world.record(PEER, "measured-touched.json", [PATH])
     split, _unsettled = _split(world)
     assert split[PATH]["owner"] == hp.UNKNOWN_OWNER
 
 
-def test_a_predecessor_measured_path_the_run_does_not_declare_stays_split(world):
+def test_a_predecessor_measured_path_the_run_does_not_declare_stays_split(world, monkeypatch):
     world.setup_worktree_hunk()
+    _foreign_at_baseline(world, monkeypatch)
     world.record(PRED, "measured-touched.json", [PATH])
     world.st["declared"] = frozenset()
     split, _unsettled = _split(world)

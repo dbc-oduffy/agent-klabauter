@@ -233,6 +233,26 @@ def _record_failure(exc: BaseException, captured_stdout: str, captured_stderr: s
         return
 
 
+def _retire_legacy_host_scripts(bin_dst: Path) -> "tuple[str, list[Path]]":
+    """Delete the old-name scripts in `bin_dst` unless a live Codex session may still call them.
+
+    Returns `("absent" | "kept" | "removed", paths)`: the files found, or the ones deleted.
+    """
+    found = legacy_host_names.installed_trio(bin_dst)
+    if not found:
+        return "absent", []
+    if legacy_host_names.live_codex_sessions():
+        return "kept", found
+    removed = []
+    for path in found:
+        try:
+            path.unlink()
+            removed.append(path)
+        except OSError:
+            continue
+    return "removed", removed
+
+
 def _self_heal_forwarders_inner() -> None:
     from coordinator_core._settings_home import settings_home
     from coordinator_core.locked_write import LockTimeout, held_lock
@@ -262,8 +282,13 @@ def _self_heal_forwarders_inner() -> None:
     from coordinator_core.warm.engine_root import is_engine_root
 
     door_root = agent_klabauter_root if is_engine_root(agent_klabauter_root) else None
+    target_map = _published_targets(target_map, door_root)
 
-    missing: "dict[str, str]" = {}
+    missing: "dict[str, str]" = {
+        name: target
+        for name, target in _renamed_source_only_names(agent_bin, target_map).items()
+        if not _installed_forwarder_present(bin_dst, name)
+    }
     stale: "dict[str, str]" = {}
     for name, target in target_map.items():
         if not _installed_forwarder_present(bin_dst, name):
@@ -286,7 +311,7 @@ def _self_heal_forwarders_inner() -> None:
             if stale_py is not None:
                 _recopy_host_session(*stale_py)
             if legacy_scripts:
-                legacy_host_names.retire_installed_trio([bin_dst])
+                _retire_legacy_host_scripts(bin_dst)
             for name, target in sorted(missing.items()):
                 if _installed_forwarder_present(bin_dst, name):
                     continue
@@ -313,6 +338,60 @@ def _self_heal_forwarders_inner() -> None:
             _union_native_forwarder_manifest(bin_dst, native_written)
     except LockTimeout:
         return
+
+
+def _published_targets(
+    target_map: "dict[str, str]", door_root: "Optional[Path]",
+) -> "dict[str, str]":
+    """`target_map` with each publish-renamed name pointed at its published
+    script (dropped on Windows, which gets no launcher for it), matching what
+    the installer writes."""
+    from coordinator_core.install import door_install
+
+    root = door_root
+    if root is None:
+        from coordinator_core.install.engine_root_for_install import (
+            resolve_engine_root_for_install,
+        )
+
+        root = resolve_engine_root_for_install().root
+    if root is None:
+        return target_map
+    out: "dict[str, str]" = {}
+    for name, target in target_map.items():
+        published = door_install.renamed_script(root, name)
+        if published is None:
+            out[name] = target
+        elif sys.platform != "win32":
+            out[name] = published
+    return out
+
+
+def _renamed_source_only_names(
+    agent_bin: Path, target_map: "dict[str, str]",
+) -> "dict[str, str]":
+    """Renamed names a dual-tree box's source checkout carries and the engine
+    serving `target_map` carries only under the published spelling. Healed when
+    missing, never stale-checked: the installer's live-tree leg owns their body."""
+    from coordinator_core.engine_root import engine_source_root
+    from coordinator_core.install import door_install
+
+    source = engine_source_root()
+    if sys.platform == "win32" or not source:
+        return {}
+    source_bin = Path(source) / "coordinator" / "bin"
+    if not source_bin.is_dir():
+        return {}
+    from coordinator_core.install.substrate import _split_live_source_tree_map
+
+    live_map, _ = _split_live_source_tree_map(Path(source), source_bin)
+    engine_root = agent_bin.parents[1]
+    return {
+        name: published
+        for name in live_map
+        if name not in target_map
+        and (published := door_install.renamed_script(engine_root, name))
+    }
 
 
 _HOST_SESSION_NAME = "coordinator-host-session"

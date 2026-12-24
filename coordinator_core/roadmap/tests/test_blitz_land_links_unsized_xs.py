@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.roadmap import blitz_land as bl
 from coordinator_core.roadmap import sizing_match
@@ -27,7 +28,7 @@ DLV = "dlv-thing-abc123"
 
 
 def _repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)], check=True, capture_output=True,
         **no_console_creationflags(),
     )

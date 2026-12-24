@@ -5,7 +5,6 @@ the real `dispatch.emit` on a tmp repo: the run record holds both and the size-s
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,7 @@ from coordinator_core import warp_fire
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.ops import baton_pm_turns as PT
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.route_preference import EM_RATIONALE_MAX_CHARS, ROUTE_PREFERENCE_FILE
 from coordinator_core.session_baton import store
 
@@ -58,17 +57,12 @@ def _hso(env: dict) -> dict:
     return env["hookSpecificOutput"]
 
 
-def _run_id(env: dict) -> str:
-    return Path(_hso(env)["updatedInput"]["scriptPath"]).name.removesuffix(".workflow.mjs")
-
-
-def _deferred_emit(env: dict, root: Path) -> dict:
-    """The hook defers the emit into a launcher script; run its `dispatch.emit` leg with the script's params."""
-    script = Path(_hso(env)["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    params_file = Path(json.loads(re.search(r"^const HEADLESS_PARAMS_FILE = (.*);$", script, re.M).group(1)))
-    reply = mod._default_emit(json.loads(params_file.read_text(encoding="utf-8")), root)
-    assert reply.get("run_id") and reply.get("path"), reply
-    return reply
+def _emitted_run(env: dict, root: Path) -> dict:
+    """The run the hook emitted in place: its run id and the script it handed back."""
+    script = Path(_hso(env)["updatedInput"]["scriptPath"])
+    assert script.is_file() and not script.name.startswith("minted-notice-"), env
+    (run_dir,) = [p for p in (root / RUN_DIR_ROOT).iterdir() if p.is_dir()]
+    return {"run_id": run_dir.name, "path": str(script)}
 
 
 def test_a_preference_and_rationale_persist_in_the_run_record_and_reach_the_scout_prompt(repo) -> None:
@@ -76,7 +70,7 @@ def test_a_preference_and_rationale_persist_in_the_run_record_and_reach_the_scou
                          "em_rationale": RATIONALE})
 
     assert _hso(env)["permissionDecision"] == "allow", env
-    reply = _deferred_emit(env, repo)
+    reply = _emitted_run(env, repo)
     record = record_dir(repo, reply["run_id"]) / ROUTE_PREFERENCE_FILE
     assert json.loads(record.read_text(encoding="utf-8")) == {
         "route_preference": "roadmap", "em_rationale": RATIONALE,
@@ -90,7 +84,7 @@ def test_a_submission_without_a_preference_writes_no_record_and_no_block(repo) -
     env = _submit(repo, {"ask": "make the exporter streaming", "source": "pm"})
 
     assert _hso(env)["permissionDecision"] == "allow", env
-    reply = _deferred_emit(env, repo)
+    reply = _emitted_run(env, repo)
     assert not (record_dir(repo, reply["run_id"]) / ROUTE_PREFERENCE_FILE).exists()
     assert "## EM route preference" not in Path(reply["path"]).read_text(encoding="utf-8")
 
@@ -108,7 +102,7 @@ def test_an_over_length_rationale_is_truncated_not_refused(repo) -> None:
                          "em_rationale": "y" * 2001})
 
     assert _hso(env)["permissionDecision"] == "allow", env
-    reply = _deferred_emit(env, repo)
+    reply = _emitted_run(env, repo)
     record = json.loads((record_dir(repo, reply["run_id"]) / ROUTE_PREFERENCE_FILE).read_text(encoding="utf-8"))
     assert record["route_preference"] == "plan"
     assert len(record["em_rationale"]) <= EM_RATIONALE_MAX_CHARS

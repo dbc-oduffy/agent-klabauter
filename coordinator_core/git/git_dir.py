@@ -30,7 +30,7 @@ import os
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Union
+    from typing import Optional, Union
 
 from coordinator_core.git import call_io_scope
 
@@ -127,6 +127,19 @@ def _resolve_git_common_dir_uncached(repo_root: Union[str, Path]) -> Path:
         return dot_git
 
     return common_dir_from_gitdir(private_gitdir, dot_git)
+
+
+def checkout_is_shallow(repo_root: Union[str, Path]) -> Optional[bool]:
+    """Whether the checkout rooted at `repo_root` has a shallow history.
+
+    True or False by the presence of `shallow` in its git common dir; None when
+    `repo_root` has no readable git dir, which is not evidence of a full clone.
+    Does not search parent directories and starts no process.
+    """
+    common_dir = resolve_git_common_dir(repo_root)
+    if not (common_dir / "HEAD").is_file():
+        return None
+    return (common_dir / "shallow").is_file()
 
 
 def common_dir_from_gitdir(

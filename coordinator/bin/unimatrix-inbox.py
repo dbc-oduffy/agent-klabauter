@@ -56,6 +56,18 @@ FAR_SOCKET_FIELD = "macSocketPath"
 log = None
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def settings_home():
     env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
     new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
@@ -480,6 +492,13 @@ def _script_stamp(path) -> "int | None":
 MUX_SCRIPT_STAMP = _script_stamp(MUX_SCRIPT)
 
 
+def _descriptor_or_devnull(stream) -> int:
+    try:
+        return stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return subprocess.DEVNULL
+
+
 def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
     """Replace this process with the same command line when `script` was rewritten since `baseline`.
     POSIX execs in place (same pid); Windows relaunches, waits, and exits with the child's code."""
@@ -488,11 +507,18 @@ def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
     stamp = _script_stamp(script)
     if stamp is None or stamp == (MUX_SCRIPT_STAMP if baseline is None else baseline):
         return
-    cmd = [sys.executable, script, *(sys.argv[1:] if argv is None else argv)]
+    cmd = [_python(), script, *(sys.argv[1:] if argv is None else argv)]
     log.write(f"inbox mux re-exec: {script} changed on disk\n")
     try:
         if IS_WIN:
-            os._exit(subprocess.call(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+            os._exit(
+                subprocess.call(
+                    cmd,
+                    stdout=_descriptor_or_devnull(sys.stdout),
+                    stderr=_descriptor_or_devnull(sys.stderr),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            )
         os.execv(sys.executable, cmd)
     except OSError as e:
         MUX_SCRIPT_STAMP = stamp

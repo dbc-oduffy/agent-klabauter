@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Signed Unimatrix membership snapshots: canonical bytes, offline verify, replay checks, pin, event log.
 
 Loaded by path (importlib), like unimatrix-autolink.py loads unimatrix-roster.py. `home` is the settings
@@ -568,8 +569,16 @@ def main(argv=None, home=None, signer=None, stdin=None, out=None, err=None, envi
     p.add_argument("member", help="member record JSON file, or - for stdin; a list updates several existing members at once")
     p.add_argument("--home")
     args = ap.parse_args(argv)
-    home = Path(home or args.home or env.get("COORDINATOR_SETTINGS_HOME")
-                or Path(env.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings")
+    home = home or args.home or env.get("COORDINATOR_SETTINGS_HOME")
+    if not home:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(__file__)
+        from coordinator_core._settings_home import default_settings_home
+
+        home = default_settings_home(Path(env.get("CLAUDE_HOME") or Path.home()))
+    home = Path(home)
     try:
         refuse_service_token(environ)
         text = stdin.read() if args.member == "-" else Path(args.member).read_text(encoding="utf-8")

@@ -129,6 +129,8 @@ def test_control_a_declared_path_run_b_also_declares_is_held_not_swept(repo):
         repo_root=repo / ".git",
     )
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert "src/shared.py" in out["error"], out
     assert "src/shared.py" not in _tree(repo)
+    assert "src/shared.py" in _dirty(repo)
     assert out["stranded"] == {"C1": ["src/shared.py"]}

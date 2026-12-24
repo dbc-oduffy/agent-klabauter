@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import run_token
 
@@ -165,7 +166,7 @@ def _make_dirty_repo(root: Path, dirty_files: int) -> None:
     ident = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
 
     def git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *ident, *args],
             cwd=root,
             check=True,

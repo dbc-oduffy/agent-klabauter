@@ -95,6 +95,9 @@ def _own_measured_behind_a_finished_owner(world, monkeypatch, *, live: bool):
     world.st["owner"] = [PEER]
     world.record(ME, "measured-touched.json", [PATH])
     world.record(PEER, "measured-touched.json", [PATH])
+    if not live:
+        # A finished owner with no blob record is named only when halted.
+        world.record(PEER, "halted.json", {"status": "halted", "run_id": PEER})
     monkeypatch.setattr(hp, "_non_live", lambda root, owner: not live)
 
 

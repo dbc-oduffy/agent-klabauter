@@ -94,8 +94,13 @@ def _read_record(root, rel) -> dict:
     return json.loads((root / rel).read_text(encoding="utf-8"))
 
 
+def _assert_halt_committed(out) -> None:
+    """The record commit landed; with declared product parked it answers not-landed under `halt_commit`."""
+    assert out["committed"] or out["halt_commit"]["committed"] is True, out
+
+
 def _assert_recorded(root, out, paths: list[str] = FILES) -> None:
-    assert out["committed"] is True, out
+    _assert_halt_committed(out)
     kept = _read_record(root, KEPT_REL)
     assert kept["post_checkpoint"] == _blobs(root, paths)
     for p in paths:
@@ -195,7 +200,7 @@ def test_dirty_file_of_an_unfinished_row_in_the_request_is_not_recorded(repo, mo
 
     out = _call(repo)
 
-    assert out["committed"] is True, out
+    _assert_halt_committed(out)
     assert "post_checkpoint" not in _read_record(repo, KEPT_REL)
     assert "post_checkpoint" not in out["kept"]
     assert "Kept-Post-Checkpoint" not in _git(["log", "-1", "--format=%B"], repo)
@@ -253,7 +258,7 @@ def test_uncoded_rows_in_the_request_are_withheld_not_recorded(repo, monkeypatch
 
     out = _call(repo, {**_halt(), "plan": PLAN} if plan_field else None)
 
-    assert out["committed"] is True, out
+    _assert_halt_committed(out)
     assert "post_checkpoint" not in _read_record(repo, KEPT_REL)
     for p in COMPOSED.values():
         assert out["run_artifacts"]["withheld"][p] == RUN_DIRT
@@ -265,7 +270,7 @@ def test_unreadable_plan_is_surfaced_and_credits_no_row(repo, monkeypatch: pytes
 
     out = _call(repo, {**_halt(), "plan": PLAN})
 
-    assert out["committed"] is True, out
+    _assert_halt_committed(out)
     assert PLAN in out["coded_rows_unreadable"]
     assert "post_checkpoint" not in _read_record(repo, KEPT_REL)
     for p in COMPOSED.values():
@@ -307,7 +312,7 @@ def test_blobs_that_could_not_be_written_are_not_recorded_and_are_reported(repo,
 
     out = _call(repo)
 
-    assert out["committed"] is True, out
+    _assert_halt_committed(out)
     assert "post_checkpoint" not in _read_record(repo, KEPT_REL)
     assert out["post_checkpoint_unpersisted"] == sorted(FILES)
     assert "post_checkpoint" not in out["kept"]

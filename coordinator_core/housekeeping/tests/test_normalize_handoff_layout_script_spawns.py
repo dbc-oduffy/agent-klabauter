@@ -41,7 +41,7 @@ def _tree(root: Path) -> list[str]:
 
 
 def _run(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(_SCRIPT), *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, str(_SCRIPT), *args], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_dry_run_moves_nothing_and_reports_counts(tmp_path):

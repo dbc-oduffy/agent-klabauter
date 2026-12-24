@@ -15,6 +15,8 @@ from coordinator_core.ops.dispatch_emit import stage_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir, write_run_stage_at
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
 WAITER = "waiter-run"
 BLOCKER = "ask-blocker-run"
 OWNER = "sess-owner"
@@ -91,7 +93,7 @@ def test_cli_dry_run_lists_the_waiter(root):
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": os.environ["COORDINATOR_SETTINGS_HOME"]}
     out = subprocess.run(
         [sys.executable, "-m", "coordinator_core.ask_spool.minted_bound", "--root", str(root), "--dry-run"],
-        capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        cwd=_REPO_ROOT, capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert minted_bound.MINTED_BLOCKER_ACTION in out.stdout
     assert _unstarted(root) == []

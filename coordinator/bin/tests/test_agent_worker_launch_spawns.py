@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.agent_pipe import worker_mode as wm
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -18,7 +19,7 @@ OK = wm.Preflight(True, "")
 
 
 def _g(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
 @pytest.fixture

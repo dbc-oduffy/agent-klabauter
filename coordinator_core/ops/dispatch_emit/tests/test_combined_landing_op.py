@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import combined_landing as op
 from coordinator_core.ops.dispatch_emit import halted_run_landed
 from coordinator_core.win_portability import no_console_creationflags
@@ -20,7 +21,7 @@ PROCESS_BUDGET_SECS = 0.5
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True, **no_console_creationflags(),
     )
     return done.stdout
@@ -130,10 +131,11 @@ def test_refuses_staged_set_differing_from_declared(repo):
 
 
 def test_refuses_declared_path_a_peer_run_holds(repo):
+    # A holder holds only dirt present when it halted: a clean path, or one edited since, is released.
+    (repo / "a").write_text("x\npeer hunk\n", encoding="utf-8")
     _halt(repo, "R", ["a"])
     _halt(repo, "peer", ["a"])
     _stage(repo, "a", "x\n")
-    # A peer's withheld path with a clean worktree is released (withheld-clean-at-head); dirt makes it hold.
     (repo / "a").write_text("x\npeer hunk\n", encoding="utf-8")
     head = _git(repo, "rev-parse", "HEAD")
     out = _call(repo, paths=["a"], run_ids=["R"], message="m")
@@ -164,6 +166,7 @@ L5_RESIDUE = "l1\nl2\nl3\nR\nl4\nl5-peer\n"
 def _union_fixture(repo, committed=L5_KEPT, work=L5_RESIDUE, base="HEAD"):
     (repo / "a").write_text(L5, encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "a base")
+    (repo / "a").write_text(work, encoding="utf-8")  # the holder's residue is in the tree when it halts
     _halt(repo, "R", ["a"], kept={"a": L5_KEPT}, base=base)
     _halt(repo, "peer", ["a"])
     _stage(repo, "a", committed)
@@ -208,6 +211,7 @@ def _multi(repo, base, kept, committed, work, kept_base="HEAD"):
     (repo / "m").write_bytes(base)
     _git(repo, "add", "--", "m")
     _git(repo, "commit", "-q", "-m", "m base")
+    (repo / "m").write_bytes(work)  # the holder's residue is in the tree when it halts
     _halt(repo, "R", ["m"], kept={"m": kept.decode()}, base=kept_base)
     _halt(repo, "peer", ["m"])
     (repo / "m").write_bytes(committed)

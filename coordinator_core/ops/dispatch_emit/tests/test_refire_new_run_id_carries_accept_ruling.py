@@ -41,7 +41,12 @@ NOTE = "EM ruling: X is accepted, release its dependents"
 @pytest.fixture
 def gates(monkeypatch: pytest.MonkeyPatch, repo):  # noqa: F811
     fired: list = []
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    for name in ("COORDINATOR_SESSION_ID", "COORDINATOR_PARENT_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    for name in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.setenv(name, SESSION)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {"CLAUDECODE": "1"}))
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
     monkeypatch.setattr(fire_op, "_workflow_fire", lambda params, cwd: fired.append(params) or {"fire_id": "f1", "run_id": params.get("run_id")})

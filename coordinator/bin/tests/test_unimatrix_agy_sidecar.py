@@ -269,6 +269,7 @@ def test_sessionstart_hands_off_to_a_live_sidecar_and_starts_pending_only_withou
     spawned = []
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: spawned.append(kw["env"]) or FakeProc())
     side = sess.load_sibling("unimatrix-agy-sidecar")
+    monkeypatch.setattr(sess, "_child_session", lambda payload, engine_root=None: False)
     calls = []
     monkeypatch.setattr(side, "handoff_why", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(sess, "load_sibling", lambda name: side if name == "unimatrix-agy-sidecar" else load(name))

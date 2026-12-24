@@ -202,6 +202,61 @@ def _named_only_as_target(path: str, texts: Sequence[str]) -> bool:
     return bool(naming) and all(_DETECT_CUE.search(t) and not _EDIT_VERB.search(t) for t in naming)
 
 
+def _is_python_test(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _xs_test_path(paths: Sequence[str], repo_root: Path | None, excluded) -> tuple[str | None, bool]:
+    """`(test file, is_new)`: a Python test already in `paths`, else a new path beside the first
+    Python source there; `(None, False)` when neither exists."""
+    for path in paths:
+        if _is_python_test(path):
+            return path, False
+    for path in paths:
+        source = PurePosixPath(path)
+        if source.suffix != ".py" or source.name == "conftest.py":
+            continue
+        stem = source.parent.name if source.stem == "__init__" else source.stem
+        parent = source.parent
+        if repo_root is not None and parent.name != "tests" and (Path(repo_root) / parent / "tests").is_dir():
+            parent = parent / "tests"
+        candidate = (parent / f"test_{re.sub(r'[^A-Za-z0-9_]', '_', stem)}.py").as_posix()
+        if not is_excluded(candidate, excluded) and not gated_paths([candidate]):
+            return candidate, True
+    return None, False
+
+
+def _failing_test_clause(run_id: str, test_path: str | None, is_new: bool) -> str:
+    """The X1 body text ordering test, record, fix. `run_id` is the run's record dir name."""
+    how = f"`python3 -m pytest {test_path or '<your test file>'}`"
+    xs_test = (
+        f'{{"run_id":"{run_id}","kind":"xs_test","authored_by":"<your agent name>",'
+        f'"how":"{how}","expected_when_true":"<what passes once fixed>"}}'
+    )
+    xs_none = (
+        f'{{"run_id":"{run_id}","kind":"xs_none","authored_by":"<your agent name>",'
+        '"reason":"<why no failing test is possible>"}'
+    )
+    named = f"Test file: {test_path}\n" if test_path else ""
+    return (
+        "Order: write the failing test, record it while the fix is absent, then make the fix.\n"
+        + named
+        + f"Record it with: coordinator-invoke dispatch.record_falsifier '{xs_test}'\n"
+        "An import the fix adds goes inside the test body, so the test fails instead of failing to collect.\n"
+        "When no failing test is possible (such as a text-only edit), record that instead and carry on; "
+        f"this does not halt the run: coordinator-invoke dispatch.record_falsifier '{xs_none}'\n"
+        "A missing test path is never a reason for xs_none. A refusal because a record already exists "
+        "means keep that record and carry on.\n"
+        + (
+            f"After xs_none, still create {test_path} with a passing test that loads the edited module: "
+            "the close test leg selects it and reports a missing file as indeterminate.\n"
+            if is_new
+            else ""
+        )
+    )
+
+
 class MemoReceiverUnresolvedError(ValueError):
     """An XS write is a memo-outbox draft and no receiver resolves from the sizing, the draft or
     the exit criterion."""
@@ -332,6 +387,9 @@ def mint_xs_spine(
 
     rows: list[dict] = []
     if paths:
+        test_path, is_new = _xs_test_path(paths, repo_root, excluded)
+        if is_new:
+            paths = [*paths, test_path]
         rows.append(
             {
                 "id": XS_ROW_ID,
@@ -343,6 +401,7 @@ def mint_xs_spine(
                     f"Intent:\n{intent}\n"
                     f"Verification (run acceptance criterion): {statement}\n"
                     + post_commit
+                    + _failing_test_clause(Path(out_dir).name, test_path, is_new)
                     + "".join(
                         f"{body} is routed to {sidecar}: record plan evidence with coordinator-invoke "
                         "plan.tasks.mutate evidence-append; an executor row never edits a plan body.\n"

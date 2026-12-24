@@ -14,19 +14,18 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, BinaryIO, Iterable, Mapping, Optional, Sequence
 
 from coordinator_core.contract.decision_object.judgment import (
     build_disposition,
     build_judgment_point,
 )
 from coordinator_core.session import record_homes
-from coordinator_core.session.output_tree_layout import iter_dir_entries, iter_entries, locate
+from coordinator_core.session.output_tree_layout import locate
 
 REGISTER_KEY = "requirement_register"
 SOURCES_KEY = "sources"
@@ -1197,18 +1196,21 @@ def _fm_scalar(fm: str, key: str) -> Optional[str]:
 def _plan_frontmatter(path: str, head: int = _PLAN_HEAD_BYTES) -> Optional[str]:
     try:
         with open(path, "rb") as fh:
-            data = fh.read(head)
-            text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-            if not text.startswith("---\n"):
-                return None
-            close = text.find("\n---", 3)
-            if close < 0:
-                text += fh.read().decode("utf-8", "replace").replace("\r\n", "\n")
-                close = text.find("\n---", 3)
-                if close < 0:
-                    return None
+            return _read_frontmatter(fh, head)
     except OSError:
         return None
+
+
+def _read_frontmatter(fh: BinaryIO, head: int = _PLAN_HEAD_BYTES) -> Optional[str]:
+    text = fh.read(head).decode("utf-8", "replace").replace("\r\n", "\n")
+    if not text.startswith("---\n"):
+        return None
+    close = text.find("\n---", 3)
+    if close < 0:
+        text += fh.read().decode("utf-8", "replace").replace("\r\n", "\n")
+        close = text.find("\n---", 3)
+        if close < 0:
+            return None
     return text[4:close + 1]
 
 
@@ -1311,69 +1313,60 @@ def _parse_day(value: Any) -> Optional[date]:
 
 
 def stall_report(repo_root: Path, today: date) -> StallReport:
-    """Stale rows, stuck plans and unclaimed rows. Zero-spawn and read-only: one byte read per
-    sizing, one parse per register-bearing sizing, plans read only when such a sizing exists."""
-    root = Path(repo_root)
-    sizings_dir = Path(record_homes.home_dir(str(root), "sizings"))
-    bearing: dict[str, Register] = {}
-    closed: set[str] = set()
-    for path in iter_dir_entries(sizings_dir, ".yaml"):
-        rel = path.relative_to(root).as_posix()
-        try:
-            data = path.read_bytes()
-        except OSError:
-            continue
-        if not has_register_key(data):
-            continue
-        text = data.decode("utf-8", "replace")
-        register = read_register(text)
-        if register is not None:
-            bearing[rel] = register
-            if _fm_scalar(text, "status") in _CLOSED_SIZING_STATUSES:
-                closed.add(rel)
+    """Stale rows, stuck plans and unclaimed rows of flat and month-folder sizings, in sorted
+    path order. Zero-spawn. Reads only records changed since the last call and writes only the
+    gitignored index (`register_stall_index`). A cited sizing or plan path that has moved
+    resolves to its current place."""
+    from coordinator_core import register_stall_index
+
+    root = str(repo_root)
+    index = register_stall_index.refresh(Path(repo_root))
+    sizings = sorted(index.sizings.items())
+    bearing = {rel: (row[3], row[4]) for rel, row in sizings if row[2]}
     if not bearing:
         return StallReport()
+    moved = {rel.rsplit("/", 1)[1]: rel for rel, _ in sizings if rel.count("/") > 2}
+    flat_home = record_homes.home_rel("sizings")
+
+    def resolve(cite: Optional[str]) -> Optional[str]:
+        if not cite or cite in index.sizings:
+            return cite
+        parent, _, name = cite.rpartition("/")
+        if parent == flat_home and name in moved:
+            return moved[name]
+        return locate(root, cite)
 
     plan_claimed: dict[str, set[str]] = {}
     plan_created: dict[str, Optional[str]] = {}
     stuck: list[str] = []
-    for plan_rel in sorted(iter_entries(str(root), "docs/plans", ".md")):
-        path = os.path.join(root, plan_rel)
-        fm = _plan_frontmatter(path)
-        if fm is None:
+    for plan_rel, row in sorted(index.plans.items()):
+        mtime_ns, _, has_fm, status, created, sizing, claim_sizing, claim_ids = row
+        if not has_fm:
             continue
-        plan_created[plan_rel] = _fm_scalar(fm, "created")
-        if "register_claims" in fm:
-            claim_sizing, claim_ids = plan_claims(fm)
-            claim_sizing = locate(str(root), claim_sizing) if claim_sizing else claim_sizing
-            if claim_sizing in bearing:
-                plan_claimed.setdefault(claim_sizing, set()).update(claim_ids)
-        status = _fm_scalar(fm, "status")
-        sizing = _fm_scalar(fm, "sizing_object") or ""
-        if status in _STUCK_PLAN_STATUSES and sizing and (sizing := locate(str(root), sizing)) in bearing:
-            try:
-                age = (today - datetime.fromtimestamp(os.stat(path).st_mtime).date()).days
-            except OSError:
-                continue
+        plan_created[plan_rel] = created
+        claim_sizing = resolve(claim_sizing)
+        if claim_sizing in bearing:
+            plan_claimed.setdefault(claim_sizing, set()).update(claim_ids)
+        if status in _STUCK_PLAN_STATUSES and sizing and (sizing := resolve(sizing)) in bearing:
+            age = (today - datetime.fromtimestamp(mtime_ns / 1e9).date()).days
             if age >= STALL_DAYS:
                 stuck.append(f"{plan_rel} ({status}, untouched {age}d, sizing {sizing})")
 
     stale: list[str] = []
     unclaimed: list[str] = []
-    for sizing_rel, register in bearing.items():
-        for row in register.rows:
-            status, claimed = row.get(ROW_STATUS), claimants(row)
+    for sizing_rel, (closed, rows) in bearing.items():
+        for rid, status, surface, claimed, last_progress_at in rows:
             if status == STATUS_OPEN and not claimed:
-                if sizing_rel in closed or str(row.get(ROW_ID)) in plan_claimed.get(sizing_rel, ()):
+                if closed or rid in plan_claimed.get(sizing_rel, ()):
                     continue
-                unclaimed.append(f"{sizing_rel} row {row.get(ROW_ID)} ({row.get(ROW_SURFACE)})")
+                unclaimed.append(f"{sizing_rel} row {rid} ({surface})")
             elif claimed and status in _STALLED_STATUSES:
-                since = _parse_day(row.get(ROW_LAST_PROGRESS_AT)) or _parse_day(
-                    plan_created.get(locate(str(root), claimed[0]))
+                since = _parse_day(last_progress_at) or _parse_day(
+                    plan_created.get(claimed[0]) or plan_created.get(locate(root, claimed[0]))
                 )
                 if since is not None and (today - since).days >= STALL_DAYS:
                     stale.append(
-                        f"{sizing_rel} row {row.get(ROW_ID)} ({status}, claimed by {', '.join(claimed)}, "
+                        f"{sizing_rel} row {rid} ({status}, claimed by {', '.join(claimed)}, "
                         f"no progress since {since.isoformat()})"
                     )
     return StallReport(stale_rows=stale, stuck_plans=stuck, unclaimed_rows=unclaimed)

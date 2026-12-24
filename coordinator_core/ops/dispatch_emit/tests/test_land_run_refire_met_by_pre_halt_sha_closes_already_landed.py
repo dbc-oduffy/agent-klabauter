@@ -3,6 +3,7 @@ land_run; a post-halt cite, an unresolvable cite and a footprint breach stay ref
 
 from __future__ import annotations
 
+import subprocess
 import json
 
 import pytest
@@ -124,7 +125,7 @@ def test_landed_met_credit_drops_an_empty_commit_and_gives_an_unresolvable_sha_n
     import subprocess
 
     def git(*a):
-        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
     git("init", "-q")
     git("config", "user.email", "t@t")

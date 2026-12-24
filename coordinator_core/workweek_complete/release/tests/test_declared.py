@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release.declared import declared_version
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def _notes(root, *names) -> None:
 
 def _commit(root) -> None:
     def g(*a) -> None:
-        subprocess.run(["git", "-C", str(root), *a], check=True,
+        git_setup.run(["git", "-C", str(root), *a], check=True,
                        **no_console_passthrough_kwargs())
     g("init", "-q")
     g("add", "-A")

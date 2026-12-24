@@ -155,7 +155,9 @@ def test_hook_while_the_standby_boots_is_refused_at_once_and_does_not_recycle(tm
         started = time.monotonic()
         out = ctx._pool_dispatch(_sendmessage_frame())
 
-        assert "error" in out, out
+        held = out["result"]
+        assert held["stderr"].startswith("hook-held: guard did not run: every guard worker is held"), out
+        assert held["stdout"] == "" and held["exit_code"] == 0, out
         assert time.monotonic() - started < _FAST, "a hook parked on the result wait"
         assert ctx._guard_pool is old, "a cold replacement was swapped in"
         assert len(ctx._guard_overdue) == server._guard_pool_workers()

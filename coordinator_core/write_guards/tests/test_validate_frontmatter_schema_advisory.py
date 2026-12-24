@@ -41,6 +41,7 @@ import yaml
 from coordinator_core.bash_guards._override_doc import OVERRIDE_KEYS_DOC_DISPLAY
 from coordinator_core.frontmatter.schema_validate import compute_grouping_digest
 from coordinator_core.testing.content_root import content_root_and_present
+from coordinator_core.testing import git_setup
 from coordinator_core.write_guards import _schema_cache as schema_cache
 from coordinator_core.write_guards import validate_frontmatter_schema_advisory as guard
 from coordinator_core.write_guards import validate_frontmatter_schema_deny as deny_guard
@@ -1224,7 +1225,7 @@ class TestReviewedRangeOffer:
         _no_console = no_console_creationflags()
 
         def _git(*args):
-            _sp.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, **_no_console)
+            git_setup.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, **_no_console)
 
         _git("init", "-q")
         _git("config", "user.email", "t@example.com")

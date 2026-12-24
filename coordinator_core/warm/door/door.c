@@ -263,6 +263,11 @@ typedef struct door_call {
     long fall_code;
     const wchar_t *fall_reason;
     wchar_t project_dir_w[4096];
+    int non_owner;
+    wchar_t owner_sid_w[256];
+    wchar_t owner_record_w[MAX_PATH * 2];
+    int foreign_pipe;
+    wchar_t foreign_owner_w[256];
 } door_call_t;
 
 #define DOOR_CALL_INIT { \
@@ -1628,38 +1633,6 @@ static char *read_sidecar_utf8(const wchar_t *own_dir, size_t *out_len, int *why
     return read_trimmed_file_utf8(sidecar_path, out_len, why);
 }
 
-/* SID that names the warm pipe: the owner-SID record beside this executable
- * when it holds `S-1-` followed by digits and hyphens only, else the caller's
- * own SID (no record, unreadable, or malformed). Malloc'd; NULL when neither
- * resolves. */
-static wchar_t *owner_sid_w(void) {
-    wchar_t own_dir[MAX_PATH * 2];
-    wchar_t record_path[MAX_PATH * 2];
-    if (get_own_directory(own_dir, MAX_PATH * 2) &&
-        swprintf(record_path, MAX_PATH * 2, L"%s%s", own_dir, OWNER_SID_SIDECAR_FILENAME) >= 0) {
-        size_t len = 0;
-        int why = RUNG_UNREADABLE;
-        char *text = read_trimmed_file_utf8(record_path, &len, &why);
-        if (text) {
-            int well_formed = len > 4 && len < 256 && strncmp(text, "S-1-", 4) == 0;
-            for (size_t i = 4; well_formed && i < len; i++) {
-                if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '-')) well_formed = 0;
-            }
-            wchar_t *sid = NULL;
-            if (well_formed) {
-                sid = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
-                if (sid) {
-                    for (size_t i = 0; i < len; i++) sid[i] = (wchar_t)text[i];
-                    sid[len] = L'\0';
-                }
-            }
-            free(text);
-            if (sid) return sid;
-        }
-    }
-    return current_user_sid_w();
-}
-
 /* Interpreter for every cold spawn (fall-through, script-path spawn, server
  * spawn). Ladder, resolved once per process:
  *   1. the single line of `door.python.txt` next to this executable, when it
@@ -1822,6 +1795,133 @@ static int settings_home_w(wchar_t *out, DWORD out_chars) {
         settings_dir_exists_w(base, LEGACY_SETTINGS_DIR_NAME_W))
         name = LEGACY_SETTINGS_DIR_NAME_W;
     return swprintf(out, out_chars, L"%s\\%s", base, name) >= 0;
+}
+
+/* The record `owner_sid_w` took its answer from; empty when none did. */
+#define g_owner_record_w (door_call()->owner_record_w)
+
+/* The SID in the record at `record_path`, or NULL when it is absent, unreadable
+ * or not `S-1-` followed by digits and hyphens. Malloc'd. */
+static wchar_t *read_owner_sid_w(const wchar_t *record_path) {
+    size_t len = 0;
+    int why = RUNG_UNREADABLE;
+    char *text = read_trimmed_file_utf8(record_path, &len, &why);
+    if (!text) return NULL;
+    int well_formed = len > 4 && len < 256 && strncmp(text, "S-1-", 4) == 0;
+    for (size_t i = 4; well_formed && i < len; i++) {
+        if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '-')) well_formed = 0;
+    }
+    wchar_t *sid = well_formed ? (wchar_t *)malloc((len + 1) * sizeof(wchar_t)) : NULL;
+    if (sid) {
+        for (size_t i = 0; i < len; i++) sid[i] = (wchar_t)text[i];
+        sid[len] = L'\0';
+        if (swprintf(g_owner_record_w, MAX_PATH * 2, L"%s", record_path) < 0) g_owner_record_w[0] = L'\0';
+    }
+    free(text);
+    return sid;
+}
+
+static int is_separator_w(wchar_t c) { return c == L'\\' || c == L'/'; }
+
+/* True where Python's `Path(p).root` is non-empty. */
+static int path_rooted_w(const wchar_t *p) {
+    return is_separator_w(p[0]) || (p[0] && p[1] == L':' && is_separator_w(p[2]));
+}
+
+/* 1 iff the last segment of `path`, trailing separators ignored, is `name`. */
+static int path_leaf_is_w(const wchar_t *path, const wchar_t *name) {
+    size_t end = wcslen(path);
+    while (end && is_separator_w(path[end - 1])) end--;
+    size_t start = end;
+    while (start && !is_separator_w(path[start - 1])) start--;
+    return end - start == wcslen(name) && _wcsnicmp(path + start, name, end - start) == 0;
+}
+
+/* `settings_home_w`, but 0 wherever `_settings_home.settings_home()` raises:
+ * a relative override, or with none set a relative or `.claude` CLAUDE_HOME. */
+static int engine_settings_home_w(wchar_t *out, DWORD out_chars) {
+    wchar_t value[MAX_PATH * 2];
+    DWORD got = GetEnvironmentVariableW(L"COORDINATOR_SETTINGS_HOME", value, MAX_PATH * 2);
+    if (got) {
+        if (got >= MAX_PATH * 2 || !path_rooted_w(value)) return 0;
+    } else {
+        got = GetEnvironmentVariableW(L"CLAUDE_HOME", value, MAX_PATH * 2);
+        if (got && (got >= MAX_PATH * 2 || !path_rooted_w(value) || path_leaf_is_w(value, L".claude")))
+            return 0;
+    }
+    return settings_home_w(out, out_chars);
+}
+
+#if !DOOR_PRIVATE_REQUIRED
+/* The record beside this executable, only when it is installed in the `bin` of a
+ * settings home: a caller resolving some other settings home still finds the
+ * owner's record. */
+static wchar_t *installed_beside_owner_sid_w(void) {
+    wchar_t dir[MAX_PATH * 2];
+    wchar_t record_path[MAX_PATH * 2];
+    if (!get_own_directory(dir, MAX_PATH * 2) ||
+        swprintf(record_path, MAX_PATH * 2, L"%s%s", dir, OWNER_SID_SIDECAR_FILENAME) < 0) {
+        return NULL;
+    }
+    size_t end = wcslen(dir);
+    while (end && is_separator_w(dir[end - 1])) end--;
+    dir[end] = L'\0';
+    if (!path_leaf_is_w(dir, L"bin")) return NULL;
+    while (end && !is_separator_w(dir[end - 1])) end--;
+    dir[end] = L'\0';
+    if (!path_leaf_is_w(dir, SETTINGS_DIR_NAME_W) && !path_leaf_is_w(dir, LEGACY_SETTINGS_DIR_NAME_W))
+        return NULL;
+    return read_owner_sid_w(record_path);
+}
+#endif
+
+/* SID that names the warm pipe, in `election.engine_owner_sid`'s order: the
+ * settings home's `bin` record, then (installed doors) the one beside this exe,
+ * then the engine checkout's, else the caller's own SID. A malformed record
+ * counts as absent. Malloc'd; NULL when none resolves. */
+static wchar_t *owner_sid_w(const wchar_t *engine_root_w) {
+    wchar_t home[MAX_PATH * 2];
+    wchar_t record_path[MAX_PATH * 2];
+    wchar_t *sid = NULL;
+    if (engine_settings_home_w(home, MAX_PATH * 2) &&
+        swprintf(record_path, MAX_PATH * 2, L"%s\\bin\\%s", home, OWNER_SID_SIDECAR_FILENAME) >= 0) {
+        sid = read_owner_sid_w(record_path);
+    }
+#if !DOOR_PRIVATE_REQUIRED
+    if (!sid) sid = installed_beside_owner_sid_w();
+#endif
+    if (!sid && swprintf(record_path, MAX_PATH * 2, L"%s\\coordinator_core\\warm\\door\\%s",
+                         engine_root_w, OWNER_SID_SIDECAR_FILENAME) >= 0) {
+        sid = read_owner_sid_w(record_path);
+    }
+    return sid ? sid : current_user_sid_w();
+}
+
+/* Why this caller may not start the engine: another user, or the owner under a
+ * restricted (sandbox) token. Such a caller starts neither a server nor a
+ * restart, and its cold child starts nothing either. */
+enum { OWNER_OK = 0, OWNER_OTHER_USER, OWNER_RESTRICTED_TOKEN };
+#define g_non_owner (door_call()->non_owner)
+#define g_owner_sid_w (door_call()->owner_sid_w)
+
+static int token_is_restricted(void) {
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
+    int restricted = IsTokenRestricted(token) != 0;
+    CloseHandle(token);
+    return restricted;
+}
+
+static void door_note_non_owner(const wchar_t *owner_sid) {
+    if (swprintf(g_owner_sid_w, 256, L"%s", owner_sid) < 0) g_owner_sid_w[0] = L'\0';
+    wchar_t *own = current_user_sid_w();
+    if (!own) return;
+    if (wcscmp(own, owner_sid) != 0) g_non_owner = OWNER_OTHER_USER;
+    else if (token_is_restricted()) g_non_owner = OWNER_RESTRICTED_TOKEN;
+    free(own);
+    if (!g_non_owner) return;
+    (void)SetEnvironmentVariableW(L"COORDINATOR_WARM_SERVER_AUTOSTART", L"0");
+    (void)SetEnvironmentVariableW(L"COORDINATOR_WARM_LISTENER_AUTOSTART", L"0");
 }
 
 /* Takes ownership of `root_u8`. On a stamped root fills the outputs and
@@ -3884,6 +3984,127 @@ static int door_drain_publish_hold(const char *clone_hash) {
     }
 }
 
+/* Set by `door_open_pipe` when another account holds the pipe's name. */
+#define g_foreign_pipe (door_call()->foreign_pipe)
+#define g_foreign_owner_w (door_call()->foreign_owner_w)
+
+/* Names a refusal to start the engine: one stderr line outside hook mode, and in
+ * every mode one `cold_run` row per reason in <svc dir>\degrade.jsonl at most once per
+ * `DOOR_OWNER_REFUSAL_LOG_SECS` (telemetry.py :: record_owner_refusal shares the markers). */
+#define DOOR_OWNER_REFUSAL_LOG_SECS 3600.0
+
+static void door_note_owner_refusal(const char *clone_hash) {
+    if (!g_non_owner && !g_foreign_pipe) return;
+    const char *reason = g_foreign_pipe ? "foreign_pipe_owner"
+        : g_non_owner == OWNER_RESTRICTED_TOKEN ? "restricted_token" : "not_engine_owner";
+    char *holder = wide_to_utf8(g_foreign_owner_w, NULL);
+    char *sid = wide_to_utf8(g_owner_sid_w, NULL);
+    char *record = wide_to_utf8(g_owner_record_w, NULL);
+    char why[MAX_PATH * 8 + 512];
+    int n = g_foreign_pipe
+        ? snprintf(why, sizeof why, "its pipe name is held by %s, not the engine owner %s (%s%s)",
+                   holder && holder[0] ? holder : "an unreadable owner", sid ? sid : "?",
+                   record && record[0] ? "recorded in " : "no owner record", record ? record : "")
+        : g_non_owner == OWNER_RESTRICTED_TOKEN
+        ? snprintf(why, sizeof why, "a restricted (sandboxed) token of %s does not start the warm engine",
+                   sid ? sid : "?")
+        : snprintf(why, sizeof why, "this user is not the engine owner %s (recorded in %s)",
+                   sid ? sid : "?", record ? record : "?");
+    free(holder);
+    free(sid);
+    free(record);
+    if (n <= 0 || (size_t)n >= sizeof why) return;
+    if (!g_door_hook_mode) fprintf(stderr, "door: warm engine not started: %s\n", why);
+
+    wchar_t path[MAX_PATH * 2 + 40];
+    if (!door_svc_dir_w(path, MAX_PATH * 2, clone_hash)) return;
+    wchar_t marker[40];
+    if (swprintf(marker, 40, L"%hs.marker", reason) < 0) return;
+    if (door_marker_fresh_w(path, marker, DOOR_OWNER_REFUSAL_LOG_SECS)) return;
+    if (!door_ensure_dir_recursive_w(path)) return;
+    size_t dir_len = wcslen(path);
+    if (dir_len + 40 >= MAX_PATH * 2 + 40) return;
+    path[dir_len] = L'\\';
+    wcscpy(path + dir_len + 1, marker);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    CloseHandle(h);
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    char head[128];
+    snprintf(head, sizeof head,
+             "{\"ts\": \"%04u-%02u-%02uT%02u:%02u:%02uZ\", \"kind\": \"cold_run\", \"cause\": \"%s: ",
+             (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
+             (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
+             reason);
+    buf_t row;
+    if (!buf_init(&row, 1024)) return;
+    if (buf_append_cstr(&row, head) && buf_append_json_escaped(&row, why, strlen(why)) &&
+        buf_append_cstr(&row, "\"}\n")) {
+        wcscpy(path + dir_len, L"\\degrade.jsonl");
+        h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD wrote = 0;
+            WriteFile(h, row.data, (DWORD)row.len, &wrote, NULL);
+            CloseHandle(h);
+        }
+    }
+    free(row.data);
+}
+
+/* 1 iff a pipe object owned by `owner` may be sent this call: the engine owner the
+ * pipe name carries, Administrators (an elevated engine's default owner) or the
+ * caller. Mirrors client.py :: _pipe_owner_trusted and both session bridges. */
+static int pipe_owner_trusted_w(const wchar_t *owner, const wchar_t *expected, const wchar_t *own) {
+    return owner && ((expected && wcscmp(owner, expected) == 0) ||
+                     wcscmp(owner, L"S-1-5-32-544") == 0 || (own && wcscmp(owner, own) == 0));
+}
+
+static int pipe_is_the_owners(HANDLE pipe, const wchar_t *expected) {
+    union { SECURITY_DESCRIPTOR align; unsigned char bytes[512]; } sd;
+    DWORD needed = 0;
+    PSID owner = NULL;
+    BOOL defaulted = FALSE;
+    LPWSTR text = NULL;
+    if (!GetKernelObjectSecurity(pipe, OWNER_SECURITY_INFORMATION, &sd, sizeof sd, &needed) ||
+        !GetSecurityDescriptorOwner(&sd, &owner, &defaulted) || !owner ||
+        !ConvertSidToStringSidW(owner, &text)) {
+        return 0;
+    }
+    int trusted = pipe_owner_trusted_w(text, expected, NULL);
+    if (!trusted) {
+        wchar_t *own = current_user_sid_w();
+        trusted = pipe_owner_trusted_w(text, expected, own);
+        free(own);
+    }
+    if (!trusted && swprintf(g_foreign_owner_w, 256, L"%s", text) < 0) g_foreign_owner_w[0] = L'\0';
+    LocalFree(text);
+    return trusted;
+}
+
+/* FILE_WRITE_DATA, never GENERIC_WRITE: that carries FILE_CREATE_PIPE_INSTANCE, which the
+ * pipe's DACL withholds from restricted callers. FILE_WRITE_ATTRIBUTES serves
+ * SetNamedPipeHandleState. SECURITY_IDENTIFICATION: a server cannot act as this caller. */
+#define DOOR_PIPE_ACCESS (FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES)
+#define DOOR_PIPE_FLAGS (FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+
+/* Connects to the warm pipe. Another account's pipe is closed unused and reported as
+ * ERROR_FILE_NOT_FOUND: to this caller there is no engine. */
+static HANDLE door_open_pipe(const wchar_t *pipe_name, const wchar_t *expected_owner, DWORD *err) {
+    HANDLE pipe = CreateFileW(pipe_name, DOOR_PIPE_ACCESS, 0, NULL, OPEN_EXISTING, DOOR_PIPE_FLAGS, NULL);
+    *err = pipe == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    g_foreign_pipe = 0;
+    if (pipe != INVALID_HANDLE_VALUE && !pipe_is_the_owners(pipe, expected_owner)) {
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+        *err = ERROR_FILE_NOT_FOUND;
+        g_foreign_pipe = 1;
+    }
+    return pipe;
+}
+
 static int door_claim_spawn_stamp(const char *clone_hash, int spawn_if_unstampable);
 static int door_spawn_detached_python(const wchar_t *engine_root_w, const wchar_t *script,
                                       const wchar_t *extra_arg);
@@ -3891,7 +4112,7 @@ static int door_spawn_detached_python(const wchar_t *engine_root_w, const wchar_
 static int door_server_script_w(const wchar_t *engine_root_w, wchar_t *out);
 
 static void door_maybe_spawn_server(const wchar_t *engine_root_w, const char *clone_hash) {
-    if (!door_claim_spawn_stamp(clone_hash, 1)) return;
+    if (g_non_owner || !door_claim_spawn_stamp(clone_hash, 1)) return;
     wchar_t server_script[MAX_PATH * 2];
     if (!door_server_script_w(engine_root_w, server_script)) return;
     door_spawn_detached_python(engine_root_w, server_script, NULL);
@@ -4029,7 +4250,7 @@ static int door_restart_script_w(const wchar_t *engine_root_w, wchar_t *out) {
 /* Make-before-break restart (`warm-engine-stop.py --restart`) of a dead or wedged engine, in the
  * background. An engine root without the script spawns nothing. */
 static void door_restart_engine_async(const wchar_t *engine_root_w) {
-    if (!engine_root_w || !g_clone_hash[0]) return;
+    if (g_non_owner || !engine_root_w || !g_clone_hash[0]) return;
     wchar_t script[MAX_PATH * 2];
     if (!door_restart_script_w(engine_root_w, script)) return;
     if (!door_claim_spawn_stamp(g_clone_hash, 0)) return;
@@ -4698,14 +4919,13 @@ static int door_foreign_request(const door_foreign_t *f, const char *ticket, con
 }
 
 /* One request on its own connection. `*connect_err` is set when nothing was sent. */
-static int door_foreign_ask(const wchar_t *pipe_name, const buf_t *req, buf_t *resp, DWORD *connect_err) {
+static int door_foreign_ask(const wchar_t *pipe_name, const wchar_t *owner_sid, const buf_t *req,
+                            buf_t *resp, DWORD *connect_err) {
     *connect_err = 0;
     door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
     door_enter_leg("connect");
-    HANDLE pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    HANDLE pipe = door_open_pipe(pipe_name, owner_sid, connect_err);
     if (pipe == INVALID_HANDLE_VALUE) {
-        *connect_err = GetLastError();
         return DOOR_ASK_NOT_SENT;
     }
     HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -4775,7 +4995,7 @@ typedef struct {
 } door_guard_t;
 
 typedef struct {
-    const wchar_t *pipe_name, *root_w;
+    const wchar_t *pipe_name, *owner_sid, *root_w;
     const char *clone_hash;
 } door_guard_host_t;
 
@@ -4786,15 +5006,16 @@ static int door_guard_ask(const door_guard_host_t *host, const buf_t *req, buf_t
     DWORD error = 0;
     HANDLE pipe;
     for (;;) {
-        pipe = CreateFileW(host->pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-        error = pipe == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        pipe = door_open_pipe(host->pipe_name, host->owner_sid, &error);
         DWORD left = remaining_ms(started, DOOR_GUARD_CONNECT_MS);
         if (pipe != INVALID_HANDLE_VALUE || error != ERROR_PIPE_BUSY || left == 0) break;
         if (!WaitNamedPipeW(host->pipe_name, left)) break;
     }
     if (pipe == INVALID_HANDLE_VALUE) {
-        if (error == ERROR_FILE_NOT_FOUND) door_maybe_spawn_server(host->root_w, host->clone_hash);
+        if (error == ERROR_FILE_NOT_FOUND) {
+            door_note_owner_refusal(host->clone_hash);
+            if (!g_foreign_pipe) door_maybe_spawn_server(host->root_w, host->clone_hash);
+        }
         return 0;
     }
     HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -5034,10 +5255,11 @@ static int door_guard_run(door_foreign_t *f, buf_t *resp, int n) {
     if (ask) {
         resolve_own_basename();
         door_enter_leg("root-resolve");
-        ask = resolve_engine_root(&root_w, &root_u8, &root_u8_len) && (sid_w = owner_sid_w()) != NULL &&
+        ask = resolve_engine_root(&root_w, &root_u8, &root_u8_len) && (sid_w = owner_sid_w(root_w)) != NULL &&
               door_engine_address_w(root_w, root_u8, root_u8_len, sid_w, engine_token, clone_hash, pipe_name);
+        if (ask) door_note_non_owner(sid_w);
     }
-    door_guard_host_t host = { pipe_name, root_w, clone_hash };
+    door_guard_host_t host = { pipe_name, sid_w, root_w, clone_hash };
 
     buf_t event;
     ZeroMemory(&event, sizeof event);
@@ -5207,14 +5429,14 @@ static int door_foreign_run(door_foreign_t *f, buf_t *req, buf_t *resp) {
     if (!resolve_engine_root(&root_w, &root_u8, &root_u8_len)) {
         return door_foreign_start(f);
     }
-    wchar_t *sid_w = owner_sid_w();
+    wchar_t *sid_w = owner_sid_w(root_w);
     char engine_token[17], clone_hash[17];
     wchar_t pipe_name[512];
     if (!sid_w || !door_engine_address_w(root_w, root_u8, root_u8_len, sid_w,
                                          engine_token, clone_hash, pipe_name)) {
         return door_foreign_start(f);
     }
-    free(sid_w);
+    door_note_non_owner(sid_w);
 
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
@@ -5229,10 +5451,13 @@ static int door_foreign_run(door_foreign_t *f, buf_t *req, buf_t *resp) {
     DWORD pause = DOOR_FOREIGN_POLL_FIRST_MS;
     for (;;) {
         DWORD connect_err = 0;
-        int sent = door_foreign_ask(pipe_name, req, resp, &connect_err);
+        int sent = door_foreign_ask(pipe_name, sid_w, req, resp, &connect_err);
         if (sent == DOOR_ASK_NOT_SENT) {
             if (!may_have_started) {
-                if (connect_err == ERROR_FILE_NOT_FOUND) door_maybe_spawn_server(root_w, clone_hash);
+                if (connect_err == ERROR_FILE_NOT_FOUND) {
+                    door_note_owner_refusal(clone_hash);
+                    if (!g_foreign_pipe) door_maybe_spawn_server(root_w, clone_hash);
+                }
                 return door_foreign_start(f);
             }
             if (connect_err != ERROR_PIPE_BUSY) return door_foreign_lost(f);
@@ -6003,6 +6228,12 @@ static int door_call_main(int argc, wchar_t **wargv) {
     }
 #endif
 
+    /* The pipe name's SID, read ahead of the stdin gates below so that a
+     * non-owner's cold child inherits the no-autostart switches on those legs
+     * too. NULL changes nothing until the pipe name needs it. */
+    wchar_t *sid_w = owner_sid_w(engine_root_w);
+    if (sid_w) door_note_non_owner(sid_w);
+
     /* ---- 0a. THE STDIN-BOUND PARAMS ROUTE IS DECIDED HERE, PRE-DELIVERY
      * (door_core.h :: door_argv_declares_params_stdin). Placed after the
      * engine root resolves so the cold leg it takes is the SAME validated
@@ -6012,7 +6243,7 @@ static int door_call_main(int argc, wchar_t **wargv) {
      * and its disposition on every fall-through is a deny envelope, not a
      * cold spawn. */
     if (!g_door_hook_mode && door_argv_declares_params_stdin_w(argc, wargv)) {
-        free(engine_root_u8);
+        free(engine_root_u8); free(sid_w);
         return fall_through_and_free(argc, wargv, engine_root_w);
     }
 
@@ -6055,12 +6286,10 @@ static int door_call_main(int argc, wchar_t **wargv) {
         (!g_own_basename_ok ||
          door_basename_declares_stdin_read_w(door_entrypoint_basename(), argc, wargv))) {
         g_fall_reason = L"stdin-reading entrypoint (or unresolved image name) with no stdin relay";
-        free(engine_root_u8);
+        free(engine_root_u8); free(sid_w);
         return fall_through_and_free(argc, wargv, engine_root_w);
     }
 
-    
-    wchar_t *sid_w = owner_sid_w();
     if (!sid_w) {
         free(engine_root_u8);
         return fall_through_and_free(argc, wargv, engine_root_w);
@@ -6078,8 +6307,7 @@ static int door_call_main(int argc, wchar_t **wargv) {
 #endif
     free(engine_root_u8);
     engine_root_u8 = NULL;
-    free(sid_w);
-    if (!addressed) { return fall_through_and_free(argc, wargv, engine_root_w); }
+    if (!addressed) { free(sid_w); return fall_through_and_free(argc, wargv, engine_root_w); }
 
     /* ---- 5. connect -- no retry, no wait: busy or absent both mean
      * "fall through", per the safety property.
@@ -6090,14 +6318,12 @@ static int door_call_main(int argc, wchar_t **wargv) {
      * changes nothing about the protocol or the framing -- only who is
      * allowed to stop waiting. ---- */
     door_enter_leg("connect");
-    HANDLE pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                               OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    DWORD pipe_err = (pipe == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    DWORD pipe_err = 0;
+    HANDLE pipe = door_open_pipe(pipe_name, sid_w, &pipe_err);
     if (!DOOR_PRIVATE_REQUIRED && pipe_err == ERROR_FILE_NOT_FOUND && door_drain_publish_hold(clone_hash)) {
-        pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-        pipe_err = (pipe == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+        pipe = door_open_pipe(pipe_name, sid_w, &pipe_err);
     }
+    free(sid_w);
     if (pipe == INVALID_HANDLE_VALUE) {
 #if DOOR_PRIVATE_REQUIRED
         return private_not_delivered("required warm server absent or busy; no bootstrap");
@@ -6113,7 +6339,9 @@ static int door_call_main(int argc, wchar_t **wargv) {
          * verdict or exit code -- see `door_maybe_spawn_server`'s own
          * docstring for the full contract. */
         if (pipe_err == ERROR_FILE_NOT_FOUND) {
-            door_maybe_spawn_server(engine_root_w, clone_hash);
+            door_note_owner_refusal(clone_hash);
+            /* A server started against a held name would only lose the election. */
+            if (!g_foreign_pipe) door_maybe_spawn_server(engine_root_w, clone_hash);
             SetLastError(ERROR_SUCCESS);
             if (!g_door_hook_mode &&
                 GetEnvironmentVariableW(DOOR_COLD_BOOT_WAIT_ENV_W, NULL, 0) == 0 &&

@@ -93,6 +93,7 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 
 from coordinator_core import tracker_store as ts  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.tracker_store import (  # noqa: E402
     CAUSAL_ORDER_A_DOMINATES,
     CAUSAL_ORDER_B_DOMINATES,
@@ -129,7 +130,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,
@@ -163,7 +164,7 @@ def _git(root: Path, *args: str) -> None:
     and any other test needing raw git plumbing can reuse it without
     re-deriving ``_make_git_repo``'s inner closure.
     """
-    subprocess.run(
+    git_setup.run(
         ["git"] + list(args),
         cwd=str(root),
         capture_output=True,
@@ -788,7 +789,7 @@ class TestAC4PlacementAndDurablePlaneIsolation:
 
         # git-trackable: not under .git, and `git add` succeeds without error.
         assert ".git" not in expected.relative_to(repo).parts
-        subprocess.run(
+        git_setup.run(
             ["git", "add", str(expected)],
             cwd=str(repo),
             capture_output=True,

@@ -1,6 +1,6 @@
-"""a337bd/9bd151: live runs interleave hunks in one file; the run's own edit, unique in the worktree when it was
-made but twice in HEAD (a peer rewrote the other occurrence), is recorded under `paths`, never `unlandable`.
-The replay picks the occurrence the worktree's neighbouring lines identify."""
+"""a337bd/9bd151: live runs interleave hunks in one file; an own edit whose old text stands twice in HEAD (a peer
+rewrote the other occurrence) is refused and named under `unlandable`: picking an occurrence would guess whose
+line it is."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import halted_record_commit, own_edit_journal
+from coordinator_core.ops.dispatch_emit import halted_record_commit, own_delta_live, own_edit_journal
 from coordinator_core.ops.dispatch_emit.tests.test_halted_record_withhold_own_delta import (  # noqa: F401
     RECORD,
     RUN,
     SHARED,
-    _blob,
     _git,
     _put,
     _recorded,
@@ -30,7 +29,7 @@ def _text(edits: dict) -> bytes:
     return "".join(f"{rows[i]}\n" for i in range(1, 11)).encode("utf-8")
 
 
-def test_an_edit_made_beside_a_peers_rewrite_of_its_twin_line_is_recorded_not_unlandable(repo) -> None:
+def test_an_edit_made_beside_a_peers_rewrite_of_its_twin_line_is_named_unlandable(repo) -> None:
     _put(repo, SHARED, _text({}))
     _git(["add", SHARED], repo)
     _git(["commit", "-q", "-m", "shared"], repo)
@@ -44,8 +43,9 @@ def test_an_edit_made_beside_a_peers_rewrite_of_its_twin_line_is_recorded_not_un
     halted_record_commit._record_withheld_own_delta(repo, RECORD, {SHARED: "halt-record-only"}, paths, RUN)
 
     doc = _recorded(repo)
-    assert SHARED not in doc.get("unlandable", [])
-    assert _blob(repo, doc["paths"][SHARED]["blob"]) == _text({8: "value = OWN"})
+    assert doc["unlandable"] == [SHARED] and SHARED not in doc["paths"]
+    delta = own_delta_live.derive_own_delta(repo, RUN, [SHARED])[SHARED]
+    assert delta.image is None and delta.reason == "the journaled edits do not replay onto HEAD"
 
 
 def test_an_edit_whose_twin_line_the_worktree_cannot_tell_apart_stays_unlandable(repo) -> None:

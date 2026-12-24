@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run, run_close
 from coordinator_core.ops.plan_status_transition import main
 from coordinator_core.warp_fire import fire_command
@@ -54,7 +55,7 @@ owner: x
 
 
 def _git(root: Path, *args: str) -> None:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, env=_ENV, timeout=30,
         **no_console_creationflags(),
     )

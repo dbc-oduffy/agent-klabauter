@@ -1110,6 +1110,29 @@ def record_degrade(
         return
 
 
+OWNER_REFUSAL_LOG_INTERVAL_SECS = 3600.0
+
+
+def record_owner_refusal(reason: str, detail: str, engine_root: Optional[Path] = None) -> None:
+    """One ``degrade.jsonl`` row for a refusal that rests on who owns the engine (``not_engine_owner``,
+    ``restricted_token``, ``foreign_pipe_owner``), at most one per reason and
+    ``OWNER_REFUSAL_LOG_INTERVAL_SECS``: every hook call meets it again. door.c's
+    ``door_log_owner_refusal`` shares the ``<reason>.marker`` files. Never raises."""
+    try:
+        marker = svc_dir(engine_root) / f"{reason}.marker"
+        try:
+            if abs(time.time() - marker.stat().st_mtime) < OWNER_REFUSAL_LOG_INTERVAL_SECS:
+                return
+        except OSError:
+            pass
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(b"")
+        os.utime(marker)
+        record_degrade(kind=KIND_COLD_RUN, cause=f"{reason}: {detail}", engine_root=engine_root)
+    except Exception:  # noqa: BLE001 -- an instrument never fails its caller
+        return
+
+
 def degrade_samples(engine_root: Optional[Path] = None) -> list:
     """Parsed `degrade.jsonl` rows; `[]` when the file is absent or the read does not answer in time."""
     path = degrade_path(engine_root)

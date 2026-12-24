@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import check_test_suite_invocation as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.session import core, grant, tier_u_gate
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -46,21 +47,21 @@ def _attended_machine_by_default(monkeypatch):
 
 
 def _make_repo(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"],
         cwd=tmp_path,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs()
     )
     (tmp_path / "pyproject.toml").write_text(
         "[tool.pytest.ini_options]\ntestpaths = [\"coordinator_core\"]\n"
     )
     (tmp_path / "coordinator_core").mkdir()
-    subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs()
     )
     return tmp_path
@@ -267,7 +268,7 @@ class TestEnforceTierUGate:
         with a normal grant (the Tier-F leg, not the Tier-U leg with its R6
         declaration exit), never as a tied Tier U."""
         repo = tmp_path
-        subprocess.run(
+        git_setup.run(
             ["git", "init", "-q"], cwd=repo, **no_console_passthrough_kwargs()
         )
         (repo / "pyproject.toml").write_text(
@@ -559,13 +560,13 @@ class TestEnforceTierUGate:
         (see test_scoped_tier_f_command_refuses_without_grant_and_ignores_declaration)."""
         from coordinator_core.diff_scoped_tests import append_test_paths
 
-        bare_cmd = "pytest coordinator_core"
+        bare_cmd = "pytest coordinator_core/sub/test_x.py"
         repo = self._repo_with_declaration(
             tmp_path,
             reason="marker-based fast/full split; no path subset is meaningful",
             fast_test_cmd=bare_cmd,
         )
-        diff_scoped_cmd = append_test_paths(bare_cmd, ["coordinator_core/sub/test_x.py"])
+        diff_scoped_cmd = append_test_paths(bare_cmd, ["coordinator_core/sub/test_y.py"])
 
         matches = guard.classify_command(diff_scoped_cmd, cwd=str(repo))
         assert matches and all(m.tier == "F" for m in matches)

@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 from coordinator_core.install.host_targets import HOST_AGY, MCP_SERVER_NAME, HostPlan, plan
+from coordinator_core.install.timeouts import HOST_PLUGIN_CLI_SECS
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8767"
@@ -152,7 +153,7 @@ def apply(
 
 PLUGIN_NAME = "coordinator"
 PLUGIN_TREE_DIR = "agy-plugin"
-PLUGIN_TIMEOUT_S = 90
+PLUGIN_TIMEOUT_S = HOST_PLUGIN_CLI_SECS
 
 PLUGIN_REGISTERED = "registered"
 PLUGIN_UPDATED = "updated"

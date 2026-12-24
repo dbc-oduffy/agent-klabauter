@@ -76,12 +76,15 @@ def _default_template_path() -> "Path | None":
     error (exit 2) rather than silently treating "no template found" as "no drift".
     """
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import require_dispatch_engine_on_path
+    try:
+        from cc_invoke import require_dispatch_engine_on_path
 
-    require_dispatch_engine_on_path()
-    from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
+        require_dispatch_engine_on_path()
+        from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
 
-    root = resolve_plugin_root()
+        root = resolve_plugin_root()
+    except RuntimeError:
+        return None
     if root is None:
         return None
     return Path(root) / _TEMPLATE_REL

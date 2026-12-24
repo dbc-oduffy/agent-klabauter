@@ -1,6 +1,6 @@
 """A `{sizing, resume_run_id}` refire of a revised halted run through the default hook entry
 `submit_engine_ask.evaluate` (no launch stub): the run-start rewrite answers inside the 500ms process-time bar
-with the spawn count pinned at the one detached `halt_resume_build` child. The figures print.
+with the spawns pinned at two detached children: `halt_resume_build` and the emit. The figures print.
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ from coordinator_core.hooks import submit_engine_ask as mod
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 BAR_S = 0.5
-SPAWN_BOUND = 1  # the detached halt_resume_build child; C1 recorded after-count 1
-BUILD_SCRIPT = "halt_resume_build.py"
+CHILD_SCRIPTS = ["detached_emit.py", "halt_resume_build.py"]
 
 
 @pytest.fixture
@@ -74,6 +73,11 @@ def crowded_repo():
         B._teardown_after_detached_children(scratch)
 
 
+def _child_scripts(spawns) -> list[str]:
+    """The Python script each spawn runs, sorted; a spawn of anything else reads as its program."""
+    return sorted(next((Path(str(a)).name for a in s.argv if str(a).endswith(".py")), str(s.argv[0])) for s in spawns)
+
+
 def _leg_figures(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Wrap the runner_less leg and the token-dir listing so the leg's process time, calls and listings are read off."""
     from coordinator_core.ops.dispatch_emit import run_token
@@ -122,7 +126,7 @@ def test_runner_less_leg_of_a_crowded_sizing_refire_is_under_the_bar_and_lists_t
     assert seen["calls"] >= 1
     assert seen["listings"] <= LEG_LISTINGS_BOUND, seen
     assert seen["ms"] / 1000.0 < BAR_S, seen
-    assert len(spawns) == SPAWN_BOUND, [s.argv for s in spawns]
+    assert _child_scripts(spawns) == CHILD_SCRIPTS, [s.argv for s in spawns]
 
 
 def test_runner_less_loop_still_adopts_the_runner_less_run_among_crowded_records(crowded_repo):
@@ -132,5 +136,4 @@ def test_runner_less_loop_still_adopts_the_runner_less_run_among_crowded_records
 
 def test_sizing_refire_spawns_stay_within_the_pinned_bound(refire_repo):
     _, _, spawns = _refire(refire_repo)
-    assert len(spawns) <= SPAWN_BOUND, [s.argv for s in spawns]
-    assert all(BUILD_SCRIPT in " ".join(map(str, s.argv)) for s in spawns), [s.argv for s in spawns]
+    assert _child_scripts(spawns) == CHILD_SCRIPTS, [s.argv for s in spawns]

@@ -1,6 +1,6 @@
 """Measure the fleet-capacity ops against the brightline: median process time and child spawns per op.
 
-Dispatches each op in-process N times (default 20) through `ipc.get_op_handler`, the engine's registry lookup,
+Dispatches each op in-process N times (default 20) through `warm.entry_seam.reentrant_dispatch`, the engine's re-entry seam,
 and reports per op the median `time.process_time` of a call (`process_ms`), the child-spawn count of a call
 (`spawns`: `subprocess.Popen` constructions, median and max over the calls) and the psutil children delta taken
 around each call (`children_delta_max`). `groupem.box_roster` is the baseline; an op the registry does not
@@ -21,10 +21,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[2]))
+
+from coordinator_core.warm.entry_seam import op_available, reentrant_dispatch  # noqa: E402
 
 BASELINE_OP = "groupem.box_roster"
 NEW_OPS = (
@@ -95,21 +97,11 @@ def measure(call: Callable[[], object], n: int) -> dict:
     }
 
 
-def _resolve(op: str) -> Optional[Callable]:
-    from coordinator_core import ipc
-
-    try:
-        return ipc.get_op_handler(op)
-    except Exception:  # noqa: BLE001 -- a suspended/killed op reads as not served
-        return None
-
-
 def probe_op(op: str, n: int) -> dict:
-    handler = _resolve(op)
-    if handler is None:
+    if not op_available(op):
         return {"op": op, "status": "op-not-registered"}
     params = READ_ONLY_PARAMS.get(op, {})
-    row = {"op": op, "status": "measured", **measure(lambda: handler(dict(params)), n)}
+    row = {"op": op, "status": "measured", **measure(lambda: reentrant_dispatch(op, dict(params)), n)}
     if row["error_results"] == n:
         row["status"] = "errored"
     return row
@@ -120,8 +112,7 @@ def probe_admit(n: int) -> dict:
     home registered under a different box id, and a measured 100 MiB vram peak. Every reply is a grant or a
     named refusal; `replies` counts each. Grant and wait ledgers land under the tmp home only."""
     op = "groupem.capacity_admit"
-    handler = _resolve(op)
-    if handler is None:
+    if not op_available(op):
         return {"op": op, "status": "op-not-registered"}
     import tempfile
 
@@ -145,7 +136,7 @@ def probe_admit(n: int) -> dict:
             replies = {"grant": 0, "refused": 0, "error": 0}
 
             def call() -> dict:
-                out = handler({"job_type": "fleet-capacity-probe"})
+                out = reentrant_dispatch(op, {"job_type": "fleet-capacity-probe"})
                 key = "error" if "error" in out else ("grant" if out.get("grant") else "refused")
                 replies[key] += 1
                 return out
@@ -196,4 +187,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

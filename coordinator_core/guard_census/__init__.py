@@ -59,8 +59,10 @@ def enumerate_write_guards() -> List[str]:
 
 
 def enumerate_hooks() -> List[str]:
-    """Every public module under ``coordinator_core/hooks``, kebab-cased."""
-    return _stems("hooks")
+    """Every public module under ``coordinator_core/hooks``, kebab-cased, plus the Codex host's
+    registered ``host_hooks/branch_creation.py`` deny."""
+    host = ["branch-creation"] if (_ROOT / "host_hooks" / "branch_creation.py").is_file() else []
+    return sorted(_stems("hooks") + host)
 
 
 def op_refusal_sites() -> Dict[str, int]:

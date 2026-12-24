@@ -1,5 +1,5 @@
-"""End-to-end through the installed chain entry (`dispatch.evaluate_payload_json`): a subagent other
-than the test-runner is refused every pytest shape, the test-runner runs touched node ids only, the
+"""End-to-end through the installed chain entry (`dispatch.evaluate_payload_json`): a subagent
+run is serial and names test files (executor and test-runner), a typeless agent is refused, the
 ceiling refuses every caller, and one evaluation spawns no process."""
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import types
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import guard_heavy_command_admission as heavy
 from coordinator_core.session import touch_record
@@ -41,7 +42,7 @@ def repo(tmp_path):
 @pytest.fixture
 def git_repo(tmp_path):
     """A real repository: the git-root cache fills only from a successful `git rev-parse`."""
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return tmp_path
 
 
@@ -79,12 +80,37 @@ EXECUTOR = {"agent_id": "agent-1", "agent_type": "coordinator:executor"}
 WORKFLOW_AGENT = {"agent_id": "agent-2"}  # no agent_type: presence of agent_id alone marks a subagent
 
 
-@pytest.mark.parametrize("identity", [EXECUTOR, WORKFLOW_AGENT], ids=["executor", "workflow-agent"])
+WORKER_SHAPES = ["multi-module-n1-junitxml", "multi-file-node-list-n1", "engine-verify-n4"]
+SERIAL_SHAPES = ["timeout-900-four-files", "single-file-under-timeout"]
+
+
 @pytest.mark.parametrize("command", list(R2_SHAPES.values()), ids=list(R2_SHAPES))
-def test_subagent_that_is_not_the_test_runner_is_refused_every_r2_shape(repo, touched, command, identity):
-    out = _evaluate(repo, command, **identity)
+def test_a_typed_reviewer_is_refused_every_r2_shape(repo, touched, command):
+    out = _evaluate(repo, command, agent_id="agent-4", agent_type="coordinator:code-reviewer")
     assert _denied(out), out
+
+
+@pytest.mark.parametrize("identity", [EXECUTOR, WORKFLOW_AGENT], ids=["executor", "workflow-agent"])
+@pytest.mark.parametrize("shape", WORKER_SHAPES)
+def test_subagent_run_with_workers_is_refused(repo, touched, shape, identity):
+    out = _evaluate(repo, R2_SHAPES[shape], **identity)
+    assert _denied(out), out
+    assert "-n workers refused" in json.dumps(out)
+
+
+@pytest.mark.parametrize("shape", SERIAL_SHAPES)
+def test_serial_named_file_run_is_admitted_for_an_executor_only(repo, touched, shape):
+    out = _evaluate(repo, R2_SHAPES[shape], **EXECUTOR)
+    assert not _denied(out), out
+    out = _evaluate(repo, R2_SHAPES[shape], **WORKFLOW_AGENT)
     assert "test-runner" in json.dumps(out)
+    assert _denied(out), out
+
+
+def test_test_runner_untouched_file_is_an_advisory_not_a_deny(repo, touched, capsys):
+    out = _evaluate(repo, "python -m pytest %s" % UNTOUCHED, agent_id="agent-3", agent_type=RUNNER)
+    assert not _denied(out), out
+    assert "not in this session's touched test files" in capsys.readouterr().err
 
 
 def test_test_runner_touched_node_id_is_allowed(repo, touched):
@@ -99,16 +125,20 @@ def test_test_runner_touched_node_id_is_allowed(repo, touched):
 @pytest.mark.parametrize(
     "command",
     [
-        "python -m pytest %s" % UNTOUCHED,
         "python -m pytest coordinator_core/bash_guards/tests",
         "python -m pytest %s -n 2" % TOUCHED,
         "python -m pytest",
     ],
-    ids=["untouched-file", "directory", "workers", "bare"],
+    ids=["directory", "workers", "bare"],
 )
 def test_test_runner_outside_touched_scope_is_refused(repo, touched, command):
     out = _evaluate(repo, command, agent_id="agent-3", agent_type=RUNNER)
     assert _denied(out), out
+
+
+def test_test_runner_untouched_file_is_advised_never_denied(repo, touched):
+    out = _evaluate(repo, "python -m pytest %s" % UNTOUCHED, agent_id="agent-3", agent_type=RUNNER)
+    assert not _denied(out), out
 
 
 def test_em_node_id_is_refused_below_the_ram_floor(repo, touched, monkeypatch):

@@ -469,7 +469,7 @@ def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
     if not admission.admitted:
         print(f"grok-coordinator: not admitted: {admission.reason}", file=sys.stderr)
         return 1
-    child = subprocess.Popen(argv, **stdio)
+    child = subprocess.Popen(argv, creationflags=0, **stdio)  # popup-intentional-last-resort: grok shares the invoking console
     spawn_admission.register_spawn(admission, child)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok
     if job is None and os.name == "nt" and not stdio:
@@ -568,7 +568,7 @@ def refresh_plugin_copy() -> None:
 def main(argv: list[str] | None = None) -> int:
     extra, options = _launch_options(sys.argv[1:] if argv is None else argv)
     if options.keys() & {"-v", "--version", "-h", "--help"}:
-        return subprocess.call([grok_binary(), *extra], **_inherit_redirected_stdio())
+        return subprocess.call([grok_binary(), *extra], creationflags=0, **_inherit_redirected_stdio())  # popup-intentional-last-resort: grok shares the invoking console
     refresh_plugin_copy()
     if options.keys() & _SINGLE_OPTIONS:
         return _run_headless(extra, options)

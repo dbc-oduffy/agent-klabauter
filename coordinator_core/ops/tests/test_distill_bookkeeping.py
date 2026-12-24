@@ -13,6 +13,7 @@ import pytest
 
 from coordinator_core.ops._distill_containment import DistillPathError
 from coordinator_core.ops.distill_bookkeeping import _derive_harvest_sha, _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns real git processes; runs at cadence gates, not per-commit.
@@ -30,7 +31,7 @@ def _run(coro):
 
 
 def _git(*args: str, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 

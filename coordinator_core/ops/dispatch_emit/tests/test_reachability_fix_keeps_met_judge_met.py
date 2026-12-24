@@ -15,7 +15,7 @@ from coordinator_core.ops.review_reachability import _handler
 from coordinator_core.ops.tests._reachability_fixture import PLAN_REL, _git, _plan, _write, build
 from pathlib import Path
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _LIFECYCLE = "lib/lifecycle.py"
 

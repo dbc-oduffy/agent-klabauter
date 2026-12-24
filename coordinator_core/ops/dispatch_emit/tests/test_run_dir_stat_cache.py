@@ -161,7 +161,7 @@ def test_record_dir_is_resolved_once_while_state_dir_keeps_identity(tmp_path, mo
     d = _warp_run(tmp_path, "ask-1")
     calls = []
     real = ask_contract._record_dir
-    monkeypatch.setattr(ask_contract, "_record_dir", lambda r, i: calls.append(i) or real(r, i))
+    monkeypatch.setattr(ask_contract, "_record_dir", lambda r, i, **k: calls.append(i) or real(r, i, **k))
     first = rc.record_dir(tmp_path, "ask-1")
     assert first == d.resolve() and rc.record_dir(tmp_path, "ask-1") == first
     assert calls == ["ask-1"]

@@ -33,6 +33,7 @@ import json
 import pstats
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
@@ -43,7 +44,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
+from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home  # noqa: E402
 from coordinator_core.benchmarks import land_run_leg_budget_profile as replay  # noqa: E402
 
 SCOPE_ENTRY_BAR_MS = 200.0
@@ -390,7 +391,8 @@ def main(argv: list) -> int:
     ap.add_argument("--first-boundary-only", action="store_true", help="end at the first boundary (scope_entry alone)")
     args = ap.parse_args(argv)
     through = None if args.first_boundary_only else args.through
-    row = run_real_record(args.real_record, Path(args.source_repo), args.halted_scale, not args.cold_parse, through)
+    with tempfile.TemporaryDirectory(prefix="lrse-home-") as home, fixture_settings_home(home):
+        row = run_real_record(args.real_record, Path(args.source_repo), args.halted_scale, not args.cold_parse, through)
     print(json.dumps(row, indent=1) if args.json else render(row))
     total = row["prefix_total"]
     return 0 if total["process_time_ms"] + total["child_cpu_ms"] < SCOPE_ENTRY_BAR_MS else 1

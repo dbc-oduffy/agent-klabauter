@@ -44,6 +44,7 @@ from typing import Any, Dict, Iterator, Optional
 
 from coordinator_core.bash_guards.guard_subagent_heavy_ue_launch import launches_heavy
 from coordinator_core.ops.dispatch_emit import stage_family
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _INLINE = re.compile(r"`([^`\n]+)`")
@@ -463,6 +464,7 @@ def em_run_acceptance_half(raw: Dict[str, Any]) -> Optional[str]:
     acceptance = raw.get("acceptance")
     if not isinstance(acceptance, str) or not acceptance.strip():
         return None
+    acceptance = strip_glued_pointers(acceptance)
     masked = _mask_quoted_prose(acceptance)
     bounds: list[tuple[int, int]] = []
     pos = 0

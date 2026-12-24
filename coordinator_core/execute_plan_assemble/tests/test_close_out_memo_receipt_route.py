@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.execute_plan_assemble import close_out_and_stamp as coas
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -75,7 +76,7 @@ _CODED_ROW = """- id: C1
 
 
 def _git(args: list[str], cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

@@ -57,7 +57,7 @@ def _shell_hits(monkeypatch, root: Path, cmd: str) -> int:
 
 
 def _post_fire_recorded(result) -> bool:
-    return bool(result) and "A live engine run owns this path" in result["hookSpecificOutput"].get("additionalContext", "")
+    return bool(result) and "A live run owns this path" in result["hookSpecificOutput"].get("additionalContext", "")
 
 
 def _is_deny(result) -> bool:

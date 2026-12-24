@@ -257,32 +257,6 @@ def test_a_halt_landing_as_the_child_exits_never_hangs_the_leg(leg_root: Path, t
     assert code == 0 or f"{cov.EXPORT_INFRA_LINE} [halted]" in err
 
 
-def test_a_second_leg_takes_the_mirror_slot_after_an_os_exit_mid_export(tmp_path: Path, monkeypatch) -> None:
-    (tmp_path / "systemp").mkdir()
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "systemp"))
-    monkeypatch.setattr(cov, "MIRROR_SLOTS", 1)
-    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.0)
-    root = tmp_path / "repo"
-    root.mkdir()
-    script = (
-        "import os, sys, tempfile\n"
-        "sys.path.insert(0, sys.argv[1])\n"
-        "tempfile.gettempdir = lambda: sys.argv[2]\n"
-        "from pathlib import Path\n"
-        "from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov\n"
-        "cov.MIRROR_SLOTS = 1\n"
-        "with cov._mirror_lock(Path(sys.argv[3]), 'leg'):\n"
-        "    os._exit(2)\n"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", script, str(_REPO), str(tmp_path / "systemp"), str(root)], timeout=_WAIT_S,
-        capture_output=True, text=True, **no_console_creationflags(),
-    )
-    assert done.returncode == 2, done.stderr
-    with cov._mirror_lock(root, "second-leg") as held:
-        assert held.parent == cov.mirror_root(root, 0).parent
-
-
 def _import_fan(tmp_path: Path, monkeypatch, width: int = 12) -> tuple:
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, test_reach
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 from coordinator_core.group_em import run_delta
 from coordinator_core.ops import agent_leg_remote as alr
 from coordinator_core.ops import test_leg_remote as tlr
+from coordinator_core.testing import git_setup
 
 SHA = "a" * 40
 BOX = {"box_id": "gipsy", "transport": {"kind": "ssh", "host": "gipsy", "invoke": "/x/coordinator-invoke"}}
@@ -19,8 +21,8 @@ LOCAL = {"box": None, "box_id": "machine-a", "local": True, "load_pct": 80.0, "l
 
 
 def _git(root: Path, *args: str, data: bytes = b"") -> bytes:
-    done = subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                          input=data, capture_output=True, check=True)
+    done = git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                         input=data, capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout
 
 
@@ -266,6 +268,8 @@ def test_the_command_line_of_a_default_composed_worker_brief_never_returns_a_usa
     if not (plugin_root / "snippets").is_dir():
         pytest.skip("no coordinator content checkout to compose a worker brief against")
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
+    # the prefix reader needs the unjoined script; joining drops newlines only
+    monkeypatch.setattr(composed.ask_compose, "_join_code_lines", lambda text: text)
     script = composed._compose(residual=True)
     leg, extra, row = composed._CASES["plain"]
     command = composed._command(composed._prefix(script, leg, extra, row))
@@ -520,8 +524,13 @@ def test_wrap_launches_the_native_argv_with_an_ampersand_schema_verbatim(tmp_pat
 
     monkeypatch.setattr(alr.subprocess, "run", fake_run)
     monkeypatch.setattr(tlr, "_git", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout=b"", stderr=b""))
+    settings_bin = tmp_path / "settings" / "bin"
+    settings_bin.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
+    monkeypatch.setenv("PATH", "base")
     assert alr._wrap(jdir) == 0
     cmd, kw = next(c for c in calls if c[0][0] == native)
+    assert kw["env"]["PATH"].split(os.pathsep) == ["base", str(settings_bin)]
     assert not cmd[0].lower().endswith((".cmd", ".bat"))
     assert cmd[cmd.index("--json-schema") + 1] == json.dumps(schema)
     assert not kw.get("shell")

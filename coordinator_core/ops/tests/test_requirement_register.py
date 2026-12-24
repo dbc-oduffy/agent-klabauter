@@ -238,6 +238,24 @@ def test_stall_report_follows_a_sizing_that_moved_into_its_month_folder(tmp_path
     assert len(report.stuck_plans) == 1 and "sizing state/sizings/2026-09/s.yaml" in report.stuck_plans[0]
 
 
+def test_stall_report_covers_a_month_folder_sizing(tmp_path):
+    root = _tree(tmp_path, [])
+    shard = root / "state" / "sizings" / "2026-09"
+    shard.mkdir()
+    rel = "state/sizings/2026-09/2026-09-01-x.yaml"
+    (root / rel).write_text(_sizing([_row("loose")]), encoding="utf-8")
+    plan = root / "docs" / "plans" / "q.md"
+    plan.write_text(
+        f'---\nplan_id: "q1"\nstatus: executing\nsizing_object: "{rel}"\n---\nbody\n', encoding="utf-8")
+    old = (datetime(2026, 10, 9) - timedelta(days=10)).timestamp()
+    os.utime(plan, (old, old))
+
+    report = rr.stall_report(root, date(2026, 10, 9))
+
+    assert report.unclaimed_rows == [f"{rel} row loose (ui)"]
+    assert any(line.startswith("docs/plans/q.md ") and rel in line for line in report.stuck_plans)
+
+
 def test_stall_report_names_stale_stuck_and_unclaimed(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("spawned a process")

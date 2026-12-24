@@ -24,6 +24,10 @@ _SWEEPER_SID = "push-sweeper"
 #: Holder name for a path no session can be shown to hold.
 UNATTRIBUTED = "unattributed"
 _RECORD_FILE = "record.json"
+#: The diff as git wrote it. Records older than this file hold only a text copy without its line endings.
+_PATCH_FILE = "edit.patch"
+#: A diff `git apply` can read whatever the user's git settings say (color, external tool, textconv, prefixes).
+_PLAIN_DIFF = ("--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 class Holding(TypedDict):
@@ -145,21 +149,25 @@ def set_aside(worktree_root, paths, old_sha: str, holders: Optional[Dict[str, Li
         if not hashed.ok or len(shas) != len(present):
             raise RuntimeError(f"dirt-aside hash-object failed: {hashed.stderr.strip()}")
         blobs.update(dict(zip(present, shas)))
-    diff = git_native._git(
-        ["diff", "--binary", old_sha, "--", *_literal(paths)], cwd=root, timeout=120.0
-    )
-    if not diff.ok:
-        raise RuntimeError(f"dirt-aside diff failed: {diff.stderr.strip()}")
     record_id = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+    record_dir = _records_root(root) / record_id
+    record_dir.mkdir(parents=True, exist_ok=True)
+    patch = record_dir / _PATCH_FILE
+    # trap: `_git` reads and writes text, which turns CRLF into LF one way and LF into CRLF the other on Windows
+    diff = git_native._git(
+        ["diff", *_PLAIN_DIFF, f"--output={patch.as_posix()}", old_sha, "--", *_literal(paths)], cwd=root, timeout=120.0
+    )
+    if not diff.ok or not patch.is_file():
+        raise RuntimeError(f"dirt-aside diff failed: {diff.stderr.strip()}")
     record = {
         "record_id": record_id,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "old_sha": old_sha,
         "paths": {p: {"blob": blobs[p], "holders": list(holders.get(p, []))} for p in paths},
-        "diff": diff.stdout,
+        "diff": patch.read_bytes().decode("utf-8", "surrogateescape"),
         "restored": False,
     }
-    _write_record(_records_root(root) / record_id, record)
+    _write_record(record_dir, record)
     reset = git_native._git(
         ["restore", f"--source={old_sha}", "--staged", "--worktree", "--", *_literal(paths)],
         cwd=root,
@@ -173,17 +181,67 @@ def _load(worktree_root, record_id: str) -> dict:
     return json.loads((_records_root(worktree_root) / record_id / _RECORD_FILE).read_text(encoding="utf-8"))
 
 
+def _rebuild_patch(root: Path, record: dict, patch: Path) -> bool:
+    """Write the diff of a record without a patch file from its stored blobs."""
+    paths = record["paths"]
+    listed = git_native._git(["ls-tree", "-z", record["old_sha"], "--", *paths], cwd=root)
+    if not listed.ok:
+        return False
+    modes = {e.split("\t", 1)[1]: e.split(" ", 1)[0] for e in _nul_paths(listed.stdout)}
+    entries: List[str] = []
+    for path, held in paths.items():
+        if held["blob"]:
+            entries += ["--cacheinfo", f"{modes.get(path, '100644')},{held['blob']},{path}"]
+    index = patch.with_name(f"rebuild-{uuid.uuid4().hex[:8]}.index")
+    draft = index.with_suffix(".patch")
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    try:
+        if entries and not git_native._git(["update-index", "--add", *entries], cwd=root, env=env).ok:
+            return False
+        if not git_native._git(
+            ["diff", "--cached", *_PLAIN_DIFF, f"--output={draft.as_posix()}", record["old_sha"], "--", *_literal(paths)],
+            cwd=root, env=env, timeout=120.0,
+        ).ok:
+            return False
+        os.replace(draft, patch)
+        return True
+    finally:
+        index.unlink(missing_ok=True)
+        draft.unlink(missing_ok=True)
+
+
+def _patch_file(root: Path, record_id: str, record: dict) -> Optional[Path]:
+    patch = _records_root(root) / record_id / _PATCH_FILE
+    if patch.is_file() or _rebuild_patch(root, record, patch):
+        return patch
+    # The blobs did not answer: the text copy, under a name of its own so the next restore asks the blobs again.
+    # Nobody recorded the encoding it was read with, so beyond ASCII it could write other characters than the edit's.
+    text = record["diff"] or ""
+    if not text.isascii():
+        return None
+    copy = patch.with_name("text-copy.patch")
+    copy.write_bytes(text.encode("ascii"))
+    return copy
+
+
 def restore(worktree_root, record_id: str) -> Dict[str, List[str]]:
     """3-way-apply a record's diff as unstaged worktree dirt.
 
     Returns `{restored, conflicted}`. A conflicting path is returned to HEAD
     and listed; the record is kept, and marked restored once nothing conflicts.
+    When a path already differs from HEAD nothing is touched and every path is listed.
     """
     root = Path(worktree_root)
     record = _load(root, record_id)
     paths = list(record["paths"])
+    edited = git_native._git(["diff", "--name-only", "HEAD", "--", *_literal(paths)], cwd=root)
+    if not edited.ok or edited.stdout.strip():
+        return {"restored": [], "conflicted": paths}
+    patch = _patch_file(root, record_id, record)
+    if patch is None:
+        return {"restored": [], "conflicted": paths}
     applied = git_native._git(
-        ["apply", "--3way", "--binary", "-"], cwd=root, input_data=record["diff"], timeout=120.0
+        ["apply", "--3way", "--binary", "--whitespace=nowarn", patch.as_posix()], cwd=root, timeout=120.0
     )
     unmerged = git_native._git(["ls-files", "-u", "-z"], cwd=root)
     conflicted: List[str] = []
@@ -191,7 +249,7 @@ def restore(worktree_root, record_id: str) -> Dict[str, List[str]]:
         unmerged_names = {e.split("\t", 1)[1] for e in unmerged.stdout.split("\0") if "\t" in e}
         conflicted = [p for p in paths if p in unmerged_names]
     if not applied.ok and not conflicted:
-        conflicted = paths
+        return {"restored": [], "conflicted": paths}
     if conflicted:
         git_native._git(
             ["restore", "--source=HEAD", "--staged", "--worktree", "--", *_literal(conflicted)],

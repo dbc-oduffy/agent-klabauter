@@ -36,5 +36,6 @@ def test_overlay_producer_command_imports_coordinator_core_from_a_consumer_cwd(t
     result = subprocess.run(
         [sys.executable, *args], cwd=tmp_path, capture_output=True, text=True,
         env={**os.environ, key: value},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert result.returncode == 0, result.stderr

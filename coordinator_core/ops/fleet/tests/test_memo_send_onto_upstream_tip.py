@@ -118,7 +118,8 @@ def test_behind_and_dirty_receiver_gets_the_memo_on_top_of_upstream_and_pushed(w
 
     assert _tick(sender)
 
-    assert _pending_records(sender) == []
+    held = _pending_records(sender)
+    assert [(r["commit_sha"], r["state"]) for r in held] == [(sha, "local_pinned_remote_unconfirmed")]
     assert _git(bare, "rev-parse", f"refs/heads/{day}") == world["upstream_tip"]
     assert _git(receiver, "rev-parse", f"refs/heads/{day}") == local_tip
     assert _checkout_state(receiver) == state_after_send

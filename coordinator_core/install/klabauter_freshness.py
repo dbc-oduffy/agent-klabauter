@@ -40,6 +40,9 @@ ENGINE_TOUCHING_PATHS = ("coordinator_core/", "coordinator/")
 #: Doctrine-plane bin template sources, as `bin_impl_drift._templates_bin` roots them.
 BIN_TEMPLATE_PREFIX = "templates/bin/"
 
+#: The one bin template this engine tree owns, as `bin_impl_drift` sources it.
+ENGINE_BIN_TEMPLATE = "coordinator/templates/bin/_machine_local.py"
+
 _UNIMATRIX_DIR = "coordinator/bin"
 _UNIMATRIX_PREFIX = "unimatrix-"
 _UNIMATRIX_PKG_PREFIX = "coordinator/bin/_unimatrix/"
@@ -126,7 +129,7 @@ def installers_for(
             unimatrix = True
         if path in lib_paths:
             unimatrix = True
-        if path.startswith(BIN_TEMPLATE_PREFIX):
+        if path.startswith(BIN_TEMPLATE_PREFIX) or path == ENGINE_BIN_TEMPLATE:
             bin_shims = True
         if path.startswith(ENGINE_TOUCHING_PATHS):
             currency = True

@@ -87,13 +87,15 @@ def _index_lock(root: Path) -> Iterator[bool]:
 def _apply_indexed(root: Path, mutate, landed) -> None:
     """Run `mutate` under the index lock. An unlocked write can be overwritten by a peer's
     read-modify-write, so when the lock was not held and `landed()` finds the entry absent, redo
-    it once under a fresh lock wait. Never raises."""
+    it once under a fresh lock wait. A `mutate` returning False was refused; under the lock that
+    then tries `live_run_index.repair`. Never raises."""
     from coordinator_core.ops.dispatch_emit import live_run_index
 
     for _ in range(2):
         try:
             with _index_lock(root) as held:
-                mutate()
+                if mutate() is False and held:
+                    live_run_index.repair(root)
             if held:
                 return
             path = live_run_index.index_path(root)
@@ -108,9 +110,13 @@ def index_mint(root: Path, run_id: str, minted_at: float) -> None:
     the same run id left. Never raises: the index is a read cache of the token records."""
     from coordinator_core.ops.dispatch_emit import live_run_index
 
-    def mutate() -> None:
-        live_run_index.remove(root, run_id)
-        live_run_index.add(root, run_id, minted_at)
+    def mutate() -> bool:
+        removed = live_run_index.remove(root, run_id)
+        if not removed:
+            # invariant: the old entry may still be stored, so the fresh one replaces it.
+            live_run_index.note_refused(root, run_id, None, minted_at, replace=True)
+        added = live_run_index.add(root, run_id, minted_at)
+        return removed and added
 
     _apply_indexed(root, mutate, lambda runs: run_id in runs)
 
@@ -139,11 +145,18 @@ def declared_in_index(root: Path, run_id: str, path: str) -> bool:
     """True when the live index lists exactly `path` in `run_id`'s footprint or a claim marker of `run_id` names it."""
     from coordinator_core.ops.dispatch_emit import live_run_index
 
-    want = _norm_s(path)
     index = live_run_index.index_path(root)
     if index is None:
         return False
-    entry = live_run_index._load(root, index).get(run_id)
+    return _declares(live_run_index._load(root, index), index, run_id, path)
+
+
+def _declares(runs: Mapping, index: Path, run_id: str, path: str) -> bool:
+    """`declared_in_index` over `runs` already read from `index`."""
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    want = _norm_s(path)
+    entry = runs.get(run_id)
     footprint = entry.get("footprint") if isinstance(entry, dict) else None
     if isinstance(footprint, list) and any(isinstance(p, str) and _norm_s(p) == want for p in footprint):
         return True
@@ -153,7 +166,7 @@ def declared_in_index(root: Path, run_id: str, path: str) -> bool:
 
 def index_release_path(root: Path, run_id: str, path: str) -> bool:
     """Drop exactly `path` (and its claim marker) from `run_id`'s declared footprint; every other path of the run stays.
-    True once `declared_in_index` no longer holds. Never raises."""
+    True once `declared_in_index` no longer holds; False when the index cannot be read. Never raises."""
     from coordinator_core.ops.dispatch_emit import live_run_index
 
     want = _norm_s(path)
@@ -180,7 +193,15 @@ def index_release_path(root: Path, run_id: str, path: str) -> bool:
 
     _apply_indexed(root, mutate, lambda runs: True)
     try:
-        return not declared_in_index(root, run_id, path)
+        index = live_run_index.index_path(root)
+        if index is None:
+            return True
+        # trap: one read; a second one can stall and answer "no runs".
+        runs = live_run_index._read_runs(root, index)
+        if runs is None:
+            return False
+        live_run_index._overlay(runs, live_run_index._refused(index, live_run_index.WRITE_DEADLINE_MS))
+        return not _declares(runs, index, run_id, path)
     except Exception:  # noqa: BLE001
         return False
 

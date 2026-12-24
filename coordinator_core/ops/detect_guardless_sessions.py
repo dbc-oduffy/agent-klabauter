@@ -75,7 +75,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
 import sys
 import time
@@ -275,7 +274,9 @@ def _counts_as_guardless(obs: ProcessObservation) -> bool:
 
 
 def detect(platform_system: Optional[str] = None) -> DetectionResult:
-    system = platform_system if platform_system is not None else platform.system()
+    from coordinator_core import host_facts
+
+    system = platform_system if platform_system is not None else host_facts.system()
     if system != "Windows":
         return DetectionResult(
             cannot_determine=True,

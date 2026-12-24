@@ -71,6 +71,7 @@ def _bootstrap_engine() -> None:
         return
     if _REPO_ROOT not in sys.path:
         sys.path.insert(0, _REPO_ROOT)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     _BOOTSTRAP_DONE = True
 
 

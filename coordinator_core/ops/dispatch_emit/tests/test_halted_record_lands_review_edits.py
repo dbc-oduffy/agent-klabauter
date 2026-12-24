@@ -6,6 +6,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import review_edits
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
+    _records_only,
     RUN,
     _call,
     _git,
@@ -34,9 +35,10 @@ def test_review_edit_inside_declared_writes_stays_with_its_chunk(repo, monkeypat
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    _records_only(out, "done.py")
     assert out["review_edits_unlanded"] == {"done.py": "halted-run"}
-    assert out["withheld"]["done.py"] == "halt-record-only"
+    # No write baseline was recorded for done.py, so hunk provenance holds it.
+    assert out["withheld"]["done.py"] == "foreign-hunk-unproduced"
     assert "done.py" not in _landed(repo, out, "--name-only")
     assert "done.py" in _status(repo)
 
@@ -52,7 +54,7 @@ def test_review_edit_outside_declared_writes_stays_in_tree_as_halted_run(repo, m
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    _records_only(out, "done.py")
     assert out["review_edits_unlanded"] == {review_file: "halted-run"}
     seed = _git(["rev-list", "--max-parents=0", "HEAD"], repo).strip()
     assert review_file not in _git(["log", f"{seed}..HEAD", "--name-only", "--format="], repo).split()

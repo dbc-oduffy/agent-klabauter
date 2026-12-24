@@ -76,6 +76,8 @@ _guard_roster_provider: GuardRosterProvider = _live_guard_roster
 # never `len()` of the thing they guard, never raised to make a red pass.
 # Measured 2026-09-24, Linux-6.18.44-fc-v37-x86_64-with-glibc2.39,
 # CPython 3.11.15, against dispatch.py post-P070-C3's eager-import shed.
+# _EAGER_IMPORT_CEILING: 21 since the merge of main, 2026-12-24 (EM ruling). `_dc_git_probe` is named
+# directly; `dispatch_checks` loads it in any case, so no module is added.
 _EAGER_IMPORT_CEILING = 21
 # 11284 -> 11312: e7b6940905 (parent 572fba1c48, +28: check_validate_commit's scoped-deletion and
 # SCOPE-once leg); parent 68b5c75cda holds the 11284 base unchanged. Merge 7b5405ad04.
@@ -95,7 +97,10 @@ _EAGER_IMPORT_CEILING = 21
 # aggregate 348 facade + 11587 across 8 _dc_* modules = 11935; the +521 over 11414 is
 # per-module import-header overhead only, no logic added. Comment trims since then
 # leave the measured aggregate below this pin.
-_DISPATCH_CHECKS_AGGREGATE_LINE_CEILING = 11935
+# 11935 -> 11968: the merge of main, 2026-12-24 (EM ruling), unions both branches: main's heredoc advisory
+# learned `cd` prefixes and the scratch directories (_dc_rewrites.py, +33).
+# 11968 -> 11971: releases 4.9 and 4.9.1 joined, 2026-12-24 (EM ruling): their ssh-delete lines beside main's.
+_DISPATCH_CHECKS_AGGREGATE_LINE_CEILING = 11971
 _REGISTERED_ENTRY_CEILING = 84  # +guard-recursive-grep-repo-root, guard-self-clone-into-repo, guard-msys-ps-wait, guard-codex-exec-windows-sandbox (production Bash legs ported native); + block-doctrine-guard-lowering (an agent never changes the doctrine guard level); + background-suite-mutex (suite and heavy runs move to a background task); + deny-subagent-engine-fire (a subagent never fires an engine run); + block-empty-source-push (empty-source push deletes a branch); + block-external-workspace-vcs-write; + block-drive-root-new-dir-bash-write; + block-push-pr-non-owned-remote (publish is the line); + trailing-background-ampersand, move-from-inside-cwd (example-game-repo-3b friction advisories); + block-home-root-bash-write; + guard-post-executor-verification (EM verification after an executor); + guard-heavy-command-admission (box-capacity admission plan); + deploy-dirty-tree; + guard-subagent-heavy-ue-launch (coordinator-content-repo-55 ask, DoE 169088ceb); + block-whole-filesystem-scan; + block-hand-authored-handoff-creation; + block-editor-kill-by-name, block-unreal-engine-resave, block-perforce-submit, block-topic-branch, block-dev-repo-sentinel-removal deny leg; + piped-pytest-exit-advisory, block-venv-creation (PM directive 2026-09-29), background-publish, headless-claude-plugin-dir; + xs-lane-shell-write; + block-em-post-fire-product-write (floor-named post-fire deny)
 
 

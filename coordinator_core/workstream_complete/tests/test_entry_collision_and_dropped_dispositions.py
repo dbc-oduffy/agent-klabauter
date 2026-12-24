@@ -10,6 +10,7 @@ from types import ModuleType
 import pytest
 
 from coordinator_core.ops import coordinator_complete_entry as cce
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import apply as ws_apply
 from coordinator_core.workstream_complete import directives_commit_tail as tail
 from pathlib import Path
@@ -38,7 +39,7 @@ def _run(monkeypatch, tmp_path, entry, decisions):
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_second_close_with_different_title_is_a_collision(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     entry = tmp_path / "entry.md"
     cce._write_entry(str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-13", "")
     base = {"prose": _PROSE, "nature": "roadmap"}
@@ -57,7 +58,7 @@ def test_second_close_with_different_title_is_a_collision(monkeypatch: pytest.Mo
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_unfilled_scaffold_with_computed_title_takes_the_decided_title(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     entry = tmp_path / "entry.md"
     cce._write_entry(
         str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-13", "",
@@ -80,7 +81,7 @@ def test_unfilled_scaffold_with_computed_title_takes_the_decided_title(monkeypat
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_filled_entry_of_another_close_still_collides_and_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     entry = tmp_path / "entry.md"
     cce._write_entry(
         str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-13", "",

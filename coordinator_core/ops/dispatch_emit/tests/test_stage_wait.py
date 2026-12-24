@@ -44,9 +44,9 @@ def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
     pause = halt_pauses.Pause(holder, "parked", sizing, "", "2026-12-03T00:00:00Z")
     monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: [pause])
     real_end = blocker_check._run_end
-    monkeypatch.setattr(blocker_check, "_run_end", lambda root, owner, *args: (
+    monkeypatch.setattr(blocker_check, "_run_end", lambda root, owner, *a, **k: (
         blocker_check.Verdict(blocker_check.LIVE, {"sizing_rel": sizing}) if owner == holder
-        else real_end(root, owner, *args)))
+        else real_end(root, owner, *a, **k)))
     stage_wait.park(repo, "waiter", [holder], [])
     run_token._stamp_resume(repo, "waiter", {"holder_refires": {holder: 4}})
     stage_wait.park(repo, holder, [
@@ -90,6 +90,29 @@ def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
     assert spool.list_pending(str(repo)) == [entry]
     (repo / "ready").unlink()
     assert pending_oracle.recovery_identity(repo, holder, sizing, header["recovery_event"]) is None
+
+
+@pytest.mark.parametrize("halted, cleared_wait", [("criterion_not_met", True), ("parked", False)])
+def test_a_dead_holder_without_positive_clearance_is_not_resumed(repo, monkeypatch, halted, cleared_wait):
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    sizing = "state/sizings/holder.yaml"
+    (repo / sizing).parent.mkdir(parents=True)
+    (repo / sizing).write_text("deliverable_id: dlv-holder\n", encoding="utf-8")
+    marker = record_dir(repo, "holder") / "halted.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"status": "halted", "halted": halted, "sizing_rel": sizing}), encoding="utf-8")
+    pause = halt_pauses.Pause("holder", halted, sizing, "", "2026-12-03T00:00:00Z")
+    monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: [pause])
+    stage_wait.park(repo, "waiter", ["holder"], [])
+    if cleared_wait:
+        stage_wait.park(repo, "holder", [{"kind": "file_state", "ref": "ready"}], [])
+        (repo / "ready").touch()
+
+    assert stage_wait.resume_halted_holders(repo) == []
+    assert spool.list_pending(str(repo)) == []
 
 
 def test_halted_holder_can_recover_with_only_a_file_blocker(repo):
@@ -406,7 +429,7 @@ def test_run_token_sweep_resumes_cleared_waiter_by_spooling_only(repo, monkeypat
     monkeypatch.setattr(blocker_check, "evaluate", lambda root, b: blocker_check.Verdict(blocker_check.CLEARED, {}))
     assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
     assert spooled == ["stage-wait: blocker ended"]
-    assert stage_wait.read(repo, "waiter")["resumed_by"] == "engine"
+    assert stage_wait.read(repo, "waiter")["woken_at"]
 
 
 def test_halt_landing_wakes_waiters_parked_behind_the_halted_run(repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,7 +503,7 @@ def test_wake_then_resume_spools_the_refire_and_stamps_it(repo) -> None:
     (entry,) = spool.list_pending(str(repo))
     record = stage_wait.read(repo, "waiter")
     assert entry
-    assert record["started"] is True and record["resumed_by"] == "engine" and record["action"] == "refire"
+    assert record["started"] is True and "resumed_by" not in record and record["action"] == "refire"
 
 
 def test_obstructed_spool_reopens_the_claim_and_a_sweep_retries_without_a_second_notice(repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -501,7 +524,7 @@ def test_obstructed_spool_reopens_the_claim_and_a_sweep_retries_without_a_second
     monkeypatch.setattr(spool, "spool_ask", real)
     assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
     assert len(spool.list_pending(str(repo))) == 1
-    assert stage_wait.read(repo, "waiter")["resumed_by"] == "engine"
+    assert stage_wait.read(repo, "waiter")["woken_at"]
     assert _notices(repo, "s1") == []
     assert run_token.sweep_terminal_waiters(repo) == []
 
@@ -557,7 +580,7 @@ def test_sweep_releases_a_waiter_parked_behind_a_landed_blocker_whose_token_is_s
     assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
     assert len(spool.list_pending(str(repo))) == 1
     record = stage_wait.read(repo, "waiter")
-    assert record["started"] is True and record["resumed_by"] == "engine"
+    assert record["started"] is True and record["woken_at"] and "resumed_by" not in record
 
 
 def test_sweep_keeps_a_waiter_parked_behind_a_held_token_with_no_landed_marker(repo) -> None:

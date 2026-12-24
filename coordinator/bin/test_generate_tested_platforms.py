@@ -10,6 +10,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.platform_outcome_records import (
     PLATFORM_OUTCOME_STALENESS_DAYS,
 )
@@ -45,7 +46,7 @@ _MANIFEST_REL = os.path.join("coordinator", "docs", "install", "agent-install-ma
 
 
 def _run_git(repo_root: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", repo_root, *args],
         capture_output=True,
         text=True,

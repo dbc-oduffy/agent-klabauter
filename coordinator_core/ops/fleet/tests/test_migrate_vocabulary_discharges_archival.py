@@ -39,6 +39,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import migrate_handoff_vocabulary as mig
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -54,7 +55,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

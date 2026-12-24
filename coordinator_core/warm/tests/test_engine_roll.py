@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import breadcrumb, engine_converge, engine_roll, handover, live_runs, pair_stop
 
 NO_FLOOR = "engine floor not decided: no content root"
@@ -128,7 +130,7 @@ def test_a_level_clone_gets_heads_stamp_back(env):
     import subprocess
 
     def git(*a):
-        subprocess.run(["git", "-C", str(env.clone), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(env.clone), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     stamp = env.clone / "coordinator_core" / "_engine_stamp"
     stamp.write_bytes(b"sha:new\n")

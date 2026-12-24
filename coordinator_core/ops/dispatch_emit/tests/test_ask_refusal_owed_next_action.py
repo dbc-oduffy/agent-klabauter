@@ -27,7 +27,8 @@ def _script() -> str:
 def test_return_object_falls_back_to_the_halt_text():
     script = _script()
     owed = ask_compose._owed_handback_js(None).replace(ask_compose._refire_js(None), f"{ask_compose._REFIRE_FN}()")
-    assert f"owed_next_action: {owed} || _haltNextActionText() || null, " in script
+    assert f"const _owedHandback = () => {owed};" in script
+    assert "owed_next_action: _owedHandback() || _haltNextActionText() || null, " in script
 
 
 def test_halt_text_is_read_by_the_return_object_right_after_the_refire_finalises():
@@ -42,7 +43,8 @@ def test_helper_renders_each_next_action_shape():
     assert "if (!_halted || typeof _halted !== 'object') return '';" in helper
     assert "if (typeof _na === 'string') return _na;" in helper
     assert "'kind: '" in helper and "_na.input.revise.call" in helper and "'refire: '" in helper
-    assert f"_halted.halted === {ask_compose._lit('refusal')}) return 'Resume: ' + " + ask_compose._refire_js("state/sizings/x.yaml") in helper
+    resumable = " || ".join(f"_halted.halted === {ask_compose._lit(kind)}" for kind in ("refusal", "no_dispatchable_executor"))
+    assert f"if ({resumable}) return 'Resume: ' + " + ask_compose._refire_js("state/sizings/x.yaml") in helper
 
 
 def test_pull_rulings_fall_back_to_blocking_findings(m_plus_known_arm):

@@ -34,6 +34,7 @@ _BLITZ = "export const meta = { phases: [{ title: 'Plan' }] };\nreturn { ready: 
 
 
 EMIT_CALLS: list[dict] = []
+HANDED: list[dict] = []
 
 
 @pytest.fixture
@@ -55,6 +56,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
+    monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
+    monkeypatch.setattr(mod, "_SERVER_CUT_S", 600.0)
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
     EMIT_CALLS.clear()
     real_emit = mod._default_emit
 
@@ -63,6 +67,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return real_emit(params, repo_root)
 
     monkeypatch.setattr(mod, "_default_emit", recording_emit)
+
+    def child_emits_at_once(root_: Path, params: dict, run_id: str) -> bool:
+        HANDED.append({"run_id": run_id, "sizing_rel": params["sizing_path"], "params": params})
+        mod._default_emit({**params, "preminted_run_id": run_id}, root_)
+        return True
+
+    HANDED.clear()
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", child_emits_at_once)
     return root
 
 
@@ -125,19 +137,17 @@ def _disjoint(n: int = 2) -> list[dict]:
     return [{"ask": f"job {i}", "source": "pm", "label": f"job-{i}", "writes": [f"pkg/m{i}.py"]} for i in range(n)]
 
 
-def _launcher_children(env: dict) -> list[dict]:
-    """The children literal the hook's launcher script embeds, read back from the written file."""
-    text = Path(_hso(env)["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    start = text.index("const CHILDREN = ") + len("const CHILDREN = ")
-    return json.JSONDecoder().raw_decode(text[start:])[0]
+def _handed_children() -> list[dict]:
+    """The runs the hook handed to the detached child, in order."""
+    return list(HANDED)
 
 
-def _run_launcher_emits(root: Path, env: dict) -> None:
-    """The emit leg each launcher child runs at start: the hook defers every child's emit to it, so the run
-    record, the run's own script and `sibling-status.json` exist only after it."""
-    for child in _launcher_children(env):
-        out = mod._default_emit({**child["emit"], LAUNCHER_CHILD_EMIT_PARAM: True}, root)
-        assert out.get("run_id") == child["run_id"], out
+def _assert_emitted(root: Path) -> None:
+    for child in _handed_children():
+        assert "launcher_child" not in child["params"]
+        assert child["run_id"] in {p.get("reserved_run_id") for p in EMIT_CALLS}, child["run_id"]
+        assert record_dir(root, child["run_id"]).is_dir(), child["run_id"]
+        assert (root / "scratch" / "warp" / f"{child['run_id']}.workflow.mjs").is_file(), child["run_id"]
 
 
 def _submission(root: Path, run_id: str) -> dict | None:
@@ -148,19 +158,17 @@ def _submission(root: Path, run_id: str) -> dict | None:
 def test_a_disjoint_pair_replies_parent_and_runs_and_starts_both_under_one_launcher(repo) -> None:
     env = _submit(repo, {"asks": _disjoint()})
 
-    assert _hso(env)["permissionDecision"] == "allow", env
+    assert _hso(env)["permissionDecision"] == "allow", _hso(env).get("permissionDecisionReason")
     reply = _reply_json(env)
     assert set(reply) == {"parent_id", "runs"}
     assert [set(r) for r in reply["runs"]] == [{"run_id", "label"}] * 2
     parent = _parent(repo, reply["parent_id"])
     assert [r.status for r in parent.runs] == ["ready", "ready"]
     assert "Fire the listed runs" not in _all_text(env)
-    assert [ch["run_id"] for ch in _launcher_children(env)] == [r.run_id for r in parent.runs]
-    assert EMIT_CALLS == []
-    for run in parent.runs:
-        assert not (repo / c.status_rel(run.run_id)).exists()
+    assert [ch["run_id"] for ch in _handed_children()] == [r.run_id for r in parent.runs]
+    assert {r.run_id for r in parent.runs} <= {p["reserved_run_id"] for p in EMIT_CALLS}
 
-    _run_launcher_emits(repo, env)
+    _assert_emitted(repo)
     for run in parent.runs:
         assert _status(repo, run.run_id) == "running"
 
@@ -173,7 +181,7 @@ def test_a_disjoint_pair_replies_parent_and_runs_and_starts_both_under_one_launc
 def test_slice_ledgers_union_to_the_parent_register_and_seed_no_verbatim(repo) -> None:
     env = _submit(repo, {"asks": _disjoint()})
     reply = _reply_json(env)
-    _run_launcher_emits(repo, env)
+    _assert_emitted(repo)
     parent = _parent(repo, reply["parent_id"])
     seeded: list[str] = []
     for run in parent.runs:
@@ -304,24 +312,20 @@ def test_a_three_ask_submission_with_one_after_edge_launches_the_two_ready_runs_
     held = [r for r in parent.runs if r.status == "after"]
     assert len(ready) == 2 and len(held) == 1
 
-    children = _launcher_children(env)
+    children = _handed_children()
     assert [(ch["run_id"], ch["sizing_rel"]) for ch in children] == [(r.run_id, r.slice_sizing) for r in ready]
     for run in ready:
         record = _submission(repo, run.run_id)
-        assert record is not None and record["script_path"] == _hso(env)["updatedInput"]["scriptPath"]
+        assert record is not None and record["script_path"].endswith(f"{run.run_id}.workflow.mjs")
     assert _submission(repo, held[0].run_id) is None
     assert held[0].run_id not in json.dumps(children)
     warp_dir = repo / "scratch" / "warp"
     launcher = Path(_hso(env)["updatedInput"]["scriptPath"]).name
-    assert [p.name for p in warp_dir.glob("*.workflow.mjs") if not p.name.startswith("defer-")] == [launcher]
-    assert len(list(warp_dir.glob("defer-*.workflow.mjs"))) == len(ready)
-    for run in ready:
-        assert not (repo / c.status_rel(run.run_id)).exists()
-
-    _run_launcher_emits(repo, env)
     assert sorted(p.name for p in warp_dir.glob("*.workflow.mjs") if not p.name.startswith("defer-")) == sorted(
-        [launcher] + [f"{r.run_id}.workflow.mjs" for r in ready]
-    )
+        [launcher] + [f"{r.run_id}.workflow.mjs" for r in ready]    )
+    assert {r.run_id for r in ready} <= {p["reserved_run_id"] for p in EMIT_CALLS}
+
+    _assert_emitted(repo)
     for run in ready:
         assert _status(repo, run.run_id) == "running"
     assert not (repo / c.status_rel(held[0].run_id)).exists()
@@ -330,7 +334,7 @@ def test_a_three_ask_submission_with_one_after_edge_launches_the_two_ready_runs_
 def test_three_disjoint_asks_all_read_ready_and_the_launcher_leaves_all_three_running(repo) -> None:
     env = _submit(repo, {"asks": _disjoint(3)})
     reply = _reply_json(env)
-    _run_launcher_emits(repo, env)
+    _assert_emitted(repo)
     parent = _parent(repo, reply["parent_id"])
     assert [r.status for r in parent.runs] == ["ready", "ready", "ready"]
     assert len(reply["runs"]) == 3 and all("after" not in r for r in reply["runs"])
@@ -401,8 +405,8 @@ def test_a_mixed_relayed_and_pm_submission_records_each_slice_origin(repo) -> No
     assert _hso(env)["permissionDecision"] == "allow", env
     parent = _parent(repo, _reply_json(env)["parent_id"])
     relayed_run, pm_run = parent.runs
-    assert [ch["run_id"] for ch in _launcher_children(env)] == [relayed_run.run_id, pm_run.run_id]
-    _run_launcher_emits(repo, env)
+    assert [ch["run_id"] for ch in _handed_children()] == [relayed_run.run_id, pm_run.run_id]
+    _assert_emitted(repo)
 
     relayed_dir, pm_dir = record_dir(repo, relayed_run.run_id), record_dir(repo, pm_run.run_id)
     assert (relayed_dir / "relayed-ask.md").is_file() and not (relayed_dir / "ask.md").exists()
@@ -423,8 +427,7 @@ def test_an_entry_context_reaches_only_its_own_slice_run_record_ledger_and_scrip
                                   {"ask": "second job", "source": "relayed", "writes": ["b.py"], "context": [ctx]}]})
     assert _hso(env)["permissionDecision"] == "allow", env
     first, second = _parent(repo, _reply_json(env)["parent_id"]).runs
-    assert EMIT_CALLS == []
-    _run_launcher_emits(repo, env)
+    _assert_emitted(repo)
 
     emit_params = {p["reserved_run_id"]: p for p in EMIT_CALLS}
     assert set(emit_params) == {first.run_id, second.run_id}
@@ -480,19 +483,21 @@ def test_a_default_launch_two_entry_pm_submission_writes_a_launcher_without_a_mi
     assert "missing 1 required" not in _all_text(env)
     assert Path(_hso(env)["updatedInput"]["scriptPath"]).is_file()
     reply = _reply_json(env)
-    assert [r["run_id"] for r in reply["runs"]] == [ch["run_id"] for ch in _launcher_children(env)]
+    assert [r["run_id"] for r in reply["runs"]] == [ch["run_id"] for ch in _handed_children()]
 
 
 def _in_run_m_plus_block() -> str:
     from coordinator_core.ops.dispatch_emit import prompt_fragments
     from coordinator_core.ops.dispatch_emit.tests.test_chain_stage_resume_twin_run_id import _in_run_m_plus_block as block
 
-    prior = prompt_fragments.HOIST_ENABLED
+    prior, prior_overflow = prompt_fragments.HOIST_ENABLED, ask_compose._OVERFLOW_TEXT_BYTES
     prompt_fragments.HOIST_ENABLED = False
+    ask_compose._OVERFLOW_TEXT_BYTES = 1 << 40
     try:
         return block()
     finally:
         prompt_fragments.HOIST_ENABLED = prior
+        ask_compose._OVERFLOW_TEXT_BYTES = prior_overflow
 
 
 def _run_m_plus_block(tmp_path: Path, reply: dict) -> dict:

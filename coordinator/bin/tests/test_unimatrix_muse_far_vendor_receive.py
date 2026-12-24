@@ -93,13 +93,23 @@ def test_a_name_also_held_by_a_claude_registry_row_reaches_the_muse_queue(far_mu
     assert "probe-1" in message["hookSpecificOutput"]["additionalContext"]
 
 
+async def _inbound(router, frame) -> tuple:
+    """The face's ack, and the receipt the router journals once the turn it owes has run."""
+    journalled = []
+    router._journal_after_ack = lambda _peer, _msg_id, receipt: journalled.append(receipt)
+    ack = await router._dispatch({"op": "inbound", "peer": NAME, "frame": frame})
+    await asyncio.gather(*router.tasks)
+    (receipt,) = journalled
+    return ack, receipt
+
+
 def test_a_far_inbound_frame_for_the_muse_peer_reaches_the_muse_queue(far_muse, monkeypatch):
     router, queue, endpoints = far_muse
     contract = router_module._contract()
     frame = contract.build_frame(endpoints[ORIGIN], ORIGIN, "probe-2", from_box="mac-mini")
     frame = router_module.routable_from(frame, f"{ORIGIN}.mac-mini")
-    receipt = asyncio.run(router._dispatch({"op": "inbound", "peer": NAME, "frame": frame}))
-    assert receipt["ok"], receipt
+    ack, receipt = asyncio.run(_inbound(router, frame))
+    assert ack == {"ok": True} and receipt["ok"], receipt
     assert any("probe-2" in text for text in _queued_texts(queue))
     (message,) = _drained(monkeypatch)
     assert "probe-2" in message["hookSpecificOutput"]["additionalContext"]
@@ -237,7 +247,8 @@ def test_a_far_inbound_frame_the_leg_took_by_native_push_is_ok(far_muse, monkeyp
     contract = router_module._contract()
     frame = contract.build_frame(endpoints[ORIGIN], ORIGIN, "probe-native", from_box="mac-mini")
     frame = router_module.routable_from(frame, f"{ORIGIN}.mac-mini")
-    receipt = asyncio.run(router._dispatch({"op": "inbound", "peer": NAME, "frame": frame}))
+    ack, receipt = asyncio.run(_inbound(router, frame))
+    assert ack == {"ok": True}
     assert receipt["ok"] is True and receipt["delivery_state"] == "delivered-native", receipt
 
 

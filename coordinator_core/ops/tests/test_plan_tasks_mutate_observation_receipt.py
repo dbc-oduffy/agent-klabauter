@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import owed_leg_queue, post_commit_observation
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
 from coordinator_core.win_portability import no_console_creationflags
@@ -43,7 +44,7 @@ _OBS = "run1--C9-post-land-proof"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

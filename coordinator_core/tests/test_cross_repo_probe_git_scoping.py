@@ -34,6 +34,7 @@ import pytest
 
 import coordinator_core.engine_version as engine_version
 import coordinator_core.ops.emit.doe_drift as doe_drift
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.schema_validate import (
     SchemaDriftError,
     check_schema_drift,
@@ -52,7 +53,7 @@ _SCHEMA_NAME = "handoff.schema.json"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, check=False, timeout=30,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

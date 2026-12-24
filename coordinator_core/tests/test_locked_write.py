@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing import symlink_capability
+from coordinator_core.testing import git_setup
 
 # ---------------------------------------------------------------------------
 # POSIX guard
@@ -103,7 +104,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

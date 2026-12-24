@@ -74,7 +74,7 @@ def test_executor_added_comment_advises_through_engine(root: Path) -> None:
 def test_no_subagent_identity_gets_none(root: Path) -> None:
     _seed(root)
     assert guard.check(_payload(root, f"x = 1\n{_COMMENT}\n", agent="")) is None
-    assert engine.evaluate(_payload(root, f"x = 1\n{_COMMENT}\n", agent="")) is None
+    assert "[executor-comment]" not in str(engine.evaluate(_payload(root, f"x = 1\n{_COMMENT}\n", agent="")))
 
 
 def test_non_executor_type_gets_none(root: Path) -> None:

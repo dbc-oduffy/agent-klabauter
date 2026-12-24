@@ -301,4 +301,7 @@ def test_bound_live_fire_reads_one_receipt_when_stage_has_no_fire_stamp(tmp_path
         pytest.fail("the registered active fire must not enumerate fire history")
 
     monkeypatch.setattr(type(fires), "glob", fail_scan)
-    assert store.read(owner.session_id).run == status.SessionRun("run-a", "review", fire_id="fire-2")
+    assert store.read(owner.session_id).run == status.SessionRun(
+        "run-a", "review", fire_id="fire-2",
+        next_action="""coordinator-invoke workflow.fire_wait '{"fire_id":"fire-2"}'""", freshness="live",
+    )

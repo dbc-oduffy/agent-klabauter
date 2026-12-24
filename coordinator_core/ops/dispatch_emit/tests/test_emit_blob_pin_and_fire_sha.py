@@ -15,6 +15,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import cli
 from coordinator_core.ops.dispatch_emit.blob_pins import git_blob_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -29,7 +30,7 @@ _HELLO_BLOB = "ce013625030ba8dba906f756967f9e9ca394464a"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags()
     )
 

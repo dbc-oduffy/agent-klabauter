@@ -141,12 +141,12 @@ def test_native_seatbelt_marker_requires_a_sandboxed_process(tmp_path):
              "print(caller_is_sandboxed())"]
     env = dict(os.environ, CODEX_SANDBOX="seatbelt")
     root = Path(ss.__file__).resolve().parents[2]
-    stock = subprocess.check_output(probe, cwd=root, env=env, text=True)
+    stock = subprocess.check_output(probe, cwd=root, env=env, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if stock.strip() == "True":
         pytest.skip("parent already runs under Seatbelt")
 
     profile = "(version 1)(allow default)(deny file-read* (literal " + json.dumps(str(marker)) + "))"
-    sandboxed = subprocess.check_output(["sandbox-exec", "-p", profile, *probe], cwd=root, env=env, text=True)
+    sandboxed = subprocess.check_output(["sandbox-exec", "-p", profile, *probe], cwd=root, env=env, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert stock.strip() == "False"
     assert sandboxed.strip() == "True"
 

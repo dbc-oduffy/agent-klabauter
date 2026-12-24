@@ -19,7 +19,16 @@ from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_remnant_co
 from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_replan_attempt_research as replan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import stage_root  # noqa: F401
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    """These tests read the composed script by its source spelling, so the identifier rename and the minify stay off."""
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _FIXED = {"status": "DONE", "paths": ["pkg/a.py"], "reason": "fixed"}
 
@@ -104,14 +113,16 @@ def _repeats(regate: list, pulled: list) -> bool:
     start = block.index("const _blockKey")
     decl = block[start : block.index("_pullFindings =", start)]
     js = (
+        "const _ZA = Array.isArray, _ZJ = JSON.stringify;"  # the composer's shared aliases, declared at the script head
         f"const _blitz = {json.dumps({'regate': {'pulled': regate}, 'pulled': pulled})};"
         f"const _pulledEntry = _blitz.pulled[0];{decl}\nconsole.log(JSON.stringify(_pullRepeats() > 0));"
     )
-    out = subprocess.run(
-        ["node", "-"], input=js, capture_output=True, text=True, check=True,
+    done = subprocess.run(
+        ["node", "-"], input=js, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout.strip()
-    return json.loads(out)
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip())
 
 
 def test_a_fourth_pull_with_a_changed_blocking_set_is_not_held_for_research(uncapped_runner) -> None:
@@ -143,7 +154,7 @@ def test_remedy_or_halt_continues_past_the_old_count_only_on_a_clearance_witness
 
 @pytest.mark.parametrize("done", [2, 3, 4, 9])
 def test_retest_step_runs_past_the_old_count_unless_the_retest_repeats_its_witness(done: int) -> None:
-    finding = ltt.zero_fail_finding("d")
+    finding = ltt.zero_fail_finding("failing: coordinator_core/x/tests/test_a.py::test_one")
     witness = ltt.retest_step([finding], {})["witness"]
 
     moved = ltt.retest_step([finding], {ltt.RETEST_ATTEMPTS_PARAM: done, ltt.RETEST_WITNESS_PARAM: "other"})

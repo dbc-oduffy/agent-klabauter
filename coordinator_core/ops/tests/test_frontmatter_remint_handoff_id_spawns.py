@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.frontmatter_remint import handoff_id
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -24,7 +25,7 @@ def test_a_many_path_call_spawns_no_git_grep(tmp_path: Path, monkeypatch: pytest
     """No citer scan on any path of a call: the git-grep scan was over the DR-344 kill bar."""
     from coordinator_core.ops import frontmatter_remint
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     rels = [f"state/handoffs/2026-10-1{i}-thing-{i}.md" for i in range(4)]
     for i, rel in enumerate(rels):
         _write(tmp_path, rel, f"hnd-thing-{i}")

@@ -34,6 +34,8 @@ _PULL_HALT = {"halted": "refusal", "reason": NO_READY_LITERAL, "sizing": _SIZING
 
 def _compose(monkeypatch, *, launcher_child: bool) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    # An unhoisted script over this size is minified; these tests read its formatted text.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",

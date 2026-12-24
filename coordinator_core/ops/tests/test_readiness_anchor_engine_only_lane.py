@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import plan_readiness_verdict as op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ops.tests import test_plan_readiness_verdict as base
 
@@ -24,7 +25,7 @@ def _committed_data(root: Path) -> None:
     """Anchor checks read HEAD, so the checked file must be committed there."""
     (root / "data.txt").write_text("x\nx\n", encoding="utf-8")
     for args in (("init", "-q"), ("add", "data.txt"), ("commit", "-q", "-m", "base")):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

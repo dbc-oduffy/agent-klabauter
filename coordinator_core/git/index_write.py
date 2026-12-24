@@ -300,10 +300,18 @@ class GitIndexInfoPublish:
     `git update-index -z --index-info` over every update, which git applies to a v4 or split index
     natively. Holds no lock before `publish()`; entries get a zeroed stat, which git re-hashes."""
 
-    def __init__(self, repo: Union[str, Path], updates: Mapping[str, object]) -> None:
+    def __init__(
+        self,
+        repo: Union[str, Path],
+        updates: Mapping[str, object],
+        only_if: Optional[Mapping[str, Tuple[int, str]]] = None,
+    ) -> None:
         refuse_dotgit(updates)
         self._repo = repo
         self._updates = dict(updates)
+        self._only_if = dict(only_if or {})
+        #: `only_if` paths whose entry was left alone; set by `publish()`.
+        self.kept: Tuple[str, ...] = ()
 
     def held(self) -> bool:
         return True
@@ -316,7 +324,21 @@ class GitIndexInfoPublish:
 
         zero = "0" * 40
         records = []
+        if self._only_if:
+            from coordinator_core.git.git_index import parse_index_identity
+
+            # No lock spans this read and git's write: the narrowest check this shape allows.
+            unmerged: set = set()
+            now = parse_index_identity(
+                self._repo, wanted=set(self._only_if), unmerged_out=unmerged, _uncached=True
+            )
+            self.kept = tuple(
+                p for p, want in self._only_if.items()
+                if p not in now or (now[p].mode, now[p].sha) != want
+            )
         for path, value in self._updates.items():
+            if path in self.kept:
+                continue
             key = str(path).replace("\\", "/")
             if value is ABSENT:
                 records.append(f"0 {zero}\t{key}\0")
@@ -344,6 +366,7 @@ def prepare_splice(
     stat_fallback: bool = False,
     collapse_unmerged: Collection[str] = frozenset(),
     trusted_stats: Optional[Mapping[str, Tuple[int, int]]] = None,
+    only_if: Optional[Mapping[str, Tuple[int, str]]] = None,
 ) -> PreparedSplice:
     """Take `index.lock` and build the spliced index in it; `.git/index` is untouched until
     `PreparedSplice.publish()`. Raises `IndexWriteLockBusy` when a peer holds the lock, with
@@ -358,6 +381,10 @@ def prepare_splice(
 
     `stat_fallback`: a path whose worktree file cannot be stat'ed still gets its entry, with a zeroed
     stat that git reads as changed and re-hashes. Off, one unstat-able path refuses the whole splice.
+
+    `only_if` ({path: (mode, sha)}): that path's update applies only while its entry, read under
+    the lock, is still this one; otherwise the entry is left as it is and the path is listed in
+    the returned object's `kept`.
     """
     refuse_dotgit(updates)
     collapse = frozenset(
@@ -393,9 +420,9 @@ def prepare_splice(
     try:
         prepared._claim_owner()
         with os.fdopen(fd, "wb") as handle:
-            _splice_locked(
+            prepared.kept = _splice_locked(
                 handle, root, index_path, lock_path, updates, stat_fallback, collapse,
-                trusted_stats or {},
+                trusted_stats or {}, only_if or {},
             )
         if dispatch_abandon.is_abandoned():
             raise IndexWriteError(
@@ -416,8 +443,12 @@ def _splice_locked(
     stat_fallback: bool = False,
     collapse: frozenset = frozenset(),
     trusted_stats: Optional[Mapping[str, Tuple[int, int]]] = None,
-) -> None:
+    only_if: Optional[Mapping[str, Tuple[int, str]]] = None,
+) -> Tuple[str, ...]:
+    """Write the spliced index to `handle`; return the `only_if` paths left alone."""
     trusted_stats = trusted_stats or {}
+    only_if = only_if or {}
+    kept: list = []
     try:
         raw = index_path.read_bytes()
     except FileNotFoundError:
@@ -461,6 +492,18 @@ def _splice_locked(
                 "repo-relative; the caller must resolve it first."
             )
         key = normalized.encode("utf-8", "surrogateescape")
+        want = only_if.get(path)
+        if want is not None:
+            idx = bisect.bisect_left(starts, key, key=lambda st: _entry_name(raw, st))
+            at = starts[idx] if idx < len(starts) else None
+            if (
+                at is None
+                or _entry_name(raw, at) != key
+                or struct.unpack_from(">I", raw, at + 24)[0] != want[0]
+                or raw[at + 40 : at + 60].hex() != want[1]
+            ):
+                kept.append(path)
+                continue
         if value is ABSENT:
             replacements[key] = None
             continue
@@ -551,6 +594,7 @@ def _splice_locked(
         handle.write(piece)
     handle.write(digest.digest())
     handle.close()
+    return tuple(kept)
 
 
 class PreparedSplice:
@@ -567,6 +611,8 @@ class PreparedSplice:
         self._owner_path = _owner_path(lock_path)
         self._token: Optional[str] = None
         self._ended = False
+        #: `only_if` paths whose entry was left alone.
+        self.kept: Tuple[str, ...] = ()
 
     def _claim_owner(self) -> None:
         """Record this writer's identity beside the lock so a later acquire can tell a dead

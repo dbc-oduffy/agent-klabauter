@@ -70,7 +70,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     state = {"tier": "rag", "serving": True}
     monkeypatch.setattr(rag_use, "rag_tier", lambda _root, **_kw: state["tier"])
-    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo",
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serving_state",
                         lambda _cwd=None: state["serving"])
     wf = tmp_path / "projects" / "slug" / SESSION / "subagents" / "workflows" / "wf_one"
     wf.mkdir(parents=True)

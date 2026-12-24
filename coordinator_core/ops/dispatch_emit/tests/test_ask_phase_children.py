@@ -76,8 +76,8 @@ def test_refuses_bad_groups():
 
 def test_child_returns_json_of_carried_out_only():
     child = apc.child_js(GROUPS[0])
-    assert "let { run_id } = args;" in child
-    assert child.rstrip().endswith("return JSON.stringify({ plan_ref });")
+    assert "let { run_id } = _phaseTake(args);" in child
+    assert child.rstrip().endswith("return JSON.stringify(await _phaseCross({ plan_ref }));")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

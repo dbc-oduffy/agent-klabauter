@@ -73,8 +73,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REGISTRY_KEY = "unimatrix.far_boxes"
-# trap: the machine-local reader cold-starts python; 2s lapsed under load (2026-12-14) and started no bridges.
-FAR_BOXES_READ_TIMEOUT_S = 10.0
 ALIAS_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}")
 PROBE_CONNECT_SECONDS = 5
 PROBE_TIMEOUT_SECONDS = 15
@@ -115,31 +113,22 @@ def _interp():
     return mod
 
 
-def console_python():
-    """A real console CPython (never a pythonw or forwarder exe), or None."""
-    return _interp().resolve_console_python()
-
-
-def _read_key(roster, reader, key, exe, timeout, run) -> "tuple[int, str, str]":
-    """(rc, stdout, stderr) of `get <key>` on `reader`; `exe` and `run` serve only an unloadable reader."""
-    spec = importlib.util.spec_from_file_location("unimatrix_ml_resolve", HERE / "lib" / "machine_local_impl_resolve.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.read_registry_key(key, reader, exe, timeout, run, creationflags=roster.no_window())
-
-
-def pin_key_value(roster, run=subprocess.run) -> "str | None":
-    """The machine-local `unimatrix.python` value, or None when unset or unreadable."""
-    reader = _home(roster) / "bin" / "_machine_local.py"
-    exe = console_python()
-    if not reader.is_file() or not exe:
-        return None
+def _read_key(roster, key) -> "tuple[int, str, str]":
+    """`machine-local get <key>` in-process against this roster's settings home, as (rc, value, error). Never raises."""
     try:
-        rc, out, _ = _read_key(roster, reader, PYTHON_KEY, lambda: exe, 2.0, run)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    val = out.strip() if not rc else ""
-    return os.path.expanduser(val) if val else None
+        spec = importlib.util.spec_from_file_location("unimatrix_machine_local",
+                                                      HERE / "lib" / "machine_local_impl_resolve.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.read_key(key, home=_home(roster))
+    except Exception as ex:  # noqa: BLE001 -- an unusable helper or home reads as unreadable, never as unset
+        return 2, "", f"{type(ex).__name__}: {ex}"
+
+
+def pin_key_value(roster) -> "str | None":
+    """The machine-local `unimatrix.python` value, or None when unset or unreadable."""
+    rc, val, _ = _read_key(roster, PYTHON_KEY)
+    return os.path.expanduser(val) if not rc and val else None
 
 
 def pinned_python(roster):
@@ -407,22 +396,16 @@ def pull_membership(roster, remote, key, run=subprocess.run):
 NO_ALIAS_REASON = "no unimatrix.far_boxes configured; no supervisors started"
 
 
-def far_boxes_status(roster, guard=False) -> "tuple[list, str | None]":
+def far_boxes_status(roster, guard=False) -> "tuple[list[str], str | None]":
     """(aliases, reason): reason names why `aliases` is empty, and is None when it is not.
     `guard` refuses a real alias under a test home; the read-only doctor diagnosis leaves it off."""
     reader = _home(roster) / "bin" / "_machine_local.py"
     if not reader.is_file():
         return [], f"{REGISTRY_KEY} unreadable (machine-local reader missing: {reader}); no supervisors started"
-    try:
-        rc, out, stderr = _read_key(roster, reader, REGISTRY_KEY, lambda: pinned_python(roster),
-                                    FAR_BOXES_READ_TIMEOUT_S, subprocess.run)
-    except (OSError, subprocess.SubprocessError, InterpreterPinError) as ex:
-        return [], f"{REGISTRY_KEY} unreadable ({type(ex).__name__}); no supervisors started"
-    unset = rc == 1 and (not stderr.strip() or "not found in registry" in stderr)
-    if rc and not unset:  # an uncaught reader crash also exits 1, hence the stderr check above
-        err = " ".join(stderr.split())[:200] or "none"
+    rc, raw, error = _read_key(roster, REGISTRY_KEY)
+    if rc not in (0, 1):
+        err = " ".join(error.split())[:200] or "none"
         return [], f"{REGISTRY_KEY} read failed (reader rc={rc}, stderr: {err}); no supervisors started"
-    raw = out.strip() if not rc else ""
     if not raw:
         return [], NO_ALIAS_REASON
     seen = []
@@ -446,13 +429,13 @@ def slug(alias):
     return alias.replace("@", "_at_")
 
 
-def supervisor_live(roster, rec):
+def supervisor_live(roster, rec) -> bool:
     """True when the recorded pid is alive and is the same process that was started."""
     pid = rec.get("pid")
     if not isinstance(pid, int) or not roster.pid_alive(pid):
         return False
     try:
-        return roster.proc_start(pid) == rec.get("procStart")
+        return _core_module("proc").start_matches(pid, rec.get("procStart"), roster.proc_start)
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -510,7 +493,7 @@ def detached(cmd, env=None) -> subprocess.Popen:
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         return subprocess.Popen(cmd, creationflags=flags, **kw)
     parent_nice = _own_nice()
-    proc = subprocess.Popen(cmd, start_new_session=True, preexec_fn=_nice_zero, **kw)
+    proc = subprocess.Popen(cmd, start_new_session=True, preexec_fn=_nice_zero, **kw, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     child_nice = _nice_of(proc.pid)
     if child_nice not in (None, 0):
         print(f"autolink: nice 0 refused for pid {proc.pid}: child nice {child_nice}, parent nice {parent_nice} "
@@ -936,29 +919,17 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
             pass
 
 
-def machine_local_key(roster, alias, run=subprocess.run) -> "str | None":
-    """The machine-local `unimatrix.keys.<alias>` path, or None when unset or unreadable."""
-    reader = _home(roster) / "bin" / "_machine_local.py"
-    if not reader.is_file():
-        return None
-    try:
-        rc, out, _ = _read_key(roster, reader, f"{KEYS_PREFIX}{alias}", lambda: pinned_python(roster), 2.0, run)
-    except (OSError, subprocess.SubprocessError, InterpreterPinError):
-        return None
-    val = out.strip() if not rc else ""
+def machine_local_key(roster, alias, run=None) -> "str | None":
+    """The machine-local `unimatrix.keys.<alias>` path, or None when unset or unreadable.
+    `run` is ignored: `coordinator_core.group_em.member_box` passes it, and the read spawns nothing."""
+    val = machine_local_value(roster, f"{KEYS_PREFIX}{alias}")
     return os.path.expanduser(val) if val else None
 
 
-def machine_local_value(roster, name, run=subprocess.run) -> str:
+def machine_local_value(roster, name) -> str:
     """The raw machine-local value of `name`, '' when the reader is missing, fails or the key is unset."""
-    reader = _home(roster) / "bin" / "_machine_local.py"
-    if not reader.is_file():
-        return ""
-    try:
-        rc, out, _ = _read_key(roster, reader, name, lambda: pinned_python(roster), 2.0, run)
-    except (OSError, subprocess.SubprocessError, InterpreterPinError):
-        return ""
-    return out.strip() if not rc else ""
+    rc, val, _ = _read_key(roster, name)
+    return "" if rc else val
 
 
 _FAR = []
@@ -977,7 +948,7 @@ def lan_route(roster, alias, key, far=None, read_key=None, connect=None, verify=
               max_tried=None) -> object | None:
     """The `Route` of the first host-key-verified LAN address of `alias`'s peer, else None. Never raises.
 
-    The peer is the `unimatrix.addresses.<box>` list owner; no list costs one reader spawn and nothing else.
+    The peer is the `unimatrix.addresses.<box>` list owner; no list costs one registry read and nothing else.
     A TCP connect only pre-filters: an address is chosen only when `ssh` verifies the peer's host key under
     `HostKeyAlias=<box>` with the relay `key`, so an address held by another machine is never returned."""
     try:

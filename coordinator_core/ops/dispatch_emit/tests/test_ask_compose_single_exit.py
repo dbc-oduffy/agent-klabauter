@@ -1,7 +1,8 @@
-"""The composed M+ ask script has exactly one `return` outside function bodies: the terminal one."""
+"""The composed M+ ask script returns outside function bodies only at the allowlisted early exits and the terminal one."""
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import PurePath
 
 import pytest
@@ -18,6 +19,9 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 def _m_plus_script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    # These tests read source spelling, which the renamer and minifier rewrite.
+    monkeypatch.setattr(ask_compose._script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(ask_compose._script_minify, "minify_code", lambda script, _protected: script)
     return compose_ask_script(
         repo_root="REPO",
         prompt=None,
@@ -55,7 +59,7 @@ def _top_level_returns(script: str) -> list[int]:
             j = script.find("*/", i)
             i = n if j < 0 else j + 2
             continue
-        if c == "/" and script[:i].rstrip()[-1:] in "(!,=:{[;&|?":
+        if c == "/" and (script[:i].rstrip()[-1:] in "(!,=:{[;&|?" or script[max(0, i - 8) : i].rstrip().endswith("return")):
             i += 1
             in_class = False
             while i < n and (in_class or script[i] != "/"):
@@ -105,15 +109,32 @@ def _top_level_returns(script: str) -> list[int]:
     return positions
 
 
-def test_m_plus_script_has_one_return_and_it_is_the_terminal_one(monkeypatch: pytest.MonkeyPatch) -> None:
+# Every top-level return the script may hold, by prefix, with how many of each.
+_ALLOWED_RETURNS = {
+    # coordination delivery
+    "return { ...result, recipients, delivery_receipt:": 1,
+    "return { ...result, recipients, delivery_pending:": 1,
+    "return { ...result, recipients, halted_by:": 1,
+    "return { ...result, halted_by:": 1,
+    # coordination halt route
+    "return { run_id: _runId, delivery_route: _gate.halt.route,": 1,
+    "return { stage_pending:": 1,
+    "return { cancelled: true,": 1,
+    # hand-off to a chained script
+    "return (_chained !== null": 1,
+    # terminal
+    "return { arm:": 1,
+}
+
+
+def test_m_plus_script_returns_only_at_the_allowlisted_exits_and_the_terminal_one(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _m_plus_script(monkeypatch)
     found = _top_level_returns(script)
-    # The M+ and roadmap picks hand the run to a chained script and return its result; every other exit is the terminal one.
-    chained = [p for p in found if script.startswith("return (_chained !== null", p)]
-    terminal = [p for p in found if p not in chained]
-    assert len(chained) == 2, [script[p : p + 40] for p in found]
-    assert len(terminal) == 1, [script[p : p + 40] for p in found]
-    assert script[terminal[0] :].startswith("return { arm:")
+    seen: Counter[str] = Counter()
+    for p in found:
+        seen[next((prefix for prefix in _ALLOWED_RETURNS if script.startswith(prefix, p)), script[p : p + 80])] += 1
+    assert seen == _ALLOWED_RETURNS
+    assert script[found[-1] :].startswith("return { arm:")
 
 
 def test_m_plus_prep_is_one_review_prep_call_and_the_no_op_exit_is_still_rewritten(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,7 +191,7 @@ def test_m_plus_script_validates_with_zero_errors(monkeypatch: pytest.MonkeyPatc
 
 def _merge_and_guard_fragment(script: str) -> str:
     start = script.index("  if (!_halted) _reviewPrep = (() => {")
-    end_marker = f"halted: '{NO_SLICES_HALT}'"
+    end_marker = "_halted = { halted: _prepHead"
     end = script.index("\n", script.index(end_marker, start))
     return script[start:end]
 

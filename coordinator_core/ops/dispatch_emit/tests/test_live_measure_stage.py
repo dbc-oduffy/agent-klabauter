@@ -366,7 +366,7 @@ def test_compose_stage_is_valid_javascript(tmp_path: Path) -> None:
     ask_compose._append_live_measure_stage(lines, head="h", anchor="a", repo_root="/r", run_id="run-1")
     script = tmp_path / "stage.js"
     script.write_text("async function f() {\n" + "\n".join(lines) + "\n}\n", encoding="utf-8")
-    done = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True)
+    done = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
 
 

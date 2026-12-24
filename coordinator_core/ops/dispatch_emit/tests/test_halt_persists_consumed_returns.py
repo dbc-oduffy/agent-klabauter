@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.emit import _dispatch_report_path
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -99,6 +101,8 @@ def _marker_script(root: Path) -> None:
 def _halt(root: Path, run: str, consumed: dict) -> dict:
     _write(root, f"{RECORD_DIR_ROOT}/{run}/ask.md", "ask.md\n")
     _write(root, f"{RECORD_DIR_ROOT}/{run}/run.json", json.dumps({"sizing_rel": REL}) + "\n")
+    # The run staged the plan for execute, so a refire adopts it rather than re-reviewing it.
+    _write(root, f"{RECORD_DIR_ROOT}/{run}/stage-receipt.json", "{}\n")
     halted = {"halted": HALT_DEPENDENTS_UNSTARTED, "reason": "C3 (held by C9)"}
     params = {
         "script_path": "run.mjs",
@@ -107,7 +111,8 @@ def _halt(root: Path, run: str, consumed: dict) -> dict:
         row_returns.CONSUMED_RETURNS_PARAM: consumed,
     }
     out = land_run_halt.land(root, root, params)
-    assert out["committed"] is True, out
+    if not out["committed"]:
+        records_commit_sha(out)
     return out
 
 
@@ -134,7 +139,7 @@ def test_a_dependents_unstarted_halt_persists_the_return_and_the_refire_keeps_bo
     out = _halt(repo, RUN, {"C2": FIGURES})
 
     assert out["returns"] == ["C2"]
-    names = _git(repo, "show", "--name-only", "--format=", "HEAD").split()
+    names = _git(repo, "ls-tree", "-r", "--name-only", "HEAD").split()
     assert returns_rel in names and kept_rel in names
     stored = _head_blob(repo, returns_rel)
     assert stored["C2"]["text"] == FIGURES
@@ -181,4 +186,4 @@ def test_the_composed_script_passes_the_halt_params_key_the_engine_reads(monkeyp
         in_run_commit=True,
         **REVIEW_KW,
     )
-    assert f"{row_returns.CONSUMED_RETURNS_PARAM}: _consumedReturns" in script
+    assert re.search(rf"\b{row_returns.CONSUMED_RETURNS_PARAM}: ?_consumedReturns\b", script)

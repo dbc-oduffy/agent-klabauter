@@ -1084,7 +1084,7 @@ def test_engine_site_absent_dir_skips_provider_import(monkeypatch, tmp_path):
 
     monkeypatch.setattr("coordinator_core._settings_home.settings_home", lambda: tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.delitem(sys.modules, "coordinator_core.install.engine_interpreter")
+    monkeypatch.delitem(sys.modules, "coordinator_core.install.engine_interpreter", raising=False)
     ipc._prepend_engine_site()
     assert "coordinator_core.install.engine_interpreter" not in sys.modules
     assert str(tmp_path / ipc._ENGINE_SITE_DIR_NAME) not in sys.path
@@ -1258,7 +1258,7 @@ def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half
     import os
 
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True)
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     seen = json.loads(out.stdout.strip().splitlines()[-1])
     assert seen["site_last"] == str(site)
     assert seen["loaded"] == []

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import _pack_index_find, _parse_pack_index_uncached
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -32,7 +33,7 @@ def _real_idx(tmp_path: Path) -> Path:
     repo.mkdir()
     for n in range(40):
         (repo / f"f{n}.txt").write_text(f"content {n}\n" * (n + 1), encoding="utf-8")
-    run = lambda *a, **k: subprocess.run(  # noqa: E731
+    run = lambda *a, **k: git_setup.run(  # noqa: E731
         ["git", *a], cwd=repo, check=True, capture_output=True, stdin=subprocess.DEVNULL,
         **no_console_creationflags(), **k,
     )

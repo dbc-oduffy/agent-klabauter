@@ -53,7 +53,7 @@ def _seed(repo: Path, extra_fm: str = "", body: str = "Body.") -> Path:
         'predecessor: "none"\ndeployment_state: awaiting_gate\npickup_ready: true\n' + extra_fm
     )
     path.write_text(f"---\n{fm}---\n\n# H\n\n{body}\n", encoding="utf-8")
-    _git(repo, "add", _H)
+    _git(repo, "add", path.relative_to(repo).as_posix())
     _git(repo, "commit", "-m", "add baton")
     return path
 

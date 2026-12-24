@@ -5312,7 +5312,7 @@ def _bind_dump_wake_socket(svc: Path) -> "Any":
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
-        (svc / DUMP_REQUEST_PORT_FILENAME).write_text(str(sock.getsockname()[1]), encoding="utf-8")
+        (svc / DUMP_REQUEST_PORT_FILENAME).write_text(str(sock.getsockname()[1]), encoding="utf-8", newline="\n")
         return sock
     except OSError:
         if sock is not None:
@@ -6559,14 +6559,13 @@ def _serve_line(
 
 
 _INTERNAL_ERROR_FRAME_LIMIT = 8
-_REPO_ROOT_FOR_FRAMES = Path(__file__).resolve().parents[2]
 
 
 def _traceback_label(frame: Any) -> str:
     """'repo-relative-file:function:line' for one traceback frame summary."""
     name = frame.filename
     try:
-        name = Path(name).resolve().relative_to(_REPO_ROOT_FOR_FRAMES).as_posix()
+        name = Path(name).resolve().relative_to(_engine_clone_root()).as_posix()
     except Exception:  # noqa: BLE001 -- a path outside the repo keeps its own spelling
         name = str(name).replace("\\", "/")
     return f"{name}:{frame.name}:{frame.lineno}"
@@ -7144,6 +7143,33 @@ class _DrainTrigger:
             return 0.0
         return newest
 
+    _PENDING_SETTLE_NS = 2_000_000_000
+    #: spool dir -> (its stat signature, `_newest_pending` at that signature), kept only for a dir unchanged for 2 s.
+    _PENDING_MEMO: "dict[str, tuple]" = {}
+
+    @staticmethod
+    def _newest_pending_settled(repo_root: Any) -> float:
+        """`_newest_pending`, but a spool dir whose stat is unchanged since a scan and was last modified over 2 s ago
+        is not listed again: pending entries are added and removed by atomic rename, which moves the dir mtime."""
+        from coordinator_core.ask_spool import record
+
+        directory = record.spool_dir(str(repo_root))
+        try:
+            st = os.stat(directory)
+        except OSError:
+            _DrainTrigger._PENDING_MEMO.pop(str(directory), None)
+            return 0.0
+        sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        held = _DrainTrigger._PENDING_MEMO.get(str(directory))
+        if held is not None and held[0] == sig:
+            return held[1]
+        newest = _DrainTrigger._newest_pending(repo_root)
+        if time.time_ns() - st.st_mtime_ns >= _DrainTrigger._PENDING_SETTLE_NS:
+            _DrainTrigger._PENDING_MEMO[str(directory)] = (sig, newest)
+        else:
+            _DrainTrigger._PENDING_MEMO.pop(str(directory), None)
+        return newest
+
     @staticmethod
     def _forced_key(repo_root: Any, now: float) -> "Optional[tuple]":
         """What a forced drain acts on: the spool dir's mtime, its newest pending mtime, the earliest owed-fire due time and
@@ -7249,7 +7275,7 @@ class _DrainTrigger:
                         continue
                     last_end = self._last_end.get(key, 0.0)
                     before = self._last_start.get(key)
-                if self._newest_pending(repo) <= last_end:
+                if self._newest_pending_settled(repo) <= last_end:
                     continue
                 self.maybe_drain(repo, force=True)
                 with self._lock:
@@ -7440,7 +7466,7 @@ def _bind_token_skew_alias_pipe(
 
     from coordinator_core.warm.election import _PIPE_READMODE_BYTE, _build_security_attributes
 
-    name = election.pipe_name(legacy_token, engine_clone=repo_root, user_sid=sid)
+    name = election.pipe_name(legacy_token, engine_clone=repo_root)
     security_attributes = _build_security_attributes(sid)
     try:
         first = _winapi.CreateNamedPipe(
@@ -9659,6 +9685,8 @@ class _ServerContext:
         from coordinator_core.session import host_session_registry
         from coordinator_core.warm import recovery_roots
 
+        tick_cpu = self.__dict__.get("_tick_cpu")
+        lap = tick_cpu.lap if tick_cpu is not None else (lambda _name: None)
         push_cadence = _push_cadence()
         registered = recovery_roots.registered_roots()
         served = self.served_repos()
@@ -9671,6 +9699,7 @@ class _ServerContext:
         ]
         idle_work_repos = _idle_work_repos(served)
         quiet = self._quiet_window_tick()
+        lap("roots")
         from coordinator_core.git.call_io_scope import call_io_scope
 
         from coordinator_core.warm import idle_watch
@@ -9679,10 +9708,12 @@ class _ServerContext:
         idle_watch.GATE.retain(lambda key: not (isinstance(key, tuple) and key[:1] == ("fire-owners",)) or key in kept_owner_keys)
         with host_session_registry.tick_scope(), call_io_scope():
             self._drain_trigger.maintain_fire_owners(recoverable_repos)
+            lap("fire_owners")
             if completion.on_idle_tick(registry_work_repos):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
                 idle.mark_invocation()
+            lap("completion")
             try:
                 import importlib
 
@@ -9693,6 +9724,7 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("atlas catch-up tick failed", exc_info=True)
+            lap("atlas_catchup")
             try:
                 if quiet is None and self._land_resume_tick():
                     idle.mark_invocation()
@@ -9702,6 +9734,7 @@ class _ServerContext:
                     import logging
 
                     logging.getLogger(__name__).warning("land-resume tick failed", exc_info=True)
+            lap("land_resume")
             try:
                 import importlib
 
@@ -9712,16 +9745,18 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("staged-stall tick failed", exc_info=True)
+            lap("staged_stall")
             try:
                 import importlib
 
                 stranded_wait = importlib.import_module("coordinator_core.ops.dispatch_emit.stranded_wait")
-                if stranded_wait.on_idle_tick(recoverable_repos):
+                if stranded_wait.on_idle_tick(recoverable_repos, after_sweep=lambda: lap("stranded_wait")):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the tick
                 import logging
 
                 logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
+            lap("unlanded_ask")
             try:
                 from coordinator_core.ask_spool import drain as ask_drain
 
@@ -9733,6 +9768,7 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("held-ask tick failed", exc_info=True)
+            lap("held_asks")
             try:
                 if self._drain_trigger.pending_tick(recoverable_repos):
                     idle.mark_invocation()
@@ -9740,6 +9776,7 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("pending-spool tick failed", exc_info=True)
+            lap("pending_spool")
             try:
                 import importlib
 
@@ -9750,6 +9787,7 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("pending-oracle tick failed", exc_info=True)
+            lap("pending_oracle")
             try:
                 import importlib
 
@@ -9760,10 +9798,12 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("git-maintenance tick failed", exc_info=True)
+            lap("git_maintenance")
             from coordinator_core.session_ceremonies import retry_pending_notifications
 
             if retry_pending_notifications():
                 idle.mark_invocation()
+            lap("notifications")
         stale = self._token_is_stale()
         gone = self._ladder_gone is not None and self._ladder_gone()
         if gone:
@@ -9792,8 +9832,20 @@ class _ServerContext:
             in_flight_count=self.drain_outstanding,
             ctx_shutdown=self._ctx_shutdown,
         )
+        lap("demotion")
+        # After demotion: a demoting tick exits there, and must not claim an alert it cannot send.
+        try:
+            import importlib
+
+            importlib.import_module("coordinator_core.group_em.low_disk").on_idle_tick()
+        except Exception:  # noqa: BLE001 -- no low-disk failure may escape the tick
+            import logging
+
+            logging.getLogger(__name__).warning("low-disk tick failed", exc_info=True)
+        lap("low_disk")
         if quiet is None:
             push_cadence.on_idle_tick(served_repos=lambda: registry_work_repos, swept_repos=swept_repos)
+        lap("push_cadence")
         try:
             _pool_view = {
                 "size": _dispatch_pool_size(),
@@ -9806,6 +9858,7 @@ class _ServerContext:
             depth=self.worker_pool_depth(), pid=os.getpid(), engine_root=self.engine_root, **_pool_view
         )
         telemetry.flush_requests(self.engine_root)
+        lap("telemetry")
 
     def _land_resume_tick(self) -> bool:
         """Claim at most one due land-resume entry and land it on a background thread; True when
@@ -9933,14 +9986,21 @@ class _ServerContext:
 
     def _idle_watchdog_loop(self) -> None:
         wait = _IDLE_WATCHDOG_POLL_SECS
+        from coordinator_core.warm import idle_tick_cpu
+
+        cpu = idle_tick_cpu.TickCpu()
+        self.__dict__["_tick_cpu"] = cpu
+        cpu_path = telemetry.svc_dir(self.engine_root) / idle_tick_cpu.FILENAME
         while not self._idle_watchdog_stop.wait(wait):
             started = time.monotonic()
+            cpu.start_tick()
             try:
                 self._idle_tick()
             except Exception:  # noqa: BLE001 -- invariant: one failed tick never ends the watchdog thread
                 import logging
 
                 logging.getLogger(__name__).warning("idle tick failed", exc_info=True)
+            cpu.end_tick(cpu_path)
             wait = _idle_watchdog_wait(time.monotonic() - started)
 
     def _record_accept_ready(self) -> None:
@@ -10526,14 +10586,19 @@ def _elect_windows_pipe(repo_root: Path, token: str) -> _Elected:
     name, take the first instance. `first_handle` always an int here, the
     two POSIX slots always None.
 
+    Invariant: `sid` is the current user's and builds the DACL; the pipe NAME
+    carries `election.engine_owner_sid`, which `pipe_name` resolves itself.
+    Raises `election.NotEngineOwner` before any pipe exists.
+
     Lifted VERBATIM out of `_run_guarded` when the POSIX arm landed
     (2026-08-21) -- same calls, same order, same messages. The extraction
     exists so the shared tail below (version state, breadcrumb, route
     declaration, preload, context, serve) is written once instead of twice
     and cannot drift between platforms.
     """
+    election.require_engine_owner(repo_root)
     sid = election.current_user_sid()
-    name = election.pipe_name(token, engine_clone=repo_root, user_sid=sid)
+    name = election.pipe_name(token, engine_clone=repo_root)
     first_handle = election.elect(name, user_sid=sid)
     return _Elected(name, sid, first_handle, None, None)
 
@@ -10572,15 +10637,22 @@ def _run_guarded() -> int:
         )
         return 0
     spawn_epoch = _spawn_epoch_from_env()
-    token = skew.compute_client_token(repo_root)
     on_windows = sys.platform == "win32"
 
     try:
+        if on_windows:
+            # Ahead of the token, which needs a stamped build: a stranger is told why on any tree.
+            election.require_engine_owner(repo_root)
+        token = skew.compute_client_token(repo_root)
         elected = (
             _elect_windows_pipe(repo_root, token)
             if on_windows
             else _elect_unix_socket_endpoint(repo_root, token)
         )
+    except election.NotEngineOwner as refused:
+        print(f"[warm-server] {refused}; not starting", file=sys.stderr)
+        telemetry.record_owner_refusal(refused.reason, str(refused), repo_root)
+        return 0
     except election.ElectionLost as lost:
         endpoint_word = "pipe" if on_windows else "socket"
         print(

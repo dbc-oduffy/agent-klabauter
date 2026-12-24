@@ -1,10 +1,11 @@
 """The halt record of a failed ``research.close``, and its clearing when a corrected close commits.
 
 ``settle_close_reply`` is the one entry ``research.close`` calls on every reply; ``record_failed_close`` also
-serves the raised-exception path. The marker is ``halted: research_close_failed`` written through
-``halted_run.write_halt_marker``; its ``next_action`` is an exit object whose call is the exact failed
-``research.close`` call. Runs marked: the run named by ``run_id`` when its record dir exists, and each held
-``ask-*`` parent bound to the same sizing. A run already landed, closed or superseded, or halted for another
+serves the raised-exception path, and ``record_returned_refusal`` the fire whose script returned the refusal.
+The marker is ``halted: research_close_failed`` written through ``halted_run.write_halt_marker``; its
+``next_action`` is an exit object whose call is the exact failed ``research.close`` call. Runs marked: the run named by ``run_id`` when it is an emitted pipeline run
+(``state/warp/<run_id>``, created when absent) or its record dir exists, and each held ``ask-*`` parent bound to the
+same sizing. A run already landed, closed or superseded, or halted for another
 cause, is left alone. A failure here never replaces the close's reply: it lands as ``halt_record_error``.
 """
 from __future__ import annotations
@@ -88,12 +89,21 @@ def _run_sizing(root: Path, run_id: str, record: Optional[Path] = None) -> Optio
         return None
 
 
+def _research_record(root: Path, run_id: str) -> Optional[Path]:
+    """``state/warp/<run_id>`` of an emitted pipeline run, existing or not; None for any other id."""
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    if pipeline_run.emitted_pipeline_run(root, run_id) is None:
+        return None
+    return pipeline_run.state_run_dir(root, run_id)
+
+
 def _own_record(root: Path, run_id: str) -> Optional[Path]:
     """The record dir of ``run_id`` when it exists, else None (also for an unsafe id)."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     try:
-        record = record_dir(root, run_id)
+        record = _research_record(root, run_id) or record_dir(root, run_id)
     except ValueError:
         return None
     return record if record.is_dir() else None
@@ -159,11 +169,14 @@ def record_failed_close(
     """Write the failed-close halt marker on each markable run; return the reply keys to merge.
 
     ``{"halt_record": [<repo-relative marker paths>]}``, or ``{"halt_record": None, "halt_record_reason": ...}``
-    when no run dir resolves or every run is left alone. Nothing is created without a record dir."""
+    when no run dir resolves or every run is left alone. Only an emitted pipeline run has its record dir created."""
     from coordinator_core.ops.dispatch_emit import halt_refire, halted_run
 
     root = Path(worktree)
     run_id = str(params.get("run_id") or "")
+    research = _research_record(root, run_id) if run_id else None
+    if research is not None:
+        research.mkdir(parents=True, exist_ok=True)
     own = _own_record(root, run_id) if run_id else None
     sizing = params.get("sizing") if isinstance(params.get("sizing"), str) else None
     stem = _sizing_stem(sizing or (_run_sizing(root, run_id, own) if own else None))
@@ -195,6 +208,28 @@ def record_failed_close(
     if not written:
         return {"halt_record": None, "halt_record_reason": f"run {run_id!r} already ended or halted for another cause"}
     return {"halt_record": written}
+
+
+def record_returned_refusal(repo_root: Path, run_id: str, result: object) -> list:
+    """Record a research run whose script returned a refused ``research.close``; return the marker paths written.
+
+    ``[]`` unless *run_id* is an emitted research run, *result* carries the refusal and the close call's params
+    for that run, and the run has no marker yet."""
+    from coordinator_core.ops.dispatch_emit import halted_run, returned_halt
+    from coordinator_core.ops.workflow_fire import fire
+
+    root = Path(repo_root)
+    if returned_halt.research_run_id(run_id) is None or not isinstance(result, dict):
+        return []
+    error = fire._close_refusal_reason(result)
+    action = result.get("next_action")
+    params = action.get("params") if isinstance(action, dict) and action.get("op") == "research.close" else None
+    if error is None or not isinstance(params, dict) or params.get("run_id") != run_id:
+        return []
+    record = _research_record(root, run_id)
+    if record is None or (record / halted_run.HALTED_FILE).exists():
+        return []
+    return record_failed_close(root, params, reply={"exit_code": 1, "error": error}).get("halt_record") or []
 
 
 def _siblings_open(worktree: Path, params: dict, run_id: str) -> bool:

@@ -34,7 +34,6 @@ _TESTS_DIR = Path(__file__).resolve().parent
 _REPO = _TESTS_DIR.parents[2]
 
 DEFAULT_FILES = (
-    "test_commit_clone.py",
     "test_percolate_mirror_push_publish_slot.py",
     "test_commit_clone_failure_refuses_door.py",
     "test_publish_refuses_dirty_publisher_code.py",

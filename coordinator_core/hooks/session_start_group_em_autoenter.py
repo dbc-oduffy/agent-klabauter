@@ -42,7 +42,7 @@ def should_enter(source: str, session_id: str, holder: Optional[dict]) -> bool:
     return False
 
 
-def _detached_kwargs() -> dict:
+def _no_console_detached_kwargs() -> dict:
     from coordinator_core.win_portability import no_console_creationflags
 
     kwargs = dict(no_console_creationflags())
@@ -56,7 +56,7 @@ def _detached_kwargs() -> dict:
 
 
 def _spawn_detached(script: Path) -> None:
-    kwargs = _detached_kwargs()
+    kwargs = _no_console_detached_kwargs()
     subprocess.Popen(
         [sys.executable, str(script)],
         stdin=subprocess.DEVNULL,

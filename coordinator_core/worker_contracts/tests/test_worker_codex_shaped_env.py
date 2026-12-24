@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from coordinator_core.codex_runner import sandbox_preflight
+from coordinator_core.codex_runner import codex_spawn_env, sandbox_preflight
 from coordinator_core.worker_contracts import worker
 from pathlib import Path
 
@@ -22,6 +22,9 @@ def _wire(monkeypatch, base) -> None:
     monkeypatch.setattr(worker, "_child_env", lambda requested: base)
     monkeypatch.setattr(worker, "settings_home_child_env", lambda env: env)
     monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: True)
+    place = codex_spawn_env.place_installed_pwsh
+    monkeypatch.setattr(codex_spawn_env, "place_installed_pwsh",
+                        lambda env, environ, **_kw: place(env, environ, windows=True))
     monkeypatch.setattr(worker.slot_grant, "check_slot_grant", lambda *a, **k: (True, {}))
     monkeypatch.setattr(worker.capacity, "admit_before_spawn",
                         lambda *a, **k: SimpleNamespace(admitted=True, peak_gib=1))

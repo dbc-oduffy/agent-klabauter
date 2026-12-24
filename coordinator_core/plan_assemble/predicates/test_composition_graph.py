@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.plan_assemble.predicates import PredicateContext
+from coordinator_core.testing import git_setup
 from coordinator_core.plan_assemble.predicates.composition_graph import (
     amends_assumption,
     chunk_overlap,
@@ -124,22 +125,22 @@ def test_path_rename_or_move_no_cited_paths(tmp_path: Path) -> None:
 
 def test_path_rename_or_move_detects_a_real_rename(tmp_path: Path) -> None:
     repo = tmp_path
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, **_NO_CONSOLE
     )
-    subprocess.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, **_NO_CONSOLE)
 
     old_file = repo / "old_name.py"
     old_file.write_text("x = 1\n" * 5, encoding="utf-8")
-    subprocess.run(["git", "add", "old_name.py"], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "add", "old_name.py"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(
         ["git", "commit", "-q", "-m", "add old_name.py"], cwd=repo, check=True, **_NO_CONSOLE
     )
 
     new_file = repo / "new_name.py"
     subprocess.run(["git", "mv", "old_name.py", "new_name.py"], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "rename to new_name.py"], cwd=repo, check=True, **_NO_CONSOLE
     )
 
@@ -159,20 +160,20 @@ def test_path_rename_or_move_detects_a_real_rename(tmp_path: Path) -> None:
 
 def test_path_rename_or_move_process_count_does_not_grow_with_the_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, **_NO_CONSOLE
     )
-    subprocess.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, **_NO_CONSOLE)
 
     for name in ("old_a.py", "old_b.py", "old_c.py"):
         (repo / name).write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "old_a.py", "old_b.py", "old_c.py"], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(["git", "commit", "-q", "-m", "add three files"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "add", "old_a.py", "old_b.py", "old_c.py"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "commit", "-q", "-m", "add three files"], cwd=repo, check=True, **_NO_CONSOLE)
 
     for old, new in (("old_a.py", "new_a.py"), ("old_b.py", "new_b.py"), ("old_c.py", "new_c.py")):
         subprocess.run(["git", "mv", old, new], cwd=repo, check=True, **_NO_CONSOLE)
-    subprocess.run(["git", "commit", "-q", "-m", "rename all three"], cwd=repo, check=True, **_NO_CONSOLE)
+    git_setup.run(["git", "commit", "-q", "-m", "rename all three"], cwd=repo, check=True, **_NO_CONSOLE)
 
     spine = """\
 - id: C1

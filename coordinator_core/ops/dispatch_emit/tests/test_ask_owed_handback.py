@@ -12,6 +12,7 @@ _REFIRE = ask_compose._refire_js("state/sizings/x.yaml")
 
 def _script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
     return compose_ask_script(
         repo_root="REPO",
         prompt=None,

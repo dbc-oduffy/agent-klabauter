@@ -10,8 +10,10 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     EMPTY_REGISTER_REFUSAL_TAIL,
     HALT_REFUSAL,
 )
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, ledger_halt_start
 import pytest
+
+pytestmark = pytest.mark.usefixtures("readable_bodies")
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _GUARD = (
@@ -42,7 +44,7 @@ def _refusal_statement(script: str) -> str:
 
 def test_the_refusal_statement_precedes_the_ledger_check_halt(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert script.index(_GUARD) < script.index("halted: 'ledger-check'")
+    assert script.index(_GUARD) < ledger_halt_start(script)
 
 
 def test_the_refusal_is_guarded_on_an_unset_halt(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,7 +61,7 @@ def test_the_refusal_carries_the_refusal_kind_and_the_register_text(monkeypatch:
 
 def test_the_ledger_check_halt_clause_is_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    start = script.index("halted: 'ledger-check'")
+    start = ledger_halt_start(script)
     clause = script[start : script.index("}; }", start)]
-    assert "no ledger row ids are on record" in clause
+    assert "no ledger row ids to hold it against" in clause
     assert "_ledgerIds" not in clause.split("next_action")[0]

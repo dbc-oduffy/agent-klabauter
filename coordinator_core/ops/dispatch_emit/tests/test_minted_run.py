@@ -692,7 +692,8 @@ def _refire_closed_run(tmp_path, staged=True, status=None):
     return rdir
 
 
-def test_start_revives_a_staged_successorless_refire_close_and_names_the_refire(tmp_path):
+def test_start_revives_a_staged_successorless_refire_close_and_names_the_refire(tmp_path, monkeypatch):
+    monkeypatch.setattr(minted_run, "_native_caller", lambda: True)
     rdir = _refire_closed_run(tmp_path)
     out = _call(tmp_path, "start")
     assert out["ok"] is True and out["refusal"] is None
@@ -961,6 +962,18 @@ def _never_fired_run(tmp_path, age_s, stage="staged"):
     return rdir, launcher
 
 
+def test_an_unrearmable_resumed_marker_refusal_names_the_working_call(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.run_exit import working_exit
+
+    _never_fired_run(tmp_path, 3600)
+    monkeypatch.setattr(minted_run, "_self_resumed_launcher", lambda *_a: True)
+    monkeypatch.setattr(halted_run, "repair_marker", lambda *_a: None)
+    out = _call(tmp_path, "abandon")
+    command = working_exit(tmp_path, RUN)["command"]
+    assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED) and command
+    assert out["refusal"].endswith(f"; working call: {command}")
+
+
 def test_start_admits_a_halt_marked_run_whose_launcher_never_fired_and_names_the_launcher(tmp_path, monkeypatch):
     from coordinator_core import warp_live
 
@@ -1001,12 +1014,31 @@ def test_start_refusal_of_a_resumed_run_names_launcher_launched_at_and_the_start
     rdir, launcher = _never_fired_run(tmp_path, 5)
     _bind_fire(rdir)
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    monkeypatch.setattr(minted_run, "_native_caller", lambda: True)
+    monkeypatch.setattr(minted_run, "_caller_autonomous", lambda: False)
     refusal = _call(tmp_path, "start")["refusal"]
     script = f"scratch/warp/{launcher}.workflow.mjs"
     assert refusal.startswith(minted_run.REFUSAL_PAST_MINTED)
     assert "resumed" in refusal and script in refusal and "launched_at 20" in refusal
     assert "no live driver" in refusal and "no last_activity_at" in refusal
-    assert f'Workflow {{"scriptPath": "{script}"}}' in refusal
+    assert f'Workflow({json.dumps({"scriptPath": str(tmp_path.resolve() / script)})})' in refusal
+    assert "working call:" not in refusal
+
+
+@pytest.mark.parametrize("native,autonomous", [(False, False), (True, True)])
+def test_start_refusal_of_a_resumed_run_names_no_workflow_call_to_a_headless_caller(tmp_path, monkeypatch, native, autonomous):
+    rdir, launcher = _never_fired_run(tmp_path, 5)
+    _bind_fire(rdir)
+    (tmp_path / "scratch" / "warp").mkdir(parents=True, exist_ok=True)
+    (tmp_path / f"scratch/warp/{launcher}.workflow.mjs").write_text("// resume\n", encoding="utf-8")
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    monkeypatch.setattr(minted_run, "_native_caller", lambda: native)
+    monkeypatch.setattr(minted_run, "_caller_autonomous", lambda: autonomous)
+    monkeypatch.setattr(minted_run, "attach_fire_params",
+                        lambda out, *a, **k: out.update(fire_params={"script_path": out["script_path"]}))
+    refusal = _call(tmp_path, "start")["refusal"]
+    assert "Workflow(" not in refusal
+    assert "coordinator-invoke workflow.fire " in refusal and "not shown in the TUI" in refusal
 
 
 def test_start_refusal_of_a_resumed_run_with_a_live_fire_says_a_driver_exists_and_names_no_start_call(tmp_path, monkeypatch):

@@ -34,6 +34,7 @@ pytestmark = [
 ]
 
 import coordinator_core.ops.read_sizing_object_fields  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 import coordinator_core.ipc as ipc
 from coordinator_core.ipc import _REGISTRY, dispatch_message
@@ -197,7 +198,7 @@ def _init_worktree(tmp_path: Path) -> Path:
 
     worktree = tmp_path / "repo"
     worktree.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(worktree),
         capture_output=True,

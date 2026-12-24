@@ -185,9 +185,10 @@ def _matches_index(path: Path, sha: str) -> bool:
     return _blob_sha(data) == sha or (b"\r\n" in data and _blob_sha(data.replace(b"\r\n", b"\n")) == sha)
 
 
-def _body(marker_ns: Optional[int], pre_stage: Optional[Dict[str, str]] = None) -> bytes:
+def _body(marker_ns: Optional[int], pre_stage: Optional[Dict[str, str]] = None, failed: Sequence[str] = ()) -> bytes:
     return json.dumps(
         {
+            **({"capture_failed": sorted(failed)} if failed else {}),
             "schema": _SCHEMA,
             "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             "marker_ns": marker_ns,
@@ -213,17 +214,26 @@ def _manifest_declared(record: Path) -> list:
         return []
 
 
-def _pre_stage_capture(root: Path, record: Path) -> Dict[str, str]:
+def _pre_stage_capture(root: Path, record: Path, failed: Optional[set] = None) -> Dict[str, str]:
     """``{path: blob sha}`` of each manifest-declared tracked file whose stat differs from the index and
     whose bytes are not the indexed blob, each file's bytes kept under ``<record>/stage-dirt-blobs/<sha>``.
     Examines only the declared paths (an index byte-search and one ``stat`` each); a deletion, a
-    non-regular file and any unreadable path are skipped. Never raises."""
+    non-regular file and any unreadable path are skipped. ``failed`` receives each dirty path not captured,
+    or ``"*"`` when the capture as a whole failed. Never raises."""
+    failed = set() if failed is None else failed
     declared = _manifest_declared(record)
     if not declared:
+        manifest = Path(record) / "manifest.json"
+        if manifest.exists():
+            try:
+                json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                failed.add("*")
         return {}
     try:
         scanned = _stat_touched(root, declared)
         if scanned is None:
+            failed.add("*")
             return {}
         dirty, entries = scanned
         from coordinator_core.atomic_replace import atomic_write_bytes
@@ -231,7 +241,10 @@ def _pre_stage_capture(root: Path, record: Path) -> Dict[str, str]:
         out: Dict[str, str] = {}
         blobs = Path(record) / PRE_STAGE_BLOB_DIR
         for rel, st in sorted(dirty.items()):
-            if st is None or not stat.S_ISREG(st.st_mode) or _matches_index(Path(root) / rel, entries[rel].sha):
+            if st is None or not stat.S_ISREG(st.st_mode):
+                failed.add(rel)
+                continue
+            if _matches_index(Path(root) / rel, entries[rel].sha):
                 continue
             try:
                 data = (Path(root) / rel).read_bytes()
@@ -239,11 +252,13 @@ def _pre_stage_capture(root: Path, record: Path) -> Dict[str, str]:
                 blobs.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(blobs / sha, data)
             except OSError:
+                failed.add(rel)
                 continue
             out[rel] = sha
         return out
     except Exception:  # noqa: BLE001 -- a failed capture reads as a legacy snapshot
         _LOG.debug("pre-stage capture failed for %s", record, exc_info=True)
+        failed.add("*")
         return {}
 
 
@@ -261,10 +276,11 @@ def write_snapshot(root: Path, record: Path) -> Optional[Path]:
         from coordinator_core.session.declared_writes import declare_write
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        pre = _pre_stage_capture(root, record)
-        atomic_write_bytes(target, _body(None, pre))
+        failed: set = set()
+        pre = _pre_stage_capture(root, record, failed)
+        atomic_write_bytes(target, _body(None, pre, failed))
         marker = target.stat().st_mtime_ns
-        atomic_write_bytes(target, _body(marker, pre))
+        atomic_write_bytes(target, _body(marker, pre, failed))
         declare_write(target)
     except OSError:
         return None
@@ -282,6 +298,23 @@ def pre_stage_blobs(record: Path) -> Dict[str, str]:
     if not isinstance(pre, dict):
         return {}
     return {p: s for p, s in pre.items() if isinstance(p, str) and isinstance(s, str)}
+
+
+def clean_at_stage(record: Path, path: str) -> Optional[bool]:
+    """Whether ``path`` is absent from the snapshot's dirty-at-stage list; ``None`` (unknown) when the
+    snapshot is absent, malformed or lacks ``pre_stage``; False also when its capture failed (not shown
+    clean). Trap: a path declared after the stage is absent from the list, so True needs a
+    ``write_baseline`` check beside it."""
+    try:
+        data = json.loads((Path(record) / SNAPSHOT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pre = data.get("pre_stage") if isinstance(data, dict) and data.get("schema") == _SCHEMA else None
+    if not isinstance(pre, dict):
+        return None
+    rel = path.replace("\\", "/")
+    failed = data.get("capture_failed") or ()
+    return rel not in pre and "*" not in failed and rel not in failed
 
 
 def pre_stage_bytes(record: Path, sha: str) -> Optional[bytes]:

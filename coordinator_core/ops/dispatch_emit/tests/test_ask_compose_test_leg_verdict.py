@@ -25,6 +25,15 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _SIZING = "state/sizings/x.yaml"
 
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch):
+    """These tests assert on literal script text: lift the byte cap that minifies an over-size script."""
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 
@@ -773,3 +782,34 @@ def test_review_reverify_with_selected_test_missing_halts_indeterminate_not_test
     halted = json.loads(out)
     assert halted["halted"] == ask_compose.TEST_INDETERMINATE_HALT
     assert f"selected-test-missing: {_SMT}" in halted["detail"]
+
+
+_UNDECLARED_LEG = (
+    "{ status: 'error', sidecar_path: 'a.md', tests_run: %d, status_after: 'indeterminate', zero_run_cause: 'overlay_incomplete', "
+    "summary: 'undeclared run write: " + _SMT + "' }"
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_an_undeclared_selected_test_is_not_waived_by_a_passing_reverify():
+    halted = _run_at_base(_UNDECLARED_LEG % 3, "{ status_after: 'pass', failing: [] }")
+    assert halted["halted"] == ask_compose.OVERLAY_INCOMPLETE_HALT
+    assert f"undeclared run write: {_SMT}" in halted["detail"]
+    assert "Declare the named path(s)" in halted["next_action"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("tests_run", [0, 3])
+def test_review_reverify_with_an_undeclared_selected_test_halts_however_many_tests_ran(tests_run):
+    import json
+
+    body = ask_compose._review_test_infra_halt_js(_SIZING)
+    program = f"const _selMissingPaths = {ask_compose._SELECTED_MISSING_PATHS_JS};\nlet _halted = null, _runId = 'r', _infraRecovered = false;\nlet _reviewReverify = {_UNDECLARED_LEG % tests_run};\n{body}\nconsole.log(JSON.stringify(_halted));\n"
+    out = subprocess.run(
+        [shutil.which("node"), "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout.strip()
+    halted = json.loads(out)
+    assert halted["halted"] == ask_compose.OVERLAY_INCOMPLETE_HALT
+    assert f"undeclared run write: {_SMT}" in halted["detail"]

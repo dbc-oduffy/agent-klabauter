@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.architecture_survey import provenance_gaps as pg
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -16,13 +17,13 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 def _commit(repo: Path, name: str, day: str) -> None:
     (repo / name).write_text("x\n")
     env = {**os.environ, "GIT_AUTHOR_DATE": f"{day}T12:00:00", "GIT_COMMITTER_DATE": f"{day}T12:00:00"}
-    subprocess.run(["git", "-C", str(repo), "add", name], check=True)
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name],
-                   check=True, env=env)
+    git_setup.run(["git", "-C", str(repo), "add", name], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name],
+                   check=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _commit(tmp_path, "a", "2026-11-10")
     _commit(tmp_path, "b", "2026-11-10")
     _commit(tmp_path, "c", "2026-11-11")

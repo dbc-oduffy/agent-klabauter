@@ -16,6 +16,18 @@ import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _bind_unimatrix() -> None:
     """Import the sibling `_unimatrix` package on first use (not at import); absent binds None and disables the bar."""
     g = globals()
@@ -24,6 +36,7 @@ def _bind_unimatrix() -> None:
     bin_dir = str(Path(__file__).resolve().parent)
     if bin_dir not in sys.path:
         sys.path.insert(0, bin_dir)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     try:
         from _unimatrix import pty_bar as _pb, status_bar_line as _sbl
         from _unimatrix.pty_bar import clear_row as _cr, paint_row as _pr
@@ -399,6 +412,7 @@ def _status_row(session_id: str, store=None, facts=None, *, compact: bool = Fals
 
 def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
     """The shared styled status line for conformance and single-line renders."""
+    _engine_root()
     from coordinator_core.tui_status.model import render
 
     return render(status, family="muse", columns=columns, reserve=reserve, styled=True)
@@ -406,6 +420,7 @@ def render_line(status: object, columns: int | None = None, reserve: int = 0) ->
 
 def reference_model() -> object:
     """The conformance reference status, built the way `_status_row` builds a session's model."""
+    _engine_root()
     from coordinator_core.tui_status.model import REFERENCE, StatusModel
 
     return StatusModel(**{field: getattr(REFERENCE, field) for field in REFERENCE.__dataclass_fields__})
@@ -437,6 +452,7 @@ def _register_launched(session_id: str, pid: int) -> None:
 def enroll_at_start(pid: int, *, enroll=None, register=None, sleep=time.sleep, attempts: int = ENROLL_ATTEMPTS) -> Optional[str]:
     """Enroll and register the root spawned as `pid` once its native record exists; the session id, or None."""
     if enroll is None:
+        _bind_unimatrix()
         from _unimatrix.adapters import muse
 
         enroll = muse.enroll_launched
@@ -860,6 +876,7 @@ def _host_alive(pid: int) -> bool:
 def _spawn_follower(session_id: str) -> None:
     """Start the follower. posix: no console of its own, it opens /dev/tty. win32: it must inherit the hook's
     console (CREATE_NO_WINDOW would give it a hidden one), so nothing is spawned when the hook has none."""
+    _bind_unimatrix()
     flags = 0 if sys.platform == "win32" else getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if sys.platform == "win32" and not _has_console():
         return
@@ -873,7 +890,7 @@ def _spawn_follower(session_id: str) -> None:
     if not admission.admitted:
         print(f"muse-coordinator: row follower not admitted: {admission.reason}", file=sys.stderr)
         return
-    follower = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
+    follower = subprocess.Popen([_python(), str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
                       *([str(host)] if host is not None else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      close_fds=True, creationflags=flags)  # popup-intentional-last-resort: win32 follower must share the muse console
@@ -1012,7 +1029,7 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         if proxied is not None:
             return proxied
     if plat == "win32":
-        return subprocess.call(command)  # popup-intentional-last-resort: Muse shares the invoking console
+        return subprocess.call(command, creationflags=0)  # popup-intentional-last-resort: Muse shares the invoking console
     os.execv(command[0], command)
     return 0
 

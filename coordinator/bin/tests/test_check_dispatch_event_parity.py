@@ -466,6 +466,7 @@ _DENY_FIXTURES = {
 }
 #: Blocking rows with no deny payload from a non-git cwd, each with the probed reason.
 _NO_FOREIGN_CWD_DENY = {
+    "Bash|PowerShell|mcp__project-rag__.*|mcp__project_rag__.*": "guard_engine_corpus_only denies only a worker whose own spawn transcript carries the engine-corpus-only line; a fixture has none",
     "Agent|Workflow": "guard_brief_prescribed_method judges a brief against the repo's .claude/route-table.json; a non-git cwd has none",
     "Agent": "at the default guard level an unenumerated agent type answers an advisory, never a deny, and a suite-command brief answers nothing",
     "SendMessage": "preuse_sendmessage_dispatch is advisory only and never denies",
@@ -593,6 +594,13 @@ def test_a_control_the_script_stays_silent_on_exits_one(mod, monkeypatch, plugin
     rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
                      [_row(expect="run", control=True)], {_SPAWN: "prints"}, skips=False)
     assert rc == 0, out
+
+
+def test_a_control_row_counts_as_one_check_not_two(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                     [_row(expect="run", control=True)], {_SPAWN: "prints"}, skips=False)
+    assert rc == 0, out
+    assert out.strip().splitlines()[-1] == "applicability: 1 checks, 0 skipped, 0 wrong"
 
 
 def test_a_control_whose_only_answer_is_the_friction_log_is_not_silent(mod, monkeypatch, plugin, settings, tmp_path, capsys):

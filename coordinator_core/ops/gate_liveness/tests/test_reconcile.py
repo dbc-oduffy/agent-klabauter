@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.gate_liveness import reconcile
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.gate_liveness.reconcile import (
     _handler,
     reconcile_gate_liveness,
@@ -36,7 +37,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

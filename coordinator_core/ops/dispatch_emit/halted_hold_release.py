@@ -186,10 +186,12 @@ def _load_sizing_runs(root: Path) -> dict:
 
 def _fill_sizings(root: Path, names: list, memo_sizing: dict) -> set:
     """Fill `memo_sizing[name]` (normalized `run.json` sizing, "" when none) for each of `names`. A name bound to a
-    sizing once is answered from the persistent `SIZING_RUNS_FILE`, so a warm call opens `run.json` only of dirs new
-    since the last call; unbound dirs are re-read (a binding can arrive later). Returns the names answered from the
-    file: a caller that acts on one confirms it against the ledger. Never raises: an unwritable file costs a re-read."""
+    sizing once is answered from the persistent `SIZING_RUNS_FILE`; any other from `halted_withheld_index.sizing_rows`
+    while its row matches the run.json stat (a later binding moves the stat), so only an unstored or rewritten
+    run.json is opened. Returns the names answered from `SIZING_RUNS_FILE`: a caller that acts on one confirms it
+    against the ledger. Never raises: an unwritable file costs a re-read."""
     from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
 
     missing = [n for n in names if n not in memo_sizing]
     if not missing:
@@ -204,17 +206,33 @@ def _fill_sizings(root: Path, names: list, memo_sizing: dict) -> set:
     known = _load_sizing_runs(root)
     from_file: set = set()
     grown = False
+    rows = None
+    fresh: list = []
     for name in missing:
         value = known.get(name)
         if value:
             memo_sizing[name] = value
             from_file.add(name)
             continue
-        value = wrd._norm(str(wrd._read_json(base / name / "run.json").get("sizing_rel") or ""))  # `name` is a scanned record dir: no per-dir containment resolve
+        if rows is None:
+            rows = halted_withheld_index.sizing_rows(root)
+        run_json = os.path.join(base, name, "run.json")  # `name` is a scanned record dir: no per-dir containment resolve
+        sig = halted_withheld_index.sizing_sig(run_json)  # before the read, so a racing rewrite misses the row
+        row = rows.get(name)
+        if sig is None:
+            value = ""
+        elif row is not None and row[0] == sig:
+            value = wrd._norm(row[1]) if row[1] else ""
+        else:
+            data = wrd._read_json(Path(run_json))
+            value = wrd._norm(str(data.get("sizing_rel") or ""))
+            if data:  # an unreadable run.json gets no row
+                fresh.append((name, sig, value))
         memo_sizing[name] = value
         if value:
             known[name] = value
             grown = True
+    halted_withheld_index.record_sizings(root, fresh)
     if grown:
         try:
             target = Path(root) / SIZING_RUNS_FILE
@@ -739,9 +757,56 @@ def _release_reason(
         return None
 
 
+PARK_ROWS_FILE = ".coordinator-local/halt-park-rows.json"
+
+
+def _park_rows(root: Path, wait_dir: Path, names: list) -> list:
+    """`[(blockers, run id)]` of the unstarted wait records among `names`. A stored row speaks for its record only
+    while the record's (mtime_ns, size, inode) matches, so only a new or rewritten record is opened. The stat is
+    taken before the read and the file is replaced whole, so a reader sees an old row (ignored once the record
+    moved) or a whole new one. An unreadable record gets no row. Never raises."""
+    import json
+
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index, stage_wait
+
+    target = os.path.join(root, PARK_ROWS_FILE)
+    try:
+        with open(target, "rb") as fh:
+            stored = json.loads(fh.read().decode("utf-8"))
+    except (OSError, ValueError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    kept: dict = {}
+    out: list = []
+    for name in names:
+        sig = halted_withheld_index.sizing_sig(os.path.join(wait_dir, name))  # a plain stat signature
+        row = stored.get(name)
+        if not (sig is not None and isinstance(row, list) and len(row) == 4 and row[0] == sig):
+            record = stage_wait.read(Path(root), name[: -len(".json")])
+            if not record:
+                continue
+            row = [
+                sig, list(record.get("blockers") or ()), bool(record.get("started")),
+                record.get("run_id") or name[: -len(".json")],
+            ]
+        if row[0] is not None:
+            kept[name] = row
+        if not row[2]:
+            out.append((row[1], row[3]))
+    if kept != stored:
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            atomic_write_bytes(target, json.dumps(kept, separators=(",", ":")).encode("utf-8"), preserve_mode=False)
+        except (OSError, TypeError, ValueError):
+            pass
+    return out
+
+
 def _parked_behind(root: Path, blocker: str) -> list:
     """Run ids whose unstarted stage-wait record names `blocker`. One listing of the wait directory per
-    `release_scope`, one read per record; empty when the directory is absent or unreadable."""
+    `release_scope`, records answered by `_park_rows`; empty when the directory is absent or unreadable."""
     state = _SCOPE.get()
     key = ("parked-waiters", str(root))
     if state is not None and key in state["memo"]:
@@ -754,12 +819,9 @@ def _parked_behind(root: Path, blocker: str) -> list:
         names = sorted(n for n in os.listdir(wait_dir) if n.endswith(".json")) if wait_dir is not None else []
     except OSError:
         names = []
-    for name in names:
-        record = stage_wait.read(Path(root), name[: -len(".json")])
-        if not record or record.get("started"):
-            continue
-        for b in record.get("blockers") or ():
-            by_blocker.setdefault(b, []).append(record.get("run_id") or name[: -len(".json")])
+    for blockers, run_id in _park_rows(Path(root), wait_dir, names) if names else ():
+        for b in blockers:
+            by_blocker.setdefault(b, []).append(run_id)
     if state is not None:
         state["memo"][key] = by_blocker
     return by_blocker.get(blocker, [])
@@ -1111,7 +1173,7 @@ def residue_paths(root: Path, run_id: str, paths=None) -> frozenset:
     """Paths other halted runs withhold that are not `run_id`'s own declared paths: residue a tree-wide
     invariant should not charge to `run_id`. `paths`, when given, narrows the answer to those paths and
     the weighing to the runs withholding one of them. Empty on any error (nothing is excused unread).
-    One batched blob read for the weighed runs; a `land_deadline` check per run (its exception is a
+    Blobs are read in process, git only for what cannot be; a `land_deadline` check per run (its exception is a
     `BaseException` and propagates). A run released for every committer leaves the withheld index."""
     try:
         from coordinator_core.ops.dispatch_emit import land_deadline
@@ -1125,8 +1187,7 @@ def residue_paths(root: Path, run_id: str, paths=None) -> frozenset:
             if owner != run_id and not _covers(path, *own):
                 by_owner.setdefault(owner, []).append(path)
         out = set()
-        with release_scope():
-            prefetch_kept_at_head(root, by_owner)
+        with release_scope():  # no prefetch: it forces the scope's blob reads onto a `git cat-file` spawn
             for owner, owned in by_owner.items():
                 land_deadline.check("land_run._integrity.halted_residue")
                 reason = release_reason(root, owner, run_id, None)

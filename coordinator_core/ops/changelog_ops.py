@@ -62,7 +62,7 @@ from coordinator_core.win_portability import no_console_creationflags
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, NamedTuple, Optional, Tuple, Union
 
 from coordinator_core.daily_day import local_day
 from coordinator_core.frontmatter.schema_validate import parse_frontmatter
@@ -81,7 +81,7 @@ from coordinator_core.ops.records_query import (
     _matches_where,
     _parse_where,
 )
-from coordinator_core.ops.workday_complete_backfill_scan import _dir_has_day_file
+from coordinator_core.ops.workday_complete_backfill_scan import OLDER_GAPS_CEILING_DAYS
 from coordinator_core.ops.workday_complete_backfill_scan import _run_git as _wcbs_run_git
 from coordinator_core.wire_paths import rel_id
 
@@ -636,39 +636,83 @@ def _compose_backfill_block(date: str, host: str, git_body: str) -> str:
     )
 
 
-_DATED_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[-.]|$)")
+_DATED_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[-.].*)?\.md$")
+_PENDING_RELEASE_SUFFIX = "-pending-release.md"
 
 
-def _has_daily_file(date: str, today: str, host: str, week_changelog_dir: Path) -> bool:
-    """Return True if a sacred (non-overwritable) daily file exists for date.
+def _dated_changelog_files(worktree: Path) -> Dict[str, List[Path]]:
+    """Dated changelog files by day, live and archived."""
+    paths = [
+        *(worktree / "state" / "week-changelog").glob("*.md"),
+        *(worktree / "archive" / "week-changelogs").glob("*/*.md"),
+    ]
+    found: Dict[str, List[Path]] = {}
+    for path in paths:
+        m = _DATED_FILE_RE.match(path.name)
+        if m and not path.name.endswith(_PENDING_RELEASE_SUFFIX):
+            found.setdefault(m.group(1), []).append(path)
+    return found
 
-    Mirrors has_daily() in backfill-week-changelog-gaps.sh:
-      - Past dates: any file is sacred.
-      - Today: only this script's own <today>-<host>-backfill.md is overwritable;
-        any other file is sacred.
 
-    Per-day filename collapse (PM ruling 2026-07-19, AC8): changelog.append_day now
-    writes the per-day file at the bare "{date}.md" path (no "-{machine}" suffix) —
-    the old "{date}-*.md" glob alone does NOT match that filename, so without this
-    explicit check backfill would spuriously synthesize a duplicate
-    "{date}-{host}-backfill.md" for a day that already has a real changelog.
-    Checked explicitly (not folded into a loose "{date}*.md" glob) to avoid an
-    over-match against unrelated same-prefix filenames.
+def _header_week_start(worktree: Path) -> Optional[str]:
+    """HEADER.md's `Week starting:` date, or None when absent, unset or invalid."""
+    header = worktree / "state" / "week-changelog" / "HEADER.md"
+    try:
+        text = header.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    m = re.search(r"^\*\*Week starting:\*\*\s*(\d{4}-\d{2}-\d{2})", text, re.MULTILINE)
+    return m.group(1) if m and _is_iso_date(m.group(1)) else None
+
+
+def missed_days(
+    worktree: Path,
+    *,
+    today: str,
+    since: Optional[str] = None,
+    through: Optional[str] = None,
+    ignore: Tuple[Path, ...] = (),
+) -> "Dict[str, List[Commit]]":
+    """The days with commits and no changelog file, oldest first, each with its commits.
+
+    A day is missed when some ref holds a non-merge, non-ceremony commit on it and
+    no dated changelog file exists for it, live or archived. The window ends at
+    min(today, through). Without `since` it starts 90 days back, or at HEADER's
+    week start when older, and a repo with no dated HEADER and no dated file has
+    no missed day. `ignore` names files to treat as absent. One `git log` at
+    most; raises when git fails.
     """
-    if (week_changelog_dir / f"{date}.md").exists():
-        return True  # per-day collapsed file — always sacred, never overwritable
-    # own_backfill is only ever consulted inside the
-    # date == today branch below; compute it lazily (once, on first use) so a
-    # past-date call doesn't pay an unconditional resolve()/stat.
-    own_backfill: Optional[Path] = None
-    for f in week_changelog_dir.glob(f"{date}-*.md"):
-        if date == today:
-            if own_backfill is None:
-                own_backfill = (week_changelog_dir / f"{today}-{host}-backfill.md").resolve()
-            if f.resolve() == own_backfill:
-                continue  # overwritable today-backfill — keep scanning
-        return True  # found a sacred file
-    return False
+    dated = _dated_changelog_files(worktree)
+    if since is None:
+        week_start = _header_week_start(worktree)
+        if week_start is None and not dated:
+            return {}
+        horizon = datetime.date.fromisoformat(today) - datetime.timedelta(
+            days=OLDER_GAPS_CEILING_DAYS
+        )
+        since = min(horizon.isoformat(), week_start or today)
+    last_day = min(today, through) if through else today
+    if since > last_day:
+        return {}
+    by_day = _collect_week_commits(worktree, since, last_day)
+    return {
+        day: by_day[day]
+        for day in sorted(by_day)
+        if since <= day <= last_day and all(p in ignore for p in dated.get(day, []))
+    }
+
+
+def _archive_dir_for(worktree: Path, day: str) -> Optional[Path]:
+    """The existing archive week directory whose seven days hold `day`, or None."""
+    wanted = datetime.date.fromisoformat(day)
+    holding = [
+        p
+        for p in (worktree / "archive" / "week-changelogs").glob("*")
+        if p.is_dir()
+        and _is_iso_date(p.name)
+        and 0 <= (wanted - datetime.date.fromisoformat(p.name)).days < 7
+    ]
+    return max(holding, key=lambda p: p.name) if holding else None
 
 
 _NOTE_FIELD_SEP = "\x1f"
@@ -678,44 +722,18 @@ _COMMIT_RECORD_FORMAT = "--format=%H%x09%s%x1f%N%x1e"
 
 def _run_git_log(repo_path: str, args: List[str]) -> str:
     """Run `git -C repo_path log <args>` and return stdout. The one spawn site of
-    changelog.backfill_gaps' git reads (static pin 2); raises OSError/TimeoutExpired."""
+    changelog.backfill_gaps' git reads (static pin 2); raises OSError/SubprocessError,
+    a non-zero git exit included."""
     return subprocess.run(
         ["git", "-C", repo_path, "log", *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
         timeout=_SUBPROCESS_TIMEOUT,
         **no_console_creationflags(),
     ).stdout
-
-
-def _git_log_for_date(repo_path: str, date: str, next_date: str) -> str:
-    """Get git log body for the date window. Mirrors oracle's body= git log call.
-
-    Window: --after={date}T00:00:00+00:00 --before={next_date}T00:00:00+00:00
-    Format: '%h %s' (short-sha + subject, newest-first); a commit carrying a parseable
-    correction note renders the corrected subject.
-    Returns stripped output (trailing newlines removed), matching oracle's $() capture.
-    """
-    try:
-        stdout = _run_git_log(
-            repo_path,
-            [
-                f"--after={_iso_utc(date)}",
-                f"--before={_iso_utc(next_date)}",
-                f"--format=%h %s{_NOTE_FIELD_SEP}%N{_RECORD_SEP}",
-            ],
-        )
-        lines = []
-        for record in stdout.split(_RECORD_SEP):
-            head, _, note = record.strip("\n").partition(_NOTE_FIELD_SEP)
-            if not head:
-                continue
-            sha, space, subject = head.partition(" ")
-            lines.append(f"{sha}{space}{parse_note(note) or subject}")
-        return "\n".join(lines).strip()
-    except (OSError, subprocess.TimeoutExpired):
-        print(f"skip: _git_log_for_date: r = subprocess.run( failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return ""
 
 
 def _is_iso_date(value: object) -> bool:
@@ -738,7 +756,11 @@ def backfill_gaps(
     through: Optional[str] = None,
     week: Optional[str] = None,
 ) -> Union[dict, List[Tuple[Path, str]]]:
-    """Backfill synthesized daily changelog blocks for any date gap since WEEK_START.
+    """Backfill synthesized daily changelog blocks for the days `missed_days` reports.
+
+    A day lands in its existing archive week directory when there is one, else in
+    state/week-changelog/. Today's own `<today>-<host>-backfill.md` is refreshed
+    when its content changed.
 
     `week` (a Monday, YYYY-MM-DD) switches to compose-only: returns
     `[(path, text)]` for `archive/week-changelogs/<week>/<day>.md` and writes
@@ -746,15 +768,14 @@ def backfill_gaps(
     validation lives in the callers (`_backfill_gaps_handler`, the bin).
 
     Byte-parity port of backfill-week-changelog-gaps.sh.
-    Advisory: errors do not propagate (matches oracle's `trap 'exit 0' ERR`).
-    Idempotent: skips dates that already have a sacred daily file.
+    A git failure raises; the op handler and CLI report it as advisory.
 
     Params:
         repo_root: git common_dir (main_worktree_root derives the worktree).
         host: machine/host name override; defaults to COORDINATOR_MACHINE env or hostname.
         today_override: date override for 'today' (YYYY-MM-DD); defaults to the coordinator local day
             (`daily_day.local_day`).
-        through: last day (YYYY-MM-DD) this backfill may write; the loop bound is
+        through: last day (YYYY-MM-DD) this backfill may write; the window ends at
             min(today, through). Absent: bounded by today alone.
         dry_run: when True, compute the same {backfilled, skipped} result WITHOUT
             writing anything to disk (no `_atomic_write`, no `declare_write`).
@@ -766,14 +787,11 @@ def backfill_gaps(
         {backfilled: [str, ...], skipped: [str, ...]}
 
     This pure function trusts its arguments;
-    `today_override`/`through`-shape validation (unbounded loop toward
-    `datetime.date.max` otherwise, one git-log subprocess per iteration)
-    lives only in `_backfill_gaps_handler`. A caller reaching this function
-    directly does NOT get that DoS guard for free.
+    `today_override`/`through`-shape validation lives only in
+    `_backfill_gaps_handler`.
     """
     worktree = main_worktree_root(repo_root)
     week_changelog_dir = worktree / "state" / "week-changelog"
-    header_file = week_changelog_dir / "HEADER.md"
 
     if week is not None:
         return compose_week_gaps(
@@ -783,69 +801,52 @@ def backfill_gaps(
             through=through,
         )
 
-    week_start: Optional[str] = None
-    if header_file.exists():
-        header_text = header_file.read_text(encoding="utf-8", errors="replace")
-        # Oracle: sed -nE 's/^\*\*Week starting:\*\* *([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p'
-        m = re.search(
-            r"^\*\*Week starting:\*\*\s*(\d{4}-\d{2}-\d{2})",
-            header_text,
-            re.MULTILINE,
-        )
-        if m:
-            week_start = m.group(1)
     today = today_override or local_day(str(worktree))
-    if week_start is None:
-        # Unset anchor: the gap range starts at the earliest live dated file.
-        live = sorted(
-            f.name[:10]
-            for f in week_changelog_dir.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.md")
-            if _DATED_PREFIX_RE.match(f.name)
-        ) if week_changelog_dir.is_dir() else []
-        if not live:
-            msg = (
-                "no HEADER.md"
-                if not header_file.exists()
-                else "no Week starting: in HEADER.md"
-            )
-            return {"backfilled": [], "skipped": [], "message": msg}
-        week_start = live[0]
-    archived = {
-        f.name[:10]
-        for f in (worktree / "archive" / "week-changelogs").glob("*/*.md")
-        if _DATED_PREFIX_RE.match(f.name)
-    }
-    last_day = min(today, through) if through else today
+    dated = _dated_changelog_files(worktree)
+    week_start = _header_week_start(worktree)
+    if week_start is None and not dated:
+        msg = (
+            "no Week starting: in HEADER.md"
+            if (week_changelog_dir / "HEADER.md").exists()
+            else "no HEADER.md"
+        )
+        return {"backfilled": [], "skipped": [], "message": msg}
     resolved_host = (
         host
         or os.environ.get("COORDINATOR_MACHINE", "").strip()
         or _get_hostname()
     )
-
-    if not dry_run:
-        week_changelog_dir.mkdir(parents=True, exist_ok=True)
+    own_name = f"{today}-{resolved_host}-backfill.md"
+    todays = dated.get(today, [])
+    own = tuple(todays) if all(p.name == own_name for p in todays) else ()
+    missed = missed_days(worktree, today=today, through=through, ignore=own)
 
     backfilled: List[str] = []
-    skipped: List[str] = []
-
-    d = week_start
-    while d <= last_day:
-        next_d = _next_day(d)
-        if d in archived:
-            skipped.append(d)
-        elif not _has_daily_file(d, today, resolved_host, week_changelog_dir):
-            git_body = _git_log_for_date(str(worktree), d, next_d)
-            if git_body:
-                out = week_changelog_dir / f"{d}-{resolved_host}-backfill.md"
-                if not dry_run:
-                    content = _compose_backfill_block(d, resolved_host, git_body)
-                    _atomic_write(out, content)
-                    declare_write(out)
-                backfilled.append(str(out))
+    written_days: set = set()
+    for day, commits in missed.items():
+        if day == today and own:
+            out = own[0]
         else:
-            skipped.append(d)
-        d = next_d
+            parent = _archive_dir_for(worktree, day) or week_changelog_dir
+            out = parent / f"{day}-{resolved_host}-backfill.md"
+        content = _compose_backfill_block(
+            day, resolved_host, "\n".join(f"{c.short} {c.subject}" for c in commits)
+        )
+        if out.exists() and out.read_text(encoding="utf-8", errors="replace") == content:
+            continue
+        if not dry_run:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(out, content)
+            declare_write(out)
+        backfilled.append(str(out))
+        written_days.add(day)
 
+    last_day = min(today, through) if through else today
+    first_day = min(missed, default=week_start or today)
+    first_day = min(first_day, week_start or first_day)
+    skipped = sorted(
+        d for d in dated if first_day <= d <= last_day and d not in written_days
+    )
     return {"backfilled": backfilled, "skipped": skipped}
 
 
@@ -854,38 +855,44 @@ def _is_monday(value: object) -> bool:
     return _is_iso_date(value) and datetime.date.fromisoformat(value).weekday() == 0
 
 
+class Commit(NamedTuple):
+    sha: str
+    short: str
+    subject: str
+
+
 def _collect_week_commits(
     worktree: Path, first_day: str, last_day: str
-) -> Dict[str, List[Tuple[str, str]]]:
+) -> Dict[str, List[Commit]]:
     """Bucket all-refs, non-merge commits from first_day to last_day by local committer day.
 
     ONE `git log --all` over first_day 00:00 .. last_day 23:59:59, however long the
     range (changelog.backfill_gaps spawn pin is 2); never a per-day or per-week loop.
-    Records are newest-first per day.
+    Records are newest-first per day. Notes and stash refs are not work and are
+    excluded. A git failure raises.
     """
     args = [
-        "--format=%cd%x09%H%x09%s%x1f%N%x1e",
+        "--format=%cd%x09%H%x09%h%x09%s%x1f%N%x1e",
         "--date=format-local:%Y-%m-%d",
         f"--after={_yesterday(first_day)}T23:59:59",
         f"--before={last_day}T23:59:59",
         "--no-merges",
+        "--exclude=refs/notes/*",
+        "--exclude=refs/stash",
         "--all",
     ]
-    by_day: Dict[str, List[Tuple[str, str]]] = {}
-    try:
-        out = _run_git_log(str(worktree), args)
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
+    by_day: Dict[str, List[Commit]] = {}
+    out = _run_git_log(str(worktree), args)
     for record in out.split(_RECORD_SEP):
         head, _, note = record.strip("\n").partition(_NOTE_FIELD_SEP)
-        parts = head.split("\t", 2)
-        if len(parts) != 3 or not parts[1]:
+        parts = head.split("\t", 3)
+        if len(parts) != 4 or not parts[1]:
             continue
-        day, chash, csubj = parts
+        day, chash, short, csubj = parts
         csubj = parse_note(note) or csubj
         if _SELF_COMMIT_PATTERN.search(csubj):
             continue
-        by_day.setdefault(day, []).append((chash, csubj))
+        by_day.setdefault(day, []).append(Commit(chash, short, csubj))
     return by_day
 
 
@@ -895,31 +902,27 @@ def compose_week_gaps(
     *,
     today: str,
     through: Optional[str],
-    since: Optional[str] = None,
-    by_day: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+    by_day: Optional[Dict[str, List[Commit]]] = None,
 ) -> List[Tuple[Path, str]]:
-    """Compose `(path, text)` for each commit-bearing gap day of `week`; writes nothing.
+    """Compose `(path, text)` for each missed day of `week`; writes nothing.
 
-    Paths are `archive/week-changelogs/<week>/<day>.md`. A day with a
-    `<day>*.md` already in the week dir, or with no commits on any ref, is omitted.
-    `since` drops days before it; `by_day` is a commit bucket already read for a
-    wider range, so a multi-week caller pays one git spawn, not one per week.
+    Paths are `archive/week-changelogs/<week>/<day>.md`. `by_day` is a
+    `missed_days` result already read for a wider window, so a multi-week caller
+    pays one git spawn, not one per week.
     """
     week_dir = worktree / "archive" / "week-changelogs" / week
     last_day = min(today, through) if through else today
     if week > last_day:
         return []
     if by_day is None:
-        by_day = _collect_week_commits(worktree, week, last_day)
+        by_day = missed_days(worktree, today=today, since=week, through=last_day)
     composed: List[Tuple[Path, str]] = []
     d = week
     for _ in range(7):
         if d > last_day:
             break
         commits = by_day.get(d)
-        if since is not None and d < since:
-            commits = None
-        if commits and not _dir_has_day_file(str(week_dir), d):
+        if commits:
             _, block = compose_day_block(
                 worktree=worktree,
                 date=d,
@@ -927,7 +930,7 @@ def compose_week_gaps(
                 is_backfill=True,
                 branch="all refs",
                 commit_count=len(commits),
-                commit_range=_commit_range([c[0] for c in commits])[2],
+                commit_range=_commit_range([c.sha for c in commits])[2],
                 scope="",
                 plans_touched="none",
                 handoffs_list="none",
@@ -936,7 +939,7 @@ def compose_week_gaps(
                 rc_validate="skipped",
                 rc_plugin_suite="n/a",
                 reviewed_lines=[],
-                has_non_trivial=any(not _TRIVIAL_PATTERN.search(c[1]) for c in commits),
+                has_non_trivial=any(not _TRIVIAL_PATTERN.search(c.subject) for c in commits),
             )
             composed.append((week_dir / f"{d}.md", block + "\n"))
         d = _next_day(d)
@@ -979,7 +982,7 @@ def backfill_range(
     result: dict = {"backfilled": [], "skipped": [], "week_summaries": [], "dry_run": dry_run}
     if since > last_day:
         return result
-    by_day = _collect_week_commits(worktree, since, last_day)
+    by_day = missed_days(worktree, today=today, since=since, through=last_day)
     start = datetime.date.fromisoformat(since)
     monday = start - datetime.timedelta(days=start.weekday())
     end = datetime.date.fromisoformat(last_day)
@@ -987,7 +990,7 @@ def backfill_range(
     while monday <= end:
         week = monday.isoformat()
         composed = compose_week_gaps(
-            worktree, week, today=today, through=last_day, since=since, by_day=by_day
+            worktree, week, today=today, through=last_day, by_day=by_day
         )
         planned: List[str] = []
         for path, text in composed:
@@ -1032,8 +1035,14 @@ async def _backfill_gaps_handler(
 ) -> dict:
     """JSON-RPC changelog.backfill_gaps handler.
 
-    MUTATING (writes state/week-changelog/{date}-{host}-backfill.md per gap date).
+    MUTATING (writes {date}-{host}-backfill.md per missed day, into the day's existing
+    archive/week-changelogs/<start>/ directory, else state/week-changelog/).
     Advisory: errors return a non-fatal dict (matches oracle's trap 'exit 0' ERR).
+
+    A missed day has a non-merge, non-ceremony commit on some ref and no dated
+    changelog file, live or archived. Every mode takes its days from that rule. The
+    default window is 90 days, or from HEADER's week start when older; with no dated
+    HEADER and no dated file nothing is missed.
 
     Optional params:
         host (str) — machine/host name. Defaults to COORDINATOR_MACHINE env or hostname.
@@ -1051,7 +1060,7 @@ async def _backfill_gaps_handler(
                      archive/week-changelogs/<monday>/<day>.md from `from` to
                      through (alias `to`; default today) and writes or refreshes each touched
                      week's WEEK-SUMMARY.md; host not required. Idempotent.
-        dry_run (bool) — range mode: report the same paths, write nothing.
+        dry_run (bool) — every mode: report the same paths, write nothing.
         repo (str) — a git checkout path or a repos.<key> registry key to backfill
                      instead of the calling repo.
 
@@ -1167,6 +1176,7 @@ async def _backfill_gaps_handler(
             today_override=today_override,
             through=through,
             week=week,
+            dry_run=bool(params.get("dry_run", False)),
         )
         if week is not None:
             return {

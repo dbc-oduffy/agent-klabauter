@@ -295,6 +295,36 @@ def revisions_block(root: Path, run_id: str, ledger: Optional[requirements_ledge
     return "\n".join(lines) + "\n"
 
 
+XS_LEDGER_HEADING = "## Requirements and notes this run is also judged against"
+
+
+def xs_ledger_block(root: Path, run_id: str, ledger: Optional[requirements_ledger.Ledger], carried: str) -> str:
+    """The XS brief's remaining ledger rows and live revise notes, in arrival order: each one `carried`,
+    the brief text already composed, does not hold. An XS executor reads no ledger or notes file. Empty when none."""
+    seen = "\n".join(ln[2:] if ln.startswith("> ") else "" if ln == ">" else ln for ln in carried.splitlines())
+    withheld = {str(w.get("id")) for w in ledger.withheld} if ledger else set()
+    entries = [
+        (f"{item.id} ({item.origin}{f', from {item.sender}' if item.sender else ''})", item.text.strip())
+        for item in (ledger.items if ledger else ())
+        if item.id not in withheld and item.origin != requirements_ledger.ORIGIN_PLAN_ROW
+    ]
+    run_dir = requirements_ledger.run_dir(root, run_id)
+    entries += list(zip(
+        (f"{i} (revise note)" for i in requirements_ledger.note_ids(run_dir)),
+        (n.strip() for n in requirements_ledger.read_notes(run_dir)),
+    ))
+    lines: list[str] = []
+    for tag, text in entries:
+        if text and text not in seen:
+            lines += [f"{tag}:", *("> " + ln if ln else ">" for ln in text.splitlines()), ""]
+    if not lines:
+        return ""
+    return "\n".join([XS_LEDGER_HEADING, "", *lines]) + (
+        "PM words outrank this brief; a later revision governs over an earlier item it changes. "
+        "Deliver each one your row serves.\n"
+    )
+
+
 def em_brief_block(sizing: Optional[Mapping], root: Optional[Path] = None, base_ref: Optional[str] = None) -> str:
     """The brief's EM-diagnosis section (the sizing's `em_analysis.em_brief`), marked as not the
     PM's words and placed below the PM-intent and relayed-ask blocks. Empty when none is recorded.
@@ -920,12 +950,14 @@ def _kept_row_holds(
     snap: Optional[resume_snapshot.Snapshot],
     row_id: str,
     report_rel: str,
+    stranded_out: Optional[list] = None,
     run_id: str = "",
     found: Optional[dict] = None,
 ) -> bool:
     """True when the gate's snapshot names `row_id` kept, the kept run's `kept.json` fingerprints
     still match the tree, no live note names the row, and the row's report reads DONE. A report an
-    earlier stage set aside is restored first; a refused archive is noted in `found`.
+    earlier stage set aside is restored first; a refused archive is noted in `found`. `stranded_out`, when
+    given, is extended with the kept run's stranded siblings found after the restore.
     Never raises: any unreadable fact is False and the row stages as a fresh execute."""
     if snap is None or not snap.kept_run or row_id not in snap.kept:
         return False
@@ -935,6 +967,10 @@ def _kept_row_holds(
         restored = halt_tree_evict.restore_own_delta(root, run_dir, snap.kept_run)
         if any(item["status"] == "skipped" for item in restored.values()):
             return False  # a fenced path stays evicted: the row stages as a fresh execute
+        if stranded_out is not None:
+            from coordinator_core.ops.dispatch_emit.ask_stage_plan import stranded_after_restore
+
+            stranded_out.extend(stranded_after_restore(root, run_dir))
         entry = kept_work.read(run_dir)["chunks"].get(row_id)
         if not kept_work.still_kept(root, entry, requirements_ledger.read_notes(run_dir), row_id, record_dir=run_dir):
             return False
@@ -3346,6 +3382,10 @@ def stage(
         revisions = revisions_block(root, run_id, bound_ledger)
         if revisions:
             intent = intent + ("\n" if intent else "") + revisions
+        if sizing_rel:
+            ledger_rows = xs_ledger_block(root, run_id, bound_ledger, intent)
+            if ledger_rows:
+                intent = intent + ("\n" if intent else "") + ledger_rows
     elif (record / requirements_ledger.LEDGER_VIEW_FILE).is_file():
         # No bind re-renders it, so an existing view would stay sized without pm-intent.md.
         requirements_ledger._write_view(root, record, run_id)
@@ -3400,6 +3440,8 @@ def stage(
     review_only = _is_review_only(root, run_sizing_rel, review_only)
     launched_reports: list[tuple[str, str]] = []
     set_aside_found: dict = {}
+    stranded: list = []
+    stranded_read = False
     brief_sizes: dict[str, int] = {}
     row_families: dict[str, str] = {}
     kept_ids: set[str] = set()
@@ -3548,9 +3590,14 @@ def stage(
                 kept_from = (
                     resume_snap.kept_run
                     if agent_type != REVIEWER_AGENT_TYPE
-                    and _kept_row_holds(root, resume_snap, row.id, report_rel, run_id, set_aside_found)
+                    and _kept_row_holds(
+                        root, resume_snap, row.id, report_rel, None if stranded_read else stranded,
+                        run_id=run_id, found=set_aside_found,
+                    )
                     else ""
                 )
+                # One read of the kept run's record serves every row: it asks git for HEAD's blobs.
+                stranded_read = stranded_read or (resume_snap is not None and row.id in resume_snap.kept)
                 if kept_from and refire_notes and _note_names_row(refire_notes, row.id, row.writes):
                     kept_from = ""
                 if kept_from:
@@ -3949,6 +3996,15 @@ def stage(
         overrun = requirements_ledger.ask_load_overrun(root, run_id) if family_report is not None else None
         if overrun:
             family_report["warnings"] = [*family_report.get("warnings", ()), overrun]
+        if stranded and family_report is not None:
+            family_report["warnings"] = [
+                *family_report.get("warnings", ()),
+                *(
+                    f"{hit['path']}: run {hit['run']}'s version is not in HEAD, though files it changed together with it are; "
+                    + ("the working tree still holds it" if hit["reason"] == "unlanded" else "the working tree does not hold it either")
+                    for hit in stranded
+                ),
+            ]
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
         session_adopted: list[str] = []
         if session_id and foreign_at_baseline and not _stage_inherits_baseline(root, record):
@@ -5559,6 +5615,32 @@ def _publish_run_basis(run_dir: Path, root: Path, run_id: str) -> None:
         logging.getLogger(__name__).warning("ensure_run_basis failed for run %s", run_id, exc_info=True)
 
 
+#: The stage reply key carrying why an XS stage left the run's staged prompts as they were.
+PROMPTS_NARROW_SKIPPED_KEY = "prompts_narrow_skipped"
+
+
+def _narrow_xs_prompts(params: dict, root: Path, run_id: str) -> Optional[str]:
+    """On an XS-arm stage (a `sizing_path` of an XS sizing, no `plan_path`), drop the run's staged prompts its own
+    script cannot reach. Any other arm changes nothing. Returns why nothing could be judged, never refuses."""
+    sizing_rel = params.get("sizing_path")
+    if not sizing_rel or params.get("plan_path"):
+        return None
+    try:
+        if resolve_arm(load_sizing(root, sizing_rel)) != ARM_XS:
+            return None
+        prompts = record_dir(root, run_id) / "prompts"
+    except (SizingFireRefused, OSError, ValueError, KeyError):
+        return None  # the stage judges the sizing and the run id itself
+    from coordinator_core.ops.dispatch_emit import xs_prompt_scope
+
+    try:
+        script = (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").read_text(encoding="utf-8")
+        xs_prompt_scope.narrow_published(prompts, script)
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"run script unreadable: {type(exc).__name__}: {exc}"
+    return None
+
+
 @_in_sizing_memo
 def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     if repo_root is None:
@@ -5577,6 +5659,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         return {"error": str(exc)}
     except ValueError:
         pass  # a run id with no record dir stages nothing to verify; the stage refuses it below
+    narrow_skipped = _narrow_xs_prompts(params, root, run_id)
     if params.get("materialise_wave") is not None:
         try:
             return {"materialised": materialise_briefs(root, run_id, int(params["materialise_wave"]))}
@@ -5777,6 +5860,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     held_merge = _held_in({"dropped_writes": staged_manifest.dropped_writes})
     if held_merge:
         reply[MERGE_HELD_KEY] = held_merge
+    if narrow_skipped:
+        reply[PROMPTS_NARROW_SKIPPED_KEY] = narrow_skipped
     if set_aside_problems:
         reply[SET_ASIDE_REPORTS_KEY] = set_aside_problems
     if twin_rel is not None:

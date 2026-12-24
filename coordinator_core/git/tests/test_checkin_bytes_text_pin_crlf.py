@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkin_attrs
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import FilterUnsupported, _checkin_bytes
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
@@ -46,7 +47,7 @@ _PINS = {
 
 def _git(root: Path, *args: str, stdin: bytes = b"") -> bytes:
     env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=root, input=stdin, capture_output=True, env=env,
         creationflags=_NO_WINDOW, check=True,
     )

@@ -7,6 +7,7 @@ import pytest
 from coordinator_core.bash_guards import check_test_suite_invocation as guard
 from coordinator_core.group_em import box_registry, nomination, suite_grant
 from coordinator_core.session import grant
+from coordinator_core.session import grant_scope  # noqa: F401 - trap: a first import under the `repo` stub binds the stub for good
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
 

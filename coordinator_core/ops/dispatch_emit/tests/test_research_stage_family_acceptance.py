@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -113,11 +114,16 @@ def _script(repo: Path, chosen: dict | None, capsys) -> tuple[str, dict]:
     return Path(reply["path"]).read_text(encoding="utf-8"), reply
 
 
+def _stage_fn(script: str) -> str:
+    """The family stage function's name as delivered, which shortens `_` names."""
+    (name,) = re.findall(r"async function (\w+)\(family, role, prompt, label, opts\)", script)
+    return name
+
+
 def test_opted_in_scout_stage_runs_through_the_runner_on_grok(repo, capsys):
     script, reply = _script(repo, _CHOSEN, capsys)
     assert f"agentType: '{stage_family.RUNNER_AGENT}'" in script
-    assert "async function _familyStage(family, role, prompt, label, opts)" in script
-    assert "_familyStage('grok', 'scout'," in script
+    assert f"{_stage_fn(script)}('grok', 'scout'," in script
     assert "family: grok\\n" in script and "stage: scout\\n" in script
     receipt = json.loads(Path(reply["receipt"]).read_text(encoding="utf-8"))
     assert receipt["stage_families"] == {"web.scout": "grok", "web.specialists": "agy"}
@@ -125,9 +131,10 @@ def test_opted_in_scout_stage_runs_through_the_runner_on_grok(repo, capsys):
 
 def test_opted_in_specialists_stage_records_agy_failed_then_the_claude_fallback(repo, capsys):
     script, _ = _script(repo, _CHOSEN, capsys)
-    assert "_familyStage('agy', 'research'," in script
+    stage_fn = _stage_fn(script)
+    assert f"{stage_fn}('agy', 'research'," in script
     assert "family: agy\\n" in script and "stage: research\\n" in script
-    arm = script[script.index("async function _familyStage("):]
+    arm = script[script.index(f"async function {stage_fn}("):]
     arm = arm[: arm.index("\n}\n") + 3]
     assert "verdict: 'FAILED'" in arm
     assert "attempts: [fam, { ...fb, fallback_for: fam.family }]" in arm
@@ -162,30 +169,8 @@ def test_a_sizing_without_stage_families_emits_the_unmapped_compose_unchanged(re
     assert "family-stage-runner" not in baseline
 
 
-def test_the_emit_stage_families_param_routes_the_scout_stage_without_a_sizing_key(repo):
-    rel = _write_sizing(repo, None)
-    ctx, _, _ = op_module._research_route_setup({"stage_families": {"scout": "grok"}}, repo, rel, None)
-    assert ctx["stage_family_binding"].roles == {"scout": "grok"}
-
-
-def test_an_unknown_emit_family_refuses_the_emit(repo):
-    rel = _write_sizing(repo, None)
-    with pytest.raises(op_module.PipelineEmitRefused, match="stage_families"):
-        op_module._research_route_setup({"stage_families": {"scout": "gpt"}}, repo, rel, None)
-
-
 def test_the_retired_binding_key_refuses_the_emit_naming_stage_families(repo, capsys):
     rel = _write_sizing(repo, None, retired="coordinator-content-repo:retired")
     code, out = _emit(capsys, rel)
     assert code != cli_module.EXIT_OK
     assert "stage_families" in out.err
-
-
-def test_emit_stage_families_param_shapes():
-    assert op_module._emit_stage_families({}) == {}
-    assert op_module._emit_stage_families({"stage_families": {}}) == {}
-    assert op_module._emit_stage_families({"stage_families": {"scout": " grok "}}) == {"stage_families": {"scout": "grok"}}
-    with pytest.raises(ValueError, match="mapping"):
-        op_module._emit_stage_families({"stage_families": ["scout"]})
-    with pytest.raises(ValueError, match="stage_families"):
-        op_module._emit_stage_families({"stage_families": {"scout": None}})

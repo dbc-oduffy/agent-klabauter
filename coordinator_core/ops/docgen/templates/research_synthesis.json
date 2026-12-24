@@ -5,7 +5,7 @@
     "style": "fenced",
     "fields": [
       {"kind": "value", "key": "title", "field": "title", "quote": true},
-      {"kind": "literal", "line": "question: \"PLACEHOLDER — replace with the research question this synthesis addresses\""},
+      {"kind": "value", "key": "question", "field": "question", "quote": true},
       {"kind": "value", "key": "created", "field": "created", "quote": false},
       {"kind": "literal", "line": "pipeline: web  # one of: web | repo | structured | notebooklm"},
       {"kind": "literal", "line": "# source_count: 0  # fill with number of sources consulted"},

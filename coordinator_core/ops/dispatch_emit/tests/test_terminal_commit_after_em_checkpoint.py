@@ -109,12 +109,14 @@ def test_terminal_commit_lands_post_checkpoint_record_files(repo):
     assert _git(["rev-parse", "HEAD"], repo).strip() != checkpoint
     carried = _git(["log", "--name-only", "--format=", f"{checkpoint}..HEAD"], repo).split()
     assert "a.py" in carried
-    assert f"{RECORD}/late.md" in carried
+    # state/warp is local run state: the tracked record is the outcome file.
+    assert any(c.startswith("state/run-evidence/") and c.endswith(f"{RUN}/outcome.json") for c in carried), carried
+    assert not [c for c in carried if c.startswith("state/warp/")], carried
     assert not run_token.is_live(repo / ".git", RUN)
     assert not run_token.held_records(repo / ".git")
 
 
-def test_nothing_after_the_checkpoint_is_nothing_to_commit_and_releases_the_token(repo):
+def test_nothing_after_the_checkpoint_lands_only_the_outcome_record_and_frees_the_token(repo):
     token = _start_run(repo)
     _git(["add", "-A"], repo)
     _git(["commit", "-q", "-m", "wip: em checkpoint of everything"], repo)
@@ -123,12 +125,10 @@ def test_nothing_after_the_checkpoint_is_nothing_to_commit_and_releases_the_toke
     out = _fire(repo, token)
 
     assert out.get("ok") is not False, out
-    assert out["committed"] is False, out
-    assert out.get("nothing_to_commit") is True, out
-    assert _git(["rev-parse", "HEAD"], repo).strip() == before
-    # A non-landing return releases the claim (unspent, redeemable again), never strands it.
-    assert run_token.is_live(repo / ".git", RUN)
-    assert not run_token.claim_pending(repo / ".git", RUN, token, SCRIPT)
+    carried = _git(["log", "--name-only", "--format=", f"{before}..HEAD"], repo).split()
+    assert [c for c in carried if not c.startswith("state/run-evidence/")] == [], carried
+    assert not run_token.is_live(repo / ".git", RUN)
+    assert not run_token.held_records(repo / ".git")
 
 
 def test_trailerless_em_commit_is_not_a_checkpoint(repo):

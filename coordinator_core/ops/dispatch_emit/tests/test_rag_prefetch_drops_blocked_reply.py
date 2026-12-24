@@ -26,7 +26,7 @@ def _bound(text: str) -> tuple[str, list[str]]:
         f"const out = _ragBound({json.dumps(text)});\n"
         "console.log(JSON.stringify({out, _logs}));\n"
     )
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     data = json.loads(proc.stdout)
     return data["out"], data["_logs"]
 

@@ -37,6 +37,9 @@ def _hook_args(argv: list) -> list:
 
 
 def main(argv: list) -> int:
+    if argv[:1] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
     try:
         import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
         import cc_invoke

@@ -2652,16 +2652,17 @@ def _resolved_root(name: str, report: Report) -> Path:
 
 
 def _machine_local_argv() -> list[str]:
-    """Argv for one `machine-local` invocation, resolved from the coordinator clone.
+    """Argv for one `machine-local` invocation, resolved from the engine clone.
 
-    Two rungs, mirroring `coordinator_core.install._shared.resolve_machine_local_cli`
-    (rungs 1 and 2 of three; the PATH rung is deliberately absent — nothing has
-    put this CLI on the setup script's PATH, and a `machine-local` found there
-    would belong to some other install):
+    Two rungs, after `coordinator_core.install._shared.resolve_machine_local_cli`
+    (the PATH rung is deliberately absent — nothing has put this CLI on the
+    setup script's PATH, and a `machine-local` found there would belong to some
+    other install):
 
-      1. ``<coordinator clone>/templates/bin/_machine_local.py`` under this
+      1. ``<engine clone>/coordinator/templates/bin/_machine_local.py`` under this
          interpreter — the implementation, and the only rung that cannot be
-         defeated by a missing executable bit or a Windows extension rule.
+         defeated by a missing executable bit or a Windows extension rule. The
+         coordinator clone's copy is never run.
       2. ``<settings home>/bin/machine-local`` — the installed forwarder, which
          exists only once the trampoline has run.
 
@@ -2669,7 +2670,7 @@ def _machine_local_argv() -> list[str]:
     re-implements its refusal: this module is dependency-free by design and
     `coordinator_core` is not importable from the ambient interpreter.
     """
-    impl = Path(CLONES["coordinator-claude"]["dest"]) / "templates" / "bin" / "_machine_local.py"
+    impl = Path(CLONES["klabauter"]["dest"]) / "coordinator" / "templates" / "bin" / "_machine_local.py"
     if impl.is_file():
         return [sys.executable, str(impl)]
     settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
@@ -3270,7 +3271,8 @@ def _defer_rag_install(argv: list[str], report: Report) -> None:
 HISTORY_DEEPEN_DAYS = 180
 #: Mounted checkouts fetched to FULL history instead: other repos' tests pin SHAs in these
 #: (agent-klabauter's schema-drift tests pin coordinator-content-repo SHAs older than any date bound would keep).
-FULL_HISTORY_CHECKOUTS = frozenset({"DoE-claude"})
+#: Matched by the root marker file, never by name: a publish rewrites the name.
+FULL_HISTORY_MARKER = ".coordinator-dev-repo"
 HISTORY_DEEPEN_LOG = Path("/root/history-deepen.log")
 
 
@@ -3293,7 +3295,7 @@ def deepen_shallow_checkouts(report: Report) -> None:
         for cand in children:
             if not (cand / ".git" / "shallow").is_file() or cand.resolve() in own:
                 continue
-            depth = "--unshallow" if cand.name in FULL_HISTORY_CHECKOUTS else f"--shallow-since={since}"
+            depth = "--unshallow" if (cand / FULL_HISTORY_MARKER).exists() else f"--shallow-since={since}"
             HISTORY_DEEPEN_LOG.parent.mkdir(parents=True, exist_ok=True)
             with open(HISTORY_DEEPEN_LOG, "ab") as log:
                 proc = subprocess.Popen(
@@ -5444,8 +5446,8 @@ def _write_report_best_effort(report: Report) -> None:
 
 #: Test runner deps the repos' test commands need — mirrors agent-klabauter's
 #: `[project.optional-dependencies] test` (parity pinned by test_cloud_setup_test_deps.py).
-TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3")
-_TEST_DEP_MODULES = "import pytest, xdist, pytest_timeout"
+TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3", "bcrypt>=3.1.5")
+_TEST_DEP_MODULES = "import pytest, xdist, pytest_timeout, bcrypt"
 
 
 def install_test_deps(report: Report) -> None:

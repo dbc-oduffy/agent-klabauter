@@ -86,8 +86,14 @@ def apply(config_path: Path) -> dict[str, bool]:
     if not isinstance(data, dict):
         raise ProjectRagMcpTimeoutRefused(f"client config is not a JSON object: {config_path}")
     servers = data.get("mcpServers")
+    from coordinator_core.install import resolution_journal
+
     if verdict(servers if isinstance(servers, dict) else {})["status"] != "missing":
+        resolution_journal.record_resolution(WRITE_SURFACE.writer_id, 0, [])
         return {"applied": False}
     servers[EXAMPLE_RETRIEVAL_REPO_SERVER_NAME]["timeout"] = EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
     atomic_write_bytes(config_path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+    resolution_journal.record_resolution(
+        WRITE_SURFACE.writer_id, 0, [WriteSurfaceEntry(kind="file-path", path=str(config_path))],
+    )
     return {"applied": True}

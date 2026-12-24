@@ -200,7 +200,9 @@ build failure at the earliest point, not as a silently smaller publish.
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -719,6 +721,19 @@ def _copytree_ignore_filter(matcher: PercolateIgnoreMatcher, src_root: Path, ent
     return _ignore
 
 
+def special_names(dirpath: str, names: list[str]) -> set[str]:
+    """`shutil.copytree(ignore=...)` callback: sockets, FIFOs and devices, which copytree cannot copy."""
+    out = set()
+    for name in names:
+        try:
+            mode = os.lstat(os.path.join(dirpath, name)).st_mode
+        except OSError:
+            continue
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            out.add(name)
+    return out
+
+
 def build_allowlisted_source(
     real_src: Path,
     allowlist_csv: str,
@@ -787,13 +802,16 @@ def build_allowlisted_source(
                 if sub.is_file():
                     pre_filter_paths.append(f"{entry}/{sub.relative_to(src_path).as_posix()}")
 
-            ignore_fn = None
+            ignore_fn = special_names
             if multi_source:
                 if root not in matcher_cache:
                     matcher_cache[root] = PercolateIgnoreMatcher.from_file(
                         root / ".percolate-ignore"
                     )
-                ignore_fn = _copytree_ignore_filter(matcher_cache[root], src_path, entry)
+                filtered = _copytree_ignore_filter(matcher_cache[root], src_path, entry)
+
+                def ignore_fn(dirpath: str, names: list[str], filtered=filtered) -> set[str]:
+                    return special_names(dirpath, names) | filtered(dirpath, names)
 
             if "/" in entry:
                 dst_parent = tmp_src / entry.rsplit("/", 1)[0]

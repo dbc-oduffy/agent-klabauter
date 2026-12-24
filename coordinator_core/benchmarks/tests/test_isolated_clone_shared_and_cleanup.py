@@ -42,6 +42,26 @@ def test_engine_clone_has_independent_stamp(tmp_path: Path, stamped: bool) -> No
         assert (dest / path).samefile(source / path)
 
 
+@pytest.mark.parametrize("recorded", [False, True], ids=["no-head-record", "head-record"])
+def test_engine_clone_writes_a_head_record_only_when_the_source_has_none(tmp_path: Path, recorded: bool) -> None:
+    source = tmp_path / "source"
+    (source / "coordinator_core").mkdir(parents=True)
+    (source / "coordinator" / "bin" / "lib").mkdir(parents=True)
+    (source / "coordinator" / "bin" / "coordinator-invoke.py").touch()
+    original = source / "coordinator_core" / "_engine_source_head"
+    if recorded:
+        original.write_bytes(b"original\n")
+    dest = tmp_path / "clone"
+    clone_engine(source, dest, entrypoint="coordinator-invoke")
+    head = dest / "coordinator_core" / "_engine_source_head"
+    if recorded:
+        assert original.read_bytes() == b"original\n"
+        assert head.samefile(original)
+    else:
+        assert head.read_bytes() == (dest / "coordinator_core" / "_engine_stamp").read_bytes()
+        assert not original.exists()
+
+
 class _Result:
     ok = True
     returncode = 0

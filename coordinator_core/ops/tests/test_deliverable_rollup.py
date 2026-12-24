@@ -43,6 +43,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import coordinator_core.ops.deliverable_rollup as _rollup_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.deliverable_rollup import _handler, _scan_artifacts_by_deliverable_id
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -251,7 +252,7 @@ def rollup_repo(tmp_path) -> RollupRepo:
     repo_root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo_root),
             capture_output=True,

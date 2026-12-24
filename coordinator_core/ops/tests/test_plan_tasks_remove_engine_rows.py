@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import coordinator_core.ops.plan_tasks_mutate as ptm
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _ROWS = """\
@@ -52,7 +53,7 @@ _DEP = _ROWS + """\
 
 def _plan(tmp_path: Path, rows: str, *, crlf: bool = False) -> Path:
     text = f"---\ntitle: T\nstatus: draft\n---\n\n# T\n\n## Tasks\n\n```yaml plan-tasks\n{rows}```\n"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"], cwd=tmp_path, capture_output=True, check=True, **no_console_creationflags()
     )
     path = tmp_path / "docs" / "plans" / "p.md"

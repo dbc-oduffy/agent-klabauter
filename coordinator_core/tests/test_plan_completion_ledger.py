@@ -62,6 +62,14 @@ def test_read_window_missing_ledger_and_malformed_lines(tmp_path: Path) -> None:
         led.read_window(tmp_path, "yesterday-ish", now=_NOW)
 
 
+def test_has_blob_is_true_only_for_a_recorded_plan_blob(tmp_path: Path) -> None:
+    blob = led.blob_id(b"plan bytes")
+    assert led.has_blob(tmp_path, blob) is False
+    led.append_row(tmp_path, _row("a.md", "2026-11-14T10:00:00Z"))
+    assert led.has_blob(tmp_path, blob) is True
+    assert led.has_blob(tmp_path, led.blob_id(b"other bytes")) is False
+
+
 def test_spine_writes_block_list_and_inline_forms_in_order_deduped() -> None:
     text = (
         "# plan\n\n```yaml plan-tasks\n"

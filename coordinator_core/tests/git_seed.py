@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 
 from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _SEEDS: dict[tuple, Path] = {}
@@ -48,7 +49,7 @@ def _build(dest: Path, branch: str | None, email: str, name: str, readme: str) -
     env.pop("GIT_INDEX_FILE", None)
 
     def git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(dest), *args],
             check=True,
             capture_output=True,

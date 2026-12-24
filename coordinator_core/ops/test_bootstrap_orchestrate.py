@@ -33,6 +33,7 @@ from coordinator_core.ops.bootstrap_orchestrate import (
     _coordinator_currency_write,
     main,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -51,16 +52,16 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _init_git(root: str) -> None:
-    subprocess.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", root, "config", "user.email", "test@test"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", root, "config", "user.name", "Test"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", root, "config", "commit.gpgsign", "false"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )
@@ -69,11 +70,11 @@ def _init_git(root: str) -> None:
 def _baseline_commit(root: str) -> None:
     with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
         fh.write("# baseline\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", root, "add", "--", "README.md"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", root, "commit", "--quiet", "--no-verify", "-m", "chore: baseline"],
         check=True,
         timeout=30,
@@ -489,7 +490,7 @@ def test_currency_commit_does_not_absorb_unrelated_staged_file(tmp_path: Path, f
 
     with open(repo / "unrelated.txt", "w", encoding="utf-8") as fh:
         fh.write("someone else's staged work\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "add", "--", "unrelated.txt"],
         check=True, timeout=30, **no_console_passthrough_kwargs(),
     )

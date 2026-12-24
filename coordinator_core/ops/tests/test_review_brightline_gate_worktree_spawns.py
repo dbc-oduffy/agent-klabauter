@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 
 from coordinator_core.ops import review_brightline_gate as gate
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _g(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

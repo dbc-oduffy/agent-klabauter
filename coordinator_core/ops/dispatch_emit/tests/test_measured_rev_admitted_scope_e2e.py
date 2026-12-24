@@ -66,6 +66,9 @@ def repo(tmp_path: Path) -> Path:
     for rel in (ADMITTED, OTHER, DECLARED):
         (root / rel).write_text("v = 0\n", encoding="utf-8")
     (root / "state" / "warp" / RUN).mkdir(parents=True)
+    (root / "state" / "sizings").mkdir(parents=True)
+    (root / "state" / "sizings" / "s.yaml").write_text("estimate: S\n", encoding="utf-8")
+    (root / "state" / "warp" / RUN / "run.json").write_text('{"sizing_rel": "state/sizings/s.yaml"}', encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
     return root
@@ -76,6 +79,7 @@ def _admit(root: Path, task_id: str, path: str) -> None:
     task = {
         "id": task_id, "title": "Admit", "change_kind": "script-edit", "surface": path,
         "writes": [path], "queue_scope": "project", "deferred": False,
+        "body": f"Write {path}.",
     }
     out = asyncio.run(mutate_handler(
         {"verb": "add-task", "plan_path": str(root / "docs" / "plans" / "p.md"), "task": task, "admit_run_id": RUN},

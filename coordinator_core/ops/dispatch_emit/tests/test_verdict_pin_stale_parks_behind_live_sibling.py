@@ -183,7 +183,7 @@ def _run_commit_leg(monkeypatch: pytest.MonkeyPatch, commit: dict) -> dict:
     }
     proc = subprocess.run(
         [node, "-"], input=handle._NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
-        env={**os.environ, "SRC_FILE": handle.payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
+        env={**os.environ, "SRC_FILE": handle.payload_file(handle.fill_gate(script, gate)), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])

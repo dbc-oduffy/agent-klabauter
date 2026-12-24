@@ -25,6 +25,7 @@ from typing import List
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: the "commit.anchors" op reads Plan/Plan-Id/Deliverable-Id
 # trailers off real STAGED DIFF content and asserts it performs no git writes
@@ -41,7 +42,7 @@ def _run(result_or_coro):
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + args,
         cwd=str(cwd),
         capture_output=True,

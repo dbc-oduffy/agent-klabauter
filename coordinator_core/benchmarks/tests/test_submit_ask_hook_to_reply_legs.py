@@ -64,8 +64,9 @@ def test_split_legs_ignores_another_submits_stamps():
 def test_the_synthetic_load_runs_its_workers_and_leaves_none_behind(tmp_path):
     import psutil
 
+    earlier = set(psutil.Process().children(recursive=True))  # another test's server or pool in this process
     with legs.synthetic_load(2, tmp_path):
-        children = psutil.Process().children(recursive=True)
+        children = [c for c in psutil.Process().children(recursive=True) if c not in earlier]
         assert sum("python" in c.name().lower() for c in children) >= 2
     survivors = []
     for child in children:
@@ -180,8 +181,8 @@ def test_the_starved_harness_classifies_every_submit_and_the_control_mints():
     print("SUBMIT-STARVE", {k: v for k, v in report.items() if k != "rows"})
 
 
-#: Spawns the submit's `evaluate` may make under concurrent run starts: it reads and emits in process.
-SPAWN_BUDGET = 0
+#: Spawns the submit's `evaluate` may make under concurrent run starts: the one detached emit child.
+SPAWN_BUDGET = 1
 
 
 @pytest.fixture(scope="module")

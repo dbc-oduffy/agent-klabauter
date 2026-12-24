@@ -28,6 +28,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", "strict")
     monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
     monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
     machine_profile.reset_cache()
     yield root, home, work
     machine_profile.reset_cache()
@@ -43,6 +44,12 @@ def _payload(cmd, tool: str = "Bash", cwd=None, env=None, agent_id="sub-1"):
     if env is not None:
         p["env"] = env
     return p
+
+
+def _allowed_both(check, payload) -> bool:
+    """True when `payload` draws nothing as a subagent and as the main session."""
+    main = {k: v for k, v in payload.items() if k != "agent_id"}
+    return check(payload) is None and check(main) is None
 
 
 def _denied(result) -> bool:
@@ -92,7 +99,7 @@ def test_new_root_entry_is_denied(world, tool, tmpl) -> None:
 )
 def test_existing_or_nonwriting_is_allowed(world, tmpl) -> None:
     root, _, work = world
-    assert _enveloped(guard.check)(_payload(tmpl.format(r=root.as_posix()), "Bash", work)) is None
+    assert _allowed_both(_enveloped(guard.check), _payload(tmpl.format(r=root.as_posix()), "Bash", work))
 
 
 @pytest.mark.parametrize(
@@ -144,8 +151,17 @@ def test_general_work_cwd_is_exempt_other_cwd_still_denied(world, monkeypatch: p
     root, _, work = world
     cmd = f"mkdir {root.as_posix()}/new"
     monkeypatch.setattr(gws, "general_work_root", lambda: str(work))
-    assert _enveloped(guard.check)(_payload(cmd, "Bash", work)) is None
+    assert _allowed_both(_enveloped(guard.check), _payload(cmd, "Bash", work))
     assert _denied(_enveloped(guard.check)(_payload(cmd, "Bash", root / "existing")))
+
+
+def test_group_em_cwd_is_denied(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.group_em import gem_home
+
+    root, _, work = world
+    monkeypatch.setattr(gem_home, "gem_root", lambda: str(work))
+    for agent_id in (None, "sub-1"):
+        assert _denied(_enveloped(guard.check)(_payload(f"mkdir {root.as_posix()}/new", "Bash", work, agent_id=agent_id)))
 
 
 def test_home_rules(world) -> None:
@@ -159,26 +175,17 @@ def test_home_rules(world) -> None:
 def test_override_in_payload_env_allows(world) -> None:
     root, _, work = world
     cmd = f"mkdir {root.as_posix()}/new"
-    assert _enveloped(guard.check)(_payload(cmd, "Bash", work, env={"COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR": "1"})) is None
+    assert _allowed_both(_enveloped(guard.check), _payload(cmd, "Bash", work, env={"COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR": "1"}))
     assert _denied(_enveloped(guard.check)(_payload(cmd, "Bash", work, env={"COORDINATOR_DRIVE_ROOTS": str(root)})))
 
 
 @pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
-def test_main_session_without_agent_id_is_allowed_subagent_denied(world, tool) -> None:
+def test_main_session_and_subagent_are_both_denied(world, tool) -> None:
     root, _, work = world
     cmd = f"mkdir {root.as_posix()}/new"
     check = _enveloped(guard.check)
-    assert check(_payload(cmd, tool, work, agent_id=None)) is None
-    assert check(_payload(cmd, tool, work, agent_id="")) is None
-    assert _denied(check(_payload(cmd, tool, work, agent_id="sub-1")))
-
-
-def test_subagent_with_override_is_allowed(world) -> None:
-    root, _, work = world
-    cmd = f"mkdir {root.as_posix()}/new"
-    payload = _payload(cmd, "Bash", work, env={"COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR": "1"})
-    assert payload["agent_id"] == "sub-1"
-    assert _enveloped(guard.check)(payload) is None
+    for agent_id in (None, "", "sub-1"):
+        assert _denied(check(_payload(cmd, tool, work, agent_id=agent_id)))
 
 
 def test_bare_slash_on_windows(world, monkeypatch: pytest.MonkeyPatch) -> None:

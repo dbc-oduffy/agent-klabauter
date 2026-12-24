@@ -172,4 +172,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if "--cold-child" not in sys.argv:  # the child inherits it, and must stay stdlib-only
+        sys.path.insert(0, str(REPO_ROOT))
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

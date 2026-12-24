@@ -133,12 +133,14 @@ def _segments(text: str) -> list[tuple[str, list[str]]]:
             if text[i + 1:i + 2] == "&":
                 i += 1
                 end_seg("&&")
-            elif cur and cur[-1] in "<>" or (not in_tok and i + 1 < n and text[i + 1] == ">"):
+            elif cur and cur[-1] in "<>" and not literal or (not in_tok and i + 1 < n and text[i + 1] == ">"):
                 cur.append(c)
                 in_tok = True
             else:
                 end_seg("&")
         else:
+            if c in "<>" and literal:
+                end_tok()
             cur.append(c)
             in_tok = True
         i += 1
@@ -629,15 +631,9 @@ def _advice_record() -> Any:
 def _deny_reason(label: str, command: str) -> str:
     snippet = " ".join(command.split())[:140]
     return (
-        f"[guard] {TRIPWIRE}: {label} is denied. Grep storms (many `grep -r` reading whole repo "
-        f"trees, .git packs included) fill the file cache and wedge the box; this is a standing "
-        f"box-poison class, not a style note. Command: {snippet}\n"
-        "Use instead: the project index (`project_symbol`, `project_semantic_search`, `project_referencers`); "
-        "or `git grep <pattern> -- <pathspec>` (tracked files only; works in every session "
-        "and every dispatched subagent); or `rg <pattern> <subpath>` (honours .gitignore). Sessions "
-        "that hold the Grep tool (not all dispatched subagents do) may use it too. A recursive grep "
-        "scoped to one or two small subdirectories that hold no .git still runs, e.g. `grep -rn X coordinator/hooks`. "
-        f"--exclude-dir=.git does not lift the deny. Tripwire: {TRIPWIRE}."
+        f"[guard] {TRIPWIRE}: {label} is denied. Command: {snippet}\n"
+        "Use instead: `git grep <pattern> -- <pathspec>`, `rg <pattern> <subpath>`, `project_symbol`. "
+        f"Tripwire: {TRIPWIRE}."
     )
 
 

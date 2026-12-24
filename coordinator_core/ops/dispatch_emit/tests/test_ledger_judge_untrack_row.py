@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -103,7 +104,7 @@ def test_an_omitted_row_credited_through_the_criterion_is_checked_too(repo) -> N
     plan = PLAN.replace("---\n\n## Tasks", "register_claims:\n  rows: [R1]\n---\n\n## Tasks", 1)
     out = rl.judge(
         _ledger(), {"items": [{"id": "criterion", "status": "met", "evidence": "x"}, _MET2]},
-        repo_root=repo, plan_text=plan,
+        repo_root=repo, plan_text=plan, verdict_basis=(datetime.now(timezone.utc), {i.id: rl._row_digest({rl.rr.ROW_TEXT: i.text}) for i in _ledger().items}),
     )
     assert [f["id"] for f in out["failures"]] == ["R1"]
 

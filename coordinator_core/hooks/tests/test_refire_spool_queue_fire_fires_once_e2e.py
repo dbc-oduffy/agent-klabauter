@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.ask_spool import drain, record
 from coordinator_core.hooks import submit_engine_ask as sea
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.run_token import WriteGate
 from coordinator_core.ops.workflow_fire import authority, op as fire_op
@@ -100,8 +101,13 @@ def _log(rd: Path) -> list:
 
 
 def _seed_halted_run(root: Path) -> None:
-    """The halted run the refire resumes: its run dir and halt marker, present before the spool entry is drained."""
+    """The halted run the refire resumes: its run dir, authenticated EM route and halt marker, present before the
+    spool entry is drained."""
     (root / RUN_DIR_ROOT / RUN).mkdir(parents=True, exist_ok=True)
+    ledger.start(
+        root, RUN, session_id=SESSION,
+        verified_em_route={"version": 1, "session_id": SESSION, "provider": "claude"},
+    )
     rd = record_dir(root, RUN)
     rd.mkdir(parents=True, exist_ok=True)
     (rd / "halted.json").write_text(json.dumps({"status": "halted", "halted": "ledger-check"}), encoding="utf-8")

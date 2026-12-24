@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.git import commit_walk, git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import checkpoint_stamp as cs
 
@@ -18,7 +19,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
         creationflags=_NO_WINDOW,
     ).stdout.strip()

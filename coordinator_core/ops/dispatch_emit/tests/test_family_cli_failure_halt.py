@@ -87,7 +87,7 @@ def test_read_only_row_with_cli_failure_still_falls_back_to_claude_and_sets_no_h
 def test_result_schema_declares_cli_failure_so_the_runner_reply_keeps_it(monkeypatch):
     schema = json.loads(re.search(r"_FAMILY_RESULT_SCHEMA = (\{.*\});", _script(monkeypatch)).group(1))
     cli = schema["properties"]["cli_failure"]
-    assert cli["properties"]["kind"]["enum"] == ["auth", "launch", "exit"]
+    assert cli["properties"]["kind"]["enum"] == ["auth", "launch", "exit", "payment"]
     assert cli["required"] == ["kind", "stderr_line"]
     assert "cli_failure" not in schema["required"]
     assert "cli_failure" not in stage_family._RESULT_KEYS
@@ -99,4 +99,6 @@ def test_kind_is_registered_as_a_decision_halt_and_an_irreversible_kind():
 
 
 def test_review_floor_still_fires_only_when_no_halt_is_set(monkeypatch):
-    assert "if (!_halted && !_alreadyDelivered && _codeReviewOwed" in _script(monkeypatch)
+    script = _script(monkeypatch)
+    assert "!_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0" in script
+    assert "if (!_resumeNoDelta && !_halted && !_alreadyDelivered) { _halted = " in script

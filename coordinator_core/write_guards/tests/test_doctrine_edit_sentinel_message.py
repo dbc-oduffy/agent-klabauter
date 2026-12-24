@@ -19,6 +19,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr("coordinator_core.machine_profile.doctrine_guard_level", lambda name: "strict")
     monkeypatch.setattr(guard, "_git_root", lambda: str(root))
     monkeypatch.setattr(guard, "read_content_root", lambda: None)
     monkeypatch.setattr(sentinel, "read_content_root", lambda: None)

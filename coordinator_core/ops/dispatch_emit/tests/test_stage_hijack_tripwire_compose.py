@@ -7,7 +7,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_REFUSAL
 from coordinator_core.ops.dispatch_emit.stage_task_hijack import HIJACK_HALT_REASON, hijack_test_js
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, unshare_regex_literals
 import pytest
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
@@ -18,7 +18,7 @@ _REASON = f"'{HIJACK_HALT_REASON}: ' + _hjT"
 
 def _compose(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
-    return compose_ask_script(
+    return unshare_regex_literals(compose_ask_script(
         repo_root="REPO",
         prompt=None,
         sizing_rel="state/sizings/x.yaml",
@@ -29,7 +29,7 @@ def _compose(monkeypatch) -> str:
         script_path="scratch/warp/x.mjs",
         in_run_commit=True,
         **REVIEW_KW,
-    )
+    ))
 
 
 def test_commit_stage_refusal_is_tested_and_retyped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,18 +40,18 @@ def test_commit_stage_refusal_is_tested_and_retyped(monkeypatch: pytest.MonkeyPa
     assert script.count(retype) == 1
     tail = script[: script.index(retype)]
     assert "const _hjT = [_commit?.refused, _commit?.error]" in tail[-400:]
-    assert "halted: 'commit', refused: _commit?.refused ?? null" in tail[-900:]
-    assert script.index(retype) < script.index("_nextAction.params.halted = _halted;")
+    assert "halted: 'commit', refused: _commit?.refused ?? null" in tail
+    assert "_nextAction.params.halted = _halted;" in script[script.index(retype):]
     assert ".join(' ').slice(0, 1000);" in tail[-400:]
 
 
 def test_halt_commit_reply_gets_hijacked_reason_after_its_await(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _compose(monkeypatch)
-    mark = f"_haltCommit = {{ ..._haltCommit, hijacked: {_REASON} }};"
+    mark = f"_haltCommit = {{ ..._haltCommit, ...(_hjLand || {{}}), hijacked: {_REASON} }};"
     assert script.count(mark) == 1
     assert script.index(_HALT_AWAIT) < script.index("const _hjT = [_haltCommit?.refused")
     assert script.index("const _hjT = [_haltCommit?.refused") < script.index(mark)
-    assert f"if ({_PRED}) _haltCommit" in script
+    assert f"if ({_PRED}) {{ const _hjLand = await _recordHaltNoToken(); _haltCommit" in script
     assert "halt_commit: _haltCommit" in script
 
 

@@ -23,6 +23,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.handoff_transition as ht
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import (
     read_fm_field,
     read_fm_field_unquoted,
@@ -46,7 +47,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

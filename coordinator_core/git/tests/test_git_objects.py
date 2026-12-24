@@ -10,6 +10,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.git.git_dir import resolve_git_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import (
     _read_loose_object,
     _read_object,
@@ -30,8 +31,9 @@ def _unpaused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(*args: str, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.real_git(
         ["git", *args],
+        reason="git's own object bytes are under test",
         cwd=str(cwd),
         check=True,
         capture_output=True,

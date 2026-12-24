@@ -40,7 +40,7 @@ def _overrun(repo, monkeypatch, **evaluate_kwargs):
         return {}
 
     if "emit" not in evaluate_kwargs:
-        monkeypatch.setattr(mod, "_default_emit", slow_emit)
+        monkeypatch.setattr(mod, "_mint_run", slow_emit)
     else:
         evaluate_kwargs["emit"] = slow_emit
     try:
@@ -73,7 +73,7 @@ def test_an_overrun_that_minted_nothing_is_not_handed_off(repo, monkeypatch):
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append(run_id) or True)
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
     release = threading.Event()
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: release.wait(30) and {})
+    monkeypatch.setattr(mod, "_mint_run", lambda params, root: release.wait(30) and {})
     real._put_sizing(repo)
     try:
         mod.evaluate(real._payload(repo, {"sizing": real.REL}))
@@ -111,6 +111,34 @@ def test_hand_off_spills_the_params_and_spawns_the_child_with_the_hook_pid(tmp_p
     spilled = json.loads(Path(args[3]).read_text(encoding="utf-8"))
     assert spilled["preminted_run_id"] == RUN and spilled["ask"] == "x" and spilled["target_root"] == tmp_path.as_posix()
     assert Path(args[3]).parent == tmp_path / "scratch" / "warp" and Path(args[3]).name.startswith("defer-params-")
+
+
+def test_a_spawned_hand_off_spill_carries_the_hand_off_suffix_and_emit_kind(tmp_path, monkeypatch):
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    calls: list = []
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda root, script, args, **k: calls.append(list(args)) or True)
+    assert mod._hand_off_emit(tmp_path, {"ask": "x"}, RUN) is True
+    spill = Path(calls[0][3])
+    assert spill.name.endswith(detached_emit.HAND_OFF_SUFFIX)
+    assert "emit_kind" in json.loads(spill.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("outcome", ["refused", "raised"])
+def test_a_hand_off_that_did_not_start_keeps_a_spill_the_resume_call_can_read(tmp_path, monkeypatch, outcome):
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    def spawn(*a, **k):
+        if outcome == "raised":
+            raise OSError("no fork")
+        return False
+
+    monkeypatch.setattr(detached_spawn, "spawn_detached", spawn)
+    assert mod._hand_off_emit(tmp_path, {"ask": "x"}, RUN) is False
+    (spill,) = (tmp_path / "scratch" / "warp").glob("defer-params-*.json")
+    assert spill.name.endswith(detached_emit.HAND_OFF_SUFFIX)
+    kept = json.loads(spill.read_text(encoding="utf-8"))
+    assert kept["preminted_run_id"] == RUN and kept["ask"] == "x" and "emit_kind" not in kept
 
 
 def test_a_failed_spawn_is_logged_and_never_raises(tmp_path, monkeypatch):

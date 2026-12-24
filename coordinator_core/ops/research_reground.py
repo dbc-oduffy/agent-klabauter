@@ -134,6 +134,25 @@ def _dump_json(value: object) -> str:
     return json.dumps(value, indent=2, sort_keys=True) + "\n"
 
 
+def _run_code_lookup(worktree: Path, run_id: str) -> Optional[dict]:
+    """The engine-corpus-only `code_lookup` block governing a reground: the run's emission receipt, else the
+    repo setting (a floor, so a restriction set after the run still applies), else None. Raises ValueError on
+    a bad repo setting."""
+    from coordinator_core.ops.dispatch_emit.code_lookup import ENGINE_CORPUS_ONLY, resolve
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
+
+    run_dir = worktree / _RUN_DIR_ROOT
+    scripts = [run_dir / f"{run_id}.workflow.mjs", *sorted(run_dir.glob(f"{run_id}-*.workflow.mjs"))]
+    for script in scripts:
+        lookup = (_read_receipt(script) or {}).get("code_lookup")
+        if isinstance(lookup, dict) and lookup.get("applied"):
+            return lookup
+    policy = resolve(worktree, None)
+    if policy.mode != ENGINE_CORPUS_ONLY:
+        return None
+    return {"mode": policy.mode, "commit": policy.commit, "source": policy.source, "applied": True}
+
+
 def _scoped_note(
     n: int, stale_name: str, has_report: bool, changed: dict[str, list[int]], flagged: dict[str, list[str]],
     carried: list[str],
@@ -162,8 +181,8 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
     brief_src, problem = _resolve_brief(worktree, scratch, params.get("brief"))
     if brief_src is None:
         return _err(problem)
-    scratch_rel, problem = _scratch_rel(worktree, scratch)
-    if scratch_rel is None:
+    _, problem = _scratch_rel(worktree, scratch)
+    if problem is not None:
         return _err(problem)
 
     names = sorted(p.name for p in scratch.glob("digest-*.md") if p.is_file())
@@ -215,6 +234,7 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
                 "next_action": {"op": "research.close"},
             }
 
+    from coordinator_core.ops.dispatch_emit.code_lookup import CodeLookup
     from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
     from coordinator_core.ops.dispatch_emit.emit import resolve_agent_type_host
     from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_pipeline_script
@@ -223,7 +243,9 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
 
     n = rg.next_stale_index(p.name for p in scratch.iterdir())
     brief_name = rg.reground_brief_name(n)
-    brief_rel = f"{scratch_rel}/{brief_name}"
+    # The grader may start in any directory, so its brief and scratch paths are absolute.
+    brief_abs = f"{scratch.as_posix()}/{brief_name}"
+    run_root = worktree.resolve().as_posix()
     stale_name = rg.stale_report_name(n)
 
     try:
@@ -233,17 +255,26 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
         if stage is None:
             return _err(f"scouts manifest under {content_root.as_posix()!r} has no {_STAGE_ID!r} stage")
         manifest = dataclasses.replace(manifest, stages=(dataclasses.replace(stage, depends_on=()),))
-        inputs = PipelineInputs(brief=brief_rel, subjects=(), scratch_dir=scratch_rel, flags={})
+        inputs = PipelineInputs(
+            brief=brief_abs, subjects=(), scratch_dir=scratch.as_posix(), flags={}, run_root=run_root,
+        )
         schedule = validate(manifest, inputs)
         agent_type_host = resolve_agent_type_host(
             coordinator_agent_type_host=os.environ.get("COORDINATOR_AGENT_TYPE_HOST"),
             claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT"),
         )
+        lookup = _run_code_lookup(worktree, run_id)
+        lookup_kwargs = {} if lookup is None else {
+            "code_lookup": CodeLookup(mode=lookup["mode"], commit=lookup["commit"], source=lookup["source"])
+        }
         script = compose_pipeline_script(
-            manifest, inputs, schedule, run_id=f"{run_id}-reground-{n}", agent_type_host=agent_type_host
+            manifest, inputs, schedule, run_id=f"{run_id}-reground-{n}", agent_type_host=agent_type_host,
+            repo_root=run_root, **lookup_kwargs,
         )
     except PipelineEmitRefused as exc:
         return _err("; ".join(exc.reasons))
+    except ValueError as exc:
+        return _err(str(exc))
 
     try:
         brief_text = brief_src.read_text(encoding="utf-8")
@@ -277,8 +308,9 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
         return _err(f"write failed: {exc.__class__.__name__}: {exc}")
     _write_emission_receipt(
         script_path, None, params,
-        extras={"pipeline": _PIPELINE, "run_id": f"{run_id}-reground-{n}", "brief": brief_rel,
-                "manifest_sha256": manifest.sha256, "subjects": []},
+        extras={"pipeline": _PIPELINE, "run_id": f"{run_id}-reground-{n}", "brief": brief_abs,
+                "manifest_sha256": manifest.sha256, "subjects": [],
+                **({} if lookup is None else {"code_lookup": lookup})},
     )
     script_posix = script_path.as_posix()
     return {
@@ -290,7 +322,7 @@ def _reground_sync(worktree: Path, params: dict) -> dict:
         "fresh": None,
         "regraded": sorted(changed),
         "problems": rg.grounding_problems(prior, names) if basis is not None else [],
-        "brief": brief_rel,
+        "brief": brief_abs,
         "script": script_posix,
         "next_action": {"tool": "Workflow", "scriptPath": script_posix},
         "then": {"op": "research.close", "note": "re-run with the params this run's emit returned"},

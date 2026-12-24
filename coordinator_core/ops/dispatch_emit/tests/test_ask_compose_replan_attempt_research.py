@@ -38,7 +38,7 @@ def _script() -> str:
 
 def _pulled_block() -> str:
     script = _script()
-    return script[script.index("_pulledEntry = ") : script.index("if (!_planRel) { _halted")]
+    return script[script.index("_pulledEntry = ") : script.index("if (!_planRel) { const _pulledPivot")]
 
 
 def test_research_is_dispatched_on_a_repeated_blocking_set_not_on_a_count():

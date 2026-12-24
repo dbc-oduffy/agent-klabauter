@@ -404,3 +404,17 @@ def test_derived_row_writes_never_carry_a_gitignored_path(tmp_path: Path) -> Non
     rem = _rem("a plan-review stage routed to Agy whose verdict an engine run consumed")
     rows, _ = derive_ledger_rows(rem, [], ["R1"], {"R1": ["pkg/mod.py", leaked]}, [], root)
     assert rows[0]["writes"] == ["pkg/mod.py"]
+
+
+def test_a_halt_line_with_a_glued_prompt_pointer_derives_the_real_file(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import derive_ledger_rows
+
+    (tmp_path / "coordinator_core").mkdir()
+    (tmp_path / "coordinator_core/test_machine_resolver.py").write_text("x")
+    rem = _rem(
+        "acceptance exit unreported: python -m pytest coordinator_core/test_machine_resolver.pyRead "
+        "D:/agent-klabauter/state/warp/warp-2026-12-23-disk-budget-caps-machine-key-5982bd-20261223T062851-6e1371"
+        "/prompts/p-4eb09a10.md in full and follow it as the rest of this brief.\n"
+    )
+    rows, _ = derive_ledger_rows(rem, [], ["R1"], {}, [], tmp_path)
+    assert rows[0]["writes"] == ["coordinator_core/test_machine_resolver.py"]

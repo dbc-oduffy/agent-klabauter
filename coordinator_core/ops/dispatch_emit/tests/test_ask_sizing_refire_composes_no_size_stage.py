@@ -1,4 +1,4 @@
-"""A `{sizing}` submission of a routed sizing with a linked plan, through the hook's default emit, composes no size agent.
+"""A `{sizing}` submission of a routed sizing with a linked plan, through the hook's hand-off and the default emit, composes no size agent.
 
 Pins the submission edge (hook -> `dispatch.emit` -> `compose_ask_script`): the sizing_rel reaches compose
 on a plain submission, on a refire over a halted `ask-` run, and on an absolute path from a foreign cwd.
@@ -7,6 +7,7 @@ on a plain submission, on a refire over a halted `ask-` run, and on an absolute 
 from __future__ import annotations
 
 import glob
+import re
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,7 @@ def _payload(cwd, args):
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, readable_bodies):
     """A tmp repo distinct from the engine root, holding a routed sizing and its linked plan."""
     root = tmp_path / "repo"
     root.mkdir()
@@ -42,6 +43,17 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.delenv("DELIVERABLE_ID", raising=False)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
     return root
+
+
+@pytest.fixture(autouse=True)
+def _emit_at_the_hand_off(monkeypatch):
+    """A sizing's emit leaves the hook for a detached child; run it in place."""
+
+    def emit(root, params, run_id):
+        hook._default_emit({**params, "preminted_run_id": run_id}, root)
+        return True
+
+    monkeypatch.setattr(hook, "_EMIT_HAND_OFF", emit)
 
 
 @pytest.fixture
@@ -66,13 +78,22 @@ def _submit(cwd, args):
 
 def _scripts(repo):
     pattern = str(repo / "scratch" / "warp" / "**" / "*.mjs")
-    return [open(p, encoding="utf-8").read() for p in sorted(glob.glob(pattern, recursive=True))]
+    found = [p for p in sorted(glob.glob(pattern, recursive=True)) if not Path(p).name.startswith("minted-notice-")]
+    return [open(p, encoding="utf-8").read() for p in found]
+
+
+def _inline_shared_literals(script: str) -> str:
+    """`script` with each hoisted `_Wn` string constant written back at its use sites."""
+    literals = dict(re.findall(r"const (_W\d+)=('(?:[^'\\\n]|\\.)*');", script))
+    body = re.sub(r"const _W\d+='(?:[^'\\\n]|\\.)*';", "", script)
+    return re.sub(r"\b_W\d+\b", lambda m: literals.get(m.group(0), m.group(0)), body)
 
 
 def _assert_no_size_stage(repo):
     scripts = _scripts(repo)
     assert scripts, "the default emit wrote no script"
     for text in scripts:
+        text = _inline_shared_literals(text)
         assert "phase('size')" not in text
         assert f"let _sizingRel = '{fixture.SIZING_REL}';" in text
 

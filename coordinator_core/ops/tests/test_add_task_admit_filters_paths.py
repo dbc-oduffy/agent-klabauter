@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import coordinator_core.ops.plan_tasks_mutate  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import in_run_widen
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.win_portability import no_console_creationflags
@@ -48,7 +49,7 @@ def _repo(tmp_path: Path, *, intent: str = "widen the batch", sizing: bool = Tru
     repo = tmp_path / "repo"
     (repo / "docs" / "plans").mkdir(parents=True)
     for args in (["init", "-b", "main"], ["config", "user.email", "t@t.test"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=repo, capture_output=True, check=True, **no_console_creationflags())
     plan = repo / "docs" / "plans" / "p.md"
     plan.write_text(_PLAN, encoding="utf-8")
     rec = repo / "state" / "warp" / _RUN

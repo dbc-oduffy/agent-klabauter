@@ -59,7 +59,7 @@ def submit_env(repo: Path, monkeypatch: pytest.MonkeyPatch) -> list:
     from coordinator_core.ops.workflow_fire import authority
 
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(CODEX_SID, "em", {}))
-    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: {"CODEX_THREAD_ID": "t-1"})
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: {"CODEX_THREAD_ID": CODEX_SID})
     script = repo / "run.mjs"
     script.write_bytes(b"export const meta = {}\n")
 
@@ -85,7 +85,7 @@ def test_second_submit_while_the_fire_runs_names_it_and_returns_no_fire_params(r
 
 
 def test_submit_after_the_fire_exited_returns_fire_params_again(repo: Path, submit_env: list) -> None:
-    _write_fire(repo, state="exited")
+    _write_fire(repo, state="exited", driver_alive=False)
     reply = _submit(repo)
     assert "active_fire_id" not in reply
     assert "fire_params" in reply

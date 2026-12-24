@@ -34,12 +34,16 @@ CROSS_REPO = "cross-repo"
 HEAD_INTEGRITY = "head-integrity"
 
 IRREVERSIBLE_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, MALFORMED_REQUEST, HEAD_INTEGRITY})
-GUARD_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE, CROSS_REPO})
+#: ``restricted-source``: a guard-only class for a read of content the repo bars, which cannot
+#: be undone (engine-corpus-only run). Not an op refusal class.
+RESTRICTED_SOURCE = "restricted-source"
+GUARD_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE, CROSS_REPO, RESTRICTED_SOURCE})
 
 #: Guards that may deny, each with its class. Keys are kebab-case guard names. A guard
 #: registered here denies only its degrading shape; narrowing a shape is the guard's own fix.
 GUARD_DENY_CLASS: Dict[str, str] = {
     "block-push-pr-non-owned-remote": IRREVERSIBLE_EXTERNAL,
+    "guard-engine-corpus-only": RESTRICTED_SOURCE,
     "block-empty-source-push": IRREVERSIBLE_EXTERNAL,
     "block-held-push": IRREVERSIBLE_EXTERNAL,
     "block-perforce-submit": IRREVERSIBLE_EXTERNAL,
@@ -70,7 +74,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "block-workflow-foreign-emission": DISRUPTIVE,
     "runaway-find": BOX_DEGRADING,
     #: PM R2 (abs-path-gate run): nobody heeds the warn and stray drive-root folders add up as box
-    #: degradation. general-work and Group EM cwds are exempt in `_drive_root`.
+    #: degradation. Only general-work cwds are exempt in `_drive_root`.
     "block-drive-root-new-dir-write": BOX_DEGRADING,
     "block-drive-root-new-dir-bash-write": BOX_DEGRADING,
     "block-symlink-escape-bash-write": BOX_DEGRADING,
@@ -317,6 +321,7 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.ue_compose_gate:AskComposeRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.ask_fanout:_Refused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.requirements_ledger:LedgerRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.op:LedgerRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.measured_rev:MeasuredRevRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.reverify_delivery:ReverifyRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.sibling_hold:SupersedeRefused": MALFORMED_REQUEST,
@@ -352,6 +357,14 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.repo_gate_env:RepoGateEnvRefused": MALFORMED_REQUEST,
     _OPS + "workflow_fire.worker_mcp_config:WorkerMcpConfigRefused": MALFORMED_REQUEST,
     _OPS + "spine_dump:SpineWriteRefused": HEAD_INTEGRITY,
+    # A compose, split or selector input the op cannot use, and a plan draft that is not the one named by its hash.
+    _OPS + "dispatch_emit.ask_compose_split:SplitRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.ue_compose_gate:AskComposeRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.emit:ExactTestsRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.exact_tests:ExactTestsRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.plan_bind_contract:PlanBindRefused": MALFORMED_REQUEST,
+    # A held, live or cancelled run, or a script, receipt or manifest that is not the recorded one.
+    _OPS + "dispatch_emit.execute_selected_rows_op:_Refused": HEAD_INTEGRITY,
     _OPS + "dispatch_emit.ask_brief:EmBriefRefused": _pending("C5"),
     _OPS + "dispatch_emit.co_declared_settle:OwnHunkRefused": _pending("C11"),
     _OPS + "dispatch_emit.own_hunk_stage:OwnHunkRefused": _pending("C11"),
@@ -380,7 +393,7 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
     **{reason: HEAD_INTEGRITY for reason in (
         "blob-drift", "branch-mismatch", "branch-unreadable", "chain-kept-off-head", "commit-set-not-recorded-hunks", "destructive-git", "detached-head",
         "halt-on-run-owned-merge", "head-moved", "import-closure", "kept-blob-stale",
-        "land-ref-behind-upstream", "landing-tree-differs-from-measured", "lost-definition", "new-red", "own-hunk-head-moved",
+        "land-not-landed", "land-ref-behind-upstream", "landing-tree-differs-from-measured", "lost-definition", "new-red", "own-hunk-head-moved",
         "post-commit-path-unlanded", "registry-incomplete", "run-token", "run-token-adopted", "run-token-claim-denied", "run-token-in-flight",
         "shared-path-sibling-held", "source-only-binding", "verify-overlay-red", "verify-overlay-unverified",
     )},
@@ -392,6 +405,7 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
         "no-close-job", "reach-claim-unreachable", "record-dir-escapes", "run-id-unsafe",
         "script-missing", "subject-declared-write-unattributed", "work-root",
         "research-belt", "untracked-in-merge-landing", "untracked-plan-unreadable",
+        "untrack-spine-unreadable",
     )},
     "test-product-evicted": HEAD_INTEGRITY,
     "pack-read-stall": BOX_DEGRADING,

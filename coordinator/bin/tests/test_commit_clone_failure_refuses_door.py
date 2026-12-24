@@ -1,6 +1,5 @@
-"""A commit clone that cannot be materialised refuses each publisher door with a named error and a
-runnable remediation; no live-tree publisher code runs. Drives the real door files in subprocesses
-against tmp_path trees, injecting the failure inside `commit_clone`."""
+"""A round whose commit cannot be pinned refuses at each publisher door with a named error; no
+working-tree publisher code runs. Drives the real door files in subprocesses against tmp_path trees."""
 
 from __future__ import annotations
 
@@ -20,24 +19,6 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cade
 _BIN = Path(__file__).resolve().parents[1]
 _SHA = "a" * 40
 
-_STUB_COMMIT_CLONE = textwrap.dedent(
-    """
-    from pathlib import Path
-
-    class CommitCloneError(RuntimeError):
-        pass
-
-    def is_commit_clone(root):
-        return False
-
-    def default_cache_root():
-        return Path("unused")
-
-    def materialise_commit_clone(repo_root, sha, cache_root):
-        raise CommitCloneError("injected materialise failure")
-    """
-)
-
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(
@@ -48,38 +29,35 @@ def _git(cwd: Path, *args: str) -> None:
 
 _SENTINEL_PUBLISH = (
     "from pathlib import Path\n"
-    "Path(__file__).resolve().parents[{up}].joinpath({name!r}).write_text('ran')\n"
-)
-_CLONE_STUB = _STUB_COMMIT_CLONE.replace(
-    'raise CommitCloneError("injected materialise failure")',
-    'return Path(__file__).resolve().parents[4] / "clone"',
+    "Path(__file__).resolve().parents[2].joinpath({name!r}).write_text('ran')\n"
 )
 
 
-def _build_door_tree(root: Path, *, commit: bool, clone_stub: bool = False) -> None:
+def _build_door_tree(root: Path, *, commit: bool, loader: bool) -> None:
     bin_dir = root / "coordinator" / "bin"
     (bin_dir / "lib").mkdir(parents=True)
-    (bin_dir / "coordinator-publish.py").write_text(
-        (_BIN / "coordinator-publish.py").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    (bin_dir / "lib" / "commit_clone.py").write_text(_STUB_COMMIT_CLONE, encoding="utf-8")
-    (bin_dir / "publish.py").write_text(
-        _SENTINEL_PUBLISH.format(up=2, name="LIVE_PUBLISH_RAN"), encoding="utf-8"
-    )
+    (bin_dir / "coordinator-publish.py").write_bytes((_BIN / "coordinator-publish.py").read_bytes())
+    if loader:
+        (bin_dir / "lib" / "pinned_source.py").write_bytes((_BIN / "lib" / "pinned_source.py").read_bytes())
+    (bin_dir / "publish.py").write_text(_SENTINEL_PUBLISH.format(name="PINNED_PUBLISH_RAN"), encoding="utf-8")
     _git(root, "init", "-q")
     if commit:
         _git(root, "add", "-A")
         _git(root, "commit", "-q", "-m", "seed")
-    if clone_stub:
-        (bin_dir / "lib" / "commit_clone.py").write_text(_CLONE_STUB, encoding="utf-8")
+    (bin_dir / "publish.py").write_text(_SENTINEL_PUBLISH.format(name="LIVE_PUBLISH_RAN"), encoding="utf-8")
 
 
-def _door_tree(tmp_path_factory, root: Path, *, commit: bool) -> tuple[Path, Path]:
-    """A copy of the session door tree: real coordinator-publish.py, a failing commit_clone, a sentinel publish.py."""
-    key = "door-refusal:commit" if commit else "door-refusal:nocommit"
-    template = template_repo(tmp_path_factory, key, lambda p: _build_door_tree(p, commit=commit))
+def _door_tree(tmp_path_factory, root: Path, *, commit: bool, loader: bool = False) -> Path:
+    """A copy of the session door tree: real coordinator-publish.py, a sentinel publish.py whose
+    working-tree bytes differ from the committed ones."""
+    key = f"door-refusal:commit={commit}:loader={loader}"
+    template = template_repo(tmp_path_factory, key, lambda p: _build_door_tree(p, commit=commit, loader=loader))
     copy_repo(template, root)
-    return root / "coordinator" / "bin" / "coordinator-publish.py", root / "LIVE_PUBLISH_RAN"
+    return root / "coordinator" / "bin" / "coordinator-publish.py"
+
+
+def _ran(root: Path) -> list[str]:
+    return sorted(p.name for p in root.glob("*_PUBLISH_RAN"))
 
 
 def _run_door(door: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -89,74 +67,53 @@ def _run_door(door: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess[
     )
 
 
-def test_coordinator_publish_refuses_when_materialise_fails(tmp_path: Path, tmp_path_factory) -> None:
-    door, sentinel = _door_tree(tmp_path_factory, tmp_path / "tree", commit=True)
+def test_coordinator_publish_refuses_when_no_commit_holds_the_loader(tmp_path: Path, tmp_path_factory) -> None:
+    door = _door_tree(tmp_path_factory, tmp_path / "tree", commit=True)
     proc = _run_door(door, door.parents[2])
     assert proc.returncode != 0, proc.stdout
-    assert "coordinator-publish: refused -- commit clone failed:" in proc.stderr
-    assert "injected materialise failure" in proc.stderr
-    assert "commit_clone.py" in proc.stderr and "materialise" in proc.stderr
-    assert "running this tree" not in proc.stderr
-    assert not sentinel.exists()
+    assert "coordinator-publish: refused -- pinned source failed:" in proc.stderr
+    assert "cannot load pinned_source" in proc.stderr and "nothing ran from the working tree" in proc.stderr
+    assert _ran(door.parents[2]) == []
 
 
 def test_coordinator_publish_refuses_when_the_round_commit_does_not_resolve(
     tmp_path: Path, tmp_path_factory
 ) -> None:
-    door, sentinel = _door_tree(tmp_path_factory, tmp_path / "tree", commit=False)
+    door = _door_tree(tmp_path_factory, tmp_path / "tree", commit=False, loader=True)
     proc = _run_door(door, door.parents[2])
     assert proc.returncode != 0, proc.stdout
-    assert "coordinator-publish: refused -- commit clone failed:" in proc.stderr
+    assert "coordinator-publish: refused -- pinned source failed:" in proc.stderr
     assert "does not resolve to a commit" in proc.stderr
-    assert "commit_clone.py" in proc.stderr
-    assert not sentinel.exists()
+    assert _ran(door.parents[2]) == []
 
 
 def test_coordinator_publish_refuses_an_unresolvable_explicit_commit(tmp_path: Path, tmp_path_factory) -> None:
-    door, sentinel = _door_tree(tmp_path_factory, tmp_path / "tree", commit=True)
+    door = _door_tree(tmp_path_factory, tmp_path / "tree", commit=True, loader=True)
     proc = _run_door(door, door.parents[2], "klabauter", "--commit", _SHA)
     assert proc.returncode != 0, proc.stdout
-    assert "coordinator-publish: refused -- commit clone failed:" in proc.stderr
-    assert not sentinel.exists()
+    assert "coordinator-publish: refused -- pinned source failed:" in proc.stderr
+    assert _ran(door.parents[2]) == []
 
 
 def _build_bare(path: Path) -> None:
     _git(path, "init", "-q", "--bare", "origin.git")
 
 
-def _clone_door_tree(tmp_path_factory, tmp_path: Path) -> tuple[Path, Path, Path]:
-    """A door tree whose materialise succeeds into a sentinel-writing clone, with a bare origin."""
-    template = template_repo(
-        tmp_path_factory, "door-refusal:clone-stub",
-        lambda p: _build_door_tree(p, commit=True, clone_stub=True),
-    )
-    root = copy_repo(template, tmp_path / "tree")
-    clone_bin = tmp_path / "clone" / "coordinator" / "bin"
-    clone_bin.mkdir(parents=True)
-    (clone_bin / "publish.py").write_text(
-        _SENTINEL_PUBLISH.format(up=3, name="CLONE_PUBLISH_RAN"), encoding="utf-8"
-    )
-    bare_tpl = template_repo(tmp_path_factory, "door-refusal:bare-origin", _build_bare)
-    bare = copy_repo(bare_tpl, tmp_path) / "origin.git"
+def test_the_door_hands_off_pinned_without_pushing_the_source_commit(tmp_path: Path, tmp_path_factory) -> None:
+    """The source-commit push lives in publish.py (test_publish_pushes_source_commit_ref); the door only hands off."""
+    door = _door_tree(tmp_path_factory, tmp_path / "tree", commit=True, loader=True)
+    root = door.parents[2]
+    bare = copy_repo(template_repo(tmp_path_factory, "door-refusal:bare-origin", _build_bare), tmp_path) / "origin.git"
     with (root / ".git" / "config").open("a", encoding="utf-8") as cfg:
         cfg.write(f'[remote "origin"]\n\turl = {bare.as_posix()}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
-    return root / "coordinator" / "bin" / "coordinator-publish.py", bare, tmp_path / "CLONE_PUBLISH_RAN"
-
-
-def _bare_refs(bare: Path) -> str:
-    return subprocess.run(
+    proc = _run_door(door, root, "klabauter", "--allow-source-rollback")
+    assert proc.returncode == 0, proc.stderr
+    refs = subprocess.run(
         ["git", "-C", str(bare), "for-each-ref", "--format=%(refname)"], capture_output=True, text=True,
         check=True, **no_console_creationflags(),
     ).stdout
-
-
-def test_the_door_hands_off_without_pushing_the_source_commit(tmp_path: Path, tmp_path_factory) -> None:
-    """The source-commit push lives in publish.py (test_publish_pushes_source_commit_ref); the door only hands off."""
-    door, bare, ran = _clone_door_tree(tmp_path_factory, tmp_path)
-    proc = _run_door(door, door.parents[2], "klabauter", "--allow-source-rollback")
-    assert proc.returncode == 0, proc.stderr
-    assert "refs/heads/publish/" not in _bare_refs(bare)
-    assert ran.exists()
+    assert "refs/heads/publish/" not in refs
+    assert _ran(root) == ["PINNED_PUBLISH_RAN"]
 
 
 _LOAD = textwrap.dedent(
@@ -169,16 +126,14 @@ _LOAD = textwrap.dedent(
     mod = importlib.util.module_from_spec(spec)
     sys.modules["door_under_test"] = mod
     spec.loader.exec_module(mod)
-    cc = mod._commit_clone_module()
 
     def _fail(*a, **k):
-        raise RuntimeError("injected seed failure")
+        raise RuntimeError("injected pin failure")
 
     def _ran(*a, **k):
-        raise AssertionError("live-tree publisher code ran after a clone failure")
+        raise AssertionError("working-tree publisher code ran after a pin failure")
 
-    cc._seed_entries = _fail
-    cc.run_entry_from_clone = _ran
+    mod._pinned_source_for = _fail
     mod._bootstrap_engine = _ran
     """
 )
@@ -186,7 +141,6 @@ _LOAD = textwrap.dedent(
 _PUBLISH_DOOR = _LOAD + textwrap.dedent(
     """
     mod._resolve_round_commit = lambda root, ref: "a" * 40
-    mod._dirty_publisher_paths = lambda root, sha: ["coordinator/bin/publish.py"]
     mod._BOOTSTRAP_DONE = False
     sys.exit(mod._main(["--dry-run"]))
     """
@@ -203,11 +157,11 @@ _PERCOLATE_DOOR = _LOAD + textwrap.dedent(
 @pytest.mark.parametrize(
     ("entry", "driver", "refusal"),
     [
-        ("publish.py", _PUBLISH_DOOR, "publish: refused --"),
-        ("percolate-round.py", _PERCOLATE_DOOR, "percolate-round: refused, nothing staged: commit clone failed:"),
+        ("publish.py", _PUBLISH_DOOR, "publish: refused -- pinned source failed:"),
+        ("percolate-round.py", _PERCOLATE_DOOR, "percolate-round: refused, nothing staged: pinned source failed:"),
     ],
 )
-def test_real_doors_refuse_and_name_the_remediation_script(
+def test_real_doors_refuse_and_run_no_working_tree_code(
     tmp_path: Path, entry: str, driver: str, refusal: str
 ) -> None:
     script = tmp_path / "drive_door.py"
@@ -218,6 +172,5 @@ def test_real_doors_refuse_and_name_the_remediation_script(
     )
     assert proc.returncode != 0, proc.stdout + proc.stderr
     assert refusal in proc.stderr, proc.stderr
-    assert "injected seed failure" in proc.stderr
-    assert "commit_clone.py" in proc.stderr and "materialise" in proc.stderr
-    assert "ran after a clone failure" not in proc.stderr
+    assert "injected pin failure" in proc.stderr
+    assert "ran after a pin failure" not in proc.stderr

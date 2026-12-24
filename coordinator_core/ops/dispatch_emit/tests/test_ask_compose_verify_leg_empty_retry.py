@@ -25,6 +25,15 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _SIZING = "state/sizings/x.yaml"
 
 
+@pytest.fixture(autouse=True)
+def _readable_composed_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assertions read the composed script's formatted text, which the composer minifies past its byte ceiling."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
+
 def _script(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     return compose_ask_script(
@@ -62,6 +71,7 @@ def _drive(
         f"const _manifest = {json.dumps({'ledger_item_ids': ledger_ids, 'withheld_ids': withheld_ids if withheld_ids is not None else []})};\n"
         f"const _gate = {json.dumps(gate or {})}; const _verifyLateIds = []; const _lateIds = []; const _recoveryWithheld = [];\n"
         "const _blockedChunks = []; const _incompleteChunks = []; const _lateUnplanned = []; const _ledgerSc = null;\n"
+        "const _sandboxDischarge = {}; let _emFollowups = [];\n"
         "const _ledgerBlocking = (l) => (l?.items ?? []).filter((i) => i && i.status === 'not_met');\n"
         f"const _verdicts = {json.dumps(verdicts)};\n"
         "let _vMissing = ''; const _asks = [];\n"

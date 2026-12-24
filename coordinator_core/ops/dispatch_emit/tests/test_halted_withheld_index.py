@@ -285,6 +285,29 @@ def test_halted_withheld_strict_reads_the_marker_when_the_fresh_entry_recorded_n
     assert halted_run.halted_withheld_strict(rec) == {"a.py": "marker reason"}
 
 
+def test_a_flush_over_the_cap_drops_past_ttl_rows_and_never_a_row_inside_the_ttl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    def run_id(age: timedelta, n: int) -> str:
+        return f"plan-{(datetime.now(timezone.utc) - age).strftime('%Y%m%dT%H%M%S')}-{n:06x}"
+
+    inside = [run_id(timedelta(hours=1), i) for i in range(3)]
+    past = [run_id(timedelta(days=3), i) for i in range(3, 6)]
+    (tmp_path / ".coordinator-local").mkdir()
+    monkeypatch.setattr(idx, "_CLAIMS_CAP", 4)
+
+    def flush(ids: list) -> list:
+        idx._CLAIM_PENDING[str(tmp_path)] = {r: {"g": []} for r in ids}
+        idx.claims_flush(tmp_path)
+        return list(json.loads((tmp_path / idx._CLAIMS_FILE).read_text(encoding="utf-8")))
+
+    assert flush([*inside, *past]) == [*inside, past[-1]]  # the in-TTL rows are the oldest inserted
+    more = [run_id(timedelta(minutes=5), i) for i in range(6, 9)]
+    assert flush(more) == [*inside, *more]
+
+
 def _settled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(idx, "_SNAPSHOT_SETTLE_NS", -1)
 

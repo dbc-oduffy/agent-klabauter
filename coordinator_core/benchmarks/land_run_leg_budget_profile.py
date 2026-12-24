@@ -1113,18 +1113,39 @@ def seed_measured_blobs(source_root: Path, clone: Path, run_id: str) -> int:
     """Write each `measured-rev.json` blob (the bytes the run's review measured: its own dirty product)
     into the clone's worktree as the run left it, read from `source_root`'s object store; a blob the
     store no longer holds, or a path outside the worktree, is skipped. Returns the files written."""
-    written = 0
     blobs = _json_of(source_root / "state" / "warp" / run_id / "measured-rev.json").get("blobs") or {}
-    for rel, sha in blobs.items():
-        if not isinstance(rel, str) or not isinstance(sha, str) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+    wanted = [
+        (rel, sha) for rel, sha in blobs.items()
+        if isinstance(rel, str) and isinstance(sha, str) and sha.split() == [sha]
+        and not Path(rel).is_absolute() and ".." not in Path(rel).parts
+    ]
+    if not wanted:
+        return 0
+    shas = list(dict.fromkeys(sha for _, sha in wanted))
+    raw = subprocess.run(["git", "cat-file", "--batch"], cwd=str(source_root), capture_output=True,
+                         input=("\n".join(shas) + "\n").encode(),
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    bodies: dict[str, bytes] = {}
+    pos = 0
+    for sha in shas:  # replies come in request order
+        end = raw.find(b"\n", pos)
+        if end < 0:
+            break
+        header = raw[pos:end].split(b" ")
+        pos = end + 1
+        if len(header) != 3:  # `<name> missing` / `<name> ambiguous`: no body follows
             continue
-        shown = subprocess.run(["git", "cat-file", "blob", sha], cwd=str(source_root), capture_output=True,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if shown.returncode != 0:
+        size = int(header[2])
+        if header[1] == b"blob":
+            bodies[sha] = raw[pos:pos + size]
+        pos += size + 1
+    written = 0
+    for rel, sha in wanted:
+        if sha not in bodies:
             continue
         target = clone / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(shown.stdout)
+        target.write_bytes(bodies[sha])
         written += 1
     return written
 

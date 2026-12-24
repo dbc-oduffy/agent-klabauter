@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -66,7 +67,7 @@ def _tally(log: Path) -> dict[str, int]:
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
             sub, rest = _subcommand(json.loads(line))
-            if sub == "diff" and ("--cached" in rest or "--staged" in rest):
+            if sub in ("diff", "diff-index") and ("--cached" in rest or "--staged" in rest):
                 diff_cached += 1
             elif sub == "rev-parse" and "--show-toplevel" in rest:
                 toplevel += 1
@@ -74,7 +75,7 @@ def _tally(log: Path) -> dict[str, int]:
 
 
 def _real_git(args: list[str], cwd: Path, env: dict | None = None):
-    return subprocess.run(
+    return git_setup.run(
         [_REAL_GIT, *args],
         cwd=str(cwd),
         env=env,
@@ -170,7 +171,7 @@ def rig(tmp_path: Path):
 
 
 def _commit(rig, args: list[str]):
-    return subprocess.run(
+    return git_setup.run(
         [_REAL_GIT, "commit", "-q", *args],
         cwd=str(rig.repo),
         env=rig.env,

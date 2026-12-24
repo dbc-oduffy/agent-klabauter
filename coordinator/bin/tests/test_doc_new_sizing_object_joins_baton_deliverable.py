@@ -23,6 +23,7 @@ import sys
 
 import pytest
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -58,8 +59,8 @@ def _run(args, cwd, session_id: str = "test-session-abc123", extra_env=None):
 def repo(tmp_path: Path) -> Path:
     r = tmp_path / "testrepo"
     r.mkdir()
-    subprocess.run(["git", "init", "-q", str(r)], capture_output=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(r)], capture_output=True, **_NO_CONSOLE)
+    git_setup.run(
         [
             "git", "-C", str(r), "-c", "user.email=test@test", "-c", "user.name=Test",
             "commit", "-q", "--allow-empty", "-m", "init",

@@ -28,9 +28,12 @@ PLAN = "docs/plans/2026-10-16-x.md"
 
 def test_marker_omits_plan_and_blocking_unless_given(tmp_path):
     path = write_halt_marker(tmp_path / "rec", halted="refusal", sizing_rel=SIZING)
-    assert json.loads(path.read_text(encoding="utf-8")) == {
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert {k: data[k] for k in ("status", "halted", "sizing_rel")} == {
         "status": "halted", "halted": "refusal", "sizing_rel": SIZING,
     }
+    assert HALT_PLAN_FIELD not in data and HALT_BLOCKING_FIELD not in data
+    assert "blocking_items" not in data and "held_rows" not in data and "refused_paths" not in data
 
 
 def test_marker_writes_plan_and_blocking_when_given(tmp_path):

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_findings_ledger
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops import reverify_base_measure as rbm
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
@@ -33,8 +34,8 @@ def _sha(data: bytes) -> str:
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                         capture_output=True, text=True, check=True)
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
 
 
@@ -81,6 +82,13 @@ def _notes(root, lines):
     return d / rl.NOTES_FILE
 
 
+def _write_base_red_export(path: Path, node: str) -> None:
+    """A measured base export naming `node` red. No tool here measures one: a second tree is never built."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tail = json.dumps({"baseline_export": {"export": "ok", "runner_exit": 1}})
+    path.write_text(f"FAILED {node}\n{tail}\n", encoding="utf-8")
+
+
 def _assert_untouched(root):
     assert (root / "tests" / "test_a.py").read_text(encoding="utf-8") == TEST_RUN
 
@@ -88,7 +96,7 @@ def _assert_untouched(root):
 def test_base_red_id_from_the_cli_file_is_pre_existing(world, monkeypatch):
     root, base = world
     monkeypatch.chdir(root)
-    assert rbm.main(["--sha", base, "--out", "scratch/m.txt", "--", NODE]) == 0
+    _write_base_red_export(root / "scratch" / "m.txt", NODE)
     out = _call(root, base, base_export_path="scratch/m.txt")
     assert out["error"] is None
     assert out["pre_existing"] == [NODE]
@@ -101,7 +109,7 @@ def test_base_red_id_with_a_single_row_deleted_in_the_run_diff_is_pre_existing(w
     root, base = world
     (root / "tests" / "test_a.py").write_text(TEST_RUN_ROW_DELETED, encoding="utf-8")
     monkeypatch.chdir(root)
-    assert rbm.main(["--sha", base, "--out", "scratch/m.txt", "--", NODE]) == 0
+    _write_base_red_export(root / "scratch" / "m.txt", NODE)
     out = _call(root, base, base_export_path="scratch/m.txt")
     assert out["error"] is None
     assert out["pre_existing"] == [NODE]

@@ -35,6 +35,7 @@ import os
 import shutil
 import subprocess
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,7 @@ def _posix(p) -> str:
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 _REPO_TEMPLATE: list[Path] = []
@@ -2422,7 +2423,7 @@ def test_verdict_is_advisory_with_author_mode_off_and_deny_with_it_on_at_every_g
 def test_demoted_cross_repo_verdict_text_is_fact_plus_route(tmp_path):
     from coordinator_core.bash_guards import _write_bump_message as msg
 
-    reason = msg.render_em_message("DoE-claude", "agent-klabauter", tmp_path, "sess")
+    reason = msg.render_em_message("coordinator-content-repo", "agent-klabauter", tmp_path, "sess")
     assert "cross-repo-memo" in reason and "SendMessage" in reason
     assert "refused" not in reason and "guard level" not in reason and "BLOCKED" not in reason
 

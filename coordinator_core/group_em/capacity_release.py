@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import socket
 import time
 from pathlib import Path
 from typing import Iterable, Optional
@@ -135,7 +136,7 @@ def _lookup_holder(gdir: Path, now: float) -> dict:
         return {}
 
 
-def _verify(event, rows, caller, is_gem, is_local, pids, lines, channel) -> Optional[tuple]:
+def _verify(event, rows, caller, is_gem, is_local, pids, lines, channel, run) -> Optional[tuple]:
     """``(reason, extra)`` refusing the release, or None when it may proceed. Runs inside the ledger lock."""
     owners = {s for r in rows for s in (r.get("owner_sid"), r.get("requester_sid")) if isinstance(s, str) and s}
     opens = _open_starts(lines)
@@ -155,8 +156,11 @@ def _verify(event, rows, caller, is_gem, is_local, pids, lines, channel) -> Opti
         if not ends:
             return "remote_unverified", {}
         return (None if is_gem or caller in sessions else ("owner_mismatch", {}))
-    # invariant: any session can post a START line, so it authorizes an END only when no row names an owner.
-    if not is_gem and caller not in (owners or {s.get("session_id") for s in opens}):
+    # invariant: any session can post a START line, so a bare START authorizes an END only when no row names an
+    # owner; a START bound to this run (slot_id == run) that names pids marks its session the executing owner,
+    # who may END whatever the row's owner is. Withdraw never consults this set.
+    executors = {s.get("session_id") for s in opens if s.get("slot_id") == run and s.get("pids")}
+    if not is_gem and caller not in owners | executors | (set() if owners else {s.get("session_id") for s in opens}):
         return "owner_mismatch", {}
     booked = {r["pid"] for r in rows if ca._is_booked(r)}
     if booked and pids and not booked <= set(pids):
@@ -194,7 +198,8 @@ def release(
 
     ``event`` is ``withdraw`` (before START; the caller must be the live Group EM or the row's owner or
     requester) or ``end`` (every known pid gone; the ending session must be the row's owner or
-    requester, the Group EM, or, for a row naming neither, the START line's session). A repeat is ``ok`` True, ``released`` False, ``reason``
+    requester, the Group EM, the session of a START line whose ``slot_id`` is ``run`` and that names pids,
+    or, for a row naming no owner, any START line's session). A repeat is ``ok`` True, ``released`` False, ``reason``
     ``already_absent``. A refusal keeps the ledger bytes: ``not_authorized``, ``started``, ``start_unknown``,
     ``pid_alive``, ``pid_mismatch``, ``end_unverified``, ``owner_mismatch``, ``remote_unverified``,
     ``unknown_box``, ``bad_param`` or ``ledger_unavailable``. ``remaining`` re-reads the box's reservations
@@ -210,7 +215,7 @@ def release(
         return {**reply, "reason": "ledger_unavailable"}
 
 
-def _release(reply, run, box_id, event, pids, caller_sid, holder, home, now, lock_timeout) -> dict:
+def _release(reply, run: str, box_id: str, event, pids, caller_sid, holder, home, now, lock_timeout) -> dict:
     from coordinator_core._settings_home import settings_home
     from coordinator_core.group_em import admission_post, admission_spool, box_registry, fleet_live
 
@@ -224,11 +229,15 @@ def _release(reply, run, box_id, event, pids, caller_sid, holder, home, now, loc
         return {**reply, "reason": "not_authorized"}
     base = Path(home) if home is not None else settings_home()
     gdir = base / "state" / "group-em"
-    folded = box_registry.fold_box_id(box_id)
-    rec = next((r for r in fleet_live.registered_boxes(base) if folded in _names(r)), None)
+    wanted = {box_registry.fold_box_id(box_id), fleet_live._label(box_id)} - {None}
+    host = fleet_live._label(socket.gethostname())
+    local_id = box_registry.local_box_id(base)
+    rec = next((r for r in fleet_live.registered_boxes(base)
+                if wanted & (_names(r) | ({host} if r.get("box_id") == local_id and host else set()))), None)
     if rec is None:
         return {**reply, "reason": "unknown_box"}
-    names, is_local = _names(rec), rec.get("box_id") == box_registry.local_box_id(base)
+    is_local = rec.get("box_id") == local_id
+    names = _names(rec) | ({host} if is_local and host else set())
     ledgers = [ca.grants_path(base)]
     root = Path(str(rec.get("root")))
     if root.is_absolute() and ca.grants_path(root).resolve() != ledgers[0].resolve():
@@ -280,7 +289,7 @@ def _release(reply, run, box_id, event, pids, caller_sid, holder, home, now, loc
                     lines = _admission_lines((channel, admission_spool.spool_path(gdir)), run)
                 except _Unavailable:
                     return finish(False, False, "start_unknown")
-                refusal = _verify(event, rows, caller, is_gem, is_local, pid_list, lines, str(channel))
+                refusal = _verify(event, rows, caller, is_gem, is_local, pid_list, lines, str(channel), run)
                 if refusal is None:
                     for path, body in kept.items():
                         atomic_write_bytes(path, ("".join(ln + "\n" for ln in body)).encode("utf-8"))

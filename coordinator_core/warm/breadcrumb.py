@@ -76,6 +76,7 @@ except ImportError:  # pragma: no cover
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -432,6 +433,9 @@ def write_breadcrumb(
     platform -- so a reader can name what it is holding instead of
     inferring it from the string, without any reader being REQUIRED to
     look (every one of them keys off `pipe` today and still works).
+
+    `python` records the WRITING process's interpreter, so only the server
+    itself may call this.
     """
     if started_at is None:
         started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -445,6 +449,7 @@ def write_breadcrumb(
         "stable_pid_start_epoch": stable_pid_start_epoch,
         "engine_sha": engine_sha,
         "started_at": started_at,
+        "python": sys.executable,
     }
     path = breadcrumb_path(engine_root)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.rollup_derive import main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -24,17 +25,17 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return repo
 
 
 def _commit(repo, message: str) -> str:
     f = repo / "f.txt"
     f.write_text(f.read_text() + "x" if f.exists() else "x")
-    subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "f.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True, **no_console_passthrough_kwargs())
     result = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=repo,
@@ -124,8 +125,8 @@ def test_body_mention_without_trailer_does_not_resolve(git_repo, monkeypatch: py
     )
     _f = git_repo / "f.txt"
     _f.write_text("x")
-    subprocess.run(["git", "add", "f.txt"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "f.txt"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", message], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
 
     rc = main(["dlv-test-id-body-only"])
     captured = capsys.readouterr()
@@ -182,11 +183,11 @@ def test_true_zero_candidates_emits_no_diagnostic(git_repo, monkeypatch: pytest.
 def test_shipped_all_resolving_commits_on_origin_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     bare = tmp_path / "bare_origin.git"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "remote", "add", "origin", str(bare)], cwd=work, check=True, **no_console_passthrough_kwargs())
 
     monkeypatch.chdir(work)
     sha = _commit(work, "resolving commit\n\nResolves: test-artifact-1\n")
@@ -203,11 +204,11 @@ def test_shipped_all_resolving_commits_on_origin_main(tmp_path: Path, monkeypatc
 def test_not_shipped_resolving_commit_ahead_of_origin_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     bare = tmp_path / "bare_origin.git"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "remote", "add", "origin", str(bare)], cwd=work, check=True, **no_console_passthrough_kwargs())
 
     monkeypatch.chdir(work)
     _commit(work, "base commit")
@@ -272,9 +273,9 @@ def test_resolving_shas_batches_one_git_log_call_not_per_candidate(git_repo, mon
 def test_unknown_error_when_origin_main_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """No 'origin' remote at all -> resolvers.main rc=2 -> propagated as unknown-error, not not-shipped."""
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main", str(work)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=work, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=work, check=True, **no_console_passthrough_kwargs())
 
     monkeypatch.chdir(work)
     sha = _commit(work, "resolving commit\n\nResolves: test-artifact-3\n")

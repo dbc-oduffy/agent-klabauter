@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks as ch
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 
 _ENV = {
@@ -27,7 +28,7 @@ SCRIPT = "scratch/warp/run.workflow.mjs"
 def _git(cwd: Path, *args: str) -> None:
     import os
 
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True,
         env={**os.environ, **_ENV}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

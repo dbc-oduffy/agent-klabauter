@@ -43,7 +43,9 @@ import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    AbstractSet, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union,
+)
 
 from coordinator_core import machine_path_leak
 from coordinator_core.attribution import is_exempt_path, scan_added_lines
@@ -447,7 +449,7 @@ def files_present(root: Union[str, Path], paths: Sequence[str]) -> Set[str]:
     base = os.fspath(root)
     by_dir: Dict[str, List[Tuple[str, str]]] = {}
     for p in paths:
-        head, _, name = (p.replace("\\", "/") if os.sep == "\\" else p).rpartition("/")
+        head, _, name = (p.replace(os.sep, "/") if os.sep == "\\" else p).rpartition("/")
         by_dir.setdefault(head, []).append((p, name))
     present: Set[str] = set()
     for head, items in by_dir.items():
@@ -1641,6 +1643,33 @@ def scratch_input_advisory_gate(
         return GateOutcome(passed=True, skipped=True, diagnostics=[])
 
 
+def scratch_citation_gate(
+    worktree_root: Union[str, Path],
+    gate_paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+) -> GateOutcome:
+    """Advisory only, never refuses: at most one diagnostic for the whole commit, joining the copy-call
+    advisory of each landing handoff, decision record or PM flag that cites a scratch file. A deleted
+    path is skipped; any error yields no diagnostic. No spawn."""
+    try:
+        from coordinator_core.session import scratch_citations
+
+        root = Path(worktree_root)
+        texts: List[str] = []
+        for rel in gate_paths:
+            if not scratch_citations.is_decision_record(rel):
+                continue
+            data = read_source(rel)
+            if data is None:
+                continue
+            text = scratch_citations.advisory(rel, data.decode("utf-8", "replace"), root)
+            if text:
+                texts.append(text)
+        return GateOutcome(passed=True, skipped=False, diagnostics=["\n".join(texts)] if texts else [])
+    except Exception:  # noqa: BLE001 -- an advisory never stops a commit
+        return GateOutcome(passed=True, skipped=True, diagnostics=[])
+
+
 _IMPORT_ERROR_NAMES = frozenset(
     {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 )
@@ -1856,12 +1885,19 @@ def _literal_head_commit(root: Union[str, Path]) -> Optional[str]:
     raise _HeadReadError("HEAD does not resolve to a commit")
 
 
-def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: str) -> List[str]:
-    """Paths of every `.py` file in `commit`'s tree whose bytes contain any of `needles`, from one `git grep -l`.
+_IMPORT_GAPS = (b" import", b"  ", b" \t", b" \x0c", b" \\", b"\t", b"\x0c", b"\\")
+_IN_PROCESS_READ_MAX = 32
+
+
+def _head_py_matching(
+    root: Union[str, Path], needles: Sequence[bytes], commit: str, *, pathspecs: Sequence[str] = ()
+) -> List[str]:
+    """Paths of `.py` files in `commit`'s tree (under literal `pathspecs`, if given) holding any of `needles`.
 
     Raises `_HeadReadError` when git fails (exit 1 is git's "no match" and returns `[]`) or its output is malformed."""
+    specs = [f":(literal){spec}" for spec in pathspecs] or ["*.py"]
     proc = run_git(
-        ["grep", "--threads=1", "-l", "-z", "-a", "-F", "-f", "-", commit, "--", "*.py"], cwd=str(root), binary=True,
+        ["grep", "--threads=1", "-l", "-z", "-a", "-F", "-f", "-", commit, "--", *specs], cwd=str(root), binary=True,
         input=b"\n".join(needles) + b"\n", env=_literal_object_env(),
     )
     if proc.returncode not in (0, 1) or proc.timed_out or proc.stderr:
@@ -1875,7 +1911,47 @@ def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: 
         if not raw.startswith(prefix) or b"\n" in raw:
             raise _HeadReadError("`git grep -l HEAD` printed an unreadable path")
         paths.append(raw[len(prefix):].decode("utf-8", "surrogateescape"))
-    return paths
+    return [path for path in paths if path.endswith(".py")]
+
+
+def _spine_head_blobs(
+    root: Union[str, Path], common: Path, tree_sha: str, paths: Sequence[str]
+) -> Iterator[Tuple[str, str, bytes]]:
+    """`(path, sha, bytes)` of each of `paths` under `tree_sha`, read in-process."""
+    spine = read_tree_spine(root, paths, root_tree_sha=tree_sha) if paths else {}
+    if spine is None:
+        raise _HeadReadError("HEAD tree could not be enumerated")
+    for path in paths:
+        parent, _, leaf = path.rpartition("/")
+        entry = spine.get(parent, {}).get(leaf)
+        if entry is None or entry[0] in (0o40000, 0o160000):
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        obj = read_object(common, entry[1])
+        if obj is None or obj[0] != "blob":
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        yield path, entry[1], obj[1]
+
+
+def _batch_head_blobs(root: Union[str, Path], commit: str, paths: Sequence[str]) -> Iterator[Tuple[str, str, bytes]]:
+    """`(path, sha, bytes)` of each of `paths` in `commit`, from one `git cat-file --batch`."""
+    request = b"".join(f"{commit}:{path}\n".encode("utf-8", "surrogateescape") for path in paths)
+    proc = run_git(["cat-file", "--batch"], cwd=str(root), binary=True, input=request, env=_literal_object_env())
+    if proc.returncode != 0 or proc.timed_out or proc.stderr:
+        raise _HeadReadError(f"`git cat-file --batch` exited {proc.returncode}{' (timed out)' if proc.timed_out else ''}")
+    out, pos = proc.stdout_bytes, 0
+    for path in paths:
+        end = out.find(b"\n", pos)
+        header = out[pos:end].split(b" ") if end >= 0 else []
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        sha = header[0].decode("ascii", "replace")
+        start, stop = end + 1, end + 1 + int(header[2])
+        if not _COMMIT_SHA_RE.fullmatch(sha) or out[stop:stop + 1] != b"\n":
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        yield path, sha, out[start:stop]
+        pos = stop + 1
+    if pos != len(out):
+        raise _HeadReadError("`git cat-file --batch` printed more replies than asked")
 
 
 def _closure_advisory_deadline() -> str:
@@ -1892,11 +1968,11 @@ def _removed_names_dangling(
 ) -> Optional[str]:
     """Report each landed-tree `.py` outside `candidates` that imports a name a changed module drops at HEAD.
 
-    Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed; the importers are
-    found by one `git grep -l` over HEAD (the only spawn, none when no name is removed); importer bytes are read
-    in-process from HEAD's tree and parsed once per blob sha (unchanged files equal HEAD).
+    Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed. Importers are found
+    by module, never by removed name (one `git grep -l`, plus one over the changed package dirs), and read
+    in-process, or by one `git cat-file --batch` above `_IN_PROCESS_READ_MAX`.
     Returns an `import_closure_gate: advisory: ...` diagnostic when the check could not decide (a failed HEAD
-    read, or `_IMPORT_CLOSURE_DEADLINE_SECONDS` exceeded between importer reads or parses), else None."""
+    read, or `_IMPORT_CLOSURE_DEADLINE_SECONDS` exceeded after the search, reads or parses), else None."""
     deadline = time.monotonic() + _IMPORT_CLOSURE_DEADLINE_SECONDS
     try:
         commit = _literal_head_commit(worktree_root)
@@ -1932,40 +2008,39 @@ def _removed_names_dangling(
         if not removed:
             return None
         skip = set(candidates)
-        names_b = sorted({n.encode("utf-8") for _rel, names in removed.values() for n in names})
-        tokens = sorted({parts[-1].encode("utf-8") for parts in removed if parts})
-        # `from . import n` carries no module token; a removed package `__init__` keeps the encoding/lead-byte
-        # needles, and every importer under that package dir stays a candidate.
-        pkg_dirs = tuple(f"{'/'.join(parts)}/" for parts, (rel, _g) in removed.items() if rel.endswith("/__init__.py"))
-        needles = sorted({*names_b, *tokens})
+        modules = [
+            (parts[-1].encode("utf-8"), f"{'/'.join(parts)}/" if rel.endswith("/__init__.py") else None,
+             tuple(n.encode("utf-8") for n in names))
+            for parts, (rel, names) in removed.items() if parts
+        ]
+        needles = sorted({leaf + gap for leaf, _pkg, _names in modules for gap in _IMPORT_GAPS})
+        found = set(_head_py_matching(worktree_root, needles, commit)) if needles else set()
+        pkg_dirs = sorted({pkg for _leaf, pkg, _names in modules if pkg})
         if pkg_dirs:
-            needles.extend([b"coding", *(bytes([lead]) for lead in range(0xC2, 0xF5))])
-        grepped = [p for p in _head_py_matching(worktree_root, needles, commit) if p not in skip]
-        blob_spine = read_tree_spine(worktree_root, grepped, root_tree_sha=tree_sha) if grepped else {}
-        if blob_spine is None:
-            raise _HeadReadError("HEAD tree could not be enumerated")
+            # `from . import n` names no module; every bare relative import ends its dots in one of these.
+            dotted = [b"." + gap for gap in _IMPORT_GAPS] + [b".import"]
+            found.update(_head_py_matching(worktree_root, dotted, commit, pathspecs=pkg_dirs))
+        if time.monotonic() > deadline:
+            return _closure_advisory_deadline()
+        grepped = sorted(found - skip)
+        if len(grepped) > _IN_PROCESS_READ_MAX:
+            blobs = _batch_head_blobs(worktree_root, commit, grepped)
+        else:
+            blobs = _spine_head_blobs(worktree_root, common, tree_sha, grepped)
         importers: List[Tuple[str, str, bytes]] = []
-        for path in grepped:
+        for path, sha, source in blobs:
             if time.monotonic() > deadline:
                 return _closure_advisory_deadline()
-            parent, _, leaf = path.rpartition("/")
-            entry = blob_spine.get(parent, {}).get(leaf)
-            if entry is None or entry[0] in (0o40000, 0o160000):
-                raise _HeadReadError(f"importer blob could not be read: {path}")
-            obj = read_object(common, entry[1])
-            if obj is None or obj[0] != "blob":
-                raise _HeadReadError(f"importer blob could not be read: {path}")
-            source = obj[1]
             if b"import" not in source:
                 continue
-            # A `from <module> import <name>` names the module's leaf; only `from . import` does not, and
-            # those importers sit under the removed package's dir.
-            if not (any(t in source for t in tokens) or path.startswith(pkg_dirs)):
-                continue
             # Without a literal removed name only identifier normalization or a non-UTF-8 encoding can spell it.
-            if not any(n in source for n in names_b) and source.isascii() and b"coding" not in source:
-                continue
-            importers.append((path, entry[1], source))
+            opaque = not source.isascii() or b"coding" in source
+            if any(
+                (leaf in source or (pkg is not None and path.startswith(pkg)))
+                and (opaque or any(n in source for n in names))
+                for leaf, pkg, names in modules
+            ):
+                importers.append((path, sha, source))
     except (_HeadReadError, OSError, ValueError) as exc:
         return (f"import_closure_gate: advisory: HEAD could not be read ({exc}); names removed by this commit "
                 f"were not checked against unchanged importers")

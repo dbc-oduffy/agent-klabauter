@@ -303,11 +303,45 @@ def test_main_install_reaps_with_the_injected_ps_and_kill(monkeypatch, tmp_path)
     assert rc == 0 and killed == [401] and "relay sessions reaped: 1 orphaned, 0 on replaced code" in buf.getvalue()
 
 
+_STORE_READER = """import json
+from pathlib import Path
+
+EXIT_OK, EXIT_NOT_FOUND = 0, 1
+
+
+def _dead_repo_path(key, val):
+    return False
+
+
+def resolve_one(key, layers=None):
+    path = Path(__file__).with_name("store.json")
+    store = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return (0, store[key]) if key in store else (1, None)
+"""
+
+
+class _Store(dict):
+    """A registry the spawned `set` writes and the in-process reader stub sees."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.publish()
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.publish()
+
+    def publish(self):
+        bin_dir = Path(os.environ.get("COORDINATOR_SETTINGS_HOME", "")) / "bin"
+        if (bin_dir / "_machine_local.py").is_file():
+            (bin_dir / "store.json").write_text(json.dumps(self), encoding="utf-8")
+
+
 class _PairBox:
     """Fake subprocess.run for --pair: ssh -G, _machine_local get and set, and ssh-keygen. An `op` argv is a test failure."""
 
     def __init__(self, store=None):
-        self.store, self.calls = dict(store or {}), []
+        self.store, self.calls = _Store(store or {}), []
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
@@ -336,7 +370,7 @@ def _pair_home(monkeypatch, tmp_path, reader=True):
     home = tmp_path / "sh"
     (home / "bin").mkdir(parents=True)
     if reader:
-        (home / "bin" / "_machine_local.py").write_text("# stub\n", encoding="utf-8")
+        (home / "bin" / "_machine_local.py").write_text(_STORE_READER, encoding="utf-8")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     return home
 

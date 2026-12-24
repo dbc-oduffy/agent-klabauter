@@ -279,6 +279,7 @@ FULL_EXEMPT_BOUNDS = {
         ("connect_loopback", "socket.create_connection", "timeout"),
         ("enqueue", "_connect", "_HANDSHAKE_TIMEOUT_S"),
         ("submission_state", "_connect", "0.2"),
+        ("thread_busy", "_connect", "_HANDSHAKE_TIMEOUT_S"),
     },
     "agent_pipe/live.py": {("find_live", "run", "_TIMEOUT_S")},
     "codex_runner/agy.py": {
@@ -310,6 +311,7 @@ FULL_EXEMPT_BOUNDS = {
         ("run_agent", "_run_admitted", "stall_window_s"),
         ("run_agent", "run_agent", "remaining"),
         ("run_agent", "run_agent", "rem"),
+        ("run_agent", "run_agent", "empty_remaining"),
         ("_run_admitted", "proc.communicate", "remaining()"),
     },
 }

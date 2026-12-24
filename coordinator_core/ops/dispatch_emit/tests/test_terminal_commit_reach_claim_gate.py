@@ -8,6 +8,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import reach_claims, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import DELIVERY_NOTE_DIR
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (
+    assert_only_run_records_landed,
     _REVIEWED,
     _SID,
     RUN,
@@ -52,7 +53,7 @@ def test_an_unreachable_claim_refuses_with_head_unmoved_and_the_token_released(t
     assert out["committed"] is False
     assert out["refused"] == reach_claims.REACH_CLAIM_REFUSED
     assert out["reach_claims"]["unreachable"] and out["reach_claims"]["checked"] == 1
-    assert _git(tree, "rev-parse", "HEAD") == before
+    assert_only_run_records_landed(tree, before)
     assert run_token.admits(tree, RUN, token, "run.mjs") is True
 
 

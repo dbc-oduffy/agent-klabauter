@@ -10,6 +10,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "run_engine_module.py"
 PROBE = "import json,os,sys;print(json.dumps([__name__,sys.argv,os.environ.get('PYTHONPATH'),os.environ.get('COORDINATOR_ENGINE_ROOT')]))\n"
+KEY = "repos.agent_klabauter"
 
 
 @pytest.fixture()
@@ -47,24 +48,40 @@ def test_invalid_root_refused(root):
 
 def test_dash_resolves_from_env_root(root):
     done = subprocess.run([sys.executable, str(SCRIPT), "-", "enginepkg.probe"], capture_output=True, text=True,
-                          env=_env(COORDINATOR_ENGINE_ROOT=str(root)))
+                          env=_env(COORDINATOR_ENGINE_ROOT=str(root)), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)[0] == "__main__"
 
 
 def test_dash_unresolved_refuses_with_machine_local_text(root, tmp_path):
-    empty_bin = tmp_path / "emptybin"
-    empty_bin.mkdir()
+    empty_home = tmp_path / "emptyhome"
+    empty_home.mkdir()
     code = (
         "import importlib.util as u,sys;u.find_spec=lambda n,*a:None;"
         f"sys.argv=['x','-','enginepkg.probe'];sys.path.insert(0,{str(SCRIPT.parent)!r});"
         "import run_engine_module as r;r.main(sys.argv[1:])"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          env=_env(PATH=str(empty_bin)))
+    env = _env(COORDINATOR_SETTINGS_HOME=str(empty_home), CLAUDE_HOME=str(empty_home))
+    for name in ("MACHINE_LOCAL_IMPL", "MACHINE_LOCAL_REGISTRY_DIR", "CLAUDE_CONFIG_DIR", "REPO_" + KEY.partition(".")[2].upper()):
+        env.pop(name, None)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0
     assert "coordinator engine root unresolved for enginepkg.probe" in done.stderr
-    assert "machine-local set repos.agent_klabauter" in done.stderr
+    assert f"machine-local set {KEY}" in done.stderr
+
+
+def test_dash_refuses_when_the_launcher_ships_without_the_registry_helper(tmp_path):
+    lone = tmp_path / "lone" / "run_engine_module.py"
+    lone.parent.mkdir()
+    lone.write_bytes(SCRIPT.read_bytes())
+    code = (
+        "import importlib.util as u,sys;u.find_spec=lambda n,*a:None;"
+        f"sys.path.insert(0,{str(lone.parent)!r});"
+        "import run_engine_module as r;r.main(['-','enginepkg.probe'])"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode != 0
+    assert "coordinator engine root unresolved for enginepkg.probe" in done.stderr
 
 
 def test_missing_args_usage():
@@ -79,7 +96,7 @@ def test_command_invariant_under_extra_bash_split(root, splits):
     command = " ".join(shlex.quote(p) for p in [*paths, "enginepkg.probe", "x"])
     for _ in range(splits - 1):
         command = " ".join(shlex.split(command))
-    done = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, env=_env())
+    done = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, env=_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     assert "NameError" not in done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1])[0] == "__main__"

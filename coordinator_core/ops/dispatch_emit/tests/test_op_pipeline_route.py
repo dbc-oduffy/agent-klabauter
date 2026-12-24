@@ -41,14 +41,15 @@ def stubs(monkeypatch, tmp_path):
             raise PipelineEmitRefused(["bad token {{x}}"])
         return schedule
 
-    def compose(m, inputs, s, *, run_id, agent_type_host):
+    def compose(m, inputs, s, *, run_id, agent_type_host, **_kwargs):
         seen["run_id"] = run_id
         return _SCRIPT
 
     monkeypatch.setitem(sys.modules, f"{_PKG}.pipeline_manifest",
                         types.SimpleNamespace(load_manifest=load_manifest, validate=validate))
     monkeypatch.setitem(sys.modules, f"{_PKG}.pipeline_compose",
-                        types.SimpleNamespace(compose_pipeline_script=compose))
+                        types.SimpleNamespace(compose_pipeline_script=compose,
+                                              resolve_research_belts=lambda *a, **k: None))
     content = tmp_path / "doe-content"
     monkeypatch.setattr(op_module, "read_content_root", lambda: "doe")
     monkeypatch.setattr(op_module, "content_root_for", lambda _root: content)
@@ -88,14 +89,15 @@ def test_defaults_are_unique_per_run_and_under_the_warp_dir(stubs, tmp_path):
     assert first["run_id"] != second["run_id"]
     assert first["run_id"].startswith("pipeline-structured-")
     assert Path(first["path"]) == (tmp_path / "scratch/warp" / f"{first['run_id']}.workflow.mjs").resolve()
-    assert first["scratch_dir"] == f"scratch/warp/{first['run_id']}"
+    assert first["scratch_dir"] == (tmp_path / "scratch/warp" / first["run_id"]).as_posix()
     assert first["fire_args"] == {"repoRoot": tmp_path.as_posix()}
 
 
 def test_caller_scratch_dir_is_guarded_under_the_root(stubs, tmp_path):
     reply = _dispatch_emit(_params(tmp_path, scratch_dir="state/mine"))
-    assert reply["scratch_dir"] == "state/mine"
-    assert stubs["inputs"].scratch_dir == "state/mine"
+    want = (tmp_path / "state/mine").as_posix()
+    assert reply["scratch_dir"] == want
+    assert stubs["inputs"].scratch_dir == want
 
     with pytest.raises(op_module.PathEscapeError):
         _dispatch_emit(_params(tmp_path, scratch_dir="../elsewhere"))
@@ -105,7 +107,7 @@ def test_inputs_carry_brief_subjects_and_flags(stubs, tmp_path):
     (tmp_path / "brief.md").write_text("research X", encoding="utf-8")
     _dispatch_emit(_params(tmp_path, subjects=["a"], flags={"depth": "deep"}))
     inputs = stubs["inputs"]
-    assert (inputs.brief, inputs.subjects, dict(inputs.flags)) == ("brief.md", ("a",), {"depth": "deep"})
+    assert (inputs.brief, inputs.subjects, dict(inputs.flags)) == ((tmp_path / "brief.md").as_posix(), ("a",), {"depth": "deep"})
 
 
 @pytest.mark.parametrize(

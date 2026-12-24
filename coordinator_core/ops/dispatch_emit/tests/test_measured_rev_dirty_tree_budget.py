@@ -8,6 +8,7 @@ import builtins
 import collections
 import io
 import os
+import time
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_run_record_opens_do_not_grow_with_measured_paths(warmed, monkeypatch):
 def _halted_run(root, idx, halted_run, name: str, declared: list) -> object:
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    run_id = f"warp-{name}-20260101T000000-aaaaaa"
+    run_id = f"warp-{name}-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-aaaaaa"
     rdir = record_dir(root, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
     (rdir / "manifest.json").write_text(

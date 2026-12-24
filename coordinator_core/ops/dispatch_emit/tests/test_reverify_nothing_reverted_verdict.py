@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_compose import _test_verdict_empty_halt_js
+from coordinator_core.ops.dispatch_emit.ask_compose import _TEST_RAN_FN, _TEST_RAN_JS, _test_verdict_empty_halt_js
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,6 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _PROGRAM = """
 const _TEST_GUARD = true;
 let _halted = null, _runId = 'r', _testResult = null;
+const %s = () => %s;
 %s
 %s
 console.log(JSON.stringify(_halted));
@@ -26,7 +27,7 @@ def _run(reverify: str | None) -> dict:
     decl = "" if reverify is None else f"let _reviewReverify = {reverify};"
     body = _test_verdict_empty_halt_js("state/sizings/x.yaml").replace("TEST_GUARD", "_TEST_GUARD")
     out = subprocess.run(
-        [shutil.which("node"), "-"], input=_PROGRAM % (decl, body), capture_output=True, text=True,
+        [shutil.which("node"), "-"], input=_PROGRAM % (_TEST_RAN_FN, _TEST_RAN_JS, decl, body), capture_output=True, text=True,
         check=True, **no_console_creationflags(),
     ).stdout.strip()
     return json.loads(out)

@@ -35,6 +35,7 @@ from coordinator_core.ops.crossrepo_closure_status import (
     collect_memo_records,
     compute_closure_status,
 )
+from coordinator_core.testing import git_setup
 
 import pytest
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -71,12 +72,12 @@ def _entry(commitments_dir: Path, entry_id: str, *, memo_ref: str, status: str, 
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "T"], cwd=root, check=True, **no_console_passthrough_kwargs())
     (root / "seed.txt").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "seed.txt"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "seed.txt"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
 
 
 def test_ledger_entries_listed_flat_sharded_and_moved(tmp_path: Path) -> None:

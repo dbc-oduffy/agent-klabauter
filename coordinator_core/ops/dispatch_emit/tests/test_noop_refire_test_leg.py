@@ -77,8 +77,9 @@ def test_a_plan_file_still_reads_its_own_spine(world) -> None:
     assert dispatch_test_leg._plan_test_targets(root / PLAN_REL) == [TEST_PATH]
 
 
-def test_the_refusal_for_a_spineless_manifest_names_the_plan_tests_never_no_slices(world) -> None:
+def test_the_refusal_for_a_spineless_manifest_names_the_plan_tests_never_no_slices(world, monkeypatch) -> None:
     root, run, sha = world
+    monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, p, t: {"status": "pass", "tests_run": 0})
     with pytest.raises(CallerFacingValidationError) as err:
         dispatch_test_leg._test_leg(
             {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": sha, "wait": True}, repo_root=root / ".git"
@@ -156,7 +157,7 @@ def test_the_production_test_leg_op_runs_the_matched_head_leg_and_returns_its_ve
     assert json.loads((run / "test-leg.json").read_text(encoding="utf-8"))["tests_run"] == 3
 
 
-def test_a_dirty_test_file_or_a_zero_test_leg_keeps_the_typed_refusal(world, monkeypatch) -> None:
+def test_a_zero_test_leg_keeps_the_typed_refusal_and_a_dirty_test_file_is_measured_as_it_stands(world, monkeypatch) -> None:
     root, run, _ = world
     base = _git(root, "rev-parse", "HEAD")
     _commit_test_file(root)
@@ -164,13 +165,16 @@ def test_a_dirty_test_file_or_a_zero_test_leg_keeps_the_typed_refusal(world, mon
     monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, p, t: {"status": "pass", "tests_run": 0})
     with pytest.raises(CallerFacingValidationError) as err:
         dispatch_test_leg._test_leg(params, repo_root=root / ".git")
-    assert "matched-head leg: the matched-head leg measured no test" in str(err.value)
+    assert "the scoped test leg did not complete (the matched-head leg measured no test)" in str(err.value)
     (root / TEST_PATH).write_text("changed\n", encoding="utf-8")
+    assert not (run / "test-leg.json").exists()
     ran: list = []
-    monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, p, t: ran.append(t) or {"tests_run": 1})
-    with pytest.raises(CallerFacingValidationError) as err2:
-        dispatch_test_leg._test_leg(params, repo_root=root / ".git")
-    assert ran == [] and "does not match HEAD" in str(err2.value) and not (run / "test-leg.json").exists()
+    green = {"status": "pass", "status_after": "pass", "tests_run": 1, "tests_failed": 0, "failing": []}
+    monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, p, t: ran.append(t) or dict(green))
+    assert dispatch_test_leg._test_leg(params, repo_root=root / ".git")["verdict"] == "APPROVED"
+    assert ran == [[TEST_PATH]]
+    recorded = json.loads((run / "test-leg.json").read_text(encoding="utf-8"))
+    assert recorded["tested_blobs"][TEST_PATH] == _git(root, "hash-object", TEST_PATH)
 
 
 def test_review_prep_reports_a_test_leg_refusal_as_that_refusal_not_no_slices() -> None:

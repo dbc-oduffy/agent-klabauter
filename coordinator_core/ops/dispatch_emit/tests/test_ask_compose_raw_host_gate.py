@@ -74,8 +74,12 @@ def submitted(repo, monkeypatch):
     from coordinator_core.ops.workflow_fire import authority
     from coordinator_core.session import host_session_registry
     sid = "11111111-2222-3333-4444-555555555555"
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
-    monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
+    for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID", "CODEX_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", sid)
+    monkeypatch.setattr(authority, "caller_principal",
+                        lambda *a: authority.Principal(sid, "em", {"CODEX_THREAD_ID": sid}))
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7, "provider": "codex", "role": "em"})
     monkeypatch.setattr(psutil, "Process", lambda p: type("P", (), {"cmdline": lambda self: ["node", "codex.js"]})())
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **kw: started.append((a, kw)) or {"fire_id": "offline"})
@@ -90,27 +94,30 @@ def submitted(repo, monkeypatch):
     assert "fire_error" not in result, result
     assert result["fire"]["fire_id"] == "offline" and len(started) == 1
     assert started[0][1]["caller_session_id"] == sid
-    deferred = Path(result["script_path"]).read_text(encoding="utf-8")
-    params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", deferred, re.M)[1])
-    params = json.loads(Path(params_file).read_text())
-    params.pop("_relay_expect", None)
-    return repo, result, params
+    return repo, result
+
+
+def _start_wrapper(root, run_id, run_script, fire_args):
+    """The production direct-start script of an emitted run."""
+    from coordinator_core.hooks import submit_engine_ask
+
+    return submit_engine_ask.write_direct_start_script(root, run_id, run_script.relative_to(root).as_posix(), fire_args)
 
 
 @pytest.fixture
 def emitted(submitted):
-    from coordinator_core.hooks import submit_engine_ask
-    repo, _, params = submitted
-    actual = submit_engine_ask._default_emit(params, repo)
-    start = minted_run.start_args(repo, actual["run_id"])
+    repo, result = submitted
+    start = minted_run.start_args(repo, result["run_id"])
     assert start["fire_args"]["runToken"]
-    return repo / actual["path"], start["fire_args"], repo, actual
+    script = Path(result["script_path"])
+    actual = {"path": script.relative_to(repo).as_posix(), "run_id": result["run_id"], "sha256": result["sha256"]}
+    return script, start["fire_args"], repo, actual
 
 
 def observe(emitted, tmp_path, replies, verdict, *, depth=0, token=True, deferred=False):
     script, args, root, actual = emitted
     if deferred:
-        script, = root.glob("scratch/warp/defer-*.workflow.mjs")
+        script = _start_wrapper(root, actual["run_id"], script, args)
         args = {}
     if not token:
         args = {**args, "runToken": None}
@@ -138,7 +145,6 @@ const running = executeWorkflow(fs.readFileSync(input.script, 'utf8'), (p, o) =>
 }, () => {}, input.args, {depth:input.depth, cwd: input.root, scriptPath: input.script,
   engineOp: async (op, params) => {
     calls.push({op, params});
-    if (op === 'dispatch.emit' && input.deferred) return input.actual;
     if (op === 'sizing.assemble_scouted') return input.replies.shift();
     if (op === 'gate.host_run') {
       gateEntered(); await paused;
@@ -155,8 +161,7 @@ console.log(JSON.stringify({calls, before, briefs, first}));
 """, encoding="utf-8")
     data = tmp_path / "input.json"
     data.write_text(json.dumps({"runtime": str(runtime), "script": str(script), "args": args,
-                                "root": str(root), "replies": replies, "verdict": verdict, "depth": depth,
-                                "deferred": deferred, "actual": actual}))
+                                "root": str(root), "replies": replies, "verdict": verdict, "depth": depth}))
     node = shutil.which("node")
     if not node:
         pytest.skip("node unavailable")
@@ -250,19 +255,16 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     import threading
     from types import SimpleNamespace
 
-    from coordinator_core.hooks import submit_engine_ask
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}), encoding="utf-8")
-    root, submission, emit_params = submitted
+    root, submission = submitted
     run_id = submission["run_id"]
     root_script = root / "scratch" / "warp" / (run_id + ".workflow.mjs")
+    script = root_script
+    args = minted_run.start_args(root, run_id)["fire_args"]
     if deferred:
-        script = Path(submission["script_path"])
+        script = _start_wrapper(root, run_id, root_script, args)
         args = {}
-    else:
-        actual = submit_engine_ask._default_emit(emit_params, root)
-        script = root / actual["path"]
-        args = minted_run.start_args(root, run_id)["fire_args"]
     artifacts = tmp_path / "native-artifacts"
     artifacts.mkdir()
     (artifacts / "start").touch()
@@ -275,7 +277,7 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     record_path.write_text(json.dumps(record))
     entered, release = threading.Event(), threading.Event()
     agents, requests, stage_requests = [], [], []
-    briefs = []
+    briefs, consumed = [], []
     reply = assembled(resume_plan="docs/plans/SCOUT-DECOY.md", resume_rows=["DECOY"])
     replies = [reply]
     if case == "unknown":
@@ -318,6 +320,8 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         return SimpleNamespace(returncode=0)
 
     def worker(prompt, options, **kwargs):
+        if options["label"] == "falsifier":
+            return {}
         agents.append(options["label"])
         if options["label"] in {"size", "size-retry", "size-reword"}:
             def expand(match):
@@ -336,6 +340,7 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
             assert verdict["resume_plan"] in carried and "SCOUT-DECOY" not in carried
         else:
             assert (verdict.get("halt") or verdict["stage_reply"])["reason" if verdict.get("halt") else "error"] in carried
+        consumed.append(options["label"])
         raise RuntimeError("offline boundary after actual verdict consumed")
 
     monkeypatch.setattr(headless.shutil, "which", lambda name, *a, **kw: "offline-claude" if name == "claude" else original_which(name, *a, **kw))
@@ -367,8 +372,8 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         assert [r["params"].get("plan_path") for r in stage_requests] == [verdict["resume_plan"]], stage_requests
         assert "stage refused: offline stage" in result["error"], result
     else:
-        assert len(agents) == len(expected_agents) + 1, result
-        assert "offline boundary after actual verdict consumed" in result["error"], result
+        assert agents[:len(expected_agents)] == expected_agents, result
+        assert consumed[:1] == agents[len(expected_agents):][:1] != [], result
     if deferred:
         current = json.loads(record_path.read_text())
         assert current["script_path"] == str(script)
@@ -382,17 +387,18 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         assert secret
         for directory in (artifacts, root / "scratch"):
             for artifact in directory.rglob("*"):
-                if artifact.is_file():
+                if artifact.is_file() and artifact != script:
                     assert secret.encode() not in artifact.read_bytes(), artifact
+        assert secret.encode() in script.read_bytes()  # only the direct-start script carries the token
 
 
 def test_native_nested_wrapper_cannot_promote_its_emitted_child(emitted, tmp_path):
     out = observe(emitted, tmp_path, [assembled()], HALT, deferred=True)
-    assert any(c.get("op") == "dispatch.emit" for c in out["calls"])
-    assert len([c for c in out["calls"] if c.get("op") == "gate.host_run"]) == 0, {
+    assert out["briefs"], out  # the emitted child ran
+    assert not any(c.get("op") == "gate.host_run" for c in out["calls"]), {
         "operations": [c.get("op") or c.get("agent") for c in out["calls"]],
-        "scout_asks_worker_gate": "dispatch.ask_gate" in out["briefs"][0]["text"],
     }
+    assert "dispatch.ask_gate" in out["briefs"][0]["text"]
 
 
 @pytest.mark.parametrize("damage", ["caller", "run", "digest", "receipt", "spent"])
@@ -443,8 +449,8 @@ def test_emit_broker_never_serializes_live_fire_args(emitted, tmp_path, monkeypa
 def test_native_deferred_chain_uses_host_adoption_only_for_initial_root(emitted, tmp_path):
     from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 
-    _, _, root, actual = emitted
-    wrapper, = root.glob("scratch/warp/defer-*.workflow.mjs")
+    script, args, root, actual = emitted
+    wrapper = _start_wrapper(root, actual["run_id"], script, args)
     child = tmp_path / "chained.workflow.mjs"
     child.write_text("export const meta = {}; return {done: true};", encoding="utf-8")
     source = "export const meta = {}; return " + json.dumps({
@@ -463,7 +469,6 @@ const result = await executeWorkflow(fs.readFileSync(input.wrapper, 'utf8'),
   () => {throw new Error('unexpected worker');}, () => {}, {}, {
     cwd: input.root, scriptPath: input.wrapper, hostWorkflow: true,
     engineOp: async (op) => {
-      if (op === 'dispatch.emit') return input.actual;
       if (op !== 'workflow.host_start' || ++starts !== 1) throw new Error('unexpected host adoption');
       return {source: input.source, script_path: input.actual.path, args: {},
         script_sha256: createHash('sha256').update(input.source).digest('hex')};
@@ -482,4 +487,5 @@ console.log(JSON.stringify({starts, result}));
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     observed = json.loads(completed.stdout)
     assert observed["starts"] == 1
-    assert observed["result"]["done"] is True
+    assert observed["result"]["status"] == "chain_handoff", observed
+    assert observed["result"]["chain_script_path"] == str(child)

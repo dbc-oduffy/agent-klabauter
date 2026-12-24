@@ -182,7 +182,7 @@ def _touch_record(root: Path, run_id: str, rels: Sequence[str]) -> None:
     session_core.init(SESSION, cwd=str(root))
     sink = touch_record.sink_path(session_dir_for(root / ".git", SESSION))
     for rel in rels:
-        session_scope.touch(SESSION, rel, cwd=str(root))
+        session_scope.touch(SESSION, rel, cwd=str(root), kind="w")
         touch_record.append_event(
             sink, session_id=SESSION, agent_id=None, verb="T", path=rel,
             content_hash=touch_record.compute_content_hash(root / rel), kind="w",

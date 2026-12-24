@@ -150,6 +150,11 @@ def _submit(tmp_path: Path, **extra) -> dict:
 )
 def test_engine_ask_submit_names_the_runner_to_the_emit(tmp_path, monkeypatch, seen, env_vars, extra, headless_runner) -> None:
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(env_vars))
+    family = extra["caller"].removesuffix("-em")
+    monkeypatch.setattr(
+        "coordinator_core.ops.engine_ask_submit._interactive_em_family",
+        lambda repo_root, claimed=None: ("sess-1", family),
+    )
     _submit(tmp_path, **extra)
     assert seen and seen[-1]["queue_fire"]["headless_runner"] is headless_runner
 

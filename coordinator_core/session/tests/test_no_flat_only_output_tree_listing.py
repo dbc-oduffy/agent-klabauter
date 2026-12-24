@@ -156,6 +156,7 @@ _MONTH_TEXT = re.compile(r"\\d\{4\}-\\d\{2\}|\[0-9\]\[0-9\]|\[0-9\]\{4\}|\*\*|^\
 _LISTER_SITES = {
     "coordinator_core/roadmap/plan_gate.py::_live_handoff_paths": (1, "lists the month folders itself"),
     "coordinator_core/ops/plan_seam_check.py::_open_outside_plans": (1, "lists the month folders itself"),
+    "coordinator_core/ops/fleet/prune_emitted.py::prune_emitted_output": (1, "lists generated scripts, not records"),
 }
 
 

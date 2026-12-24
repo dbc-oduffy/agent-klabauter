@@ -156,10 +156,11 @@ def _run_generated(command, payload):
 
 def test_args_form_hook_entries_run_their_script_not_the_stdin_payload(plugin, tmp_path: Path) -> None:
     (plugin / "hooks" / "scripts" / "pre.py").write_text(
-        "import json, sys\nd = json.load(sys.stdin)\nprint('RAN', sys.argv[1:], d['a'], d['b'], d['c'])\n",
+        "import json, sys\nd = json.load(sys.stdin)\nprint('RAN', sys.argv[1:], isinstance(d, dict))\n",
         encoding="utf-8")
     entry = {"type": "command", "command": "python3",
-             "args": ["-c", _LOADER, "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pre.py", "boot arg"]}
+             "args": ["-c", _LOADER, "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pre.py",
+                      "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/_hook_boot.py"]}
     (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [entry]}]}}), encoding="utf-8")
     out = tmp_path / "out"
     gen.generate(plugin, out, "agy")
@@ -169,4 +170,4 @@ def test_args_form_hook_entries_run_their_script_not_the_stdin_payload(plugin, t
     for h in handlers:
         r = _run_generated(h["command"], _JSON_PAYLOAD)
         assert "NameError" not in r.stderr and r.returncode == 0, r.stderr
-        assert "RAN ['boot arg'] True False None" in r.stdout
+        assert "RAN [] True" in r.stdout

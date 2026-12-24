@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -169,9 +170,9 @@ def _update_hunk(name, removed, added):
 
 
 GUARD_PATCHES = [
-    ("add-add", [_add_hunk("bin/wordcount.py", 42), _add_hunk("tests/test_wordcount.py", 74)], "2/2 files, 116/30 lines"),
-    ("update-update", [_update_hunk("a.py", 5, 20), _update_hunk("b.py", 5, 20)], "2/2 files, 50/30 lines"),
-    ("add-update", [_add_hunk("bin/new.py", 20), _update_hunk("a.py", 5, 20)], "2/2 files, 45/30 lines"),
+    ("add-add", [_add_hunk("bin/wordcount.py", 42), _add_hunk("tests/test_wordcount.py", 120)], "2/3 files, 162/150 lines"),
+    ("update-update", [_update_hunk("a.py", 5, 75), _update_hunk("b.py", 5, 75)], "2/3 files, 160/150 lines"),
+    ("add-update", [_add_hunk("bin/new.py", 100), _update_hunk("a.py", 5, 55)], "2/3 files, 160/150 lines"),
 ]
 
 
@@ -195,7 +196,7 @@ def _nag_repo(root, session_id):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                        check=True, capture_output=True, creationflags=flags)
 
     git("init", "-q")
@@ -205,7 +206,7 @@ def _nag_repo(root, session_id):
     git("add", ".")
     git("commit", "-q", "-m", "base")
     for name in names:
-        (root / name).write_text("b\n" * 40)
+        (root / name).write_text("b\n" * 60)
     sys.path.insert(0, str(REPO))
     from coordinator_core.session import xs_lane_budget
 

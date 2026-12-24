@@ -8,6 +8,7 @@ marker is absent from it."""
 from __future__ import annotations
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
 from coordinator_core.ops.dispatch_emit.tests.test_late_revise_row_judged_e2e import _compose
@@ -27,6 +28,8 @@ def _briefed_and_revised(repo):
     _plan(repo)
     staged = _stage(repo)
     assert staged["rows"] and all(r.get("brief_path") for r in staged["rows"])
+    # Emission records whether its script carries the late leg; the minified text cannot say.
+    rl.write_late_leg_witness(record_dir(repo, RUN), script_carries_late_leg(None))
     out = rl._handler({"run_id": RUN, "verbatim": NOTE}, repo_root=repo)
     return out
 

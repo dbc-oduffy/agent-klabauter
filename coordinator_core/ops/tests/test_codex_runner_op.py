@@ -243,3 +243,41 @@ def test_named_review_roundtrips_through_detached_worker_and_result(home, popen,
     result = op._codex_runner_result({"run_id": out["run_id"]})
     assert result["status"] == "ok" and result["verdict"] == "READY"
     assert result["findings"] == [{"finding": "contract accepted"}]
+
+
+_NAMED = dict(mode="named-review", agent_type="coordinator:code-reviewer", provider="codex",
+              model="m", brief="Review it")
+_CARRIED = "3b0e7c2a-6f1d-4a57-9c1e-0d4b7a9e5f21"
+
+
+def _stored_parent(home: Path, out: dict):
+    return json.loads((home / "codex-runs" / out["run_id"] / "request.json").read_text(encoding="utf-8"))["parent_session_id"]
+
+
+def test_named_review_fills_the_parent_from_the_carried_session(home, popen, tmp_path: Path) -> None:
+    from coordinator_core.session import core
+
+    with core.session_identity_override(_CARRIED):
+        out = op._codex_runner_start({**_NAMED, "repo_root": str(tmp_path)})
+    assert _stored_parent(home, out) == _CARRIED
+
+
+def test_named_review_keeps_a_parent_the_caller_sent(home, popen, tmp_path: Path) -> None:
+    from coordinator_core.session import core
+
+    with core.session_identity_override(_CARRIED):
+        out = op._codex_runner_start({**_NAMED, "repo_root": str(tmp_path), "parent_session_id": "caller-sent"})
+    assert _stored_parent(home, out) == "caller-sent"
+
+
+def test_named_review_with_no_carried_session_has_no_parent(home, popen, tmp_path: Path) -> None:
+    out = op._codex_runner_start({**_NAMED, "repo_root": str(tmp_path)})
+    assert _stored_parent(home, out) is None
+
+
+def test_other_modes_do_not_take_the_carried_session_as_parent(home, popen, tmp_path: Path) -> None:
+    from coordinator_core.session import core
+
+    with core.session_identity_override(_CARRIED):
+        out = op._codex_runner_start(_review(tmp_path))
+    assert _stored_parent(home, out) is None

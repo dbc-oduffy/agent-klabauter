@@ -241,6 +241,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.guard_agent_route_admission",
     "coordinator_core.hooks.guard_ue_specialist_advisory",
     "coordinator_core.hooks.guard_brief_prescribed_method",
+    "coordinator_core.hooks.guard_engine_corpus_only",
     "coordinator_core.hooks.guard_editor_python_direct",
     "coordinator_core.hooks.block_workflow_unmodeled_agent",
     "coordinator_core.hooks.allow_emitted_workflow_fire",

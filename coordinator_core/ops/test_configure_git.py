@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from coordinator_core.install.write_surface import StaticClause
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import configure_git as cg
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -28,7 +29,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, encoding="utf-8", check=True,
         **no_console_creationflags(),
     )
@@ -141,7 +142,7 @@ def test_config_set_failure_exits_1_with_partial_success(tmp_path: Path, monkeyp
     err = capsys.readouterr().err
     assert "ERROR — failed to set core.checkStat=minimal" in err
     assert _git(repo, "config", "--get", "gc.auto").stdout.strip() == "0"
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "config", "--get", "core.checkStat"],
         cwd=str(repo),
         capture_output=True,
@@ -162,7 +163,7 @@ def test_global_scope_does_not_require_git_repo(tmp_path: Path, monkeypatch: pyt
     rc = cg.main(["--global"])
     assert rc == 0
 
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "config", "--global", "--get", "gc.auto"],
         capture_output=True,
         encoding="utf-8",
@@ -170,7 +171,7 @@ def test_global_scope_does_not_require_git_repo(tmp_path: Path, monkeypatch: pyt
     )
     assert res.stdout.strip() == "0"
 
-    res2 = subprocess.run(
+    res2 = git_setup.run(
         ["git", "config", "--global", "--get", "core.checkStat"],
         capture_output=True,
         encoding="utf-8",
@@ -207,7 +208,7 @@ def test_global_scope_setting_written_machine_wide_from_repo_invocation(
     rc = cg.main([])
     assert rc == 0
 
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "config", "--global", "--get", "core.checkStat"],
         capture_output=True,
         encoding="utf-8",
@@ -215,7 +216,7 @@ def test_global_scope_setting_written_machine_wide_from_repo_invocation(
     )
     assert res.stdout.strip() == "minimal"
 
-    local = subprocess.run(
+    local = git_setup.run(
         ["git", "config", "--local", "--get", "core.checkStat"],
         cwd=str(repo),
         capture_output=True,
@@ -228,18 +229,18 @@ def test_global_scope_setting_written_machine_wide_from_repo_invocation(
 def test_repo_scope_setting_follows_invocation_both_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     monkeypatch.chdir(repo)
+    # An empty global config first: a key already effective from global is not rewritten per repo.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
 
     assert cg.main([]) == 0
     assert (
         _git(repo, "config", "--local", "--get", "gc.auto").stdout.strip()
         == "0"
     )
-
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
     assert cg.main(["--global"]) == 0
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "config", "--global", "--get", "gc.auto"],
         capture_output=True,
         encoding="utf-8",
@@ -261,7 +262,7 @@ def test_setting_skipped_for_platform(tmp_path: Path, monkeypatch: pytest.Monkey
 
     rc = cg.main([])
     assert rc == 0
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "config", "--local", "--get", "coordinator.fakeplatform"],
         cwd=str(repo),
         capture_output=True,

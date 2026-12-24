@@ -467,14 +467,21 @@ def _halt_commit_owed(record: dict, now: float | None = None) -> bool:
 
 def _halt_owed(record: dict) -> bool:
     """True when a fire that ended without landing (a headless one only as a dead owner) still owes its run a halt marker or a halt commit."""
-    from coordinator_core.ops.dispatch_emit import failed_fire_halt
-
     if record.get("state") != "exited" or (record.get("executor") == "headless" and not _dead_owner_exit(record)):
         return False
     if "unlanded_halt" not in record:
         return bool(record.get("halt_on_exit") and record.get("run_id") and record.get("repo_root")
-                    and record.get("outcome") in failed_fire_halt.UNLANDED_OUTCOMES)
+                    and _owes_halt_outcome(record))
     return _halt_commit_owed(record)
+
+
+def _owes_halt_outcome(record: dict) -> bool:
+    """True for an unlanded outcome, or a research run's `halted`."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, returned_halt
+
+    outcome = record.get("outcome")
+    return outcome in failed_fire_halt.UNLANDED_OUTCOMES or bool(
+        outcome == "halted" and returned_halt.research_run_id(record.get("run_id"), record.get("script_path")))
 
 
 def _commit_stamper(path: Path) -> Callable[[dict], None]:
@@ -543,7 +550,7 @@ def _halt_unlanded(path: Path, current: dict, refreshed: dict) -> dict:
     if "unlanded_halt" not in refreshed:
         transitioned = current.get("state") != "exited"
         if not ((transitioned or dead_owner or refreshed.get("halt_on_exit")) and refreshed.get("run_id") and refreshed.get("repo_root")
-                and refreshed.get("outcome") in failed_fire_halt.UNLANDED_OUTCOMES):
+                and _owes_halt_outcome(refreshed)):
             return refreshed
         stamped = failed_fire_halt.halt_unlanded_fire(refreshed)
         if dead_owner and stamped.get("runs"):

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -78,6 +79,7 @@ def repo(tmp_path):
     (root / "state" / "sizings").mkdir(parents=True)
     (root / "state" / "handoffs").mkdir(parents=True)
     (root / "docs" / "plans").mkdir(parents=True)
+    (root / "archive").mkdir()  # onboarded: an un-onboarded repo gets no stamp or register write
     _git(["init", "-q"], root)
     _git(["config", "user.email", "t@example.com"], root)
     _git(["config", "user.name", "t"], root)
@@ -104,8 +106,9 @@ def _fire(repo: Path, judged: list) -> dict:
         "wave_reviews": reviewed()["wave_reviews"],
         "prep": {"run_base_sha": "a" * 40, "product_files": 1, "foreign_claims": [], "slice_files": ["a.py"]},
         "delivery": {"verdict": "PASS", "product_files": 1, "claims_unbacked": 0},
-        "tests": {"status": "not_run", "run": 0, "failed": 0, "sidecar": None},
+        "tests": {"status": "pass", "run": 1, "failed": 0, "sidecar": None},
         "criterion": {"status": "met", "observation": "a.py exists at HEAD", "sidecar": "j.md",
+                      "authored_by": JUDGE_AGENT, "falsifier": {"verdict": "pass", "output": "1 passed"},
                       "register_rows": judged},
     }
     return terminal_commit._handler(
@@ -139,7 +142,7 @@ def test_a_met_register_ships_closes_its_rows_and_archives_in_the_run_commits(re
     assert {_SIZING, _ARCHIVED_SIZING, _BATON, _ARCHIVED_BATON, _PLAN} <= stamp
     tracked = set(_git(["ls-files"], repo).split())
     assert {_ARCHIVED_SIZING, _ARCHIVED_BATON} <= tracked and not ({_SIZING, _BATON} & tracked)
-    assert _git(["status", "--porcelain", "--", "state", "archive", _PLAN], repo) == ""
+    assert _git(["status", "--porcelain", "--", "state", ":(exclude)state/warp", "archive", _PLAN], repo) == ""
     assert "Sizing-Shipped:" in _git(["log", "-1", "--format=%B", "HEAD"], repo)
 
 

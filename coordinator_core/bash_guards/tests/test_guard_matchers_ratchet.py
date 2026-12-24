@@ -493,7 +493,7 @@ def test_discovery_found_the_expected_scope():
     """Guards the guard: pins the module-level-`MATCHERS`-declaring
     population this module's docstring derives -- not the plan's own
     unverified 19/5 estimate. This is a documentation fact about module
-    declarations, distinct from (and smaller than) the 51-entry population
+    declarations, distinct from (and smaller than) the population
     `_actual_matchers()` enforces (see
     `test_every_registered_guard_is_classified`).
 
@@ -522,7 +522,7 @@ def test_discovery_found_the_expected_scope():
     `block_drive_root_new_dir_bash_write`, and 46 -> 47 with
     `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`, and 46 -> 47 with `deny_subagent_engine_fire`, and 47 -> 48 with `block_doctrine_guard_lowering`, and 48 -> 52 with `guard_recursive_grep_repo_root`, `guard_self_clone_into_repo`, `guard_msys_ps_wait` and `guard_codex_exec_windows_sandbox`."""
     stems = _scoped_module_stems()
-    assert len(stems) == 52, sorted(stems)
+    assert len(stems) == 53, sorted(stems)
     assert "block_stash_destruction" in stems
     assert "guard_powershell_via_bash" in stems
     assert "block_dev_repo_sentinel_removal" not in stems
@@ -530,7 +530,7 @@ def test_discovery_found_the_expected_scope():
 
 def test_every_registered_guard_is_classified():
     """AC8's own precondition: if `_actual_matchers` or `EXPECTED` drift
-    out of step with the live 53-entry chain, this fails loudly instead of
+    out of step with the live chain, this fails loudly instead of
     every other assertion below passing vacuously by comparing an empty or
     partial set. Narrowed 54 -> 51 (docs/plans/2026-08-21-the-advisory-
     band-gets-smaller-cheaper-and-honest.md, C6): `branch-set-precedence`

@@ -224,6 +224,49 @@ def _resolve_non_windows() -> Tuple[str, List[str]]:
     return "", []
 
 
+def pinned_python_bin() -> Optional[str]:
+    """The pinned interpreter as written, unvalidated: ``COORDINATOR_PYTHON``, else
+    machine-local ``coordinator.python``, else None."""
+    env_pin = os.environ.get("COORDINATOR_PYTHON", "").strip()
+    return env_pin or _machine_local_get("coordinator.python") or None
+
+
+def pinned_python_bin_in_process() -> Optional[str]:
+    """`pinned_python_bin`'s rule with the registry read in-process, so it starts
+    no process. Raises what an unreadable registry raises."""
+    from coordinator_core import machine_resolver
+
+    env_pin = os.environ.get("COORDINATOR_PYTHON", "").strip()
+    return env_pin or (machine_resolver.registry_get("coordinator.python") or "").strip() or None
+
+
+def normalised_interpreter(pin: str) -> str:
+    """`pin` as the path a door records: a bare name found on PATH, a Windows
+    windowless pin replaced by its console sibling when one exists (the door's
+    cold leg needs live stdio), then made absolute (never symlink-resolved)."""
+    if os.path.basename(pin) == pin:
+        pin = _which(pin) or pin
+    if sys.platform == "win32" and ntpath.basename(pin).lower() in _WINDOWLESS_BASENAMES:
+        pin = _console_sibling(pin) or pin
+    return os.path.abspath(pin)
+
+
+def door_interpreter() -> Tuple[Path, bool]:
+    """`(interpreter to build a door for, pin is broken)`: the validated pin, else
+    the running interpreter; a broken pin warns on stderr."""
+    pin = pinned_python_bin()
+    if pin is None:
+        return Path(sys.executable), False
+    if not _validate_interpreter(pin):
+        print(
+            f"[door] WARNING: pinned interpreter '{pin}' cannot run 'import sys' -- "
+            f"building the door for {sys.executable} instead",
+            file=sys.stderr,
+        )
+        return Path(sys.executable), True
+    return Path(normalised_interpreter(pin)), False
+
+
 def resolve_python_bin(prefer_windowless: bool = True) -> Tuple[str, List[str]]:
     """Resolve the pinned/detected Python interpreter.
 
@@ -252,12 +295,7 @@ def resolve_python_bin(prefer_windowless: bool = True) -> Tuple[str, List[str]]:
     (see ``main()``), since an importing Python caller already knows its own
     interpreter via ``sys.executable`` and has no PATH-reresolution need of its own.
     """
-    pin_candidate = os.environ.get("COORDINATOR_PYTHON", "").strip()
-    if not pin_candidate:
-        ml_pin = _machine_local_get("coordinator.python")
-        if ml_pin:
-            pin_candidate = ml_pin
-
+    pin_candidate = pinned_python_bin()
     if pin_candidate:
         if _validate_interpreter(pin_candidate):
             return pin_candidate, []

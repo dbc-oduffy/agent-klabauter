@@ -49,6 +49,7 @@ import yaml
 # Import guard — MUST precede any test so @register_op fires first.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.roadmap_link_stubs  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.frontmatter.schema_validate import validate_frontmatter
 from coordinator_core.ipc import _REGISTRY
@@ -75,7 +76,7 @@ def _run(coro):
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args),
         cwd=str(repo),
         capture_output=True,

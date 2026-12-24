@@ -63,7 +63,7 @@ def touched_own_split(root: Path, run_id: str, paths: Iterable[str]) -> Dict[str
     """``{path: {"blob", "owner", "lines"}}`` for each of ``paths`` the run has no write baseline for
     and whose worktree carries a proven-foreign hunk: ``blob`` is HEAD plus every other hunk. A path
     with a baseline, no foreign hunk, no own evidence or any unreadable input is absent (lands whole).
-    Zero spawns; never raises."""
+    A generated op catalog is always absent: it is cut per entry, never by line. Zero spawns; never raises."""
     out: Dict[str, Dict[str, str]] = {}
     root = Path(root)
     try:
@@ -72,6 +72,8 @@ def touched_own_split(root: Path, run_id: str, paths: Iterable[str]) -> Dict[str
         with hp.invariants_scope(root, run_id):
             for raw in paths:
                 path = str(raw or "").replace("\\", "/")
+                if hp.is_generated_catalog(path):
+                    continue
                 try:
                     got = _foreign_split(root, run_id, path, hp) if path else None
                 except Exception:  # noqa: BLE001 -- unknown is own

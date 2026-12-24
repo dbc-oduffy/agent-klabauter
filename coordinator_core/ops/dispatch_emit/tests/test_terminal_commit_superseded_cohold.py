@@ -18,6 +18,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_cohold_declar
     _holder,
     _stage_landing,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -35,7 +36,7 @@ def test_active_sizing_halted_hold_refuses_then_superseding_it_lands_the_path(re
     assert refused["committed"] is False, refused
     assert refused.get("refused") in _HOLD_REFUSALS, refused
     assert HOLDER in str(refused.get("error")), refused
-    assert _git(repo, "rev-parse", "HEAD") == before
+    assert_no_product_landed(repo, before)
 
     _write(repo, HOLDER_SIZING, "status: superseded\n")
 

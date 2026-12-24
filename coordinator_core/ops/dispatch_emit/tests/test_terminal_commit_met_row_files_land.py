@@ -103,7 +103,7 @@ def _call(repo: Path, verdict: dict, slice_files: tuple = ("a.py",)) -> dict:
 
 
 def _met(**fields) -> dict:
-    return {"items": [{"id": "R1", "status": "met", "wired": True, **fields}]}
+    return {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified", **fields}]}
 
 
 def test_met_row_file_left_dirty_refuses_and_names_it(repo):

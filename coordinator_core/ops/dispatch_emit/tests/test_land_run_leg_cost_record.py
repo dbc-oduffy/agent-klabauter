@@ -36,6 +36,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     now = [100.0]
     monkeypatch.setattr(land_deadline, "_now", lambda: now[0])
     monkeypatch.setattr(land_deadline, "_cpu", lambda: now[0] / 1000.0)
+    # invariant: the one stall retry is off, so the first overrun is the halt the ledger records.
+    monkeypatch.setattr(land_run, "_gate_stall_retryable", lambda mode, exc: False)
     return now
 
 
@@ -92,6 +94,8 @@ def test_landed_call_leaves_the_ledger_and_no_dirt(repo, clock, monkeypatch: pyt
 
     reply = land_run._dispatch({"run_id": RUN, "script_path": "run.mjs"}, repo)
 
+    for stamped in ("record_commit", "push_line", "push_state"):
+        reply.pop(stamped, None)
     assert reply == {"committed": True, "sha": "a" * 40}
     record = json.loads(_legs_file(repo).read_text(encoding="utf-8"))
     assert record["outcome"] == "landed" and record["leg"] is None

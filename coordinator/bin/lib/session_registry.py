@@ -205,7 +205,7 @@ def live_router_pids() -> set[int]:
         recorded = rec.get("procStart")
         if isinstance(recorded, str) and recorded:
             try:
-                if proc.proc_start(pid) != recorded:
+                if not proc.start_matches(pid, recorded):
                     continue
             except OSError:
                 pass

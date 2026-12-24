@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from coordinator_core.testing import git_setup  # noqa: E402
 from coordinator_core.git.git_state import (  # noqa: E402
     PUBLISH_TRAILER_SHIPPED_HEAD,
     PUBLISH_TRAILER_SOURCE_HEAD,
@@ -29,7 +30,7 @@ SHA_C = "c" * 40
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True,
         text=True,

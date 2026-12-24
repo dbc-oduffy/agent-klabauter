@@ -92,7 +92,7 @@ def exec_agy(argv: list[str]) -> int:
     os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     if os.name != "nt":
         os.execvp(argv[0], argv)
-    return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr).returncode
+    return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=0).returncode  # popup-intentional-last-resort: agy shares the invoking console
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -26,6 +26,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered
     _write,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -139,7 +140,8 @@ def _stage_halted(root: Path) -> dict:
 def test_a_resent_halted_run_lands_records_only_and_keeps_each_evicted_path(halted_repo):
     params = _stage_halted(halted_repo)
     first = land_run_halt.land(halted_repo, halted_repo, params)
-    assert first["committed"] is True and set(first["evicted"]) == set(PRODUCT), first
+    records_only_halt(first, *PRODUCT)
+    assert set(first["evicted"]) == set(PRODUCT), first
     index = json.loads((halted_repo / HREC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
     for rel in PRODUCT:
         assert (halted_repo / HREC / halt_tree_evict.BLOBS_DIR / index[rel]["blob"]).read_bytes() == (halted_repo / rel).read_bytes()

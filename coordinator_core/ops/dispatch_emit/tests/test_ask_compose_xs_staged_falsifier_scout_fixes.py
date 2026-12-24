@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_xs_fast_path import _REAL_OP_JS
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_contract
 from coordinator_core.ops.dispatch_emit.ask_compose import (
     _FALSIFIER_SUFFIX_JS,
@@ -80,7 +81,9 @@ def _drive_post_verify(
         "const _testRelayHalt = () => {};\n"
         "let _testRelayFailure = null;\n"
         "const REPO_ROOT = 'REPO';\n"
-        "const engineOp = async () => ({ exit_code: 0, detail: 'ok' }); engineOp.directRunUnrestricted = true;\n"
+        + _REAL_OP_JS.replace("const engineOp = ", "const _verdictOp = ")
+        + "const engineOp = async (op, params) => op === 'dispatch.xs_verify_verdict' ? _verdictOp(op, params) : ({ exit_code: 0, detail: 'ok' });\n"
+        + "engineOp.directRunUnrestricted = true;\n"
         "const _overlayVerify = async () => null;\n"
         + _usage_limit_helper_js()
         + "\nlet _fhDeferred = false; let _firstHaltChanged = null; let _firstHaltLanded = null;\n"
@@ -132,13 +135,14 @@ def test_staged_xs_twin_uses_gate_arm_for_zero_doc_fast_path(monkeypatch):
 
 @pytest.mark.spawns_process
 @pytest.mark.parametrize(
-    "reverify,expect_vask",
+    "reverify,expect_status",
     [
-        ({"unapplied": [], "failing": ["a::t_pre"], "pre_existing": ["a::t_pre"]}, 0),
-        ({"unapplied": [], "failing": ["a::t_pre", "b::t_new"], "pre_existing": ["a::t_pre"]}, 1),
+        ({"unapplied": [], "failing": ["a::t_pre"], "pre_existing": ["a::t_pre"]}, "met"),
+        ({"unapplied": [], "failing": ["a::t_pre", "b::t_new"], "pre_existing": ["a::t_pre"]}, "not_met"),
     ],
+    ids=["reverify0-0", "reverify1-1"],
 )
-def test_xs_zero_doc_reverify_ignores_pre_existing_reds_only(monkeypatch, reverify, expect_vask):
+def test_xs_zero_doc_reverify_ignores_pre_existing_reds_only(monkeypatch, reverify, expect_status):
     monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: ("judge prompt", {"type": "object"}))
     script = _compose(monkeypatch, in_run_commit=True)
     out = _drive_post_verify(
@@ -147,7 +151,9 @@ def test_xs_zero_doc_reverify_ignores_pre_existing_reds_only(monkeypatch, reveri
         manifest_obj={"tshirt": None, "ledger_item_ids": ["R1"]},
         review_reverify=reverify,
     )
-    assert out["vAskCalls"] == expect_vask
+    assert out["halted"] is None
+    assert out["vAskCalls"] == 0
+    assert [item["status"] for item in out["verify"]["items"]] == [expect_status]
 
 
 @pytest.mark.spawns_process

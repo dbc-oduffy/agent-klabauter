@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.external_workspace import vcs_guard_contract as contract
+from coordinator_core.testing import git_setup
 from coordinator_core.install import external_workspace_git_guard as guard
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git_global(config: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "config", "--file", str(config), *args],
         capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

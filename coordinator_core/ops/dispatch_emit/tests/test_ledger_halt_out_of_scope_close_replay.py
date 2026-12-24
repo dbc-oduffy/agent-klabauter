@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,11 @@ def _build(root: Path) -> str:
         "sizing_rel": SIZING, "run_base_sha": BASE,
     }
     _put(root, f"state/warp/{RUN}/halted.json", json.dumps(halted))
+    _put(root, f"state/warp/{RUN}/falsifier.json", json.dumps({
+        "run_id": RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`",
+        "observed": {"exit_code": 1, "output": ""},
+    }))
     message = halted_record_message(RUN, halted) + f"\nLands-Chunks: {', '.join(ROWS)}"
     return _commit(root, message, f"state/warp/{RUN}/halted.json", f"state/warp/{RUN}/run.json")
 
@@ -203,6 +209,14 @@ def _coded(root: Path) -> list:
     return [(r["id"], r["disposition"]) for r in yaml.safe_load(block)]
 
 
+def _assert_pm_row_holds_sizing(root: Path, legs: dict) -> None:
+    """The ruling row is PM-verbatim and deferred, so it stays owed and ``sizing.ship`` refuses."""
+    leg = legs["sizing-ship"]
+    assert leg.status == "failed", leg.detail
+    assert f"row R9 (internal): {rr.PM_DISPOSITION_REASON}" in leg.detail
+    assert yaml.safe_load((root / SIZING).read_text(encoding="utf-8"))["status"] != "shipped"
+
+
 def test_halt_to_named_route_to_closed_with_r1_withheld(repo):
     root, sha, launches = repo
     _stage_review(root, sha)
@@ -219,10 +233,9 @@ def test_halt_to_named_route_to_closed_with_r1_withheld(repo):
     assert legs["review-stamp"].status == "ran", legs["review-stamp"].detail
     assert legs["plan-reconciliation"].status == "ran", legs["plan-reconciliation"].detail
     assert "status: implemented" in (root / PLAN).read_text(encoding="utf-8")
-    assert legs["sizing-ship"].status == "ran", legs["sizing-ship"].detail
+    _assert_pm_row_holds_sizing(root, legs)
     assert "deliverable-cascade" in legs
-    sizing = yaml.safe_load((root / SIZING).read_text(encoding="utf-8"))
-    assert sizing["status"] == "shipped" and _register(root)["R1"]["status"] == "deferred"
+    assert _register(root)["R1"]["status"] == "deferred"
     marker = json.loads((root / f"state/warp/{RUN}/halted.json").read_text(encoding="utf-8"))
     assert marker["status"] == "landed" and marker["sha"] == sha
     assert legs["close-commit"].status == "ran", legs["close-commit"].detail
@@ -234,13 +247,13 @@ def test_without_a_review_record_the_stamp_and_flip_fail_while_the_rest_lands(re
     out = _drive(root, sha)
     assert out["blocking_rows"] == ["R1"] and out["siblings"]["released"] == [fire_command(SUCCESSOR_SIZING)]
     legs = _run_job(root)
-    assert "review-stamp" not in out["close"]["queued"] and "review-stamp" not in legs
-    job = json.loads((root / ".coordinator-local" / "close-jobs" / f"{RUN}.json").read_text(encoding="utf-8"))
-    assert job["settled"]["review-stamp"]["status"] == "not-applicable"
+    # The wired proof queues the judge-only mint, which refuses: its record is not met over undeclared scope.
+    assert legs["review-stamp"].status == "failed" and "refusing to mint" in legs["review-stamp"].detail
+    assert "review_stamp:" not in (root / PLAN).read_text(encoding="utf-8")
     assert legs["plan-reconciliation"].status == "failed"
     assert "status: implemented" not in (root / PLAN).read_text(encoding="utf-8")
     assert legs["coded-stamp"].status == "ran" and _coded(root) == [(i, "coded") for i in ROWS]
-    assert legs["sizing-ship"].status == "ran"
+    _assert_pm_row_holds_sizing(root, legs)
     assert _register(root)["R1"]["status"] == "deferred"
     marker = json.loads((root / f"state/warp/{RUN}/halted.json").read_text(encoding="utf-8"))
     assert marker["status"] == "landed"

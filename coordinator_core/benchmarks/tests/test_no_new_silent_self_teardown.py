@@ -62,7 +62,6 @@ _KNOWN_SELF_TEARDOWN: frozenset[tuple[str, str]] = frozenset({
     ("coordinator_core/host_hooks/tests/test_shim_end_to_end.py", "world"),
     ("coordinator_core/benchmarks/tests/test_warm_door_process_time_gate.py", "_short_runtime_base"),
     ("coordinator_core/tests/_fixtures.py", "isolated_svc_root_impl"),
-    ("coordinator_core/warm/tests/test_door_read_deadline_posix.py", "runtime_base"),
 })
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, land_run
+from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, land_run, run_token
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_needed_path_omitted import (
@@ -40,12 +40,14 @@ def _plant_holder(root: Path, *, prints_text: str | None, record: bool) -> None:
             "status": "halted", "sizing_rel": "state/sizings/holder.yaml",
             "run_artifacts": {"withheld": {CALLEE: "halt-record-only"}},
         }), encoding="utf-8")
+        # A token minted after the halt marker: a refire is pending, so the age-based stale release stays out.
+        assert run_token.mint(root, HOLDER, f"scratch/warp/{HOLDER}.workflow.mjs")
     halted_withheld_index.add_run(
         root, HOLDER, [CALLEE], prints={CALLEE: blob_sha(prints_text.encode())} if prints_text is not None else {},
     )
 
 
-def _gate(root: Path, advisories: list | None = None) -> tuple:
+def _gate(root: Path, advisories: list) -> tuple:
     kw = dict(
         session_id=prod.SELF, rid=prod.RUN, script_path=prod.SCRIPT, plan_rel=None, run_base=None,
         minted_before=None, own_run_ids=(prod.RUN, None),
@@ -67,14 +69,16 @@ def test_a_path_whose_head_blob_is_the_holders_print_is_carried_not_refused(prod
     _plant_holder(product_repo, prints_text=HOLDER_EDIT, record=True)
 
     assert halted_hold_release.held_paths(product_repo, HOLDER, prod.RUN, None) == frozenset()
-    assert _gate(product_repo) == ([CALLEE], [])
+    advisories: list = []
+    assert _gate(product_repo, advisories) == ([CALLEE], []) and advisories == []
 
 
 def test_an_index_entry_whose_record_is_gone_is_carried_not_refused(product_repo):
     _hand_landed_then_edited(product_repo)
     _plant_holder(product_repo, prints_text=None, record=False)
 
-    assert _gate(product_repo) == ([CALLEE], [])
+    advisories: list = []
+    assert _gate(product_repo, advisories) == ([CALLEE], []) and advisories == []
 
 
 def test_a_path_never_hand_landed_is_carried_and_names_the_halted_holder(product_repo):
@@ -85,6 +89,7 @@ def test_a_path_never_hand_landed_is_carried_and_names_the_halted_holder(product
     _plant_holder(product_repo, prints_text=HOLDER_EDIT, record=True)
 
     assert M_BASE != HOLDER_EDIT
+    assert halted_hold_release.held_paths(product_repo, HOLDER, prod.RUN, None) == frozenset({CALLEE})
     advisories: list = []
     assert _gate(product_repo, advisories) == ([CALLEE], [])
     assert advisories == [{"path": CALLEE, "halted_run": HOLDER}]

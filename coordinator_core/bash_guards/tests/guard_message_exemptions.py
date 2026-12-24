@@ -107,30 +107,14 @@ GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
         "`Subagent:` line pre-2026-08-03); the remaining bytes are the "
         "coherence-pinned enumeration itself."
     ),
-    ("project_orientation", "fire-always"): (
-        "this is SessionStart context injection (an orientation-cache "
-        "banner), not agent-facing guard advisory prose the duty-of-care "
-        "cap was written for -- grep-verified against `project_orientation."
-        "_handler`: every path (including every per-banner `try` no-op) "
-        "returns `context_only(...)`, never `no_advisory()` "
-        "(`guard_message_corpus.py::test_every_hooks_row_guard_has_a_non_"
-        "firing_control_row`'s own docstring names this module as one of "
-        "the W4 landing-wave exceptions with no reachable silent cell). "
-        "There is no register-trim available: the content is the "
-        "orientation banner itself, not a sentence an author could shorten "
-        "without deleting the orientation it exists to deliver."
-    ),
     ("sessionstart_dispatch", "fire-composed-legs"): (
         "a composed SessionStart fan-in, not independently-authored prose: "
         "its corpus fixture (`_fire_sessionstart_dispatch`) monkeypatches "
         "its `guard_settings_integrity`/`guard_hooks_kill_switch_detail` "
-        "legs to no-op (`lambda payload: {}`), so this cell's 862 bytes "
-        "are `project_orientation`'s own 823-byte fire-always cell "
-        "(immediately above, exempted on the same context-injection "
-        "grounds, both rendering the corpus's seeded orientation cache) "
-        "plus the stubbed self-probe leg and this dispatcher's join. "
-        "The leg that carries the measurement is `project_orientation`/"
-        "`fire-always`; trimming this cell means trimming that one."
+        "legs to no-op (`lambda payload: {}`), so what is measured is "
+        "`project_orientation`'s context injection (the corpus's seeded "
+        "orientation cache), the stubbed self-probe leg and this "
+        "dispatcher's join, not guard advisory prose."
     ),
     ("preuse_bash_dispatch", "fire-host-ban"): (
         "a composed PreToolUse(Bash) dispatcher that runs the full "
@@ -373,8 +357,6 @@ _HOOK_EXEMPTION_ROWS: Dict[Tuple[str, str], "guard_message_corpus.HookRow"] = {
     for row in guard_message_corpus.HOOK_ROWS
     if (row.guard, row.row_id)
     in {
-        ("nudge_em_code_dispatch", "fire-live-run-owned-path"),
-        ("project_orientation", "fire-always"),
         ("sessionstart_dispatch", "fire-composed-legs"),
         ("preuse_bash_dispatch", "fire-host-ban"),
         ("guard_host_subagent_bash_ban", "fire-deny-policy"),

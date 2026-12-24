@@ -9,6 +9,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.locked_write import MutateAbort, locked_rmw
+from coordinator_core.testing import git_setup
 from coordinator_core.session import declared_writes
 
 
@@ -83,13 +84,13 @@ def _git_repo(tmp_path: Path) -> Path:
         ["config", "user.name", "t"],
         ["config", "commit.gpgsign", "false"],
     ):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, **kw)
+        git_setup.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, **kw)
     (tmp_path / "seed.txt").write_text("x\n", encoding="utf-8")
     sizing = tmp_path / "state" / "sizings" / "s.yaml"
     sizing.parent.mkdir(parents=True)
     sizing.write_text("a\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True, capture_output=True, **kw)
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=tmp_path, check=True, capture_output=True, **kw)
+    git_setup.run(["git", "add", "-A"], cwd=tmp_path, check=True, capture_output=True, **kw)
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=tmp_path, check=True, capture_output=True, **kw)
     return tmp_path
 
 

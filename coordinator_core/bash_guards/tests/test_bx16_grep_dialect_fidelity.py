@@ -156,7 +156,7 @@ class TestRefusesRatherThanGuesses:
 
     def test_fixed_dialect_bracket_class_text_is_literal_not_refused(self, fixture_file) -> None:
         TestDifferentialExecutionMatchesRealBinary._assert_matches(
-            "fgrep", "-n", "[[:alpha:]]", fixture_file
+            "fgrep", "-n", "'[[:alpha:]]'", fixture_file
         )
 
     def test_fixed_flag_with_extended_flag_refused(self, fixture_file) -> None:

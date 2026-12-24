@@ -43,7 +43,7 @@ def _slow_child(delay_s: float, result: dict):
 
     def start(root, plan_file, targets, out, lock):
         out.unlink(missing_ok=True)
-        child = subprocess.Popen([sys.executable, "-c", code, str(out)], stdin=subprocess.DEVNULL)
+        child = subprocess.Popen([sys.executable, "-c", code, str(out)], stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         leg._CHILDREN[child.pid] = child
         lock.write_text(json.dumps({"pid": child.pid, "started_at": leg.datetime.now(leg.timezone.utc).isoformat()}), encoding="utf-8")
 
@@ -51,7 +51,7 @@ def _slow_child(delay_s: float, result: dict):
 
 
 def _call(root: Path, manifest: Path, sha: str) -> dict:
-    return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root)})
+    return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root), "wait": True})
 
 
 def test_a_long_measurement_returns_measuring_inside_the_backstop_then_the_judged_result(tmp_path, monkeypatch):
@@ -89,7 +89,7 @@ def test_a_child_that_exits_without_a_result_is_a_typed_failure_and_the_next_cal
     started: list = []
 
     def start(root_, plan_file, targets, out, lock):
-        child = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+        child = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         leg._CHILDREN[child.pid] = child
         child.wait(timeout=30)
         lock.write_text(json.dumps({"pid": child.pid, "started_at": leg.datetime.now(leg.timezone.utc).isoformat()}), encoding="utf-8")
@@ -199,7 +199,7 @@ def test_a_live_child_older_than_the_leg_timeout_is_killed_before_the_replacemen
 def test_a_live_child_younger_than_the_leg_timeout_is_left_running(tmp_path, monkeypatch):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
     manifest = _manifest(root, monkeypatch)
-    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     leg._CHILDREN[old.pid] = old
     (manifest.parent / "test-leg.measure.lock").write_text(
         json.dumps({"pid": old.pid, "started_at": leg.datetime.now(leg.timezone.utc).isoformat()}), encoding="utf-8")

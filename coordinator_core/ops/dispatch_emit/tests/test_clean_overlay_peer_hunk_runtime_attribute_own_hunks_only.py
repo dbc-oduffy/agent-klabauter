@@ -1,7 +1,6 @@
 """A run-touched file whose peer hunk calls a name only an uncommitted peer copy of a sibling module defines (an AttributeError at test runtime, not an ImportError) reaches the clean mirror at HEAD plus the run's own hunks; a block the run's and the peer's lines share halts by name (`overlay_inseparable`), never as a red fix attributed to the run."""
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, run_token, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -32,25 +32,8 @@ SIB_HEAD = "def other():\n    return 0\n"
 SIB_PEER = SIB_HEAD + "\n\nclass StagedBodyRefused(Exception):\n    pass\n\n\ndef verify(value):\n    return value\n"
 TEST_HEAD = "from stage import base\n\n\ndef test_base():\n    assert base() == 1\n"
 TEST_OWN = "from stage import base, own\n\n\ndef test_base():\n    assert base() == 1\n\n\ndef test_own():\n    assert own() == 2\n"
-PROBE = (
-    "import hashlib, os, sys\n"
-    "def held(a):\n"
-    "    path, want = a.lstrip('?').split('=')\n"
-    "    if a.startswith('?') and not os.path.exists(path):\n"
-    "        return want\n"
-    "    return hashlib.sha1(open(path, 'rb').read()).hexdigest()\n"
-    "bad = [a for a in sys.argv[1:] if held(a) != a.split('=')[1]]\n"
-    "print('NOT-AT-EXPECTED-BYTES', bad, file=sys.stderr)\n"
-    "sys.exit(3 if bad else 0)\n"
-)
-
-
-def _sha1(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -141,16 +124,16 @@ def test_the_own_delta_export_is_green_though_a_peer_hunk_calls_a_name_only_an_u
     assert code == 0
 
 
-def test_the_mirror_holds_the_run_touched_file_at_head_plus_the_run_s_hunk_only(separable):
-    code = _export(separable, sys.executable, "-c", PROBE, f"{MOD}={_sha1(MOD_OWN)}")
+def test_the_overlay_holds_the_run_touched_file_at_head_plus_the_run_s_hunk_only(separable):
+    _paths, overrides = cov.own_delta(separable, RUN, [MOD, TEST])
 
-    assert code == 0
+    assert overrides[MOD] == MOD_OWN.encode("utf-8")
 
 
-def test_a_peer_only_sibling_the_run_never_touched_stays_at_head_in_the_mirror(separable):
-    code = _export(separable, sys.executable, "-c", PROBE, f"{SIB}={_sha1(SIB_HEAD)}")
+def test_a_peer_only_sibling_the_run_never_touched_stays_at_head_in_the_overlay(separable):
+    paths, overrides = cov.own_delta(separable, RUN, [MOD, TEST])
 
-    assert code == 0
+    assert SIB not in paths or overrides[SIB] == SIB_HEAD.encode("utf-8")
 
 
 def test_a_block_the_run_and_the_peer_share_halts_as_overlay_inseparable_naming_file_peer_lines_owner_and_next_action(merged, capfd):

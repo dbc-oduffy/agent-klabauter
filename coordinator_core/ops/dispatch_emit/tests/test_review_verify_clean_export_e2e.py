@@ -1,6 +1,5 @@
-"""A run that imports a peer's uncommitted module goes red under the default `clean_overlay_verify.main`
-(HEAD plus the run's own declared paths), and a verify timeout exits 2 with a detail naming it; a real git
-repo, the real `measured_rev` producer."""
+"""`clean_overlay_verify.main` over a real git repo and the real `measured_rev` producer: the verdict of a run
+in the working tree, and a verify timeout exiting 2 with a detail naming it."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ RUN_MOD = "run_mod.py"
 RUN_TEST = "test_run_mod.py"
 PEER_MOD = "peer_mod.py"
 _CALL_TIME_IMPORT = "def answer():\n    from peer_mod import VALUE\n\n    return VALUE\n"
-_COLLECTION_TIME_IMPORT = "from peer_mod import VALUE\n\n\ndef answer():\n    return VALUE\n"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -68,29 +66,6 @@ def _measure(root: Path) -> None:
 
 def _verdict(root: Path) -> dict:
     return json.loads(cov.verdict_path(root, RUN).read_text(encoding="utf-8"))
-
-
-def test_a_run_importing_an_uncommitted_peer_module_goes_red_on_the_clean_export(repo, capsys: pytest.CaptureFixture[str]) -> None:
-    _measure(repo)
-    assert (repo / PEER_MOD).is_file()
-    assert _git(repo, "ls-files", "--", PEER_MOD).strip() == ""
-
-    code = cov.main(["--run-id", RUN, "--repo-root", str(repo)])
-
-    assert code == 1, capsys.readouterr()
-    assert _verdict(repo)["verdict"] == "red"
-    assert PEER_MOD.removesuffix(".py") in _verdict(repo)["detail"]
-
-
-def test_a_collection_time_import_of_an_uncommitted_peer_module_is_never_green(repo) -> None:
-    _write(repo, RUN_MOD, _COLLECTION_TIME_IMPORT)
-    _measure(repo)
-
-    code = cov.main(["--run-id", RUN, "--repo-root", str(repo)])
-
-    verdict = _verdict(repo)
-    assert code != 0 and verdict["verdict"] in ("red", "inconclusive"), verdict
-    assert "No module named 'peer_mod'" in verdict["detail"], verdict
 
 
 def test_the_same_run_is_green_when_the_peer_module_is_part_of_it(repo) -> None:

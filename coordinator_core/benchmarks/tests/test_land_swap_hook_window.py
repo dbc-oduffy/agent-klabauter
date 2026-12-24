@@ -261,6 +261,7 @@ def _engine_root(tmp_path: Path) -> Path:
     pkg.mkdir(parents=True)
     (pkg / "mod.py").write_text("x = 1\n", encoding="utf-8")
     (pkg / lw.skew.ENGINE_STAMP_FILENAME).write_text("sha:old\n", encoding="utf-8")
+    (pkg / lw.skew.ENGINE_SOURCE_HEAD_FILENAME).write_text("sha:old\n", encoding="utf-8")
     return tmp_path / "engine"
 
 
@@ -354,8 +355,9 @@ def test_production_handover_runs_the_publish_order_with_the_marker_held_around_
     def _stop(_root, **_k) -> None:
         events.append(f"stop held={breadcrumb.publish_marker_held(marker_dir)}")
 
-    def _start(_root, *, err, ready_budget_secs, old_stamp, new_stamp=None) -> bool:
-        events.append(f"start held={breadcrumb.publish_marker_held(marker_dir)} pinned={old_stamp is not None}")
+    def _start(_root, *, err, ready_budget_secs, old_stamp, new_stamp, old_source_head, new_source_head) -> bool:
+        pinned = old_stamp is not None and old_source_head == b"sha:old\n" and new_source_head == b"sha:swapped\n"
+        events.append(f"start held={breadcrumb.publish_marker_held(marker_dir)} pinned={pinned}")
         return True
 
     monkeypatch.setattr(lw.pair_stop, "stop_warm_pair", _stop)

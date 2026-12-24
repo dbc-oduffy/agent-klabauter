@@ -23,6 +23,7 @@ from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, spli
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops.dispatch_emit.verdict_supersession import latest_tests_record
+from coordinator_core.timestamps import with_age
 from coordinator_core.win_portability import no_console_creationflags
 
 AGENT_TYPE = "dispatch.test_leg"
@@ -383,7 +384,7 @@ def _detached_measurement(root: Path, plan_file: Path, targets: "list[str]", new
         except ValueError:
             age = LEG_TIMEOUT_S
         if age < LEG_TIMEOUT_S:
-            raise _measuring_refusal(f"test_leg_run pid {pid} started {held.get('started_at')}", out)
+            raise _measuring_refusal(f"test_leg_run pid {pid} started {with_age(held.get('started_at'))}", out)
         _kill_child(pid)
     if held is not None:
         lock.unlink(missing_ok=True)

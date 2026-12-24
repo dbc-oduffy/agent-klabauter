@@ -3,7 +3,12 @@ Reads fall back to the legacy in-`.git` file only while the new one is missing; 
 
 Replaces a per-submit walk of run-token records and launch dirs with a single bounded read. A run
 that has not staged has a None footprint, which `overlaps` never reports (as `live_run_writes`).
-Reads go through `halt_resume_record.bounded_read`; no git, no directory listing.
+Reads go through `halt_resume_record.bounded_read`; no git, and no directory listing unless a write
+was refused.
+
+A mutation that cannot read the index stores nothing. A refused mint or stage leaves one record per
+run in `REFUSED_DIR`, which readers lay over the index until a later mutation stores it. `read` answers
+MISSING or STALLED, without those records, when it has no readable index.
 """
 
 from __future__ import annotations
@@ -31,7 +36,11 @@ from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_
 INDEX_FILE = "coordinator-warp-live-run-index.json"
 CLAIMS_DIR = "coordinator-warp-live-claims"
 SCHEMA = "live-run-index/1"
+REFUSED_DIR = "coordinator-warp-live-refused"
 WRITE_DEADLINE_MS = 2000.0
+STALLING_NOTE_DEADLINE_MS = 10.0  # a note's wait while the index write is itself still outstanding
+# trap: `bounded_read` answers MISSING for a file that exists and cannot be opened.
+UNREADABLE = object()
 # Above this many paths a claim goes through the locked index alone: the locked `apply` already makes
 # check-and-claim atomic against every claimer, markers only cover a failed lock, and one file per path
 # is the per-row cost of a very large footprint.
@@ -45,25 +54,156 @@ def index_path(root: Union[str, Path]) -> Optional[Path]:
     return None if record_dir is None else record_dir / INDEX_FILE
 
 
-def _bounded_read_with_fallback(root: Union[str, Path], path: Path, deadline_ms: float):
-    """Read the settings-home index; only when it is MISSING, read the legacy in-`.git` file."""
+def _exists(path: Path) -> bool:
+    """False only for a file that is positively absent."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _bounded_read_with_fallback(root: Union[str, Path], path: Path, deadline_ms: float) -> object:
+    """Read the settings-home index; only when it is absent, read the legacy in-`.git` file.
+    MISSING means neither exists; a file that exists and cannot be opened is UNREADABLE."""
     raw = bounded_read(path, deadline_ms)
     if raw is not MISSING:
         return raw
+    if _exists(path):
+        return UNREADABLE
     legacy = legacy_record_dir(Path(root))
-    return raw if legacy is None else bounded_read(legacy / INDEX_FILE, deadline_ms)
+    if legacy is None:
+        return raw
+    raw = bounded_read(legacy / INDEX_FILE, deadline_ms)
+    return UNREADABLE if raw is MISSING and _exists(legacy / INDEX_FILE) else raw
 
 
-def _load(root: Union[str, Path], path: Path) -> dict:
-    raw = _bounded_read_with_fallback(root, path, WRITE_DEADLINE_MS)
-    if raw is MISSING or raw is STALLED:
-        return {}
+def _parse(raw: bytes) -> Optional[dict]:
+    """The `runs` mapping of index bytes; None when they do not parse or do not match the schema."""
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return {}
+        return None
     runs = data.get("runs") if isinstance(data, dict) and data.get("schema") == SCHEMA else None
-    return dict(runs) if isinstance(runs, dict) else {}
+    return dict(runs) if isinstance(runs, dict) else None
+
+
+def _read_runs(root: Union[str, Path], path: Path) -> Optional[dict]:
+    """The stored runs, `{}` when there is no index yet, None when it could not be read."""
+    raw = _bounded_read_with_fallback(root, path, WRITE_DEADLINE_MS)
+    if raw is MISSING:
+        return {}
+    return _parse(raw) if isinstance(raw, bytes) else None
+
+
+def _load(root: Union[str, Path], path: Path) -> dict:
+    """The known runs, refused writes included; an unreadable index contributes none. Never store this."""
+    runs = _read_runs(root, path) or {}
+    _overlay(runs, _refused(path, WRITE_DEADLINE_MS))
+    return runs
+
+
+def _refused_file(path: Path, run_id: str) -> Path:
+    return path.parent / REFUSED_DIR / (hashlib.sha1(run_id.encode("utf-8")).hexdigest()[:32] + ".json")
+
+
+def _refused(path: Path, deadline_ms: float) -> dict[str, dict]:
+    """run_id -> refused-write record. One stat when none is outstanding. `deadline_ms` is shared by all
+    the record reads; a record not read within it is left out."""
+    directory = path.parent / REFUSED_DIR
+    if not os.path.isdir(directory):
+        return {}
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(".json")]
+    except OSError:
+        return {}
+    out: dict[str, dict] = {}
+    end = time.monotonic() + deadline_ms / 1000.0
+    for name in names:
+        remaining_ms = max((end - time.monotonic()) * 1000.0, 0.0)
+        # trap: without `await_inflight` a concurrent reader of the same record gets STALLED at once.
+        record = _refused_record(directory / name, remaining_ms)
+        if record is not None:
+            out[str(record["run"])] = record
+    return out
+
+
+def _refused_record(target: Path, deadline_ms: float) -> Optional[dict]:
+    """One refused-write record; None when absent, unread within `deadline_ms` or unparseable."""
+    raw = bounded_read(target, deadline_ms, await_inflight=True)
+    if not isinstance(raw, bytes):
+        return None
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return record if isinstance(record, dict) and "run" in record else None
+
+
+def _overlay(runs: dict, refused: Mapping[str, dict]) -> None:
+    """Lay refused writes over `runs`: a `replace` record wins, any other only adds an absent run.
+    A refused stage keeps the stored `minted_at`, as `stage` does; a refused mint brings its own, and a
+    `reminted` record (a stage over a refused re-mint) keeps that mint's."""
+    for run_id, record in refused.items():
+        old = runs.get(run_id)
+        if old is not None and not record.get("replace"):
+            continue
+        minted = record.get("minted_at")
+        kept = old.get("minted_at") if isinstance(old, dict) else None
+        if kept is not None and (minted is None or (record.get("footprint") is not None and not record.get("reminted"))):
+            minted = kept
+        runs[run_id] = {"footprint": record.get("footprint"), "minted_at": minted}
+
+
+def note_refused(
+    root: Union[str, Path], run_id: str, footprint: Optional[list], minted_at: Optional[float], *, replace: bool
+) -> None:
+    """Record a mint or stage the index did not take. A non-`replace` record never overwrites one
+    already there. Best effort: a record write that outlives its deadline lands later or, if the
+    process exits first, not at all; one `bounded_write` refuses unstarted is dropped. Never raises."""
+    path = index_path(root)
+    if path is None:
+        return
+    target = _refused_file(path, run_id)
+    if not replace and _exists(target):
+        return
+    deadline = STALLING_NOTE_DEADLINE_MS if write_outstanding(path) else WRITE_DEADLINE_MS
+    # Only a re-mint replaces with no footprint: the stored entry it could not remove is an older mint's.
+    reminted = replace and footprint is None
+    if footprint is not None:
+        earlier = _refused_record(target, deadline)
+        if earlier is not None and earlier.get("minted_at") is not None:
+            minted_at = earlier["minted_at"]
+            reminted = bool(earlier.get("reminted"))
+    record = {"run": run_id, "footprint": footprint, "minted_at": minted_at, "replace": replace, "reminted": reminted}
+    # trap: a peer may remove the emptied directory between the mkdir and the write, hence two tries.
+    for _ in range(2):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            bounded_write(target, json.dumps(record).encode("utf-8"), deadline)
+            return
+        except OSError:
+            continue
+
+
+def _forget_refused(path: Path, run_ids: Iterable[str]) -> None:
+    directory = path.parent / REFUSED_DIR
+    if not os.path.isdir(directory):
+        return
+    _unlink_all(_refused_file(path, rid) for rid in run_ids)
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+
+
+def _forget_stored(path: Path, stored: Mapping[str, dict]) -> None:
+    """Drop the records still equal to the ones just stored. `note_refused` takes no lock, so a peer
+    may have rewritten one since it was read; that one stays."""
+    current = _refused(path, WRITE_DEADLINE_MS)
+    _forget_refused(path, [rid for rid, record in stored.items() if current.get(rid) == record])
 
 
 def _store(path: Path, runs: dict) -> bool:
@@ -77,17 +217,77 @@ _NO_STORE = object()
 
 
 def _mutate(root: Union[str, Path], fn) -> bool:
-    """Run `fn(runs)` under the index lock and store. `fn` returning `_NO_STORE` skips the store (True)."""
+    """Run `fn(runs)` under the index lock and store. `fn` returning `_NO_STORE` skips the store (True).
+    False, with nothing stored, when the index cannot be read."""
     path = index_path(root)
     if path is None:
         return False
     with _write_lock:
         if write_outstanding(path):
             return False
-        runs = _load(root, path)
+        runs = _read_runs(root, path)
+        if runs is None:
+            return False
+        refused = _refused(path, WRITE_DEADLINE_MS)
+        _overlay(runs, refused)
         if fn(runs) is _NO_STORE:
             return True
-        return _store(path, runs)
+        stored = _store(path, runs)
+        if stored and refused:
+            _forget_stored(path, refused)
+        return stored
+
+
+def _unparseable(raw: bytes) -> bool:
+    """True for bytes no engine version reads. Another `live-run-index/N` schema is left alone."""
+    if _parse(raw) is not None:
+        return False
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return True
+    schema = data.get("schema") if isinstance(data, dict) else None
+    return schema == SCHEMA or not str(schema).startswith("live-run-index/")
+
+
+def repair(root: Union[str, Path]) -> bool:
+    """Replace an unparseable index with the runs the token records name; call under the index lock.
+    False, file untouched, when the index is not unparseable, there are no records, or any record or
+    staged manifest cannot be read."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    path = index_path(root)
+    if path is None:
+        return False
+    with _write_lock:
+        if write_outstanding(path):
+            return False
+        raw = _bounded_read_with_fallback(root, path, WRITE_DEADLINE_MS)
+        if not isinstance(raw, bytes) or not _unparseable(raw):
+            return False
+        try:
+            records = run_token.held_records(Path(root), strict=True)
+        except (OSError, ValueError):
+            return False
+        runs: dict = {}
+        for record in records:
+            run_id = record["run_id"]
+            footprint = live_run_writes._footprint(Path(root), run_id)
+            if footprint is None and _exists(Path(root) / RUN_DIR_ROOT / run_id / "manifest.json"):
+                return False
+            runs[run_id] = {
+                "footprint": None if footprint is None else sorted(footprint),
+                "minted_at": record["minted_at"],
+            }
+        if not runs:
+            return False
+        refused = _refused(path, WRITE_DEADLINE_MS)
+        _overlay(runs, refused)
+        stored = _store(path, runs)
+        if stored and refused:
+            _forget_stored(path, refused)
+        return stored
 
 
 def claim(
@@ -161,6 +361,8 @@ def claim(
         return None
     if hits:
         _unlink_all(created)
+    else:
+        _forget_superseded(root, run_id)
     return hits
 
 
@@ -436,42 +638,62 @@ def release(root: Union[str, Path], run_id: str) -> int:
 
 
 def add(root: Union[str, Path], run_id: str, minted_at: float) -> bool:
-    """Record a minted run with an unknown (None) footprint. False when there is no common dir."""
-    return _mutate(root, lambda runs: runs.setdefault(run_id, {"footprint": None, "minted_at": minted_at}))
+    """Record a minted run with an unknown (None) footprint. False when there is no common dir or the
+    index did not take the write (the run is then held as a refused record)."""
+    stored = _mutate(root, lambda runs: runs.setdefault(run_id, {"footprint": None, "minted_at": minted_at}))
+    if not stored:
+        note_refused(root, run_id, None, minted_at, replace=False)
+    return stored
 
 
 def stage(root: Union[str, Path], run_id: str, footprint: Iterable[str], minted_at: Optional[float] = None) -> bool:
-    """Set a run's staged footprint (sorted, deduplicated); creates the entry if absent."""
+    """Set a run's staged footprint (sorted, deduplicated); creates the entry if absent. False when the
+    index did not take the write (the footprint is then held as a refused record)."""
+    paths = sorted(set(footprint))
 
     def apply(runs: dict) -> None:
         entry = runs.get(run_id) or {"minted_at": minted_at}
-        entry["footprint"] = sorted(set(footprint))
+        entry["footprint"] = paths
         runs[run_id] = entry
 
-    return _mutate(root, apply)
+    stored = _mutate(root, apply)
+    if not stored:
+        note_refused(root, run_id, paths, minted_at, replace=True)
+    else:
+        _forget_superseded(root, run_id)
+    return stored
+
+
+def _forget_superseded(root: Union[str, Path], run_id: str) -> None:
+    """Drop `run_id`'s refused record after its footprint was stored: `_mutate` forgets only the records
+    it managed to read, and a `replace` record left behind would override the newer footprint."""
+    path = index_path(root)
+    if path is not None:
+        _forget_refused(path, [run_id])
 
 
 def remove(root: Union[str, Path], run_id: str) -> bool:
     """Drop a run (consumed, released or ended) and the claim markers it holds."""
     release(root, run_id)
+    path = index_path(root)
+    if path is not None:
+        _forget_refused(path, [run_id])
     return _mutate(root, lambda runs: runs.pop(run_id, None))
 
 
-def read(root: Union[str, Path], deadline_ms: float, *, exclude_run_id: Optional[str] = None):
+def read(root: Union[str, Path], deadline_ms: float, *, exclude_run_id: Optional[str] = None) -> object:
     """run_id -> frozenset footprint (None when unstaged), or `MISSING` / `STALLED`."""
     path = index_path(root)
     if path is None:
         return MISSING
+    end = time.monotonic() + deadline_ms / 1000.0
     raw = _bounded_read_with_fallback(root, path, deadline_ms)
-    if raw is MISSING or raw is STALLED:
+    if raw is STALLED:
         return raw
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    runs = _parse(raw) if isinstance(raw, bytes) else None
+    if runs is None:
         return MISSING
-    runs = data.get("runs") if isinstance(data, dict) and data.get("schema") == SCHEMA else None
-    if not isinstance(runs, dict):
-        return MISSING
+    _overlay(runs, _refused(path, max((end - time.monotonic()) * 1000.0, 0.0)))
     out: dict[str, Optional[frozenset]] = {}
     for run_id, entry in runs.items():
         if run_id == exclude_run_id or not isinstance(entry, dict):

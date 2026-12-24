@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_applicability as wba
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as sea
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -18,7 +19,7 @@ SID = "sess-root-anchor-test"
 
 def _init(path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(path), check=True, capture_output=True, **no_console_creationflags()
     )
 

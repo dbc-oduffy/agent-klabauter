@@ -1195,9 +1195,47 @@ def _unwrap_and_classify(payload: str, depth: int) -> Optional[str]:
     if _RM_SURFACE_RE.search(payload) and _RM_DENY_RE.search(payload):
         if not _payload_rms_all_in_scratch(payload):
             return "rm -r/-f (recursive or force)"
-    if _CHMOD_CHOWN_RE.search(payload) and _RECURSIVE_FLAG_RE.search(payload):
+    if _chmod_chown_is_recursive(payload):
         return "chmod/chown -R (recursive)"
     return _evaluate_wrapper_indirection(payload, depth)
+
+
+def _simple_command_end(text: str, start: int) -> int:
+    """Index where the simple command at `start` ends. A separator inside quotes, backticks or `$( )`
+    does not end it, nor does a redirect's `&`; an unclosed quote runs to the end of `text` (deny side)."""
+    quote, depth, i = "", 0, start
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and ch in ";|\n":
+            if not (ch == "|" and text[i - 1] == ">"):
+                return i
+        elif depth == 0 and ch == "&" and text[i - 1] not in "<>" and text[i + 1 : i + 2] != ">":
+            return i
+        i += 1
+    return len(text)
+
+
+def _chmod_chown_is_recursive(text: str) -> bool:
+    """True when a chmod/chown in `text` carries a recursive flag itself; another command's `-r` is not its flag."""
+    for m in _CHMOD_CHOWN_RE.finditer(text):
+        verb = text.index("ch", m.start())
+        if _RECURSIVE_FLAG_RE.search(text[verb : _simple_command_end(text, verb)]):
+            return True
+    return False
 
 
 # trap: `>` and `<` do not end the segment: a redirect target becomes an operand and fails the scratch check (deny).
@@ -2840,7 +2878,9 @@ def _remote_target_in_scratch(seg: str) -> bool:
     """The repo a `git [-C <path>] remote ...` segment acts on (`-C` operand, else the payload cwd)
     resolves under scratch by the `rm` route's rule (`_operand_is_in_repo_scratch`). A second `-C`,
     `--git-dir`/`--work-tree` or an unparseable segment is not judged."""
-    if _REPOINT_OTHER_RE.search(seg):
+    if _REPOINT_OTHER_RE.search(seg) or _exceeds_tokenizable_ceiling(seg):
+        return False
+    if _exceeds_tokenizable_ceiling(seg):
         return False
     try:
         toks = shlex.split(seg, posix=False)
@@ -4791,6 +4831,8 @@ def _mktemp_var_value(args_text: str, scope: "Dict[str, Optional[str]]") -> Opti
     other option, a cwd-relative template, or a directory that is not a static path."""
     import tempfile
 
+    if _exceeds_tokenizable_ceiling(args_text):
+        return None
     try:
         args = shlex.split(args_text)
     except ValueError:
@@ -6001,7 +6043,7 @@ def _check_unscoped(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     is_git_surface = bool(_GIT_SURFACE_RE.search(cmd_norm))
     is_rm_surface = bool(_RM_SURFACE_RE.search(cmd_norm))
     is_chmod_chown_r_surface = False
-    if _CHMOD_CHOWN_RE.search(cmd_norm) and _RECURSIVE_FLAG_RE.search(cmd_norm):
+    if _chmod_chown_is_recursive(cmd_norm):
         is_chmod_chown_r_surface = True
     # 2026-07-21 addition (see module docstring "INDIRECTION-WRAPPER
     # HARDENING"): a fourth Layer-1 probe, cheap and boundary-anchored like

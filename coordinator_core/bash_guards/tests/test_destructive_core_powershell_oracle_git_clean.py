@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import dispatch
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -57,15 +58,15 @@ def repo_cwd() -> str:
 
 @pytest.fixture()
 def fresh_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(tmp_path), check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "oracle@example.invalid"], cwd=str(tmp_path), check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "oracle"], cwd=str(tmp_path), check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

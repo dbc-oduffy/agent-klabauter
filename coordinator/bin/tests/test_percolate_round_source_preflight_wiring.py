@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -29,7 +30,7 @@ _mod = _load_module()
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
 
@@ -131,7 +132,7 @@ def test_allow_source_rollback_flag_reaches_the_round(monkeypatch, tmp_path):
 
 
 def _out(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 
@@ -170,7 +171,7 @@ def test_private_clone_commit_on_candidate_source_ref_reaches_the_round(monkeypa
     assert len(reached) == 1
     assert _out(["rev-parse", "work/shared"], shared) == before
     assert _out(["symbolic-ref", "HEAD"], shared) == "refs/heads/work/shared"
-    assert subprocess.run(
+    assert git_setup.run(
         ["git", "config", "branch.round1-merge.remote"], cwd=str(clone), capture_output=True, text=True,
         **no_console_creationflags(),
     ).returncode != 0

@@ -105,11 +105,8 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if len(found) > _MAX_FINDINGS:
             lines.append(f"[executor-comment] (+{len(found) - _MAX_FINDINGS} more)")
         lines.append(
-            "[executor-comment] WARNING: comments are presumed unjustified; each becomes a major finding at land. "
-            "Delete it: the why belongs in the plan or commit, which the Governed-By trailer traces to, "
-            "and what the code does is read from the code. "
-            "Keep it only if it opens with trap:, invariant: or external-constraint: "
-            "and you justify the keep in your report, naming what a reader of the code alone would miss."
+            "WARNING: major finding at land. Delete, or keep as trap:/invariant:/external-constraint: "
+            "and justify the keep in your report."
         )
         return {
             "hookSpecificOutput": {

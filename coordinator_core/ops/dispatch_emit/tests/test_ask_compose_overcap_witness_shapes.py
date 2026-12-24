@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_phase_children, ask_plan_blitz, ask_roadmap, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_phase_children, ask_plan_blitz, ask_roadmap, ask_staged_prompts, emit, prompt_fragments
 from coordinator_core.ops.dispatch_emit.tests._size_l_plan import SIZING_REL, build_size_l_plan
 from coordinator_core.warm.caller_context import resolve_caller_context
 
@@ -45,6 +45,11 @@ def _bytes(script: str) -> int:
     return len(script.encode("utf-8"))
 
 
+def _delivered_bytes(script: str) -> int:
+    """The size the runner cap is held against: the script as written to disk, compacted."""
+    return _bytes(ask_staged_prompts.deliver_script(script))
+
+
 def _assert_every_row_reaches_the_legs(rows: int, plan_text: str) -> None:
     """Rows are read from the plan by the legs at run time, never inlined or selected by the composer: each id is still in the plan."""
     for i in range(1, rows + 1):
@@ -54,7 +59,7 @@ def _assert_every_row_reaches_the_legs(rows: int, plan_text: str) -> None:
 def test_an_m_plan_composes_staged_under_its_pin(tmp_path):
     script, sink, plan_text = _compose(tmp_path, rows=14, plan_bytes=20_000)
     assert sink
-    assert _bytes(script) <= _M_PLAN_PIN
+    assert _delivered_bytes(script) <= _M_PLAN_PIN
     _assert_every_row_reaches_the_legs(14, plan_text)
 
 
@@ -69,12 +74,12 @@ def test_a_24_row_plan_composes_under_the_cap_with_the_same_script(tmp_path):
 
 def test_an_over_cap_composition_degrades_to_file_references_and_returns(tmp_path, monkeypatch):
     first, first_sink, _ = _compose(tmp_path / "a", rows=14, plan_bytes=20_000)
-    cap = _bytes(first) - 2_000
+    cap = _delivered_bytes(first) - 2_000
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
 
     script, sink, plan_text = _compose(tmp_path / "b", rows=14, plan_bytes=20_000)
 
-    assert _bytes(script) <= cap
+    assert _delivered_bytes(script) <= cap
     assert sink != first_sink
     _assert_every_row_reaches_the_legs(14, plan_text)
 
@@ -90,6 +95,7 @@ def _compose_into(tmp_path: Path, sink: dict) -> str:
 
 
 def test_a_composition_the_degrade_cannot_fit_splits_into_a_parent_driver_and_phase_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(ask_compose, "SPLIT_PROVEN", True)
     first, first_sink, _ = _compose(tmp_path / "a", rows=14, plan_bytes=20_000)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _bytes(first) - 120_000)
     sink: dict = {}
@@ -114,6 +120,7 @@ def test_a_composition_no_split_can_fit_still_refuses_with_an_untouched_sink(tmp
 
 
 def test_a_single_phase_group_over_the_child_ceiling_still_raises_over_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(ask_compose, "SPLIT_PROVEN", True)
     first, _, _ = _compose(tmp_path / "a", rows=14, plan_bytes=20_000)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _bytes(first) - 120_000)
     monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 9_000)

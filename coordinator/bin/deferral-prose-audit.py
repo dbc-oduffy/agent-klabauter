@@ -196,10 +196,8 @@ def _make_subprocess_runner() -> Runner:
         from coordinator_core.win_portability import no_console_passthrough_kwargs
     except ImportError as exc:
         raise _engine_unavailable(exc) from exc
-    kwargs = no_console_passthrough_kwargs()
-
     def run(argv: List[str]) -> int:
-        return subprocess.run(argv, **kwargs).returncode
+        return subprocess.run(argv, **no_console_passthrough_kwargs()).returncode
 
     return run
 

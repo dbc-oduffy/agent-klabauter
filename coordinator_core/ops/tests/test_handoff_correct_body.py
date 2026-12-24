@@ -80,6 +80,7 @@ from coordinator_core.ops.handoff_correct_body import (
     _handler,
     _is_roadmap_workflow_authoring_session,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.handoff_discharge_criteria import (
     _handler as _discharge_handler,
@@ -128,7 +129,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

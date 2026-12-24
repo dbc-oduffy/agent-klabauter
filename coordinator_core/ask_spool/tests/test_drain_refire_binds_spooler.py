@@ -69,7 +69,7 @@ def test_the_liveness_witness_is_positive_only(monkeypatch):
 @pytest.fixture
 def fired(monkeypatch):
     calls: list = []
-    monkeypatch.setattr(drain, "_default_fire", lambda root, run_id: calls.append(run_id) or {"fire_id": "d", "state": "running"})
+    monkeypatch.setattr(drain, "_default_fire", lambda root, run_id, **_kw: calls.append(run_id) or {"fire_id": "d", "state": "running"})
     return calls
 
 

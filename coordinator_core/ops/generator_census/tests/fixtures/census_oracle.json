@@ -605,24 +605,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/group_em/obligations.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
-    "generator": "coordinator_core/group_em/obligations.py",
-    "mutates": [
-      ".coordinator-local/subagent-share/**/*.jsonl"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
-  },
-  {
-    "detail": "coordinator_core/group_em/send_pass.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
-    "generator": "coordinator_core/group_em/send_pass.py",
-    "mutates": [
-      ".coordinator-local/subagent-share/**/*.jsonl"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
-  },
-  {
     "detail": "coordinator_core/group_em/slot_grant.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/group_em/slot_grant.py",
     "mutates": [],
@@ -649,15 +631,6 @@
     "mutates": [],
     "pairs": [],
     "verdict": null
-  },
-  {
-    "detail": "coordinator_core/guard_advisory_counter.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
-    "generator": "coordinator_core/guard_advisory_counter.py",
-    "mutates": [
-      ".coordinator-local/subagent-share/**/*.jsonl"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
   },
   {
     "detail": "coordinator_core/hooks/agent_completion_log.py declares GENERATES = [] (declared-empty, no artifacts)",
@@ -784,15 +757,6 @@
     "mutates": [],
     "pairs": [],
     "verdict": null
-  },
-  {
-    "detail": "coordinator_core/hooks/watchdog_undischarged_next_move.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
-    "generator": "coordinator_core/hooks/watchdog_undischarged_next_move.py",
-    "mutates": [
-      ".coordinator-local/subagent-share/**/*.jsonl"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
   },
   {
     "detail": "coordinator_core/hooks/workflow_step_dispatch.py declares GENERATES = [] (declared-empty, no artifacts)",
@@ -1432,19 +1396,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/ops/normalize_claimed_frontmatter.py declares MUTATES = ['state/handoffs/*.md', 'archive/handoffs/**/*.md', 'docs/plans/*.md', 'docs/decisions/*.md', 'state/reviews/*.md'] (corpus mutator, no staleness contract)",
-    "generator": "coordinator_core/ops/normalize_claimed_frontmatter.py",
-    "mutates": [
-      "state/handoffs/*.md",
-      "archive/handoffs/**/*.md",
-      "docs/plans/*.md",
-      "docs/decisions/*.md",
-      "state/reviews/*.md"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
-  },
-  {
     "detail": "coordinator_core/ops/normalize_env.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/normalize_env.py",
     "mutates": [],
@@ -1646,19 +1597,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/ops/queue_append.py declares MUTATES = ['state/debt-backlog/*.yaml', 'state/bug-backlog/*.yaml', 'state/improvement-queue/*.yaml', 'state/lessons/*.yaml', 'state/cross-repo-commitments/*.yaml'] (corpus mutator, no staleness contract)",
-    "generator": "coordinator_core/ops/queue_append.py",
-    "mutates": [
-      "state/debt-backlog/*.yaml",
-      "state/bug-backlog/*.yaml",
-      "state/improvement-queue/*.yaml",
-      "state/lessons/*.yaml",
-      "state/cross-repo-commitments/*.yaml"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
-  },
-  {
     "detail": "coordinator_core/ops/queue_promote.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/queue_promote.py",
     "mutates": [],
@@ -1727,16 +1665,6 @@
     "mutates": [],
     "pairs": [],
     "verdict": "UNDECLARED"
-  },
-  {
-    "detail": "coordinator_core/ops/review_freeze_diff.py declares MUTATES = ['state/review-trail/diffs/*.diff', 'state/review-trail/diffs/*.head.sha'] (corpus mutator, no staleness contract)",
-    "generator": "coordinator_core/ops/review_freeze_diff.py",
-    "mutates": [
-      "state/review-trail/diffs/*.diff",
-      "state/review-trail/diffs/*.head.sha"
-    ],
-    "pairs": [],
-    "verdict": "MUTATES_DECLARED"
   },
   {
     "detail": "coordinator_core/ops/review_mint/supersede.py declares GENERATES = [] (declared-empty, no artifacts)",
@@ -2347,6 +2275,157 @@
   {
     "detail": "coordinator_core/write_guards/validate_frontmatter_schema_deny.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/write_guards/validate_frontmatter_schema_deny.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/bash_guards/deny_subagent_engine_fire.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/bash_guards/deny_subagent_engine_fire.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/bash_guards/guard_ue_automation_nullrhi.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/bash_guards/guard_ue_automation_nullrhi.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/group_em/auto_claim.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/group_em/auto_claim.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/group_em/obligations.py declares MUTATES = ['.coordinator-local/subagent-share/**/*.jsonl'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/group_em/obligations.py",
+    "mutates": [
+      ".coordinator-local/subagent-share/**/*.jsonl"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/group_em/send_pass.py declares MUTATES = ['.coordinator-local/subagent-share/**/*.jsonl'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/group_em/send_pass.py",
+    "mutates": [
+      ".coordinator-local/subagent-share/**/*.jsonl"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/guard_advisory_counter.py declares MUTATES = ['.coordinator-local/subagent-share/**/*.jsonl'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/guard_advisory_counter.py",
+    "mutates": [
+      ".coordinator-local/subagent-share/**/*.jsonl"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/hooks/em_engine_nag.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/em_engine_nag.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/em_presubmit_advisory.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/em_presubmit_advisory.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/guard_corpus_first.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/guard_corpus_first.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/guard_git_merge_dirty_tree.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/guard_git_merge_dirty_tree.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/postuse_rag_abort_banner.py declares GENERATES = [] (declared-empty, no artifacts); GENERATES_EXTERNAL (destination is caller-supplied and foreign to this repo)",
+    "generator": "coordinator_core/hooks/postuse_rag_abort_banner.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/session_start_codex_windowsapps_heal.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/session_start_codex_windowsapps_heal.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/watchdog_undischarged_next_move.py declares MUTATES = ['.coordinator-local/subagent-share/**/*.jsonl'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/hooks/watchdog_undischarged_next_move.py",
+    "mutates": [
+      ".coordinator-local/subagent-share/**/*.jsonl"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/dispatch_emit/run_record_check.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/dispatch_emit/run_record_check.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/normalize_claimed_frontmatter.py declares MUTATES = ['state/handoffs/*.md', 'archive/handoffs/**/*.md', 'docs/plans/*.md', 'docs/decisions/*.md', 'state/reviews/*.md', 'state/reviews/*/*.md'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/normalize_claimed_frontmatter.py",
+    "mutates": [
+      "state/handoffs/*.md",
+      "archive/handoffs/**/*.md",
+      "docs/plans/*.md",
+      "docs/decisions/*.md",
+      "state/reviews/*.md",
+      "state/reviews/*/*.md"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/queue_append.py declares MUTATES = ['state/debt-backlog/*.yaml', 'state/bug-backlog/*.yaml', 'state/improvement-queue/*.yaml', 'state/lessons/*.yaml', 'state/cross-repo-commitments/*/*.yaml'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/queue_append.py",
+    "mutates": [
+      "state/debt-backlog/*.yaml",
+      "state/bug-backlog/*.yaml",
+      "state/improvement-queue/*.yaml",
+      "state/lessons/*.yaml",
+      "state/cross-repo-commitments/*/*.yaml"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/review_freeze_diff.py declares MUTATES = ['state/review-trail/diffs/*.diff', 'state/review-trail/diffs/*.head.sha', '.coordinator-local/review-freeze/*.uncovered.txt'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/review_freeze_diff.py",
+    "mutates": [
+      "state/review-trail/diffs/*.diff",
+      "state/review-trail/diffs/*.head.sha",
+      ".coordinator-local/review-freeze/*.uncovered.txt"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/session/measured_test_grant.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/session/measured_test_grant.py",
     "mutates": [],
     "pairs": [],
     "verdict": null

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ ASK = "ask-20261016T110000-dddddd"
 def _git(root: Path, *args: str) -> None:
     import subprocess
 
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _repo(root: Path, monkeypatch) -> None:

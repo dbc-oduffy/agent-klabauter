@@ -78,8 +78,9 @@ def test_many_changed_paths_scan_peers_once_and_stay_under_the_bar(
     assert "refused" not in (out or {}), out
     assert len(out["paths"]) == CHANGED
     assert holds == [CHANGED], f"co_declared_peer_holds must run once over every changed path, got {holds}"
-    # One scan each for the co-declared holds and the halted withholds; never one per changed path.
-    assert len(unlanded) <= 2, f"_unlanded_run_ids ran {len(unlanded)} times for {CHANGED} paths"
+    # One scan each for the co-declared holds, the halted withholds and the peers whose records name a path
+    # (`hunk_provenance._peers_naming`); never one per changed path.
+    assert len(unlanded) <= 3, f"_unlanded_run_ids ran {len(unlanded)} times for {CHANGED} paths"
     assert len(parses) <= 1, f"index identity parsed {len(parses)} times"
     assert spent < BAR_S, f"measured_rev took {spent * 1000:.0f} ms process time (bar {BAR_S * 1000:.0f} ms)"
 

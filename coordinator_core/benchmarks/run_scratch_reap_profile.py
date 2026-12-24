@@ -33,6 +33,8 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+#: One `os.scandir` per scanned root: the run's share, the session temp and the coordinator temp.
+ROOT_LISTINGS = 3
 BAR_MS = 500.0
 BASELINE_REF = "c9e2ef11c8"
 REAPER_MODULE_REL = "coordinator_core/ops/dispatch_emit/run_scratch_reap.py"
@@ -162,8 +164,9 @@ def run(workdir: Path) -> list:
 
 
 def over_bar(rows: list) -> bool:
-    """True when the end row breaches the bar: process time at or over `BAR_MS`, any spawn, any listing."""
-    return any(r.label == "end" and (r.process_time_ms >= BAR_MS or r.spawns or r.listings) for r in rows)
+    """True when the end row breaches the bar: process time at or over `BAR_MS`, any spawn, or a listing
+    count other than one per scanned root (a per-path listing shows up as hundreds)."""
+    return any(r.label == "end" and (r.process_time_ms >= BAR_MS or r.spawns or r.listings != ROOT_LISTINGS) for r in rows)
 
 
 def render(rows: list) -> str:
@@ -192,7 +195,7 @@ def main(argv: list) -> int:
     print(json.dumps([asdict(r) for r in rows], indent=1) if args.json else render(rows))
     print(f"baseline {BASELINE_REF} carries the reaper: {baseline_has_reaper()}")
     if over_bar(rows):
-        print(f"OVER-BAR: end row breaches {BAR_MS:.0f}ms / 0 spawns / 0 listings", file=sys.stderr)
+        print(f"OVER-BAR: end row breaches {BAR_MS:.0f}ms / 0 spawns / {ROOT_LISTINGS} listings", file=sys.stderr)
         return 2
     return 0
 

@@ -16,6 +16,8 @@ import pytest
 
 from coordinator_core import owner_mark, run_scratch
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 DEAD_PID = 2_000_000_000
 NAME_RE = re.compile(r"^.+\.\d{8}T\d{6}Z\.\d+$")
 
@@ -516,7 +518,7 @@ def test_module_entry_prints_json_naming_both_roots(roots) -> None:
     env = dict(os.environ, MACHINE_LOCAL_PATHS_SCRATCH_ROOT=str(roots["scratch"]), MACHINE_LOCAL_PATHS_BUILD_ROOT=str(roots["build"]))
     proc = subprocess.run(
         [sys.executable, "-m", "coordinator_core.run_scratch", "root"],
-        capture_output=True, text=True, env=env, check=True,
+        cwd=_REPO_ROOT, capture_output=True, text=True, env=env, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert json.loads(proc.stdout) == {"scratch": str(roots["scratch"]), "build": str(roots["build"])}

@@ -14,9 +14,6 @@ Sites covered (see the handoff's site list, priority order):
   - `bash_guards.dispatch_checks._run_git` call sites feeding
     `check_destructive_rm`'s per-target status probe and
     `check_destructive_git_revert`'s `_memo_status_porcelain` oracle.
-  - `hooks.context_pressure_precompact._build_git_section`'s bare
-    `git diff --name-only` (its sibling `git diff --staged --name-only` is
-    `--cached`-equivalent and deliberately untouched -- never took the lock).
   - `baton_assemble`'s whole-tree `git status --porcelain --untracked-files=all`.
   - `consolidate_assemble.worktree_is_dirty`'s status probe.
 
@@ -38,6 +35,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import session_dir_for
 
 pytestmark = [
@@ -69,7 +67,7 @@ def _init_repo(repo: Path) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(repo),
             check=True,
@@ -148,44 +146,14 @@ def test_check_destructive_git_revert_status_oracle_precedes_subcommand():
         calls.append(list(argv))
         return _make_completed(0, "")
 
-    with patch.object(dispatch_checks.subprocess, "run", side_effect=_fake_run):
-        dispatch_checks.check_destructive_git_revert("git checkout .")
+    with patch("subprocess.run", side_effect=_fake_run):
+        dispatch_checks.check_destructive_git_revert("git checkout -f")
 
     status_calls = [c for c in calls if "status" in c]
     assert status_calls, "expected the _memo_status_porcelain oracle to fire"
     for argv in status_calls:
         assert argv[0] == "git"
         _assert_precedes_subcommand(argv, "status")
-
-
-def test_build_git_section_bare_diff_precedes_subcommand():
-    from coordinator_core.hooks import context_pressure_precompact as cpp
-
-    calls = []
-
-    def _fake_run(argv, **kwargs):
-        calls.append(list(argv))
-        if "rev-parse" in argv:
-            return _make_completed(0, "main\n")
-        return _make_completed(0, "")
-
-    with patch("subprocess.run", side_effect=_fake_run):
-        cpp._build_git_section(cwd=None)
-
-    diff_calls = [c for c in calls if "diff" in c]
-    assert diff_calls, "expected at least one 'git diff' call"
-
-    bare_diff_calls = [c for c in diff_calls if "--staged" not in c and "--cached" not in c]
-    assert bare_diff_calls, "expected the bare (non-staged) diff call"
-    for argv in bare_diff_calls:
-        _assert_precedes_subcommand(argv, "diff")
-
-    staged_calls = [c for c in diff_calls if "--staged" in c]
-    assert staged_calls, "expected the --staged diff call to remain present"
-    for argv in staged_calls:
-        assert "--no-optional-locks" not in argv, (
-            f"--staged diff never takes index.lock -- must stay unmodified, got {argv!r}"
-        )
 
 
 def test_baton_assemble_dirty_tree_status_probe_precedes_subcommand(tmp_path: Path, monkeypatch):

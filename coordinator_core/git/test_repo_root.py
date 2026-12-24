@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import repo_root
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -294,7 +295,7 @@ def test_show_prefix_failure_is_not_memoized(tmp_path, monkeypatch):
 def test_real_git_never_emits_empty_stdout_on_success_except_show_prefix(tmp_path):
     repo = tmp_path / "blast_radius_repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )
@@ -331,7 +332,7 @@ def test_real_git_never_emits_empty_stdout_on_success_except_show_prefix(tmp_pat
 def test_show_toplevel_spawn_fallback_matches_path_format_absolute(tmp_path):
     repo = tmp_path / "path_format_repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     plain = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         cwd=str(repo), capture_output=True, text=True,
@@ -364,7 +365,7 @@ def test_git_common_dir_empty_on_success_does_not_return_resolved_cwd(tmp_path, 
 def test_show_prefix_at_real_git_toplevel_returns_empty_string(tmp_path):
     repo = tmp_path / "real_repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(repo),
         check=True,

@@ -30,7 +30,7 @@ def test_both_prompts_state_the_evaluator_grammar_and_refuse_pipes() -> None:
     from coordinator_core.ops._anchor_check import GRAMMAR
 
     script = _script()
-    assert script.count(GRAMMAR) == 2
+    assert script.count(GRAMMAR.replace("'", "\\'")) == 2
     assert script.count("no pipes, redirects or other shell operators") == 2
     assert script.count("anchor-premise-no-verdict") == 2
 

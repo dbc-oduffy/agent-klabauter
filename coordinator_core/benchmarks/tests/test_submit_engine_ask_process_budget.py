@@ -38,7 +38,7 @@ def test_report_carries_process_ms_spawns_and_phase_split(report) -> None:
     sizing = report["sizing"]
     for key in ("cold_process_ms", "warm_process_ms", "spawns", "phases_ms", "other_ms"):
         assert key in sizing
-    assert "emit" in sizing["phases_ms"]
+    assert "mint" in sizing["phases_ms"] and "emit" not in sizing["phases_ms"]
     assert sizing["warm_process_ms"] >= 0.0
     assert "premint" not in report["ask"]["phases_ms"] and "emit" in report["ask"]["phases_ms"]
 

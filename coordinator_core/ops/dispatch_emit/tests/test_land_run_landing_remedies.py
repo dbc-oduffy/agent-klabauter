@@ -16,6 +16,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
@@ -143,10 +144,12 @@ def test_ledgerless_blob_drift_prints_no_revise_target_and_a_withhold_line_that_
 
 
 def test_a_ledger_bearing_blob_drift_keeps_the_revise_remedy(repo) -> None:
+    journaled_write(repo, RUN, "a.py", "a = 1\n")
     _author(repo, "a.py", "a = 1\n")
     _declare(repo, [("C1", ["a.py"])])
     _write(repo, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"run_id": RUN}))
-    _write(repo, "a.py", "a = 2  # edited after the last recorded write\n")
+    # trap: journaled, so the write proof passes and the session ledger's older hash drifts.
+    journaled_write(repo, RUN, "a.py", "a = 2  # edited after the last recorded write\n")
 
     refused = _land(repo)
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb, halt_resume_record as hrr
+from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb, halt_resume_record as hrr, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
 RUN = "run1"
@@ -66,24 +66,35 @@ def test_matches_reads_a_record_stale_when_the_workflow_text_differs_or_is_absen
     assert not hrr.matches({**rec, "fingerprint": legacy}, current())
 
 
-def _kept(tmp_path: Path, fingerprint: dict) -> Path:
+def _kept(tmp_path: Path, drop: str | None = None) -> Path:
+    """A kept script whose resume record is current in every field the running engine compares, minus `drop`."""
     kept = record_dir(tmp_path, RUN) / hrb.COMPOSED_SCRIPT_FILE
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_text("// kept", encoding="utf-8")
+    halted_run.write_halt_marker(kept.parent, halted="stopped", sizing_rel="sizing.yaml")
+    fire_id, worker = hrb._stage_identity(tmp_path, RUN)
+    fingerprint = {
+        **hrr.fingerprint_for_run(tmp_path, kept.parent, "sizing.yaml", None),
+        "fire_id": fire_id,
+        "worker": worker,
+        "revised_at": halted_run.revised_halt(kept.parent),
+        "session_id": hrr.recorded_session_id(tmp_path, RUN),
+    }
+    fingerprint.pop(drop, None)
     hrr.write(kept.parent, {"schema": hrr.SCHEMA, "fingerprint": fingerprint})
     return kept
 
 
 def test_kept_script_is_served_while_the_workflow_text_is_unchanged(tmp_path, monkeypatch) -> None:
     _plugin(tmp_path, monkeypatch)
-    _kept(tmp_path, {"engine_sha": hrr.engine_sha(), "workflow_text_sha256": hrr.workflow_text_sha256()})
+    _kept(tmp_path)
     monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt a current script"))
     assert hrb.recompose_script(tmp_path, RUN) == ("// kept", "")
 
 
 def test_kept_script_recomposes_once_the_workflow_text_changes(tmp_path, monkeypatch) -> None:
     root = _plugin(tmp_path, monkeypatch)
-    _kept(tmp_path, {"engine_sha": hrr.engine_sha(), "workflow_text_sha256": hrr.workflow_text_sha256()})
+    _kept(tmp_path)
     (root / "workflows" / "roadmap-blitz.mjs").write_text("road v2", encoding="utf-8")
     built = []
     monkeypatch.setattr(hrb, "build", lambda r, run_id: built.append(run_id))
@@ -93,7 +104,7 @@ def test_kept_script_recomposes_once_the_workflow_text_changes(tmp_path, monkeyp
 
 def test_kept_script_with_a_record_lacking_the_key_recomposes(tmp_path, monkeypatch) -> None:
     _plugin(tmp_path, monkeypatch)
-    _kept(tmp_path, {"engine_sha": hrr.engine_sha()})
+    _kept(tmp_path, drop="workflow_text_sha256")
     built = []
     monkeypatch.setattr(hrb, "build", lambda r, run_id: built.append(run_id))
     hrb.recompose_script(tmp_path, RUN)

@@ -584,6 +584,7 @@ def _run_worker(gate: str, impl: str, axis: str, state: Path) -> dict:
             "cwd": str(_REPO),
         },
         job_memory_limit_bytes=MEMORY_CAP_BYTES,
+        background=True,
     )
     try:
         out, err = proc.communicate(timeout=WORKER_TIMEOUT_S)
@@ -870,4 +871,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if "--worker" not in sys.argv:  # a self-spawned child inherits the declaration
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

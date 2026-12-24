@@ -615,8 +615,9 @@ def test_rl12_the_judged_register_row_is_written_back_at_the_landing_sha_in_the_
     import yaml
 
     register = yaml.safe_load(_git(["show", f"HEAD:{SIZING}"], plan_repo))["requirement_register"]
-    assert register["rows"][0]["status"] == "partial" and register["rows"][0]["last_progress_at"]
-    assert register["rollup"]["partial"] == 1
+    assert register["rows"][0]["status"] == "met" and register["rows"][0]["last_progress_at"]
+    assert register["rows"][0]["met_by"] == [f"{PLAN}@{out['sha']}"]
+    assert register["rollup"]["met"] == 1
     assert SIZING not in _landed_names_at(plan_repo, out["sha"])
     assert SIZING in _landed_names_at(plan_repo, out["coded_sha"])
     assert _git(["status", "--porcelain", "--untracked-files=no"], plan_repo) == ""
@@ -664,7 +665,7 @@ def _ask_fire(impl: str, root: Path, ledger: bool = False) -> dict:
         _git(["add", SIZING], root)
         _git(["commit", "-q", "-m", "sizing seed"], root)
         extra["ledger_verdict"] = {"items": [
-            {"id": "r1", "status": "met", "wired": True, "command": "c", "observed": "o"}]}
+            {"id": "r1", "status": "met", "wired": True, "command": "grep -c a a.py", "observed": "1"}]}
     rdir = _declare(root, RUN_B, wb.capture(root, ["a.py"]))
     journaled_write(root, RUN_B, "a.py", "a = 1\n")
     if ledger:

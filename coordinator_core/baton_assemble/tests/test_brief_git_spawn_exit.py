@@ -48,6 +48,9 @@ def _seed_dirty_repo(tmp_path: Path) -> Path:
     """One committed handoff, one modified tracked file the session claims, one untracked file."""
     repo = tmp_path / "baton-repo"
     _init_repo(repo)
+    # The CLI writes its own runtime files here; a real repo ignores them, so they are never residue.
+    with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
+        exclude.write(".coordinator-local/\n")
     artifact = repo / _H1_REL
     artifact.parent.mkdir(parents=True, exist_ok=True)
     fm = 'deliverable_id: "DEL-C2-1"\npredecessor: "none"\n'

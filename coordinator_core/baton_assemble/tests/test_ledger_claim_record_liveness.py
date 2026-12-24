@@ -65,6 +65,13 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _PRED_REL = "state/handoffs/predecessor.md"
 
+
+def _seed_filled_successor(repo: Path) -> None:
+    """The supersede edge is owed, not written, until the successor file is filled."""
+    (repo / "state/handoffs/successor.md").write_text(
+        "---\nkind: handoff\n---\n\n## Next\n\nContinue the work.\n", encoding="utf-8"
+    )
+
 _UNCLAIMED_PREDECESSOR_FM = [
     "handoff_id: hnd-pred-1a2b4c",
     "status: open",
@@ -151,6 +158,7 @@ class TestLivenessFreeReadIsReachableOnlyOnADeadOrMissingHolder:
     ):
         repo = tmp_path / "repo"
         predecessor = _seed_repo(repo)
+        _seed_filled_successor(repo)
         # No real session dir for this id -- naturally dead under the real,
         # unmocked liveness stack (mirrors the documented incident: a
         # session that claimed, worked, and exited).
@@ -176,6 +184,7 @@ class TestLivenessFreeReadIsReachableOnlyOnADeadOrMissingHolder:
     ):
         repo = tmp_path / "repo"
         predecessor = _seed_repo(repo)
+        _seed_filled_successor(repo)
         before = predecessor.read_text(encoding="utf-8")
         _seed_ledger_claim(repo, "sid-real-holder-still-live", "2026-08-13T10:00:00Z")
 

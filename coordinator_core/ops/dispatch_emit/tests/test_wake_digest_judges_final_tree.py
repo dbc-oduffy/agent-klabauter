@@ -296,7 +296,7 @@ def test_exact_lookup_does_not_enumerate_5000_unrelated_verdicts(repo, monkeypat
     _verdict(repo, **_REQUIREMENT_MET)
     archive = repo / VERDICT_DIR
     folder = archive / "2026-12"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     for i in range(5000):
         (folder / f"unrelated-{i}.fixture.md").write_text("---\nkind: delivery-verdict\n---\n")
     scan = Path.glob

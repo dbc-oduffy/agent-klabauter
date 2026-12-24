@@ -481,8 +481,8 @@ def _prepare_close(repo: Path) -> None:
         return spawn_detached(str(engine), str(noop), [key, "--root", str(root)], site_free=True)
 
     land_run._launch_close_job = launch_noop
-    def fixture_claims(sid, cwd=None, *, classes=None):
-        matches = [("handoff", "b.md")] if sid == SESSION_ID and (
+    def fixture_claims(sid, cwd=None, *, classes=None) -> tuple:
+        matches = [("handoff-claims", "b.md")] if sid == SESSION_ID and (
             classes is None or "handoff-claims" in classes
         ) else []
         return matches, []
@@ -621,7 +621,7 @@ def _run_full_path(
         "inline_review": INLINE_REVIEW,
     }
     if kind == "ask":
-        params["ledger_verdict"] = {"items": [{"id": "R1", "status": "met"}]}
+        params["ledger_verdict"] = {"items": [{"id": "R1", "status": "met", "evidence": "fixture"}]}
     if run_token is not None:
         params["run_id"] = ASK_RUN
         params["run_token"] = run_token

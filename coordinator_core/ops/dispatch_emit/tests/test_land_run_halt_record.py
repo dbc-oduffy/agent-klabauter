@@ -103,7 +103,7 @@ def test_record_dir_lands_with_the_halt_in_the_message(repo):
     out = _call(repo, {"halted": "refusal", "reason": "estimate L needs a PM touchpoint"})
 
     assert out["committed"] is True, out
-    assert _names(repo, out["sha"]) == [f"{RECORD_DIR_ROOT}/{RUN}/halted.json"]
+    assert _names(repo, out["sha"]) == [f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "halted.json", "run.json")]
     message = _message(repo)
     assert "Halted-By: refusal" in message and "Halt-Reason: estimate L needs a PM touchpoint" in message
     assert _git(repo, "diff", "--cached", "--name-only") == ""
@@ -131,7 +131,6 @@ def test_token_is_released_not_spent_and_a_repeat_answers_already_landed(repo, f
     _record(repo)
     _write(repo, "run.mjs", "// script\n")
     token = run_token.mint(repo, RUN, "run.mjs")
-    _call(repo)  # the first landing records the ask's provenance into the marker
 
     first = _call(repo, run_token=token)
     assert first["committed"] is True, first

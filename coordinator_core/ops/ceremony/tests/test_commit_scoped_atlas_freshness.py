@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.cartography.atlas_freshness import ACTED_LEDGER_RELPATH
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.win_portability import no_console_creationflags
 from .fixtures.real_git import real_git_repo
@@ -34,7 +35,7 @@ _NEW = "coordinator_core/cartography/new_mod.py"
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
@@ -56,6 +57,7 @@ def _repo_with_atlas(tmp_path: Path) -> Path:
     repo = real_git_repo(tmp_path)
     _write(repo, "docs/architecture/file-index.md", _FILE_INDEX)
     _write(repo, _PAGE, _PAGE_TEXT)
+    _write(repo, "coordinator_core/cartography/old.py", "x = 0\n")
     _git(["add", "-A"], repo)
     _git(["commit", "-q", "-m", "atlas"], repo)
     return repo
@@ -66,7 +68,7 @@ def test_committed_tree_carries_repaired_page_and_ledger_row(tmp_path):
     _write(repo, _NEW, "x = 1\n")
     result = git_native.commit_scoped([_NEW], _msg(tmp_path), repo)
     assert result.ok, result.stderr
-    assert "files: 8" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
+    assert "files: 2\n" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
     assert _NEW in _git(["show", "--name-only", "--pretty=format:", "HEAD"], repo).stdout
     rows = [json.loads(l) for l in (repo / ACTED_LEDGER_RELPATH).read_text(encoding="utf-8").splitlines()]
     assert any(r["page"] == _PAGE and r["kind"] == "repaired" for r in rows)
@@ -96,7 +98,7 @@ def test_failed_commit_restores_the_page(tmp_path, monkeypatch):
 
 
 def _assert_page_rewritten(repo: Path) -> None:
-    assert "files: 8" in (repo / _PAGE).read_text(encoding="utf-8")
+    assert "files: 2\n" in (repo / _PAGE).read_text(encoding="utf-8")
 
 
 def test_fold_error_commits_original_paths(tmp_path, monkeypatch):
@@ -159,7 +161,7 @@ def test_pending_delta_lands_in_next_commit_and_is_cleared(tmp_path):
     _write(repo, _NEW, "x = 1\n")
     result = git_native.commit_scoped([_NEW], _msg(tmp_path), repo)
     assert result.ok, result.stderr
-    assert "files: 9" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
+    assert "files: 2\n" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
     assert json.loads(pending.read_text(encoding="utf-8")) == {}
 
 
@@ -169,7 +171,7 @@ def test_pending_page_untouched_by_paths_is_repaired_by_the_fold(tmp_path):
     _write(repo, "notes.txt", "n\n")
     result = git_native.commit_scoped(["notes.txt"], _msg(tmp_path), repo)
     assert result.ok, result.stderr
-    assert "files: 9" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
+    assert "files: 1\n" in _git(["show", f"HEAD:{_PAGE}"], repo).stdout
 
 
 def test_new_sha_is_recorded_as_folded_and_watermark_advances(tmp_path):
@@ -198,11 +200,56 @@ def test_failed_commit_keeps_the_pending_entry(tmp_path, monkeypatch):
     assert (repo / _PAGE).read_text(encoding="utf-8") == _PAGE_TEXT
 
 
-def test_dirty_page_keeps_its_pending_entry(tmp_path):
+def test_dirty_page_stays_queued_with_its_true_difference(tmp_path):
     repo = _repo_with_atlas(tmp_path)
     pending = _seed_pending(repo, {_PAGE: 1})
     _write(repo, _PAGE, _PAGE_TEXT + "peer edit\n")
     _write(repo, "notes.txt", "n\n")
     result = git_native.commit_scoped(["notes.txt"], _msg(tmp_path), repo)
     assert result.ok, result.stderr
+    assert json.loads(pending.read_text(encoding="utf-8")) == {_PAGE: -6}
+
+
+def test_commit_carrying_new_mapping_rules_does_not_settle(tmp_path):
+    repo = _repo_with_atlas(tmp_path)
+    pending = _seed_pending(repo, {_PAGE: 1})
+    _write(repo, "docs/architecture/file-index.md", _FILE_INDEX + "\nnote\n")
+    _write(repo, _NEW, "x = 1\n")
+    result = git_native.commit_scoped(
+        ["docs/architecture/file-index.md", _NEW], _msg(tmp_path), repo
+    )
+    assert result.ok, result.stderr
     assert json.loads(pending.read_text(encoding="utf-8")) == {_PAGE: 1}
+    assert not (repo / ".coordinator-local/freshness/atlas-watermark.json").exists()
+
+
+def test_peer_staged_page_is_not_swept_into_the_commit(tmp_path):
+    repo = _repo_with_atlas(tmp_path)
+    _write(repo, _PAGE, _PAGE_TEXT + "staged prose\n")
+    _git(["add", _PAGE], repo)
+    entry = _git(["ls-files", "-s", "--", _PAGE], repo).stdout
+    _write(repo, _NEW, "x = 1\n")
+    result = git_native.commit_scoped([_NEW], _msg(tmp_path), repo)
+    assert result.ok, result.stderr
+    assert _git(["show", f"HEAD:{_PAGE}"], repo).stdout == _PAGE_TEXT
+    assert _git(["ls-files", "-s", "--", _PAGE], repo).stdout == entry
+    assert (repo / _PAGE).read_text(encoding="utf-8") == _PAGE_TEXT + "staged prose\n"
+
+
+def test_unmerged_page_does_not_block_the_other_pages(tmp_path):
+    # The fold alone: commit_scoped refuses any unmerged index, atlas or not.
+    repo = _repo_with_atlas(tmp_path)
+    other = "docs/architecture/systems/ops-flat.md"
+    _write(repo, other, "---\nsystem: ops-flat\nfiles: 5\nlines: 10\n---\n\n# ops-flat\n")
+    _git(["add", other], repo)
+    _git(["commit", "-q", "-m", "ops page"], repo)
+    sha = _git(["rev-parse", f"HEAD:{_PAGE}"], repo).stdout.strip()
+    rows = f"0 {'0' * 40}\t{_PAGE}\n" + "".join(f"100644 {sha} {n}\t{_PAGE}\n" for n in (1, 2, 3))
+    subprocess.run(
+        ["git", "update-index", "--index-info"], cwd=str(repo), input=rows.encode(), check=True,
+        **no_console_creationflags(),
+    )
+    _write(repo, _NEW, "x = 1\n")
+    paths, _prior, _facts, _counts = git_native._fold_atlas_freshness(repo, [_NEW])
+    assert paths == [_NEW, other]
+    assert (repo / _PAGE).read_text(encoding="utf-8") == _PAGE_TEXT

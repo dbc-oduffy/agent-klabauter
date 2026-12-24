@@ -184,7 +184,8 @@ class TestPython3InvocationImportErrorFallback:
             # the rewrite omits; the shared prefix must match exactly.
             _u = platform.uname()
             expected = " ".join([_u.system, _u.node, _u.release, _u.version, _u.machine])
-            assert new_lines[-1] == expected
+            # The Darwin kernel version string carries a clock of its own.
+            assert new_lines[-1] == _mask_clock(expected)
             assert orig_lines[-1].startswith(new_lines[-1])
             return
         assert _date_facts(original) == _date_facts(rewritten)

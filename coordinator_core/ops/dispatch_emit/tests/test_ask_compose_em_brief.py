@@ -17,8 +17,9 @@ pytestmark = pytest.mark.usefixtures("m_plus_known_arm")
 
 @pytest.fixture(autouse=True)
 def _runner_cap_lifted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests read brief carriage in the unhoisted, unstaged script; the byte cap is pinned in test_ask_script_byte_headroom."""
+    """These tests read brief carriage in the unhoisted, unstaged, unminified script; the byte cap is pinned in test_ask_script_byte_headroom."""
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _BRIEF = EmBrief(text="Frame: it's \\ the plan\nline2", source="inline", context=("docs/ctx.md",))
@@ -48,9 +49,18 @@ def _compose(wrap=None, **over):
 
 # Deliberately unbriefed: the per-wave committer is mechanical (exact message and paths, no task
 # judgement), and the blinded falsifier-integrity reviewer row (schema-bearing `work:` call) is
-# handed only its brief file so the EM's framing cannot colour its verdict. `status-reask:` only
-# classifies a finished reply, and verify-tests-sidecar reads exact evidence without interpretation.
-_UNBRIEFED = {"commit:wave-", "work:blinded-reviewer", "status-reask:", "verify-tests-sidecar"}
+# handed only its brief file so the EM's framing cannot colour its verdict. `status-reask:` and
+# `lost-reply-reask:` only classify finished work, `blitz-stage-read` relays one stage op (a FLOOR leg), and
+# verify-tests-sidecar reads exact evidence without interpretation.
+_UNBRIEFED = {
+    "commit:wave-",
+    "work:blinded-reviewer",
+    "status-reask:",
+    "lost-reply-reask:",
+    "blitz-stage-read",
+    "blitz-stage-read-",
+    "verify-tests-sidecar",
+}
 
 
 def _row_prompt_definition(script: str) -> str:
@@ -68,7 +78,7 @@ def _agent_prompts(script: str) -> list[str]:
     prompts = []
     for m in re.finditer(r"(?<![\w.])agent\(", script):
         end = script.index("label:", m.end())
-        label = re.match(r"label: '([^']*)'", script[end:]).group(1)
+        label = re.match(r"label:\s*'([^']*)'", script[end:]).group(1)
         if label == "work:" and "schema:" in script[end : script.index("})", end)]:
             label = "work:blinded-reviewer"
         if label not in _UNBRIEFED:

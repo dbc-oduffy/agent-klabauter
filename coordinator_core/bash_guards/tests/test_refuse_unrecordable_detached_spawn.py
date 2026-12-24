@@ -237,3 +237,257 @@ def test_trailing_background_amp_after_empty_assignment_splits_stage():
 
     assert ledger._stages_with_separator(["x=", "&"]) == [(["x="], "&")]
     assert ledger._stages_with_separator(["out=$(", "&", "python3", "a.py", ")"])[0][0][1] == "&"
+
+
+_REPORTED_LOOP = (
+    "foreach($n in 1,4,16){foreach($p in 10,800){ & .\\x.exe 139 $n $p > ('out-' + $n + '-' + $p + '.txt') }}"
+)
+_PS_TARGETS = ("'.\\a b\\x.exe'", "$exe")
+_PS_FOREGROUND_SHAPES = (
+    "$sb={{& {t} 1}}",
+    "if($true){{ & {t} 1 }}",
+    "a.exe; & {t} 1",
+    "if($true){{ a.exe; & {t} 1 }}",
+    "(& {t} 1)",
+    "a.exe\n& {t} 1",
+    "if($true){{\n& {t} 1\n}}",
+    "foreach($n in 1,4){{foreach($p in 10,800){{ & {t} $n $p }}}}",
+    "if($x){{ try {{ & {t} }} catch {{ & {t} }} finally {{ & {t} }} }}",
+)
+_PS_ALLOWED = (_REPORTED_LOOP,) + tuple(s.format(t=t) for s in _PS_FOREGROUND_SHAPES for t in _PS_TARGETS)
+_PS_REFUSED = (
+    "Invoke-Command -ScriptBlock {& $exe 1 &}",
+    "$sb={& $exe 1 &}",
+    "if($true){ & $exe 1 & }",
+    "a.exe; & $exe 1 &",
+    "if($true){ a.exe; & $exe 1 & }",
+    "a.exe\n& $exe 1 &",
+    "foreach($n in 1,4){foreach($p in 10,800){ & $exe $n $p & }}",
+    "if($x){ try { & $exe & } catch { & $exe & } finally { & $exe & } }",
+    'if($true){ & "$d\\a b\\x.exe" 1 & }',
+    "Start-Process $exe",
+    "if($x){& nohup $exe}",
+    "if($x){& setsid $exe}",
+    "(& $e &)",
+    "& $exe &;b",
+    "(& $exe 1 &)",
+    "$x = (& $exe 1 &)",
+    "& $exe 1 &\nb.exe",
+    "if($true){\n& $exe 1 &\n}",
+    "if($true){ & $exe 1 &\n}",
+    "(& $exe a) &",
+    "Start-Job { & $exe }",
+    "Start-Job -ScriptBlock $sb",
+    "start /b $exe",
+    "saps $exe",
+    "icm -ScriptBlock $sb -AsJob",
+    "cmd /c start /b $exe",
+    'cmd.exe /c start "" /b $exe',
+)
+
+
+def test_a_hash_inside_a_word_hides_no_background_amp() -> None:
+    assert guard._may_detach("echo ${#a[@]}; $x &")
+
+
+@pytest.mark.parametrize("command", ["& .\\start.cmd $port", "cmd /c start /wait $exe"])
+def test_a_start_script_and_a_waited_cmd_start_pass_for_powershell(command) -> None:
+    assert verdict(command, "PowerShell") is None
+
+
+def _set_windows(monkeypatch, windows):
+    monkeypatch.setattr(
+        "coordinator_core.bash_guards._platform_verdict.resolve_host_is_windows", lambda _given: windows
+    )
+
+
+def _host_denies(command, host, shell=None):
+    tool_input = {"command": command}
+    if shell is not None:
+        tool_input["shell"] = shell
+    payload = {"tool_name": "Bash", "tool_input": tool_input, "cwd": "."}
+    if host is not None:
+        payload["host"] = host
+    return guard.check(payload) is not None
+
+
+@pytest.mark.parametrize("command", _PS_ALLOWED)
+def test_call_operator_shapes_pass_for_powershell_and_codex_on_windows(command, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "PowerShell") is None
+    assert not _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", _PS_REFUSED)
+def test_real_detach_stays_refused_for_powershell_and_codex_on_windows(command, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "PowerShell") is not None
+    assert _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", ["Start-Job { python a.py }", "start notepad", "git commit -m 'start $x'"])
+def test_literal_job_and_start_word_pass_for_powershell_and_codex_on_windows(command, monkeypatch) -> None:
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "PowerShell") is None
+    assert not _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", ["start /b $exe", "Start-Job -ScriptBlock $sb", "icm -AsJob $sb", "sajb $sb"])
+def test_job_and_start_words_reach_the_cold_chain(command) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    assert guard.GUARD_NAME in cold_chain.shell_candidates(command)
+
+
+@pytest.mark.parametrize("command", [
+    "& $exe a 2>&1\nb.exe",
+    "(& $exe a 2>&1)",
+    "if($x){ & $exe a *>&1\n}",
+    "foreach($i in 1,2){ & .\\x.exe $i *>&1 }",
+])
+def test_redirect_and_amp_after_closed_parenthesis_keep_their_powershell_verdict(command):
+    assert verdict(command, "PowerShell") is None
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ & $exe | Out-Null & }",
+    "if($x){ & (Get-X) & }",
+    "if($x){ & $exe && c & }",
+    "if($x){ & $exe || c & }",
+    "if($x){ & $exe `\n & }",
+    "if($x){ & a.exe }; & nohup $e",
+    "if($x){ & a.exe }; & setsid $e",
+    "if($x){ & a.exe }; $p = Start-Process $exe",
+    "if($x){ Start-ThreadJob { & $exe } }",
+    "if($x){ icm -AsJob { & $exe } }",
+    "if($x){ & a.exe }; start $exe",
+    "if($x){ & a.exe; start $exe }",
+    'eval "$c" \\\n& echo',
+    "$cmd \\\n& echo hi",
+    "$cmd \\\r\n& echo hi",
+    "$x a\\| & echo",
+    "$x \\{ & echo",
+    "$x a\\; & echo",
+    "$x \"it's\" \\\n& echo 'a'",
+    'eval "$c" { & echo',
+    'eval "$c" a{ & echo',
+    'eval "$c" { { & echo',
+    'eval "$(x)" { & echo',
+    'eval "$c" a= { & echo',
+    "$SERVER don\\'t & echo 'ok'",
+    '$SERVER "\\"" & echo "done"',
+])
+def test_codex_real_detach_refused_by_the_bash_reading_is_never_lifted(command, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "Bash") is not None
+    assert _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ & $exe 2>&1 }",
+    "if($x){ & $exe && b.exe }",
+    "if($x){ & $exe 'a & b' # c & d\n}",
+    "if($x){ & $exe start now }",
+])
+def test_codex_foreground_amp_that_is_no_background_is_lifted(command, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "PowerShell") is None
+    assert not _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ & $exe @'\na & b > c\n'@\n}",
+    "if($x){ & $exe }; $t = @'\nnohup a & b > c\n'@",
+    "if($x){ & $exe }; cat <<'EOF'\na & b > c\nEOF",
+    "cat <<'EOF'\nif($x){ & $exe & }\nEOF",
+    'a.exe; & "./a b/tool.exe" args',
+    'a.exe | & "./a b/tool.exe" args',
+    'if($x){ & "./a b/tool.exe" args }',
+    'a.exe\n& "./a b/tool.exe" args',
+])
+def test_data_and_call_operators_pass_for_powershell_and_codex_on_windows(command, monkeypatch) -> None:
+    _set_windows(monkeypatch, True)
+    assert verdict(command, "PowerShell") is None
+    assert not _host_denies(command, "codex")
+
+
+def test_codex_on_windows_refuses_what_only_the_powershell_reading_refuses(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "coordinator_core.ops._spawn_ledger.detach_shape",
+        lambda _command, powershell=False: "opaque" if powershell else "none",
+    )
+    _set_windows(monkeypatch, True)
+    assert _host_denies("a & b", "codex")
+    assert not _host_denies("a & b", "claude")
+    _set_windows(monkeypatch, False)
+    assert not _host_denies("a & b", "codex")
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ & a.exe; disown }",
+    "if($x){ & $exe }; cat <<'EOF'\ntext\nEOF\n$exe 1 &",
+])
+def test_codex_on_windows_refuses_a_detach_beside_call_operators(command, monkeypatch) -> None:
+    _set_windows(monkeypatch, True)
+    assert _host_denies(command, "codex") is (verdict(command, "Bash") is not None)
+    assert _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ Start-Job -ScriptBlock { & $exe } }",
+    "if($x){ sajb { & $exe } }",
+])
+def test_codex_start_job_refused_by_the_bash_reading_stays_refused(command, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert _host_denies(command, "codex")
+
+
+@pytest.mark.parametrize("command", _PS_ALLOWED + _PS_REFUSED)
+def test_bash_payloads_off_codex_windows_keep_the_bash_reading(command, monkeypatch):
+    today = verdict(command, "Bash") is not None
+    _set_windows(monkeypatch, True)
+    for host in (None, "claude", "agy", "grok", "muse", "mistral"):
+        assert _host_denies(command, host) is today, host
+    _set_windows(monkeypatch, False)
+    assert _host_denies(command, "codex") is today
+
+
+@pytest.mark.parametrize("shell", ["bash", "/usr/bin/zsh", "Git\\bin\\bash.exe", "sh"])
+def test_codex_payload_naming_a_bash_shell_keeps_the_bash_reading(shell, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert _host_denies(_REPORTED_LOOP, "codex", shell)
+
+
+@pytest.mark.parametrize("shell", ["pwsh", "PowerShell\\7\\pwsh.exe", "powershell.exe"])
+def test_codex_payload_naming_powershell_is_read_as_powershell(shell, monkeypatch):
+    _set_windows(monkeypatch, True)
+    assert not _host_denies(_REPORTED_LOOP, "codex", shell)
+
+
+def test_codex_command_without_a_detach_word_asks_no_platform(monkeypatch):
+    def boom(_given):
+        raise AssertionError("platform asked for non-detach text")
+
+    monkeypatch.setattr("coordinator_core.bash_guards._platform_verdict.resolve_host_is_windows", boom)
+    assert not _host_denies("echo $CMD", "codex")
+
+
+@pytest.mark.parametrize("command,denied", [
+    (_REPORTED_LOOP, False),
+    ("if($true){ & $exe 1 & }", True),
+    ('eval "$c" \\\n& echo', True),
+])
+def test_raw_codex_exec_command_reaches_the_guard_with_its_host(command, denied, monkeypatch, tmp_path):
+    from coordinator_core.host_hooks import tool_policy
+    from coordinator_core.host_hooks.codex_adapter import CodexAdapter
+
+    _set_windows(monkeypatch, True)
+    adapter = CodexAdapter()
+    event = adapter.engine_event(adapter.adapt_event({
+        "hook_event_name": "PreToolUse",
+        "session_id": "sess-codex-detach",
+        "cwd": str(tmp_path),
+        "tool_name": "exec_command",
+        "tool_input": {"cmd": command},
+    }))
+    assert (guard.ANCHOR in json.dumps(tool_policy.evaluate(event))) is denied

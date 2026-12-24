@@ -7,6 +7,7 @@ import pytest
 from coordinator_core.hooks import _engine_ask_gates
 from coordinator_core.ops import engine_ask_submit as submit
 from coordinator_core.ops.dispatch_emit import minted_run
+from coordinator_core.ops.workflow_fire import authority
 from coordinator_core.ops.workflow_fire import op as workflow
 
 RUN = "ask-timeout-route"
@@ -22,8 +23,9 @@ def invoke(tmp_path, monkeypatch):
     params = {"ask": "build the thing", "ask_source": "pm", "session_id": "sess-1",
               "caller": "codex-em", "cwd": str(tmp_path), "fire": True}
 
-    monkeypatch.setattr(submit, "_interactive_em_family", lambda *a, **k: None)
-    monkeypatch.setattr(submit, "_vendor_em_family", lambda *a, **k: None)
+    monkeypatch.setattr(authority, "caller_principal",
+                        lambda *_: authority.Principal("sess-1", "em", {"COORDINATOR_AGENT_VENDOR": "codex"}))
+    monkeypatch.setattr(submit, "_interactive_em_family", lambda *a: ("sess-1", "codex"))
     monkeypatch.setattr(_engine_ask_gates, "submit_ask", lambda **kw: {
         "run_id": RUN, "script_path": state["script"], "sha256": NOTICE_SHA})
     monkeypatch.setattr(workflow, "_workflow_fire", lambda *a: {"fire_id": "fire-1", "run_id": RUN})

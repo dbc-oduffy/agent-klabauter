@@ -23,7 +23,7 @@ def _drive(first: str, second: str) -> dict:
         "const _calls = []; const log = () => {};\n"
         f"({emit.guard_retry_call_js(call)}).then((r) => console.log(JSON.stringify({{ r, calls: _calls }})));"
     )
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True)
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(out.stdout)
 
 

@@ -76,6 +76,8 @@ def _emitted_halt(stage_lines: str, *, plan_decl: str) -> dict:
     stubs = (
         "const agent = async () => ({ committed: false }); const phase = () => {}; "
         "const _haltOnUsageLimit = () => {}; const _commitLedgerDetail = () => ''; const _terminalCommitParamsLine = () => ''; "
+        "var _manifest = { rows: [] }, _testResult = null, _docs = null, _consumedReturns = {}, _ledger = null, "
+        "_reopenPass = null, _reopenVerify = null; const _agentHead = () => ''; const log = () => {}; "
     )
     program = (
         "(async () => {\n" + stubs + plan_decl + "\n"

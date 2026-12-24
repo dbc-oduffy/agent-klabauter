@@ -10,6 +10,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_met_over_footprint_breach_incident import (
     C3_PATH,
@@ -119,7 +120,7 @@ _DIRT = '{"a": 9, "peer": "dirt"}\n'
 
 
 def _lane_test_reads_the_fixture(root) -> None:
-    _write(root, LANE_TEST, _READER_TEST)
+    journaled_write(root, RUN2, LANE_TEST, _READER_TEST)
 
 
 def test_a_landing_whose_test_would_fail_on_the_peer_dirt_lands_green_in_the_clean_overlay(halted) -> None:  # noqa: F811

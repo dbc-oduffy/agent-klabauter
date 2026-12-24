@@ -8,12 +8,14 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 
 from coordinator_core.ops import _anchor_check
 from coordinator_core.ops._anchor_check import evaluate
+from coordinator_core.testing import git_setup
 
 
 def _git(repo, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import asyncio
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from coordinator_core.ops.plan_tasks_mutate import (
     read_em_discharges,
     read_row_evidence,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -489,7 +491,7 @@ def test_executor_evidence_only_refused_when_no_write_changed_against_head(tmp_p
     repo, plan = _writes_plan(tmp_path, "[one.py]")
     (repo / "one.py").write_text("x", encoding="utf-8")
     for args in (["add", "one.py"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "w"]):
-        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+        git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     result = _call(repo, plan, id="X1", evidence="pytest ok")
     assert result["exit_code"] == 1 and "unchanged" in str(result), result
 
@@ -499,10 +501,10 @@ def test_executor_commit_and_evidence_discharge_still_closes(tmp_path):
 
     repo, plan = _writes_plan(tmp_path, "[one.py]")
     (repo / "one.py").write_text("x", encoding="utf-8")
-    subprocess.run(["git", "add", "one.py"], cwd=str(repo), check=True, capture_output=True)
-    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "w"],
-                   cwd=str(repo), check=True, capture_output=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True).stdout.strip()
+    git_setup.run(["git", "add", "one.py"], cwd=str(repo), check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "w"],
+                   cwd=str(repo), check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     result = _call(repo, plan, id="X1", commit=sha, evidence="pytest ok")
     assert result["exit_code"] == 0 and read_em_discharges(plan)["X1"]["commit"] == sha, result
 
@@ -562,7 +564,7 @@ def test_every_executor_refusal_names_both_accepted_combinations(tmp_path, write
     repo, plan = _writes_plan(tmp_path, writes)
     (repo / "one.py").write_text("x", encoding="utf-8")
     for args in (["add", "one.py"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "w"]):
-        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+        git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     extra = {k: _rev(repo, "HEAD") if v == "{head}" else v for k, v in extra.items()}
     result = _call(repo, plan, id="X1", **extra)
     assert result["exit_code"] == 1 and result["applied"] is False, result

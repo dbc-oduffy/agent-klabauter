@@ -1,7 +1,7 @@
 """
-bin-templates-manifest.py — single source of truth for which of DoE's
-`coordinator/templates/bin/` artifacts agent-klabauter's installer classifies as
-`code` vs `operator-config`, and how it installs each one.
+bin-templates-manifest.py — single source of truth for which
+`templates/bin/` artifacts agent-klabauter's installer classifies as `code` vs
+`operator-config`, and how it installs each one.
 
 Imported (never executed) by:
   - coordinator_core.install.substrate._load_bin_templates_manifest
@@ -10,8 +10,10 @@ Imported (never executed) by:
     loaded that way)
 
 `ml_bin` (`coordinator_core/install/substrate.py`'s `plugin_root / "templates"
-/ "bin"`) resolves to DoE's tree — every artifact this manifest names is
-authored and owned by DoE; agent-klabauter only classifies and copies it. That
+/ "bin"`) resolves to DoE's tree — the artifacts this manifest names are
+authored and owned by DoE, and agent-klabauter only classifies and copies them. The
+exception is `_machine_local.py`: agent-klabauter owns it, installs it from its own
+`coordinator/templates/bin/`, and the DoE file is a mirror. That
 classification used to live in four hand-maintained tuples
 (`_ML_FAMILY_FILES` / `_CH_FAMILY_FILES` / `_ML_EXPLICIT_FILES` /
 `_PLATFORM_LOCALIZE_FILES`) hardcoded against a directory agent-klabauter does not

@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import git_lock_retry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.ceremony.commit_v2_phases import BUDGET_MS
 from coordinator_core.session_hub_path import hub_for_common
@@ -45,7 +46,7 @@ _NOWIN = no_console_creationflags()
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout
 

@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.plan_status_transition import _PROG, main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Pins that `_stamp_implemented` commits its own terminal status flip — the
@@ -56,11 +57,11 @@ def _git_env() -> dict:
 def _ensure_git_repo(tmp_path: Path) -> None:
     if (tmp_path / ".git").exists():
         return
-    subprocess.run(
+    git_setup.run(
         ["git", "init"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"],
         cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
@@ -87,8 +88,8 @@ def _write_and_commit(tmp_path: Path, name: str, body: str) -> Path:
     # PRE-flip status, mirroring production, not a bare uncommitted worktree
     # file in a zero-commit repo.
     p = _write(tmp_path, name, body)
-    subprocess.run(["git", "add", "--", name], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", name], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-m", "initial"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
     )
@@ -265,7 +266,7 @@ def test_second_invocation_resumes_a_stranded_uncommitted_flip(tmp_path, capsys,
         # Simulate a REAL stranded-commit failure shape: staging happened
         # (e.g. a post-stage commit-hook rejection), not a failure that
         # never touches the index at all.
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "--", path], cwd=str(cwd), capture_output=True,
             env=_git_env(), timeout=15,
             **no_console_creationflags(),
@@ -398,8 +399,8 @@ def test_ac10_resume_with_non_terminal_on_disk_content_fails_loud(tmp_path, caps
     # The resume path must refuse to launder it as a stranded write of its
     # own and must fail loud rather than commit unvalidated on-disk bytes.
     p = _write(tmp_path, "p.md", "---\nstatus: draft\n---\n\nBody.\n")
-    subprocess.run(["git", "add", "p.md"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "p.md"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-m", "initial"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
     )
@@ -407,7 +408,7 @@ def test_ac10_resume_with_non_terminal_on_disk_content_fails_loud(tmp_path, caps
     assert initial_sha is not None
 
     p.write_text("---\nstatus: abandoned\n---\n\nBody.\n", encoding="utf-8")
-    subprocess.run(["git", "add", "p.md"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
+    git_setup.run(["git", "add", "p.md"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
     # Tracked, staged, dirty relative to HEAD -- NOT a bare '??' entry.
 
     rc = main(["stamp-implemented", "--plan", str(p)])
@@ -429,7 +430,7 @@ def test_ac5_resumed_stdout_token_distinguishes_from_a_genuine_no_op(tmp_path, c
     from coordinator_core.ops.ceremony.git_native import GitResult
 
     def _fail_after_staging(path, content, msg_file, cwd, **_kw):
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "--", path], cwd=str(cwd), capture_output=True, env=_git_env(), timeout=15,
             **no_console_creationflags(),
         )

@@ -43,6 +43,7 @@ import json
 import shlex
 import subprocess
 
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import dispatch_checks
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
@@ -64,16 +65,16 @@ pytestmark = [
 def _init_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return repo
 
 
 def _stage(repo, name, content: str = "x") -> None:
     path = repo / name
     path.write_text(content)
-    subprocess.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _verdict(cmd: str) -> str:
@@ -280,7 +281,7 @@ def test_solo_bare_commit_amend_denies_when_index_holds_foreign_paths(tmp_path: 
 def test_solo_bare_commit_amend_only_with_pathspec_never_fires(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "mine.txt")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "base\n\nSession-Id: sess-c7"], cwd=repo, check=True,
         **no_console_passthrough_kwargs()
     )
@@ -290,7 +291,7 @@ def test_solo_bare_commit_amend_only_with_pathspec_never_fires(tmp_path: Path) -
 
 
 def _commit_with_trailer(repo, message, sid) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "%s\n\nSession-Id: %s" % (message, sid)],
         cwd=repo,
         check=True,
@@ -306,7 +307,7 @@ def test_amend_scoped_denies_when_head_is_not_this_session(tmp_path: Path) -> No
     the amend must now deny instead of falling through silently."""
     repo = _init_repo(tmp_path)
     _stage(repo, "mine.txt")
-    subprocess.run(["git", "commit", "-m", "peer base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "peer base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _stage(repo, "extra.txt")
     cmd = 'git -C %s commit --amend --only -m "x" -- mine.txt' % shlex.quote(str(repo))
     out = _enveloped(dispatch_checks.check_git_commit_safe_commit_advise)(cmd, "sess-mine")
@@ -348,7 +349,7 @@ def test_amend_bare_own_head_still_reaches_bare_commit_chain(tmp_path: Path) -> 
 def test_amend_missing_session_id_fails_closed(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "mine.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _stage(repo, "extra.txt")
     cmd = 'git -C %s commit --amend --only -m "x" -- mine.txt' % shlex.quote(str(repo))
     out = _enveloped(dispatch_checks.check_git_commit_safe_commit_advise)(cmd, "")
@@ -384,7 +385,7 @@ def test_amend_override_key_allows_foreign_head(tmp_path: Path, monkeypatch: pyt
     must be tunable separately, per the memo's proposal (3)."""
     repo = _init_repo(tmp_path)
     _stage(repo, "mine.txt")
-    subprocess.run(["git", "commit", "-m", "peer base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "peer base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _stage(repo, "extra.txt")
     cmd = 'git -C %s commit --amend --only -m "x" -- mine.txt' % shlex.quote(str(repo))
     monkeypatch.setenv("COORDINATOR_ALLOW_GIT_COMMIT_AMEND", "1")
@@ -394,7 +395,7 @@ def test_amend_override_key_allows_foreign_head(tmp_path: Path, monkeypatch: pyt
 def test_amend_deny_reason_names_the_commit_and_notes_remedy(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "mine.txt")
-    subprocess.run(["git", "commit", "-m", "peer subject line"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "peer subject line"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _stage(repo, "extra.txt")
     cmd = 'git -C %s commit --amend --only -m "x" -- mine.txt' % shlex.quote(str(repo))
     out = _enveloped(dispatch_checks.check_git_commit_safe_commit_advise)(cmd, "sess-mine")
@@ -572,7 +573,7 @@ def test_dash_am_denies_in_a_hazard_repo_when_worktree_holds_modified_paths(
 ) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'git -C %s commit -am "x"' % shlex.quote(str(repo))
@@ -582,7 +583,7 @@ def test_dash_am_denies_in_a_hazard_repo_when_worktree_holds_modified_paths(
 def test_dash_a_dash_m_separate_tokens_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'git -C %s commit -a -m "x"' % shlex.quote(str(repo))
@@ -592,7 +593,7 @@ def test_dash_a_dash_m_separate_tokens_denies_in_a_hazard_repo(tmp_path: Path, m
 def test_bundled_dash_sam_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'git -C %s commit -sam "x"' % shlex.quote(str(repo))
@@ -602,7 +603,7 @@ def test_bundled_dash_sam_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: p
 def test_dash_dash_all_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'git -C %s commit --all -m "x"' % shlex.quote(str(repo))
@@ -614,7 +615,7 @@ def test_dash_am_with_trailing_pathspec_still_participates_in_escalation(
 ) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     cmd = 'git -C %s commit -am "x" -- base.txt' % shlex.quote(str(repo))
     _force_hazard(monkeypatch, True)
@@ -626,7 +627,7 @@ def test_dash_am_with_trailing_pathspec_still_participates_in_escalation(
 def test_dash_c_prefixed_dash_am_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'git -C %s commit -am "x"' % shlex.quote(str(repo))
@@ -638,7 +639,7 @@ def test_git_index_file_prefixed_dash_am_denies_in_a_hazard_repo(tmp_path: Path,
     `_bt_git_index_file_env` rather than re-deriving it."""
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     index_file = repo / ".git" / "index"
     _force_hazard(monkeypatch, True)
@@ -651,7 +652,7 @@ def test_git_index_file_prefixed_dash_am_denies_in_a_hazard_repo(tmp_path: Path,
 def test_piped_dash_am_segment_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
     cmd = 'echo y | git -C %s commit -am "x"' % shlex.quote(str(repo))
@@ -661,7 +662,7 @@ def test_piped_dash_am_segment_denies_in_a_hazard_repo(tmp_path: Path, monkeypat
 def test_compound_add_then_dash_am_still_denies_in_a_hazard_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     other = repo / "mine.py"
     other.write_text("mine")
@@ -681,7 +682,7 @@ def test_dash_am_stays_advisory_in_a_hazard_repo_when_tree_is_clean(tmp_path: Pa
 def test_dash_am_stays_advisory_in_a_non_hazard_repo_even_when_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, False)
     cmd = 'git -C %s commit -am "x"' % shlex.quote(str(repo))
@@ -694,7 +695,7 @@ def test_dash_am_budget_spent_dispatch_stays_advisory_never_deny(tmp_path: Path,
     never DENY."""
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
 
@@ -709,7 +710,7 @@ def test_dash_am_budget_spent_dispatch_stays_advisory_never_deny(tmp_path: Path,
 def test_dash_am_probe_failure_fails_open_never_denies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
     _stage(repo, "base.txt")
-    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _touch_worktree(repo, "base.txt")
     _force_hazard(monkeypatch, True)
 
@@ -749,7 +750,9 @@ def test_solo_bare_commit_deny_fires_through_the_real_dispatcher_under_powershel
     )
     out = dispatch.evaluate_payload_json(payload)
     assert out is not None
-    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # deny_registry classes this guard a nudge (b17ec35251): the escalated text survives, the call runs.
+    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "Deny: " in out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_solo_bare_commit_advisory_still_fires_through_the_real_dispatcher_under_bash(
@@ -771,10 +774,10 @@ def test_solo_bare_commit_advisory_still_fires_through_the_real_dispatcher_under
 
 
 def _commit_on(repo, branch, name, content) -> None:
-    subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-B", branch], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / name).write_text(content)
-    subprocess.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", f"{branch}:{name}"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", f"{branch}:{name}"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _repo_mid_merge(tmp_path):
@@ -782,17 +785,17 @@ def _repo_mid_merge(tmp_path):
     non-empty, and no `git add` anywhere in the command under test."""
     repo = _init_repo(tmp_path)
     (repo / "base.txt").write_text("base")
-    subprocess.run(["git", "add", "base.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "base.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     _commit_on(repo, "main", "conflict.txt", "ours")
-    subprocess.run(["git", "checkout", "-q", "-b", "side", "HEAD~1"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-b", "side", "HEAD~1"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "conflict.txt").write_text("theirs")
-    subprocess.run(["git", "add", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "side"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "side"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     merge = subprocess.run(["git", "merge", "main"], cwd=repo, capture_output=True, text=True, **no_console_creationflags())
     assert merge.returncode != 0, "fixture must stop inside a conflicted merge"
-    subprocess.run(["git", "checkout", "--theirs", "--", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "add", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "--theirs", "--", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "conflict.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     assert (repo / ".git" / "MERGE_HEAD").exists()
     return repo
 
@@ -814,8 +817,9 @@ def test_bare_commit_mid_merge_advisory_names_the_continue_verb(tmp_path: Path) 
 
 def test_the_denys_own_remediation_really_is_unrunnable_mid_merge(tmp_path: Path) -> None:
     repo = _repo_mid_merge(tmp_path)
-    scoped = subprocess.run(
+    scoped = git_setup.real_git(
         ["git", "commit", "-m", "x", "--", "conflict.txt"],
+        reason="git's own mid-merge partial-commit refusal is under test",
         cwd=repo, capture_output=True, text=True,
         **no_console_creationflags()
     )

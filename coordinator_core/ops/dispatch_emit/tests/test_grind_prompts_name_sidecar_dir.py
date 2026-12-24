@@ -16,12 +16,13 @@ _STAGE_PHASES = {"Grind", pm_adjudication.ADJUDICATE_PHASE_TITLE, gc._REVIEW_FIX
 
 def _stage_prompts(script: str) -> dict[str, str]:
     """label -> prompt text (the span from ``agent(`` to its option object) for every grind-stage call."""
+    shared = re.search(r"^const _SCH = '(.*)';$", script, re.M).group(1)
     starts = [m.end() for m in _CALL_SITE.finditer(script)]
     found: dict[str, str] = {}
     for start, end in zip(starts, starts[1:] + [len(script)]):
         opts = _OPTS_RE.search(script, start, end)
         if opts and opts.group(2) in _STAGE_PHASES:
-            found[opts.group(1)] = script[start : opts.start()]
+            found[opts.group(1)] = script[start : opts.start()].replace("_SCH + '", shared)
     return found
 
 

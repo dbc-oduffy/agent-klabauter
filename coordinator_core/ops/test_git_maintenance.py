@@ -25,6 +25,7 @@ from coordinator_core.benchmarks.maintenance_tier_budget import (
     SCRATCH_ROOT as _FALSIFIER_SCRATCH_ROOT,
     check_maintenance_tier_budget,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops import git_maintenance as gm
 from coordinator_core.win_portability import no_console_creationflags
@@ -41,7 +42,7 @@ def _unpaused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

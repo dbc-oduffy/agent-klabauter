@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 from coordinator_core.session import record_homes
+from coordinator_core.session_hub_path import hub_for_common
 
 from coordinator_core.usage.agent_usage import _failure_kind, _is_grep_call, _names_engine_band
 
@@ -700,7 +701,7 @@ def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire:
     fire_id = backend = None
     try:
         repo = checkout_root(repo_root)
-        registry = repo / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+        registry = hub_for_common(repo / ".git") / "workflow-fires"
         if registry.resolve(strict=True) != registry:
             raise _Unreadable("unsafe headless fire registry path")
         fire_id, record, binding = _find_fire(registry, run_id, expected_fire)

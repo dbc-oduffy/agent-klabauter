@@ -37,6 +37,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # 
 )
 from coordinator_core.warm import breadcrumb, client, hang_restart, idle, lifecycle, server
 from coordinator_core.warm.engine_root import current_engine_clone
+from coordinator_core.warm.tests.test_client_machine_local_stall import _short_runtime_base
 
 HOLD_CEILING_SECS = 30
 _PID = 424242
@@ -72,8 +73,8 @@ class _FsFreeze:
 
 
 @pytest.fixture
-def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path))
+def engine(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", _short_runtime_base(request))
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: _TOKEN)
     monkeypatch.setattr(client.election, "pipe_name", lambda token: r"\\.\pipe\fake")
@@ -367,8 +368,11 @@ def test_a_spooled_ask_is_minted_only_once_a_run_exists(spool_root) -> None:
     assert not Path(record.entry_path(str(spool_root), sid, record.MINTED_SUFFIX)).exists()
     assert record.list_pending(str(spool_root)) == [sid]
 
+    # A failed attempt backs the entry off; each later drain is past that wait.
+    later = time.time() + drain.FIRE_RETRY_MAX_S + 1
     refused = drain.run(
         str(spool_root),
+        now=later,
         evaluate=lambda payload: {
             "hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "HandoverPending"}
         },
@@ -379,7 +383,9 @@ def test_a_spooled_ask_is_minted_only_once_a_run_exists(spool_root) -> None:
     run_id = "ask-20261113T180000-abcdef"
 
     named_only = drain.run(
-        str(spool_root), evaluate=lambda payload: _allow(f"Submitted to the engine as run {run_id}.")
+        str(spool_root),
+        now=later + drain.FIRE_RETRY_MAX_S + 1,
+        evaluate=lambda payload: _allow(f"Submitted to the engine as run {run_id}."),
     )
     assert named_only["minted"] == 0 and named_only["failed"] == 1
     assert not Path(record.entry_path(str(spool_root), sid, record.MINTED_SUFFIX)).exists()
@@ -395,7 +401,7 @@ def test_a_spooled_ask_is_minted_only_once_a_run_exists(spool_root) -> None:
         )
         return _allow(f"Submitted to the engine as run {run_id}.")
 
-    minted = drain.run(str(spool_root), evaluate=recovered)
+    minted = drain.run(str(spool_root), evaluate=recovered, now=later + 2 * (drain.FIRE_RETRY_MAX_S + 1))
     assert minted["minted"] == 1 and minted["failed"] == 0
     assert Path(record.entry_path(str(spool_root), sid, record.MINTED_SUFFIX)).exists()
     assert record.list_pending(str(spool_root)) == []

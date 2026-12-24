@@ -13,11 +13,20 @@ Window, by ledger `completed_at`: `since` param (ISO date/datetime, or a sha tha
 way, else the last `DEFAULT_WINDOW_DAYS` days. A sha the ledger does not know falls back to the
 day window and says so in `window.source`. A plan absent from the ledger is a missing row, fixed by
 backfill; no history is walked. With no ledger file at all, completed plans in the window come from
-one `ls-tree` over docs/plans instead (`_scan_completed_plans`); `ledger_missing` then means the
-scan found none.
+one `ls-tree` over docs/plans instead (`_scan_completed_plans`).
+
+`empty_reason`, when `pages` is empty:
+`ledger_missing` -- no ledger file, and the scan found no completed plan.
+`ledger_stopped` -- the ledger has no usable row in the window, yet HEAD holds a completed plan
+with `writes:` and no row of any date, whose filename date is in the window (for a sha window, the
+last `DEFAULT_WINDOW_DAYS` days): completions are going unrecorded.
+`ledger_empty_in_window` -- no usable row in the window and no such plan.
+`no_citing_page` -- no wiki page cites a written path.
+`hub_cut` -- every citing page cited only hub paths.
 
 Spawns, constant in plan count: rev-parse and one `cat-file --batch` over the plan blobs (plus one
-`ls-tree` when the ledger file is absent); the wiki pages are read in-process.
+`ls-tree` when the ledger file is absent); the wiki pages are read in-process. A window with no
+usable row and a ledger present adds one `ls-tree` and one `cat-file` for the stopped test.
 
 Self-registration: importing this module registers the op; `ops/__init__.py` imports it at
 start_server() time.
@@ -56,11 +65,12 @@ SOURCE_DEFAULT = "default-7d"
 
 REASON_LEDGER_MISSING = "ledger_missing"
 REASON_LEDGER_EMPTY = "ledger_empty_in_window"
+REASON_LEDGER_STOPPED = "ledger_stopped"
 REASON_NO_CITING_PAGE = "no_citing_page"
 REASON_HUB_CUT = "hub_cut"
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_EPOCH = "1970-01-01"
+_EPOCH = _ledger.EPOCH
 
 
 def _rank(tshirt: Optional[str]) -> int:
@@ -133,9 +143,10 @@ _TREE_RE = re.compile(r"^\d+ blob ([0-9a-f]{40,64})\t(docs/plans/(?:[^/]+/)*(\d{
 def _scan_completed_plans(root: Path, since: Optional[str], head: Optional[str]) -> List[Dict[str, Any]]:
     """Ledger-shaped rows for plans at a completed status, from one `ls-tree` plus one cat-file batch.
 
-    Used only when the ledger file is absent. Trap: a pathspec-limited `git log` over the window
-    costs ~10s on a busy repo, so the window is applied to the plan filename's `YYYY-MM-DD-` prefix
-    over the HEAD tree instead; `completing_sha` is HEAD (the commit the plan is read at).
+    Used when the ledger file is absent, and to test for a stopped ledger. Trap: a pathspec-limited
+    `git log` over the window costs ~10s on a busy repo, so the window is applied to the plan
+    filename's `YYYY-MM-DD-` prefix over the HEAD tree instead; `completing_sha` is HEAD (the commit
+    the plan is read at).
     """
     start = _ledger._parse_instant(since) if since and not _SHA_RE.match(since) else None
     floor = (start or datetime.now(timezone.utc) - timedelta(days=DEFAULT_WINDOW_DAYS)).date().isoformat()
@@ -201,12 +212,23 @@ def _citing_pages(root: Path, paths: List[str]) -> Dict[str, List[str]]:
     return cites
 
 
-def _empty_reason(root: Path, chosen: List[Dict[str, Any]], had_citing: bool) -> str:
+def _ledger_stopped(root: Path, since: Optional[str], head: Optional[str]) -> bool:
+    """True when a completed plan dated in the window has no ledger row of any date."""
+    completed = _scan_completed_plans(root, since, head)
+    if not completed:
+        return False
+    recorded = {str(row.get("plan")) for row in _ledger.read_window(root, _EPOCH)}
+    return any(plan["plan"] not in recorded for plan in completed)
+
+
+def _empty_reason(
+    root: Path, chosen: List[Dict[str, Any]], had_citing: bool, since: Optional[str], head: Optional[str]
+) -> str:
     """Why `pages` is empty: the first stage of the pipeline that left nothing."""
     if not chosen:
         if not (root / _ledger.LEDGER).exists():
             return REASON_LEDGER_MISSING
-        return REASON_LEDGER_EMPTY
+        return REASON_LEDGER_STOPPED if _ledger_stopped(root, since, head) else REASON_LEDGER_EMPTY
     return REASON_HUB_CUT if had_citing else REASON_NO_CITING_PAGE
 
 
@@ -281,7 +303,7 @@ def wiki_candidates(root: Path, since: Optional[str] = None) -> Dict[str, Any]:
         "pages": kept,
         "preview_chars_total": total,
         "truncated": {"pages": len(cut_pages) + len(emptied), "plans": cut_plans},
-        "empty_reason": None if kept else _empty_reason(root, chosen, had_citing),
+        "empty_reason": None if kept else _empty_reason(root, chosen, had_citing, since, head),
     }
 
 

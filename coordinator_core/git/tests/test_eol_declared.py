@@ -11,6 +11,7 @@ from coordinator_core.git.eol_declared import (
     find_declared_eol_drift,
     repair_declared_eol_drift,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         check=True,
@@ -27,7 +28,7 @@ def _git(repo, *args):
 
 
 def _git_out(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

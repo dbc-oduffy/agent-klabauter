@@ -65,8 +65,9 @@ def _assert_warm_denies(*, case: str, family: str, payload: Dict[str, Any]) -> N
     envelope = _run_warm(payload)
     assert isinstance(envelope, dict), f"{case}: engine did not deny this fixture (got {envelope!r})"
     hso = envelope.get("hookSpecificOutput") or {}
-    # All four folded guards are ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403): firing is
-    # an allow carrying the guard's text as additionalContext.
+    # Three folded guards are ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403); the doctrine
+    # one defaults to the operator level `warn` (e775490f0c). Firing is an allow carrying the
+    # guard's text as additionalContext.
     assert hso.get("permissionDecision") == "allow", f"{case}: engine envelope is not an advisory ({envelope!r})"
     reason = hso.get("additionalContext") or ""
     assert _DENY_TEXT[family] in reason, f"{case}: deny text lost its {family} prose: {reason!r}"
@@ -74,16 +75,15 @@ def _assert_warm_denies(*, case: str, family: str, payload: Dict[str, Any]) -> N
 
 @pytest.mark.skipif(_CONTENT_ROOT is None, reason=_SKIP_REASON)
 def test_case1_doctrine_surface_bash_write() -> None:
-    """Fixture: a plain `>>` redirect targeting the governed `CLAUDE.md`
-    surface, run with `cwd` at the coordinator-content-repo repo root -- `CLAUDE.md` is a
-    live entry of the manifest-driven `governed-authoring-surfaces.json` the
-    engine reads (`<plugin_root>/governed-authoring-surfaces.json`). Not
-    identity-gated -- fires for every caller, no coordinator.local.md
-    opt-in needed."""
+    """Fixture: a plain `>>` redirect targeting a surface only the manifest
+    governs (`<plugin_root>/governed-authoring-surfaces.json`), run with `cwd`
+    at the coordinator-content-repo repo root. A CLAUDE.md/AGENTS.md target is judged by the
+    guard's fixed class leg and never reads the manifest. Not identity-gated --
+    fires for every caller, no coordinator.local.md opt-in needed."""
     cwd = str(Path(_CONTENT_ROOT)) if _CONTENT_ROOT else None
     payload = {
         "tool_name": "Bash",
-        "tool_input": {"command": 'echo "x" >> CLAUDE.md'},
+        "tool_input": {"command": 'echo "x" >> coordinator/snippets/em-operating-doctrine.md'},
         "cwd": cwd,
         # `plugin_root` rides the payload directly (C1) rather than being
         # left to the ambient ladder (env var / installed-plugin-dir /
@@ -296,7 +296,7 @@ _SHAPE_COMMANDS: "Dict[Shape, list]" = {
         ("while_read", "Bash", 'cat f | while read x; do echo "$x"; done', "deny"),
     ],
     Shape.FIND_EXEC_XARGS: [
-        ("find_exec", "Bash", 'find . -name "*.log" -exec wc -l {} ;', "deny"),
+        ("find_exec", "Bash", 'find . -name "*.log" -exec wc -l {} ;', "rewrite"),
     ],
     Shape.LABEL_OR_EXIT_ECHO: [
         ("label_echo", "Bash", 'echo "Session info:" && env', "deny"),
@@ -359,6 +359,11 @@ def test_shape_vocabulary_parity(shape: Shape, tmp_path: Path) -> None:
                 family="spawn_shapes",
                 payload=payload,
             )
+        elif expectation == "rewrite":
+            hso = (_run_warm(payload) or {}).get("hookSpecificOutput") or {}
+            rewritten = (hso.get("updatedInput") or {}).get("command", "")
+            assert hso.get("permissionDecision") == "allow", case
+            assert rewritten and "-exec" not in rewritten, f"{case}: find -exec was not rewritten ({hso!r})"
         elif expectation == "decline":
             registry_key = f"{shape.value}/{case_suffix}"
             registered = [d for d in _INTENDED_DIVERGENCES if d["case"] == registry_key]

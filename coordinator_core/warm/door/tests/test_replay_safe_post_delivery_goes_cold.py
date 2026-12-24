@@ -91,6 +91,9 @@ def _stub_engine_root(tmp_path: Path) -> Path:
     (root / "coordinator_core" / "_engine_stamp").write_text(
         f"replay-safe-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
     )
+    (root / "coordinator_core" / "_engine_source_head").write_text(
+        f"replay-safe-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
+    )
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     cold = f"print({_MARKER!r})\nraise SystemExit({_COLD_EXIT})\n"

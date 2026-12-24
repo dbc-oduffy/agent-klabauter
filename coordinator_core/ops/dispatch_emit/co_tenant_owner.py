@@ -361,6 +361,7 @@ class _PeerState:
             rid: _PathSet(fp) for rid, fp in _resumed_footprints(root, exclude_run_id, footprints).items() if fp is not None
         }
         self._kept: dict = {}
+        self._withheld: dict = {}
         self._alive: dict = {}
         self._kin: dict = {}
         self._landed: dict = {}
@@ -384,7 +385,10 @@ class _PeerState:
         hi = len(keys) if path == "." else bisect.bisect_left(keys, path + "0")
         for key in keys[lo:hi]:
             hit |= self._by_member[key]
-        return [(rid, _PathSet(self._halted_entries[rid].paths)) for rid in sorted(hit)]
+        for rid in hit:
+            if rid not in self._withheld:
+                self._withheld[rid] = _PathSet(self._halted_entries[rid].paths)
+        return [(rid, self._withheld[rid]) for rid in sorted(hit)]
 
     def landed(self, rid: str) -> bool:
         if rid not in self._landed:

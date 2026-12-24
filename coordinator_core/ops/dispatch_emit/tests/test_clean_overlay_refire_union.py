@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import write_object
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, own_edit_journal, refire_own_delta_union
+from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, own_delta_index, own_edit_journal, refire_own_delta_union
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 from coordinator_core.win_portability import no_console_creationflags
@@ -29,7 +30,7 @@ TEST_SRC = b"from src.m import VALUE\n\n\ndef test_value():\n    assert VALUE ==
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 
@@ -109,26 +110,29 @@ def test_a_union_path_the_worktree_already_differs_on_keeps_its_worktree_bytes(r
     assert MOD in paths and MOD not in overrides
 
 
-def test_a_refused_union_path_is_named_in_excluded_with_its_reason(repo: Path) -> None:
+def test_a_refused_union_path_is_named_with_its_reason(repo: Path) -> None:
     (repo / SHARED).unlink()
     _record(repo, RUN, "evicted.json", {SHARED: {"blob": _blob(repo, _text({3: "OWN"}))}})
 
-    paths, overrides, excluded = cov.own_delta_detail(repo, RUN, [])
+    union = refire_own_delta_union.own_delta_union(repo, RUN)
 
-    assert excluded[SHARED][0].startswith("refused: ") and len(excluded[SHARED][0]) > len("refused: ")
+    assert SHARED not in union.paths and union.refused[SHARED].reason
 
 
-def test_a_peer_hunk_in_a_shared_path_stays_out_of_the_overlay_image(repo: Path, monkeypatch) -> None:
+def test_a_peer_hunk_in_a_shared_path_stays_out_of_the_union_image(repo: Path, monkeypatch) -> None:
     _put(repo, SHARED, _text({2: "PEER", 8: "OWN"}))
     own_edit_journal.append(record_dir(repo, PRED), SHARED, "edit", "line8", "OWN")
     own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line2", "PEER")
+    # The overlay names peers from `own_delta_index`: PEER is token-live and declares SHARED.
+    _record(repo, PEER, "manifest.json", {"rows": [], "write_baseline": {}, "review_declared_paths": [SHARED]})
+    monkeypatch.setattr(own_delta_index, "_live_peer_ids", lambda root, run_id: [PEER])
     monkeypatch.setattr(
         co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: tuple(r for r in (PEER,) if r != exclude_run_id)
     )
 
-    _paths, overrides, _excluded = cov.own_delta_detail(repo, RUN, [])
+    union = refire_own_delta_union.own_delta_union(repo, RUN)
 
-    assert overrides[SHARED] == _text({8: "OWN"})
+    assert union.paths[SHARED].image == _text({8: "OWN"})
 
 
 def test_own_untracked_writes_names_a_new_module_only_a_prior_attempt_wrote(repo: Path) -> None:
@@ -143,57 +147,3 @@ def test_own_credit_includes_a_union_path(repo: Path) -> None:
     _record(repo, PRED, "kept.json", {"chunks": {"C0": {"paths": {MOD: _blob(repo, MOD_SRC)}}}})
 
     assert MOD in cov._own_credit(repo, RUN)
-
-
-def test_the_union_is_imaged_once_inside_a_verify_scope_and_fresh_outside_one(repo: Path, monkeypatch) -> None:
-    calls: list = []
-    real = refire_own_delta_union.own_delta_union
-
-    def counted(root, run_id):
-        calls.append(run_id)
-        return real(root, run_id)
-
-    monkeypatch.setattr(refire_own_delta_union, "own_delta_union", counted)
-
-    @cov._union_scoped
-    def scoped() -> None:
-        cov._refire_union(repo, RUN)
-        cov._refire_union(repo, RUN)
-        cov._own_credit(repo, RUN)
-
-    scoped()
-    assert calls == [RUN]
-    cov._refire_union(repo, RUN)
-    cov._refire_union(repo, RUN)
-    assert calls == [RUN, RUN, RUN]
-
-
-def test_union_memo_is_cleared_between_invocations_and_isolated_per_thread():
-    import threading
-
-    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-
-    seen = []
-
-    @cov._union_scoped
-    def inner():
-        memo = cov._UNION_MEMO.get()
-        memo["k"] = 1
-        return memo
-
-    @cov._union_scoped
-    def outer():
-        first = cov._UNION_MEMO.get()
-        assert inner() is first
-        assert cov._UNION_MEMO.get() is first
-        out = []
-        t = threading.Thread(target=lambda: out.append(cov._UNION_MEMO.get()))
-        t.start()
-        t.join()
-        seen.append(out[0])
-        return first
-
-    first = outer()
-    assert cov._UNION_MEMO.get() is None
-    assert seen == [None]
-    assert outer() is not first

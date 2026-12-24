@@ -35,8 +35,13 @@ import re
 import socket
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from types import ModuleType
+    from typing import Any, TextIO
 
 HERE = Path(__file__).resolve().parent
 PUSH_TIMEOUT_SECONDS = 30
@@ -346,7 +351,8 @@ def default_box():
     return socket.gethostname().split(".")[0]
 
 
-def _membership_argv(key, target, verb, host_key_alias=None):
+def _membership_argv(key: str | os.PathLike[str], target: str, verb: str,
+                     host_key_alias: str | None = None) -> list[str]:
     """`ssh <target> membership <verb>` with this box's relay key. With `host_key_alias` the target is a recorded
     address: ssh accepts it only when it presents the host key already known under that name."""
     argv = ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5"]
@@ -355,7 +361,9 @@ def _membership_argv(key, target, verb, host_key_alias=None):
     return argv + [target, "membership", verb]
 
 
-def push_member(member, snapshot_line, sig_line, key, run, pin_line=None, address_fn=None):
+def push_member(member: Mapping[str, Any], snapshot_line: str, sig_line: str, key: str | os.PathLike[str],
+                run: Callable[..., subprocess.CompletedProcess[bytes]], pin_line: str | None = None,
+                address_fn: Callable[[str], list[str] | None] | None = None) -> str:
     """`push_one` at the member's own name; while that reads offline, again at each address recorded for the box."""
     result = push_one(member, snapshot_line, sig_line, key, run, pin_line)
     for address in (address_fn(member["box"]) or []) if address_fn and result == "offline" else ():
@@ -365,7 +373,9 @@ def push_member(member, snapshot_line, sig_line, key, run, pin_line=None, addres
     return result
 
 
-def push_one(member, snapshot_line, sig_line, key, run, pin_line=None, address=None):
+def push_one(member: Mapping[str, Any], snapshot_line: str, sig_line: str, key: str | os.PathLike[str],
+             run: Callable[..., subprocess.CompletedProcess[bytes]], pin_line: str | None = None,
+             address: str | None = None) -> str:
     """pushed | offline | refused: <reason> for one member over `ssh -i key user@host membership put`, or at `address`
     under the host's known key. A `pin_line` rides as a third stdin line so a pinless receiver can seed its pin."""
     cmd = _membership_argv(key, f"{member['user']}@{address or member['host']}", "put", member["host"] if address else None)
@@ -414,8 +424,14 @@ def _describe(mem, m, out):
     print(f"  relay_pub:  {mem.fingerprint(m['relay_pub'])}", file=out)
 
 
-def _apply(mem, relay, home, snap, signer, run, notifier, authorized_keys, is_admin, box, own_key_fn, self_names, out,
-          alias_fn=None, candidate_fn=None, target=None, address_fn=None):
+def _apply(mem: ModuleType, relay: ModuleType, home: Path, snap: dict[str, Any], signer: Any,
+          run: Callable[..., subprocess.CompletedProcess[bytes]],
+          notifier: Callable[[Path, dict[str, Any]], object] | None, authorized_keys: Path,
+          is_admin: Callable[[], bool] | None, box: str,
+          own_key_fn: Callable[[str], tuple[str | os.PathLike[str], str]], self_names: Collection[str], out: TextIO,
+          alias_fn: Callable[[str], str | None] | None = None,
+          candidate_fn: Callable[[str, str | None], list[str]] | None = None, target: str | None = None,
+          address_fn: Callable[[str], list[str] | None] | None = None) -> None:
     """Sign `snap` once, adopt it through the relay's put path, then push to the other members."""
     sig = signer.sign(mem.canonical_bytes(snap))
     snapshot_line = mem.canonical_bytes(snap).decode("ascii")
@@ -456,8 +472,12 @@ def _refuse_if_none_pushable(snap, self_names, own_key_fn, alias_fn, candidate_f
             f"(unimatrix.keys.<alias>) toward one, then re-run: {_repush_command(target)}")
 
 
-def _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_names, out, alias_fn=None,
-              candidate_fn=None, target=None, address_fn=None):
+def _push_all(mem: ModuleType, home: Path, snap: dict[str, Any], snapshot_line: str, sig_line: str,
+              run: Callable[..., subprocess.CompletedProcess[bytes]],
+              own_key_fn: Callable[[str], tuple[str | os.PathLike[str], str]], self_names: Collection[str],
+              out: TextIO, alias_fn: Callable[[str], str | None] | None = None,
+              candidate_fn: Callable[[str, str | None], list[str]] | None = None, target: str | None = None,
+              address_fn: Callable[[str], list[str] | None] | None = None) -> None:
     """Push the signed snapshot to every member that is not this box, one report line each."""
     pin = mem.load_pin(home)
     pin_line = " ".join(pin.split()[:2]) if pin else None
@@ -471,9 +491,17 @@ def _push_all(mem, home, snap, snapshot_line, sig_line, run, own_key_fn, self_na
         print(f"  {m['box']}: {push_member(m, snapshot_line, sig_line, key, run, pin_line, address_fn)}", file=out)
 
 
-def main(argv=None, out=None, err=None, stdin=None, home=None, environ=None, run=subprocess.run, signer=None,
-         notifier=None, own_key_fn=None, authorized_keys=None, is_admin=None, box=None, self_names=None,
-         recorded_fn=None, alias_fn=None, address_fn=None):
+def main(argv: Sequence[str] | None = None, out: TextIO | None = None, err: TextIO | None = None,
+         stdin: TextIO | None = None, home: str | os.PathLike[str] | None = None,
+         environ: Mapping[str, str] | None = None,
+         run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run, signer: Any = None,
+         notifier: Callable[[Path, dict[str, Any]], object] | None = None,
+         own_key_fn: Callable[[str], tuple[str | os.PathLike[str], str]] | None = None,
+         authorized_keys: str | os.PathLike[str] | None = None, is_admin: Callable[[], bool] | None = None,
+         box: str | None = None, self_names: Collection[str] | None = None,
+         recorded_fn: Callable[..., dict[str, tuple[str | os.PathLike[str], str]]] | None = None,
+         alias_fn: Callable[[str], str | None] | None = None,
+         address_fn: Callable[[str], list[str] | None] | None = None) -> int:
     """Run one subcommand; return the exit status. Every collaborator is injectable for tests.
     `own_key_fn(box)` is this box's adopt-only (key path, body) for the pair with `box`; `recorded_fn()` lists every
     recorded pair key and `alias_fn(host)` names the recorded alias whose link reaches `host`; both default to the

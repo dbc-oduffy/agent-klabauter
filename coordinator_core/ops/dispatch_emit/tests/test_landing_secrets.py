@@ -35,7 +35,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def test_kinds_are_in_the_closed_table() -> None:
-    assert {ls.SECRET_IN_DIFF, ls.DESTRUCTIVE_GIT} == kinds.LANDING_REFUSAL_KINDS
+    assert {ls.SECRET_IN_DIFF, ls.DESTRUCTIVE_GIT, "lost-definition"} == kinds.LANDING_REFUSAL_KINDS
 
 
 def test_added_pem_key_is_refused(repo) -> None:

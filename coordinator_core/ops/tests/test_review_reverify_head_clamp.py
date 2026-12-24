@@ -14,10 +14,11 @@ from coordinator_core.ops import review_findings_ledger
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import review_edit_source, review_edits
 from coordinator_core.session.machinery_paths import share_dir
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
-_REAL_RUN = subprocess.run
+_REAL_RUN = git_setup.run
 SESSION = "sess-own"
 PREFIX = "prep-hc"
 
@@ -84,6 +85,9 @@ class Repo:
         self.monkeypatch.setattr(review_edits, "review_writes", lambda *_a, **_k: writes or {})
         self.monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: [])
         self.monkeypatch.setattr(rr, "declare_write", lambda p: self.declared.append(Path(p).as_posix()))
+
+        # The comment-lint scan is the one part that runs git; the trap covers everything else.
+        self.monkeypatch.setattr(rr, "_land_findings", lambda *_a, **_k: ([], []))
 
         def boom(*_a, **_k):
             raise AssertionError("review.reverify spawned a process")

@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: `test_detect_stack_cli_exits_2_on_non_directory`
 # spawns a real `python3` subprocess to exercise the probe CLI's real
@@ -105,13 +106,13 @@ def test_detect_stack_cli_exits_2_on_non_directory(tmp_path: Path) -> None:
 def _init_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True)
+    git_setup.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    git_setup.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     (repo / "a.py").write_text("print(1)\n")
     (repo / "b.py").write_text("print(2)\n")
-    subprocess.run(["git", "-C", str(repo), "add", "a.py", "b.py"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    git_setup.run(["git", "-C", str(repo), "add", "a.py", "b.py"], check=True)
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
     return repo
 
 

@@ -231,7 +231,7 @@ FLEET_REPOS = (
     "claude-unreal-holodeck",
     "example-cockpit-repo",
     "example-market-data-repo",
-    "DoE-claude",
+    "coordinator-content-repo",
     "project-rag-ue-addon",
 )
 

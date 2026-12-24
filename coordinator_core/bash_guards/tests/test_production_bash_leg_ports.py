@@ -377,6 +377,26 @@ def test_ps_wait_shapes_that_stay_allowed_on_win32(monkeypatch):
     assert msys_guard.check(_payload('until ! tasklist | grep -q runner; do sleep 5; done')) is None
 
 
+@pytest.mark.parametrize("command", [
+    "bash -c '>/dev/null; until ! ps -ef; do sleep 1; done'",
+    "bash -c '2>&1 echo x; while pgrep runner; do sleep 1; done'",
+    "eval '>out.log; while ps; do sleep 1; done'",
+])
+def test_ps_wait_body_starting_with_a_quoted_redirect_is_still_read(monkeypatch, command):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert msys_guard.check(_payload(command)) is not None
+
+
+def test_ps_wait_redirect_after_a_quoted_one_is_its_own_token():
+    assert msys_guard._segments("eval '>a'>log") == [["eval", ">a", ">log"]]
+    assert msys_guard._segments("echo 'x>'& ps") == [["echo", "x>"], ["ps"]]
+
+
+def test_ps_wait_real_redirects_are_still_dropped(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert msys_guard.check(_payload("while true; do eval > ps.log; done")) is None
+
+
 # codex exec on windows (win32) --------------------------------------------
 
 def test_codex_exec_without_override_is_denied_on_win32(monkeypatch):

@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -64,7 +65,7 @@ deliverable_id: null
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=_GIT_ENV, check=True,
+    git_setup.run(["git", "-C", str(repo), *args], capture_output=True, env=_GIT_ENV, check=True,
                    timeout=15, stdin=subprocess.DEVNULL, **no_console_creationflags())
 
 

@@ -483,6 +483,13 @@ def test_one_time_setup_cost_does_not_spend_the_budget_of_a_large_backlog(tmp_pa
         return real(repo_root)
 
     monkeypatch.setattr(plan_module, "_plan_scratch_citations", costly)
+    real_classify = op.classify_entry
+
+    def paced(entry, **kw):
+        time.sleep(0.001)
+        return real_classify(entry, **kw)
+
+    monkeypatch.setattr(op, "classify_entry", paced)
     cursor_file = tmp_path / "scratch" / ".scratch-hygiene-cursor"
     first = _default_call(tmp_path, True)
     gone_first = _deleted(first)

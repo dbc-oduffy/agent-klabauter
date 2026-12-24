@@ -92,6 +92,7 @@ STAGE_REPLY_SCHEMA = {
         "gated_rows": {"type": "array", "items": {"type": "object"}},
         "criterion_blocking_drops": {"type": "array", "items": {"type": "object"}},
         "set_aside_reports": {"type": "array", "items": {"type": "object"}},
+        "prompts_narrow_skipped": {"type": "string"},
     },
 }
 

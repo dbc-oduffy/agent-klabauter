@@ -225,22 +225,17 @@ _SPAWN_COUNT_HIGH_WATER = {
         "green_path": {
             "ceiling": 0,
             "reason": (
-                "An ordinary delivery spawns nothing: the receiver index "
-                "entry is spliced in process "
-                "(memo_send.py::_record_delivery_in_receiver_index), which "
-                "retired the update-index refresh (commit.gpgsign is false in "
-                "the fixture repo, so write_signed_commit_object never fires "
-                "on this path)."
+                "An ordinary delivery spawns nothing: it never writes the receiver's "
+                "index, and commit.gpgsign is false in the fixture repo, so "
+                "write_signed_commit_object never fires on this path."
             ),
         },
         "head_spine_unreadable_refused": {
-            "ceiling": 1,
+            "ceiling": 0,
             "reason": (
-                "First measured 2026-09-24: git_native.read_tree_spine and "
-                "git_state.read_tree_spine both patched to None floors the "
-                "commit at one git/run.py::run_git ls-tree spawn (the "
-                "head_blobs fallback), before _commit_via_head_spine refuses "
-                "loud rather than falling to a spawning ladder."
+                "Lowered from 1 on 2026-12-23: with both read_tree_spine bindings "
+                "patched to None the delivery is refused in process, without the "
+                "ls-tree fallback it once spawned."
             ),
         },
         "receiver_signing_enabled": {
@@ -254,12 +249,11 @@ _SPAWN_COUNT_HIGH_WATER = {
             ),
         },
         "receiver_index_unspliceable": {
-            "ceiling": 1,
+            "ceiling": 0,
             "reason": (
-                "A v4 receiver index (a natural fixture precondition) is "
-                "refused by index_write.splice_index, so the delivery's index "
-                "entry falls back to one hookless git_native.py::_git._invoke "
-                "update-index."
+                "Lowered from 1 on 2026-12-23: the delivery never writes the "
+                "receiver's index, so a v4 index costs nothing and is left "
+                "byte-identical."
             ),
         },
     },
@@ -401,9 +395,9 @@ _SPAWN_COUNT_HIGH_WATER = {
     },
     "plan.prep_gate": {
         "census_python_target_tracking": {
-            "ceiling": 1,
+            "ceiling": 0,
             "reason": (
-                "First recorded 2026-10-08 at the value it entered with: the census python-target tracking check is one batched ls-files for the whole census."
+                "Lowered from 1: the census python-target tracking check reads the git index in process."
             ),
         },
     },
@@ -471,9 +465,9 @@ _SPAWN_COUNT_HIGH_WATER = {
     },
     "dispatch.emit": {
         "plan_route_gitignore_filter": {
-            "ceiling": 1,
+            "ceiling": 0,
             "reason": (
-                "First recorded 2026-10-06 at the value it entered with: the plan-route gitignore filter is one batched check-ignore for the whole path set."
+                "Lowered from 1 on 2026-12-23: the plan-route gitignore filter is answered in process; git runs only for path or rule shapes the matcher declines."
             ),
         },
         "review_only_terminal_pin": {

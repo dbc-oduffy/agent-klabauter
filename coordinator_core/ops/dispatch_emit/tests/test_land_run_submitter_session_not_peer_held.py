@@ -14,6 +14,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import ask_contract, land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import liveness
 from coordinator_core.session import core as session_core
@@ -86,7 +87,7 @@ def _scenario(root: Path, *, touchers: dict, sibling_session: str = "") -> str:
     mints a sibling run under that session declaring P."""
     base = _git(["rev-parse", "HEAD"], root).strip()
     for rel in (P, Q):
-        _write(root, rel, f"{Path(rel).stem} = 1\n")
+        journaled_write(root, RUN, rel, f"{Path(rel).stem} = 1\n")
     for rel, sid in touchers.items():
         _touch(root, sid, rel)
     _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"run_id": RUN}))

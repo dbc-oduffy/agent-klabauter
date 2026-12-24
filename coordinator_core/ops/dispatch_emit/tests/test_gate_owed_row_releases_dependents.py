@@ -134,3 +134,10 @@ def test_later_row_naming_only_a_longer_identifier_does_not_own_the_node():
     out = _go(f"PARTIAL: report.md\nAC met; {_NODE} fails.", _owners(c_body=f"pin {_NODE}_extra"))
     assert out["calls"] == ["A"]
     assert out["owed"] == {} and out["incomplete"] == ["A"]
+
+
+def test_the_owner_table_carries_test_names_not_the_row_text():
+    prose = "Read the module. " * 400
+    seed = _owners(c_body=f"{prose}pin {_NODE}, my_test_other and Test_Upper_1")
+    assert seed["C"]["t"] == "test_late test_bare_weight_is_pinned test_upper_1"
+    assert seed["A"]["t"] == ""

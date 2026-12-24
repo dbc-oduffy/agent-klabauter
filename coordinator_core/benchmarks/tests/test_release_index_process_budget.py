@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.process_time import batched_process_time_ms, in_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import release_index
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -33,7 +34,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _git(cwd: Path, *args: str) -> None:
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), env=env, check=True, capture_output=True, creationflags=_NO_WINDOW
     )
 

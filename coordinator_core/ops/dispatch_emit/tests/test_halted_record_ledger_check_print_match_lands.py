@@ -1,4 +1,5 @@
-"""A ledger-check halt with no passing test verdict lands a finished chunk whose bytes equal the run's recorded print."""
+"""A ledger-check halt with no passing test verdict clears a finished chunk whose bytes equal the run's recorded print
+through the print gate; the halt commit itself still stages records only."""
 
 from __future__ import annotations
 
@@ -8,6 +9,8 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
+    _passed_gates,
+    _records_only,
     LEDGER,
     PASSING,
     RUN,
@@ -47,10 +50,10 @@ def test_print_matching_product_lands_when_the_test_leg_errored(repo):
 
     out = _call(repo, halted, **ERRORED)
 
-    assert out["committed"] is True, out
-    assert not {A, B} & set(out.get("withheld", {}))
+    _records_only(out, A, B)
+    _passed_gates(out, A, B)
     assert not out.get("withheld_causes")
-    assert {A, B} <= set(_landed(repo, out, "--name-only"))
+    assert not {A, B} & set(_landed(repo, out, "--name-only"))
 
 
 def test_print_matching_product_lands_with_no_verdict_at_all(repo):
@@ -58,7 +61,8 @@ def test_print_matching_product_lands_with_no_verdict_at_all(repo):
 
     out = _call(repo, halted)
 
-    assert {A, B} <= set(_landed(repo, out, "--name-only"))
+    _passed_gates(out, A, B)
+    assert not out.get("withheld_causes")
 
 
 def test_blob_differing_from_its_print_stays_withheld_and_its_chunk_with_it(repo):
@@ -77,8 +81,9 @@ def test_stopped_row_stays_withheld_though_its_print_matches(repo):
     out = _call(repo, halted, **ERRORED)
 
     assert out["withheld_causes"] == {B: "stopped-row"}
-    names = set(_landed(repo, out, "--name-only"))
-    assert A in names and B not in names
+    _passed_gates(out, A)
+    assert out["withheld"][B] == "halt-record-only"
+    assert not {A, B} & set(_landed(repo, out, "--name-only"))
 
 
 def test_no_recorded_print_stays_withheld_with_a_named_cause(repo):

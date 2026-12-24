@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import halt_tree_evict, land_run_halt
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -88,17 +89,20 @@ def test_halted_land_parks_the_runs_product_and_leaves_no_run_dirt(repo):
 
     out = land_run_halt.land(repo, repo, params)
 
-    assert out["committed"] is True, out
-    assert set(out["evicted"]) == {DONE_PY, OPEN_PY}
+    sha = records_commit_sha(out)
+    # OPEN_PY's bytes are already on record as the run's own delta, so only DONE_PY needs parking.
+    assert set(out["evicted"]) == {DONE_PY}
+    delta = json.loads((repo / REC / "withheld-own-delta.json").read_text(encoding="utf-8"))["paths"]
+    assert delta[OPEN_PY]["blob"] == _git(repo, "hash-object", OPEN_PY).strip()
     assert (repo / OPEN_PY).read_text(encoding="utf-8") == "OPEN = 1\n"
     assert (repo / DONE_PY).read_text(encoding="utf-8") == "VALUE = 1\n"
     dirty = _dirty(repo)
     assert {DONE_PY, OPEN_PY} <= dirty and IDLE not in dirty, dirty
     index = json.loads((repo / REC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
-    assert set(index) == {DONE_PY, OPEN_PY}
+    assert DONE_PY in index and IDLE not in index, set(index)
     for entry in index.values():
         assert (repo / REC / halt_tree_evict.BLOBS_DIR / entry["blob"]).is_file()
-    landed = _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    landed = _git(repo, "show", "--name-only", "--format=", sha).split()
     assert f"{REC}/{halt_tree_evict.EVICTED_FILE}" in landed
     assert not {DONE_PY, OPEN_PY, UNNAMED} & set(landed), landed
     assert out["withheld"][DONE_PY] == "evicted-parked"

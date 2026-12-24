@@ -11,12 +11,21 @@ import pytest
 from coordinator_core.ipc import CallerFacingValidationError
 from coordinator_core.ops import dispatch_test_leg as leg
 from coordinator_core.ops.dispatch_emit.verdict_supersession import record_tests_supersession
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 PLAN_ID = "pln-test-leg-fixture-000001"
 RESULT_KEYS = {"sidecar_path", "agent_type", "verdict", "findings", "rebuild_recommended", "em_may_think_differently"}
+
+
+@pytest.fixture(autouse=True)
+def _own_scratch_root(tmp_path, monkeypatch) -> None:
+    """A loose plan's leg record lands under the scratch root, keyed by plan_id alone: isolate it per test."""
+    from coordinator_core import temp_layout
+
+    monkeypatch.setattr(temp_layout, "scratch_root", lambda *_a, **_k: tmp_path / "scratch-root")
 
 
 def _git(root: Path, *args: str, date: str = "") -> str:
@@ -26,7 +35,7 @@ def _git(root: Path, *args: str, date: str = "") -> str:
     }
     if date:
         env["GIT_COMMITTER_DATE"] = date
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, env=env, capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 
@@ -46,7 +55,7 @@ def _record(root: Path, status: str, **extra) -> None:
 
 
 def _call(root: Path, sha: str) -> dict:
-    return leg._test_leg({"plan_path": "plan.md", "run_base_sha": sha, "repo_root": str(root)})
+    return leg._test_leg({"plan_path": "plan.md", "run_base_sha": sha, "repo_root": str(root), "wait": True})
 
 
 def test_failing_record_requires_changes_with_failure_count(tmp_path):
@@ -272,6 +281,9 @@ def test_a_failing_measured_leg_requires_changes_and_a_zero_test_leg_is_not_a_pa
     out = _call(root, sha)
     assert (out["verdict"], out["findings"]) == ("REQUIRES_CHANGES", 2)
     monkeypatch.setattr(leg, "_RUN_LEG", lambda r, p, t: {"status": "pass", "tests_run": 0})
+    from coordinator_core import temp_layout
+
+    monkeypatch.setattr(temp_layout, "scratch_root", lambda *_a, **_k: tmp_path / "second-scratch-root")
     with pytest.raises(CallerFacingValidationError) as err:
         _call(root, sha)
     assert "no verdict" not in str(err.value) and "measured no test" in str(err.value)

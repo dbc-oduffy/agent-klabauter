@@ -19,6 +19,12 @@ _PATH_WRITES = {"write_text", "write_bytes"}
 
 # "path::function": reason the function never writes a live machine-local registry.
 ALLOWLIST: dict[str, str] = {
+    "coordinator/bin/check-dispatch-event-parity.py::_arm": (
+        "seeds registry.toml in the private tmp settings home the compared hook scripts run under"
+    ),
+    "coordinator/bin/warm-idle-cpu-measure.py::write_settings_home": (
+        "seeds registry.toml in the measurement's private settings home under its work dir"
+    ),
     "coordinator/bin/lib/unimatrix_test_home.py::isolated_settings_home": (
         "copies the live registry INTO an isolated tmp home; never writes the live one"
     ),

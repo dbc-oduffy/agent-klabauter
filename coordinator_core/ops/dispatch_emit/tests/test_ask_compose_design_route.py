@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, design_route
 from coordinator_core.ops.dispatch_emit.design_route import DESIGN_ROUTE_KEY
+from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_regex_literals
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -71,10 +72,12 @@ def test_any_ready_op_error_but_the_did_not_run_sentinel_becomes_a_stage_refusal
     monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
     script = _compose(prompt=None, sizing_rel="state/sizings/s.yaml")
     assert "_adoptReadyError(_ready)" in script and "_adoptReadyError(_reready)" in script
-    assert "_re !== '' && !/did not run/.test(_re)) _stageRefusal = _re;" in script
+    assert "_re !== '' && !/did not run|owed by the EM/.test(_re)) _stageRefusal = _re;" in unshare_regex_literals(script)
 
 
-def test_ready_error_adoption_never_overrides_a_staged_manifest_or_prior_refusal() -> None:
+def test_ready_error_adoption_never_overrides_a_staged_manifest_or_prior_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
+    monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
     script = _compose(prompt=None, sizing_rel="state/sizings/s.yaml")
     assert "if (!_stagedManifest && !_stageRefusal && _re !== ''" in script
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import submit_engine_ask as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import (
     HALTED_ID, PLAN_REL, SIZING_REL, _payload, seams,  # noqa: F401 (seams is a fixture)
 )
@@ -26,7 +27,7 @@ LEDGER = {"halted": "ledger-check", "reason": "row R1 open"}
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _stage(root: Path, *, stored: bool) -> Path:

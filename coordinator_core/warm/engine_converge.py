@@ -151,6 +151,9 @@ def run_convergence_pass(
             clone = _default_engine_clone()
         clone = Path(clone)
         payload["clone"] = str(clone)
+        if "benchmark-clones" in clone.parts:
+            # invariant: a benchmark copy's server shares the box's settings home; it never advances or records.
+            return {**payload, "outcome": "benchmark_copy", "ok": False}
         if not (clone / ".git").exists():
             payload.update(outcome="not_a_git_clone", ok=False, reason=f"{clone} has no .git")
         elif (held := standing_hold()) is not None:

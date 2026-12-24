@@ -152,14 +152,15 @@ def test_member_with_seam_ref_renders_read_that_file_line(tmp_path):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
 def test_land_failure_throws(tmp_path):
     args = _args(apm_items=False, batches=2)
-    args["batches"][0]["plans"][0].update(seamRef="state/mise-workflows/r.seam/p0.txt", seamRefLines=3)
+    plan = args["batches"][0]["plans"][0]["plan"]
+    row = {"plan": plan, "declared": ["x"], "rewrote": [], "leftoverCensus": [], "escalate": []}
     bound = _bind(tmp_path, args)
     body = bound.read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
     harness = tmp_path / "run.cjs"
     harness.write_text(
         "const agent = async (p, o) => {\n"
         "  if (o.label === 'land-residue') return { committed: false, sha: null, error: 'refused' };\n"
-        "  return { plans: [] }; };\n"
+        f"  return {{ plans: [{json.dumps(row)}] }}; }};\n"
         "const phase = async () => {};\n"
         "const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;\n"
         f"const body = {json.dumps(body)};\n"

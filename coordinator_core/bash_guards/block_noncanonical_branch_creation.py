@@ -525,17 +525,19 @@ def _canonical_example(today: str) -> str:
 def _advisory_parts(name: str) -> "tuple[str, str]":
     """Return (reason text, canonical branch name) for one refusal."""
     canonical = _canonical_example(local_day())
+    publish_note = (
+        "\n\n`%s` belongs in a registered publish mirror or isolated release clone "
+        "(`setup/publish-targets.portable`)." % PUBLISH_RELEASE_BRANCH
+        if name == PUBLISH_RELEASE_BRANCH
+        else ""
+    )
     return (
-        "`%s` is not canonical -- daily-branch discipline "
-        "requires `{owner}/{machine}/{date}` (or a longlived prefix: "
-        "`migration/`, `release/`, `feature/`).\n\n"
+        "branch `%s` is not canonical. Use `{owner}/{machine}/{date}`, "
+        "`migration/`, `release/` or `feature/`.\n\n"
         "Use instead:\n"
         "  `git checkout -b %s`\n"
-        "  a sanctioned longlived prefix, if genuinely longlived (PM/EM call)\n\n"
-        "The publish release branch `%s` is sanctioned only inside a "
-        "registered publish mirror or isolated release clone "
-        "(`setup/publish-targets.portable`); create it there, not in this tree."
-    ) % (name, canonical, PUBLISH_RELEASE_BRANCH), canonical
+        "  a longlived prefix only if genuinely longlived (PM/EM call)%s"
+    ) % (name, canonical, publish_note), canonical
 
 
 def _advisory_reason(cmd: str, name: str) -> str:

@@ -202,7 +202,7 @@ def _own_dirt(root: Path, run_id: str) -> None:
            json.dumps({"rows": [], "doc_writes": [], "write_baseline": baseline}))
     for i, rel in enumerate(rels):
         _write(root, rel, f'"""Run-owned module {i}."""\n\nVALUE_{i} = {i}\nEDITED_{i} = True\n')
-        session_scope.touch(SELF, rel, cwd=str(root))
+        session_scope.touch(SELF, rel, cwd=str(root), kind="w")
         touch_record.append_event(
             sink, session_id=SELF, agent_id=None, verb="T", path=rel,
             content_hash=touch_record.compute_content_hash(root / rel), kind="w",

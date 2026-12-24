@@ -5,6 +5,8 @@ A recorded `falsifier_verdict: pass` over a failing command must not close
 """
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -111,6 +113,21 @@ class TestLPlusRunsTheFalsifier:
         assert code == coas.EXIT_OK, result
         assert result["status_target"] == "implemented"
         assert "falsifier_gate" not in result
+
+    @pytest.mark.parametrize(("tshirt", "starts"), [("L", 1), ("M", 0)])
+    def test_the_falsifier_is_started_once_at_l_and_never_at_m(self, tmp_path, monkeypatch, tshirt, starts):
+        _seed(tmp_path, how=_PASSING, exit_criterion_met=_asserted_pass_block(), tshirt=tshirt)
+        real_run, callers = subprocess.run, []
+
+        def counting(*args, **kwargs):
+            callers.append(sys._getframe(1).f_code.co_name)
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", counting)
+        code, result = _run_close_out(monkeypatch, tmp_path, "plan.md")
+
+        assert code == coas.EXIT_OK and result["status_target"] == "implemented", result
+        assert callers.count("run_recorded_falsifier") == starts, callers
 
     def test_plan_without_sizing_object_keeps_the_recorded_verdict_path(
         self, tmp_path, monkeypatch

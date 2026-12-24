@@ -31,6 +31,14 @@ class Env:
     pass
 
 
+def write_reader(home, far_boxes):
+    """A stub `_machine_local.py` whose `resolve_one` knows only `unimatrix.far_boxes`."""
+    (home / "bin" / "_machine_local.py").write_text(
+        "EXIT_OK, EXIT_NOT_FOUND = 0, 1\n\n\ndef _dead_repo_path(key, val):\n    return False\n\n\n"
+        "def resolve_one(key, layers=None):\n"
+        f"    return (0, {far_boxes!r}) if key == 'unimatrix.far_boxes' else (1, None)\n")
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     home = tmp_path / "settings"
@@ -71,7 +79,7 @@ def env(tmp_path, monkeypatch):
         live.discard(pid)
 
     e.kill = kill
-    (home / "bin" / "_machine_local.py").write_text(f"print({SHORT!r})\n")
+    write_reader(home, SHORT)
     return e
 
 
@@ -149,7 +157,7 @@ def test_a_different_box_keeps_its_own_pair(env):
 
 
 def test_two_spellings_with_no_live_pair_collapse_to_one_link_under_the_canonical_record(env):
-    (env.home / "bin" / "_machine_local.py").write_text(f"print({SHORT!r} + ',' + {LONG!r})\n")
+    write_reader(env.home, f"{SHORT},{LONG}")
     sp = Spawner()
     run(env, sp)
     assert len(sp.cmds) == 2 and {c[c.index("--remote") + 1] for c in sp.cmds} == {SHORT}

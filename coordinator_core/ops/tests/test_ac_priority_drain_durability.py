@@ -80,6 +80,7 @@ pytestmark = [
 ]
 
 from coordinator_core.ops import priority_drain, priority_set  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.priority_drain import drain  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -95,7 +96,7 @@ def _isolated_central_root(tmp_path, monkeypatch):
     """
     fake_root = tmp_path / "central-state"
     fake_root.mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "--quiet"],
         cwd=str(fake_root),
         check=True,

@@ -64,6 +64,49 @@ def test_registered_warm_op_returns_path_and_rung(monkeypatch: pytest.MonkeyPatc
     assert out["why"]
 
 
+@pytest.mark.parametrize("registry_answers, expected", [
+    (False, ["repos.content_root", "plugin.mirrors.coordinator-claude.live_path"]),
+    (True, []),
+])
+def test_the_op_starts_machine_local_once_per_unresolved_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, registry_answers: bool, expected: list[str]
+) -> None:
+    import asyncio
+    import subprocess
+
+    from coordinator_core import _agent_klabauter_root
+
+    impl = tmp_path / "_machine_local.py"
+    impl.write_text("", encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl))
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "home"))
+    for name in (
+        "CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT", "COORDINATOR_SOURCE_MODE", "COORDINATOR_CLONE",
+        _agent_klabauter_root.MACHINE_LOCAL_SEED_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(_agent_klabauter_root, "_machine_local_cache", {})
+    monkeypatch.setattr(
+        "coordinator_core.resolve_coordinator_clone.registry_get",
+        lambda key: str(tmp_path) if registry_answers else None,
+    )
+    monkeypatch.setattr(
+        "coordinator_core.resolve_coordinator_clone.family_advisory", lambda: (str(tmp_path / "sh"), "")
+    )
+    keys: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        assert argv[1:3] == [str(impl), "get"]
+        keys.append(argv[3])
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    asyncio.run(crr._content_root_resolve({}, None))
+
+    assert keys == expected
+
+
 def _stale_cache_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A box whose registry installs 0.1.13 under the coordinator-claude market, with a 0.1.10 cache and a live_path checkout."""
     import json

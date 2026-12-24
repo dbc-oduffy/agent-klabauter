@@ -12,6 +12,7 @@ from coordinator_core.hooks.cater_subagent_start import (
     SIDECAR_PATH_MARKER_PREFIX,
     compose_catering,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -23,7 +24,7 @@ AGENT_TYPE = "coordinator:code-reviewer"
 def bare_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
     for var in ("SUBAGENT_SANDBOX_POLICY", "CLAUDE_PLUGIN_ROOT"):

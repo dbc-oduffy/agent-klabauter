@@ -84,6 +84,11 @@ _WIRED_PRODUCERS = {
 _DIRECT_COMMIT_LEDGER_IMPORTERS: set[str] = set()
 
 _EXEMPT_PRODUCERS = {
+    "benchmarks/catalog_entry_landing_replay.py": (
+        "benchmark fixture builder (`_init_repo` seed commit) -- seeds the "
+        "disposable temp repos the catalog-entry landing replay lands into; "
+        "not a production commit path."
+    ),
     "benchmarks/op_fixtures.py": (
         "benchmark fixture builder -- seeds a synthetic, disposable temp "
         "repo (no real baton/handoff owns it) purely to give benchmark "
@@ -100,6 +105,26 @@ _EXEMPT_PRODUCERS = {
         "benchmark fixture builder -- commits into a throwaway clone so the "
         "land-gate reach profile has a history to measure; not a production "
         "commit path."
+    ),
+    "benchmarks/land_run_run_count_scaling.py": (
+        "benchmark fixture builder -- commits a foreign change into a "
+        "throwaway fixture repo for the later-commits landing case; not a "
+        "production commit path."
+    ),
+    "group_em/gem_home.py": (
+        "`_record_migration` commits the CLAUDE.md to AGENTS.md rename in the "
+        "G-EM home repo; no baton or handoff owns that commit (same shape as "
+        "`group_em/gem_home_sync.py`), so there is no ledger entry to record."
+    ),
+    "ops/dispatch_emit/land_run.py": (
+        "`_post_land_commit` builds a dangling `commit-tree` commit in a "
+        "throwaway index for the land gate's post-land tree; no ref moves, so "
+        "there is no landed commit to record."
+    ),
+    "session/fleet_memo_claim.py": (
+        "`_build_commit` makes the parentless `commit-tree` commit a memo "
+        "claim ref points at; not a worktree commit and owned by no baton or "
+        "handoff."
     ),
     "benchmarks/land_run_leg_budget_profile.py": (
         "benchmark fixture builder -- commits a synthetic record dir into a "
@@ -197,6 +222,10 @@ _EXEMPT_PRODUCERS = {
     ),
 }
 
+#: `_EXEMPT_PRODUCERS` rows whose file may not be in the tree; each counts as
+#: stale only while the file exists and the scan finds no argv in it.
+_EXEMPT_IF_PRESENT = {"benchmarks/land_run_run_count_scaling.py"}
+
 #: Named exemptions INSIDE a `_WIRED_PRODUCERS` file. The argv scan above is
 #: per-file, so listing `git_native.py` as wired hides every `commit-tree`
 #: function in it; this pins them per function instead.
@@ -263,6 +292,14 @@ def _scan_commit_argv_producers() -> dict:
     return found
 
 
+def _stale_producers(known: set[str], found: set[str], root: Path) -> list[str]:
+    """Pinned producers the scan no longer finds, minus an absent `_EXEMPT_IF_PRESENT` file."""
+    return sorted(
+        rel for rel in known - found
+        if rel not in _EXEMPT_IF_PRESENT or (root / rel).exists()
+    )
+
+
 def test_commit_argv_producers_are_the_pinned_set() -> None:
     """Every file containing a literal commit-creating git argv element is
     either wired to the ledger or explicitly exempted -- a new file
@@ -280,12 +317,31 @@ def test_commit_argv_producers_are_the_pinned_set() -> None:
         "with a stated reason."
     )
 
-    stale = sorted(known - set(found))
+    stale = _stale_producers(known, set(found), _CORE)
     assert not stale, (
         f"Pinned producer(s) no longer found by the scan: {stale} -- the "
         "enumeration is stale (the mechanism moved/was removed); update "
         "_WIRED_PRODUCERS/_EXEMPT_PRODUCERS to match the current set."
     )
+
+
+def test_an_if_present_exemption_is_stale_only_when_its_file_lost_the_argv(tmp_path) -> None:
+    rel = next(iter(_EXEMPT_IF_PRESENT))
+    other = "sidecar_reap.py"
+
+    assert _stale_producers({rel, other}, set(), tmp_path) == [other]
+
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
+    assert _stale_producers({rel}, set(), tmp_path) == [rel]
+
+
+def test_land_run_commit_tree_stays_the_dangling_post_land_commit() -> None:
+    """The `land_run.py` exemption covers one dangling commit; another commit
+    argv in the landing module voids the reason."""
+    rel = "ops/dispatch_emit/land_run.py"
+    assert _functions_issuing_commit_tree(rel) == {(rel, "_post_land_commit")}
+    assert len(_scan_commit_argv_producers()[rel]) == 1
 
 
 def test_every_wired_producer_references_record_ledger_entry() -> None:

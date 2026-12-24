@@ -11,8 +11,8 @@ CRLF = b"a = 1\r\nb = 2\r\n"
 
 
 def _repo(tmp_path: Path, autocrlf: str, attrs: str = "") -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", autocrlf], check=True)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", autocrlf], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if attrs:
         (tmp_path / ".gitattributes").write_text(attrs)
     return tmp_path

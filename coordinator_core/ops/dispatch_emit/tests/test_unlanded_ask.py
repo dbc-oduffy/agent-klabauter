@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 import time
@@ -580,10 +581,10 @@ def test_an_archived_shipped_sizing_names_the_sha_off_the_sizing_shipped_trailer
     now = _now()
     shutil.rmtree(repo / ".git")
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     shipped = "3c806161788c82cbc4614e9ff149297dac46b754"
     body = f"close: 1 path\n\nSizing-Shipped: {SIZING} {shipped}\n"
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", body], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", body], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _archive_sizing(repo, "status: shipped\n")
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})

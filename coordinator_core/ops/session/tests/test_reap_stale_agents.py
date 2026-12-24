@@ -39,6 +39,7 @@ error, and the only symptom a slow unrelated caller.
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import HUB_NAME
+from coordinator_core.testing import git_setup
 
 import os
 import subprocess
@@ -56,12 +57,12 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _make_repo(repo: Path) -> Path:
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return repo
 
 
@@ -160,8 +161,8 @@ def test_dirty_touched_path_defers_reap(tmp_path):
     dirty_file = repo / "src" / "foo.py"
     dirty_file.parent.mkdir(parents=True)
     dirty_file.write_text("clean\n", encoding="utf-8")
-    subprocess.run(["git", "add", "src/foo.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "src/foo.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
     dirty_file.write_text("dirty\n", encoding="utf-8")

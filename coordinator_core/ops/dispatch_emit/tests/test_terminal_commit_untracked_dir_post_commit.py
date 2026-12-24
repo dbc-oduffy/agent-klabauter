@@ -9,6 +9,7 @@ from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (
+    assert_only_run_records_landed,
     _REVIEWED,
     _SID,
     DLV,
@@ -86,7 +87,7 @@ def test_a_file_under_the_dir_that_cannot_land_refuses_before_any_write(repo):  
     assert out["committed"] is False
     assert out["refused"] == "post-commit-path-unlanded"
     assert f"{DIRNAME}/f1.txt" in out["unlanded"]
-    assert _git(repo, "rev-parse", "HEAD") == before
+    assert_only_run_records_landed(repo, before)
 
 
 def test_a_commit_row_naming_no_path_adds_no_obligation(repo):  # noqa: F811

@@ -171,11 +171,19 @@ def _cpu_text_seconds(text: str) -> float | None:
     return days * 86400 + total
 
 
-def cpu_seconds(pid) -> float | None:
-    """Cumulative CPU seconds of `pid`, or None when it cannot be read."""
+def cpu_seconds_many(pids) -> dict:
+    """{pid: cumulative CPU seconds, or None when unreadable} for every pid asked; at most one process start."""
     if sys.platform == "win32":
-        return _win_cpu_seconds(pid)
-    return _cpu_text_seconds(_run(["ps", "-o", "time=", "-p", str(int(pid))]))
+        return {pid: _win_cpu_seconds(pid) for pid in pids}
+    found = dict.fromkeys(pids)
+    if not found:
+        return found
+    listing = _run(["ps", "-o", "pid=,time=", "-p", ",".join(str(int(pid)) for pid in found)])
+    for line in listing.splitlines():
+        head, _, rest = line.strip().partition(" ")
+        if head.isdigit() and int(head) in found:
+            found[int(head)] = _cpu_text_seconds(rest)
+    return found
 
 
 def _int(value) -> int | None:
@@ -258,11 +266,11 @@ def audit_records(directory, router_pids, **fns) -> dict:
 
 def sample_cpu(pids, seconds: float) -> dict:
     """CPU cores each pid used over `seconds` of wall time (CPU-time delta / wall)."""
-    before = {pid: cpu_seconds(pid) for pid in pids}
+    before = cpu_seconds_many(pids)
     start = time.monotonic()
     time.sleep(max(seconds, 0))
     wall = time.monotonic() - start
-    after = {pid: cpu_seconds(pid) for pid in pids}
+    after = cpu_seconds_many(pids)
     return {pid: (round((after[pid] - before[pid]) / wall, 4)
                   if before[pid] is not None and after[pid] is not None and wall > 0 else None) for pid in pids}
 

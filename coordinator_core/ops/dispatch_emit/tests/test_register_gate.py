@@ -468,6 +468,33 @@ def test_writeback_met_rows_get_status_wired_met_by_progress_and_rollup(wb_repo)
     assert reg["sources"] == _WB_SOURCES
 
 
+def _wb_observed_only(rid, ref: str) -> dict:
+    return {"id": rid, "claim": "this-plan", "status": "met", "wired": True, "surface": "ui",
+            "observed_ref": ref}
+
+
+def test_writeback_takes_the_observed_ref_as_evidence_and_refuses_an_empty_one(wb_repo) -> None:
+    register_writeback(
+        wb_repo, _PLAN, _wb_review([_wb_observed_only("r1", "x.py::f"), _wb_observed_only("r2", "")]), "abc1234"
+    )
+
+    r1, r2, _ = _wb_register(wb_repo)["rows"]
+    assert (r1["status"], r1["wired"], r1["met_by"]) == ("met", True, [f"{_PLAN}@abc1234"])
+    assert r1["wired_evidence"]["output"] == "x.py::f"
+    assert r2["status"] == "partial" and r2["wired"] is False and "met_by" not in r2
+
+
+def test_writeback_producer_row_without_consumer_observation_does_not_land_met(wb_repo) -> None:
+    (wb_repo / _PLAN).write_text(
+        f"---\nsizing_object: {_SIZING}\nwiring:\n  - produces: v\n    register_rows: [r1]\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    register_writeback(wb_repo, _PLAN, _wb_review([_wb_observed_only("r1", "x.py::f")]), "abc1234")
+
+    assert _wb_register(wb_repo)["rows"][0]["status"] == "partial"
+
+
 def test_writeback_moves_row_claimed_only_through_register_claims(wb_repo) -> None:
     (wb_repo / _PLAN).write_text(
         f"---\nsizing_object: {_SIZING}\nregister_claims:\n  sizing: {_SIZING}\n  rows: [r3]\n---\nbody\n",

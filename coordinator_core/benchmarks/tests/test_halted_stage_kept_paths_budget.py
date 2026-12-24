@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import halted_stage_kept_paths_budget as bench
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process]
 
@@ -16,7 +17,7 @@ GLOB_DIR = "coordinator_core/ops/dispatch_emit"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, capture_output=True, text=True,
         check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

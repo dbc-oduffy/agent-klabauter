@@ -61,10 +61,23 @@ def _runs_modern(exe):
         return False
 
 
-def _reexec(exe, argv):
+def _descriptor_or_devnull(stream) -> int:
+    try:
+        return stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return subprocess.DEVNULL
+
+
+def _reexec(exe, argv) -> None:
     """Replace this process with *exe* running *argv*; Windows has no true exec, so it relays the exit code."""
     if sys.platform == "win32":
-        raise SystemExit(subprocess.call([exe, *argv], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+        code = subprocess.call(
+            [exe, *argv],
+            stdout=_descriptor_or_devnull(sys.stdout),
+            stderr=_descriptor_or_devnull(sys.stderr),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        raise SystemExit(code)
     os.execv(exe, [exe, *argv])
 
 
@@ -85,7 +98,7 @@ def ensure_modern_python(version_info=None, platform=None, env=None, pin=None, p
     if pinned:
         candidates.append(pinned)
     if (platform or sys.platform) == "darwin":
-        candidates.extend(c for c in HOMEBREW_PYTHONS if os.path.isfile(c) and os.access(c, os.X_OK))
+        candidates.extend(c for c in HOMEBREW_PYTHONS if os.path.isfile(c) and (os.name == "nt" or os.access(c, os.X_OK)))
     for exe in candidates:
         if probe(exe):
             env[_REEXEC_ENV] = "1"
@@ -346,6 +359,9 @@ def _um_paths():
             if bin_dir not in sys.path:
                 sys.path.insert(0, bin_dir)
         if has_pkg:
+            if bin_dir not in sys.path:
+                sys.path.insert(0, bin_dir)
+            import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
             import _unimatrix.paths as mod  # noqa: E402
             _UM_PATHS = mod
         else:
@@ -927,7 +943,7 @@ def pair_key(alias, run=subprocess.run, remint=False, on_mint=None, adopt_only=F
     autolink, roster = _sibling(AUTOLINK_SCRIPT), _sibling("unimatrix-roster.py")
     found = autolink.resolve_key(
         roster, alias,
-        local_fn=lambda r, a: autolink.machine_local_key(r, a, run=run),
+        local_fn=autolink.machine_local_key,
         ssh_fn=lambda r, a: autolink.ssh_identity_file(r, a, run=run))
     alias_key = found != roster.default_key() and Path(found).is_file()
     if adopt_only and not alias_key:
@@ -954,7 +970,7 @@ def pair_key(alias, run=subprocess.run, remint=False, on_mint=None, adopt_only=F
     return priv, _pub_body(pub)
 
 
-def recorded_pair_keys(run=subprocess.run, peers=None):
+def recorded_pair_keys(run=subprocess.run, peers=None) -> dict:
     """{peer alias: (private key path, public key body)} for each peer in the machine-local `unimatrix.far_boxes`
     registry plus `peers` (member box names the caller asks about), keyed as the box's links key them: the
     `unimatrix.keys.<alias>` record, else the ssh-config IdentityFile `ssh -G <alias>` gives, whose private and
@@ -975,7 +991,7 @@ def recorded_pair_keys(run=subprocess.run, peers=None):
     for alias in aliases:
         found = autolink.resolve_key(
             roster, alias,
-            local_fn=lambda ro, a: autolink.machine_local_key(ro, a, run=run),
+            local_fn=autolink.machine_local_key,
             ssh_fn=lambda ro, a: autolink.ssh_identity_file(ro, a, run=run))
         priv = Path(found)
         pub = Path(str(priv) + ".pub")
@@ -2358,7 +2374,7 @@ def _grok_source(home, path_env, system_bin):
         if d in (local, system_bin):
             continue
         cand = d / "grok"
-        if cand.is_file() and os.access(cand, os.X_OK):
+        if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
             return cand
     return None
 
@@ -2391,15 +2407,15 @@ def _on_path(names):
 
 
 def host_present(host) -> bool:
-    """True when `host` is present: codex and grok only when on PATH (a leftover home directory is not presence), agy
-    on PATH or its home directory. A presence predicate only: an absent host is still staged (see main), and what
+    """True when `host` is present: codex and grok only when on PATH, agy on PATH or (POSIX)
+    in ~/.local/bin; a leftover home directory is not presence. A presence predicate only: an absent host is still staged (see main), and what
     needs its CLI is deferred."""
     if host == "grok":
         return grok_present()
     if host == "codex":
         return _on_path(("codex", "codex.exe", "codex.cmd"))
     if host == "agy":
-        return _on_path(("agy", "agy.exe", "agy.cmd")) or agy_hooks_path().parent.parent.is_dir()
+        return _on_path(("agy", "agy.exe", "agy.cmd")) or (os.name != "nt" and (Path.home() / ".local" / "bin" / "agy").is_file())
     try:
         return _on_path(_load_host_registry().spec(host).binaries)
     except (HostRegistryUnavailable, KeyError, ValueError, AttributeError):
@@ -4668,15 +4684,11 @@ def record_running_engine(out) -> "str | None":
     if not reader.is_file():
         return None
     try:
-        done = subprocess.run([sys.executable, str(reader), "set", "repos.agent_klabauter", root],
-                              capture_output=True, text=True, timeout=30,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"engine root: could not record repos.agent_klabauter = {root}: {exc}", file=out)
-        return None
-    if done.returncode != 0:
-        print(f"engine root: could not record repos.agent_klabauter = {root}: "
-              f"{(done.stderr or done.stdout or '').strip()[:200]}", file=out)
+        rc, error = _lib("machine_local_impl_resolve").write_key("repos.agent_klabauter", root, impl=str(reader))
+    except (OSError, ImportError, AttributeError) as exc:
+        rc, error = 2, str(exc)
+    if rc != 0:
+        print(f"engine root: could not record repos.agent_klabauter = {root}: {error.strip()[:200]}", file=out)
         return None
     print(f"engine root: recorded repos.agent_klabauter = {root}", file=out)
     return root
@@ -5554,7 +5566,7 @@ def reproject_codex(plugin_root, check, out, *, skills_dir=None, rules_path=None
     except OSError as exc:
         print(f"REFUSE: manifest not written ({exc}); nothing changed", file=out)
         return 2
-    undo = _quote_argv([sys.executable, str(Path(__file__).resolve()), "--undo", str(manifest_path)])
+    undo = _quote_argv([_console_python(), str(Path(__file__).resolve()), "--undo", str(manifest_path)])
     try:
         _reproject_apply(plan, fail_after, out)
         rm.stamp_lock_identity(plan["manifest"])
@@ -5788,7 +5800,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             return 2
         if not root:
             print(f"Runtime enrollment: engine unresolved ({provenance}); expected the published engine root "
-                  f"named by repos.agent_klabauter (lib/resolve-agent-klabauter)", file=out)
+                  f"named by repos.agent_klabauter", file=out)
             return 7
         if args.check and not _pin_file_present():
             print(f"Runtime enrollment: {PYTHON_PIN_KEY} pin unread; cannot compare hook commands against the "
@@ -6322,13 +6334,14 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         except (OSError, ValueError) as exc:
             missing.append("agy sidecar enable key")
             print(f"WARN: agy sidecar not enabled: {exc}", file=out)
+    rule_files = {"codex": codex_rp, "agy": agy_rp, "grok": grok_rp}
     try:
         template = _peer_doctrine_template(args.plugin_root, optional=True)
-        blocks = {h: render_peer_doctrine(dest, template, skills_root, host=h) for h in ("codex", "agy", "grok")}
+        blocks = {h: render_peer_doctrine(dest, template, skills_root, host=h) for h in rule_files}
     except (OSError, ValueError) as exc:
         blocks = None
         print(f"WARN: peer doctrine not installed: {exc}", file=out)
-    for label, rp in {"codex": codex_rp, "agy": agy_rp, "grok": grok_rp}.items():
+    for label, rp in rule_files.items():
         if not want.get(label):
             continue
         try:

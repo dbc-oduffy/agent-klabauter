@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import schema_validate
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ def _draft(tmp_path: Path, engine_root: str, body: str, summary: str | None) -> 
     sender.mkdir()
     receiver = tmp_path / "receiver_repo"
     receiver.mkdir()
-    subprocess.run(["git", "init", "-q", str(sender)], check=True, capture_output=True,
+    git_setup.run(["git", "init", "-q", str(sender)], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     home = tmp_path / "home"
     (home / "machine-local").mkdir(parents=True)

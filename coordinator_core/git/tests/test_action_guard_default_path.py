@@ -27,6 +27,7 @@ import pytest
 # before `commit.py` finishes defining `CommitRefused`/`CommitOutcome`
 # (see `commit.py`'s own module docstring). Import `gcommit` first so this
 # test file never exercises an import order production code doesn't use.
+from coordinator_core.testing import git_setup
 from coordinator_core.git import commit as gcommit
 from coordinator_core.git import action_guard
 from coordinator_core.git.commit import CommitDeniedByActionGuard, CommitRefused
@@ -39,7 +40,7 @@ _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     )
 

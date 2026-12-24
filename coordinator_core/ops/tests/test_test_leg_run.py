@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.testing import git_setup
 
 PIN = f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n'
 FAIL_ID = "tests/test_a.py::test_fails"
@@ -843,7 +844,7 @@ def test_an_over_cap_importer_stays_in_phase_two_through_tripwires_not_selected(
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          capture_output=True, text=True, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()

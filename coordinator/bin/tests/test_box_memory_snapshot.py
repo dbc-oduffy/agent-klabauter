@@ -98,11 +98,11 @@ def test_reserved_sums_live_unended_starts(tmp_path):
         _start(13, None, run="d"),
         _start(14, 1000, run="e"),
     )
-    rss = {10: 1024.0, 12: 1024.0, 14: 5000.0}
+    rss = {10: 1024.0, 12: 1024.0, 13: 700.0, 14: 5000.0}
     got = host.reserved_bytes(
         path, rss_fn=lambda p: rss[p], alive_fn=lambda p: p != 12, create_time_fn=lambda p: CREATED,
     )
-    assert got == 3072 * 1024 * 1024
+    assert got == (1024 + 5000) * MB
 
 
 def test_reserved_missing_file_is_zero(tmp_path):
@@ -111,7 +111,7 @@ def test_reserved_missing_file_is_zero(tmp_path):
 
 def test_admit_peak_subtracts_reserved_both_sides(tmp_path, capsys):
     path = _admission(tmp_path, _start(10, 16 * 1024))
-    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True)
+    kw = dict(rss_fn=lambda p: 16 * 1024.0, alive_fn=lambda p: True)
     assert _run(["--admit-peak", "10", "--admission-file", path], **kw) == 0
     capsys.readouterr()
     rc = _run(["--admit-peak", "25", "--admission-file", path], **kw)
@@ -123,11 +123,11 @@ def test_admit_peak_subtracts_reserved_both_sides(tmp_path, capsys):
 
 def test_registered_command_reservation_holds_second(tmp_path, capsys):
     path = str(tmp_path / "admission.jsonl")
-    kw = dict(rss_fn=lambda p: 1024.0, alive_fn=lambda p: True)
+    kw = dict(rss_fn=lambda p: 19 * 1024.0, alive_fn=lambda p: True)
     base = ["--admission-file", path, "--command-key", "k"]
     assert _run(base + ["--admit-peak", "20", "--register-pid", "77"], **kw) == 0
     capsys.readouterr()
-    # peak 20 fits avail 40, but 20 - 1 GiB RSS stays reserved: 40 - 19 = 21 < 1.25 * 20.
+    # the holder's 19 GiB RSS is reserved: 40 - 19 = 21 < 1.25 * 20.
     rc = _run(["--admission-file", path, "--admit-peak", "20"], **kw)
     out = capsys.readouterr().out
     assert rc == 4 and "reserved=19.0GiB" in out
@@ -138,14 +138,14 @@ def test_registered_command_reservation_holds_second(tmp_path, capsys):
 def test_dead_holder_reservation_freed(tmp_path):
     path = str(tmp_path / "admission.jsonl")
     base = ["--admission-file", path, "--command-key", "k"]
-    kw = dict(rss_fn=lambda p: 0.0)
+    kw = dict(rss_fn=lambda p: 20 * 1024.0)
     assert _run(base + ["--admit-peak", "20", "--register-pid", "77"], alive_fn=lambda p: True, **kw) == 0
     assert _run(["--admission-file", path, "--admit-peak", "20"], alive_fn=lambda p: True, **kw) == 4
     assert _run(["--admission-file", path, "--admit-peak", "20"], alive_fn=lambda p: False, **kw) == 0
 
 
 def _owner_kw(owner, **over):
-    kw = dict(rss_fn=lambda p: 1024.0, alive_fn=lambda p: True, owner_pid_fn=lambda: owner)
+    kw = dict(rss_fn=lambda p: 19 * 1024.0, alive_fn=lambda p: True, owner_pid_fn=lambda: owner)
     kw.update(over)
     return kw
 
@@ -232,7 +232,7 @@ def test_reservation_flag_prints_per_job_and_total_exited_adds_zero(tmp_path, ca
         _start(12, 2048, run="c"),
         {"phase": "END", "session_id": "s", "run": "c", "pids": []},
     )
-    rss = {10: 1024.0, 11: 9000.0, 12: 0.0}
+    rss = {10: 3 * 1024.0, 11: 9 * 1024.0, 12: 1024.0}
     kw = dict(rss_fn=lambda p: rss[p], alive_fn=lambda p: p != 11)
     assert _run(["--reservation", "--admission-file", path, "--json"], **kw) == 0
     res = json.loads(capsys.readouterr().out)["reservation"]
@@ -240,16 +240,16 @@ def test_reservation_flag_prints_per_job_and_total_exited_adds_zero(tmp_path, ca
     kw["alive_fn"] = lambda p: p == 11 or p == 10
     assert _run(["--reservation", "--admission-file", path], **kw) == 0
     out = capsys.readouterr().out
-    assert "Reservation total: 3.0 GiB" in out and "ADMIT" not in out
+    assert "Reservation total: 12.0 GiB" in out and "ADMIT" not in out
     kw["rss_fn"] = lambda p: 0.0
     assert _run(["--reservation", "--admission-file", path, "--json"], **kw) == 0
     res = json.loads(capsys.readouterr().out)["reservation"]
-    assert res["total_gib"] == 12.0 and len(res["jobs"]) == 2
+    assert res["total_gib"] == 0.0
 
 
 def test_reservation_with_admit_peak_keeps_hold_exit_4(tmp_path, capsys):
     path = _admission(tmp_path, _start(10, 16 * 1024))
-    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True)
+    kw = dict(rss_fn=lambda p: 16 * 1024.0, alive_fn=lambda p: True)
     rc = _run(["--reservation", "--admit-peak", "25", "--admission-file", path], **kw)
     out = capsys.readouterr().out
     assert rc == 4 and "Reservation total: 16.0 GiB" in out and "reserved=16.0GiB" in out
@@ -806,7 +806,7 @@ def test_linux_hold_when_peak_plus_cushion_exceeds_available(capsys):
 
 def test_linux_default_admit_registers_owner_reservation(tmp_path):
     path = str(tmp_path / "admission.jsonl")
-    kw = dict(rss_fn=lambda p: 1024.0, alive_fn=lambda p: True, create_time_fn=lambda p: CREATED,
+    kw = dict(rss_fn=lambda p: 40 * 1024.0, alive_fn=lambda p: True, create_time_fn=lambda p: CREATED,
               image_fn=lambda p: "python.exe")
     assert _run_linux(["--admit-peak", "40", "--admission-file", path], owner_pid_fn=lambda: 500, **kw) == 0
     assert _run_linux(["--admit-peak", "60", "--admission-file", path], owner_pid_fn=lambda: 501, **kw) == 4

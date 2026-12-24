@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.detect_onboarding_offer import detect_onboarding_offer, main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
 
@@ -22,12 +23,12 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _init_git_repo(path) -> None:
-    subprocess.run(["git", "init", "--quiet"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@test"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "--quiet"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@test"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
     (path / "README.md").write_text("# baseline\n")
-    subprocess.run(["git", "add", "--", "README.md"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", "README.md"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "--quiet", "--no-verify", "-m", "chore: baseline"],
         cwd=str(path),
         check=True, **no_console_passthrough_kwargs(),

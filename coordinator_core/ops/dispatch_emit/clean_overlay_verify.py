@@ -31,12 +31,13 @@ from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Collection, ContextManager, Iterator, Mapping, Optional, Sequence
 
-from coordinator_core import run_scratch, temp_layout
+from coordinator_core import pyresolve, run_scratch, temp_layout
 from coordinator_core.git.run import _git_exe, run_git
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import own_delta_index, repo_gate_env
+from coordinator_core.ops.dispatch_emit import own_delta_index, repo_gate_env, verify_red_detail
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.halt_remedy_class import PACK_READ_STALL_HALT_KIND
 from coordinator_core.ops.dispatch_emit.test_count_citation import (
     CAUSE_EMPTY_ARGV,
     CAUSE_OWN_DELTA_MISSING,
@@ -92,7 +93,10 @@ class OverlayVerdict:
     `PYTEST_STALL_S`); every other inconclusive keeps it False. `failing` is the FAILED/ERROR node ids that made
     a "red" or "pre_existing" verdict (empty on every other verdict). `argv` is the pytest argv (with its
     `--basetemp`) of each run behind the verdict, one shell-joined string per run; `cause` is
-    `ZERO_RUN_TEST_INFRA` when every outcome was a setup error, else `""`. `guard_refusal` is the verbatim text
+    `ZERO_RUN_TEST_INFRA` when every outcome was a setup error (`pack-read-stall` when a pack read deadline
+    raised it), else `""`. `red_details` is one `node_id`/`exception_type`/`tail` record per `failing` id;
+    `leg_env` records the last pytest launch's environment (empty when none launched) and `env_mismatch` its
+    unexpected differences from the host; `red_class` is `classify_red_verdict`'s answer. `guard_refusal` is the verbatim text
     of the guard that ended or refused the run's pytest command, else `""`; a zero-run halt quotes it.
     `summaries` is each pytest invocation's own `label: summary line` when seeds and the importer shard both
     ran, else empty; `failing` is their union. `foreign_untracked` and `foreign_untracked_parked` name the
@@ -110,6 +114,10 @@ class OverlayVerdict:
     summaries: tuple = field(default_factory=tuple)
     foreign_untracked: tuple = field(default_factory=tuple)
     foreign_untracked_parked: tuple = field(default_factory=tuple)
+    red_details: tuple = ()
+    leg_env: dict = field(default_factory=dict)
+    env_mismatch: tuple = ()
+    red_class: str = ""
 
     @property
     def red(self) -> bool:
@@ -243,6 +251,8 @@ class _ExportGuard:
 
     def __init__(self, root: Path, run_id: str, deadline_s: float, parent_pid: int) -> None:
         self.root, self.run_id, self.deadline_s, self.parent_pid = root, run_id, deadline_s, parent_pid
+        self.command: tuple = ()
+        self.phase = ""
         self._lock = threading.Lock()
         self._close: Optional[Callable[[], object]] = None
         self._child_seen = False
@@ -304,6 +314,8 @@ class _ExportGuard:
             return OVERLAY_STAGE, (
                 f"clean export pre-child deadline: overlay build ran {elapsed:.0f}s with no test child "
                 f"(budget {self.deadline_s:g}s, {budget_source(self.deadline_s)})"
+                + (f"; phase: {self.phase}" if self.phase else "")
+                + (f"; command: {shlex.join(self.command)}" if self.command else "")
             )
         return None
 
@@ -760,6 +772,21 @@ OVERLAY_INSEPARABLE = "overlay_inseparable"
 OVERLAY_INCOMPLETE = "overlay_incomplete"
 #: Re-runs of a 0-test `test_infra_failure` outcome (retest_targeted pass, test_leg_run leg); a second one is reported.
 TEST_INFRA_RETRY_LIMIT = 1
+_RAISED_OR_INTERNAL_RE = re.compile(r"^(?:E\s|INTERNALERROR>)")
+
+
+def zero_run_cause(output: str) -> str:
+    """The cause of a run that completed no test: `pack-read-stall` when a raised-exception line of `output`
+    names a pack read deadline, else `ZERO_RUN_TEST_INFRA`. Quoted source lines do not count."""
+    from coordinator_core.git.git_objects import PACK_READ_STALLED_ADVISORY
+
+    marks = ("PackReadDeadline", "PackReadStalled", PACK_READ_STALLED_ADVISORY)
+    for line in output.splitlines():
+        if _RAISED_OR_INTERNAL_RE.match(line) and any(m in line for m in marks):
+            return PACK_READ_STALL_HALT_KIND
+    return ZERO_RUN_TEST_INFRA
+
+
 #: Stderr prefix of the one typed line `--export-run` prints for a co-tenant refusal; the verify halt routes on it.
 CO_TENANT_LINE = "co_tenant_dependency"
 #: Stderr prefix of the typed line `--export-run` prints when the missing name lives in a path of the run's own fix footprint nobody has written.
@@ -1203,15 +1230,15 @@ def _defined_names(data: bytes) -> set[str]:
     return names
 
 
-def _timeout_error(exc: subprocess.TimeoutExpired, cold_cause: Optional[str] = None, step: str = "") -> ExportError:
-    """A timed-out export step as the `ExportError` naming it: the cold cause of a fill, else the `step`, with
+def _timeout_error(exc: subprocess.TimeoutExpired, step: str = "") -> ExportError:
+    """A timed-out export step as the `ExportError` naming it: the `step`, with
     the budget and where that budget comes from."""
     budget = float(exc.timeout) if isinstance(exc.timeout, (int, float)) else None
-    where = f" filling a cold slot (cold_cause={cold_cause})" if cold_cause else f" in step {step}" if step else ""
+    where = f" in step {step}" if step else ""
     err = ExportError(f"clean export timed out after {_timeout_text(exc)}{where} ({budget_source(budget)}): {exc}")
     cmd = exc.cmd if isinstance(exc.cmd, str) else " ".join(str(a) for a in (exc.cmd or ()))
     #: the named flag a consumer reads instead of a bare zero-test result
-    err.export_unavailable = {"step": step or (f"cold_fill:{cold_cause}" if cold_cause else ""), "command": cmd,
+    err.export_unavailable = {"step": step, "command": cmd,
                               "timeout_s": budget}
     return err
 
@@ -1294,7 +1321,9 @@ def _printed_writes(root: Path, run_id: str) -> list:
         journaled = own_edit_journal.entries(record_dir(root, run_id))
     except (OSError, ValueError):
         journaled = {}
-    return [p for p in dict.fromkeys([*printed, *journaled]) if p and not p.startswith("scratch/")]
+    written = [p for p in dict.fromkeys([*printed, *journaled]) if p and not p.startswith("scratch/")]
+    ignored = _ignored_untracked(root, written)
+    return [p for p in written if p not in ignored]
 
 
 def _kept_paths(root: Path, run_id: str) -> list:
@@ -1929,18 +1958,36 @@ def _mirror_env(env: dict, dest: Path) -> dict:
     return out
 
 
-def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str], *, root: Optional[Path] = None) -> dict:
+def _host_parity(env: dict) -> dict:
+    """`env` with every key outside `ISOLATION_KEYS` put back to its `os.environ` value, or dropped when the
+    host lacks it."""
+    fold = str.upper if os.name == "nt" else str
+    keep = {fold(k) for k in ISOLATION_KEYS}
+    out = {k: v for k, v in env.items() if fold(k) in keep}
+    out.update({k: v for k, v in os.environ.items() if fold(k) not in keep})
+    return out
+
+
+def _pytest_env(
+    tmp: Path, dest: Path, selection: Sequence[str], *, root: Optional[Path] = None, expected: Optional[set] = None,
+) -> dict:
     """The mirror env of a pytest child: depth-stamped and per-run tmp. `OSError` naming the refusal when the
     nesting depth or a selection that collects the calling test forbids the spawn. With `root` (the live repo)
-    the repo's declared gate env is applied last; `RepoGateEnvRefused` propagates."""
+    the repo's declared gate env is applied last; `RepoGateEnvRefused` propagates. An `expected` set receives
+    the keys the leg is meant to differ from the host in."""
     refusal = spawn_depth.refusal_for_spawn(os.environ) or spawn_depth.selection_includes_spawner(
         selection, os.environ, str(dest)
     )
     if refusal:
         raise OSError(refusal)
-    env = _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    env = _host_parity(_mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest))
+    if expected is not None:
+        expected.update(ISOLATION_KEYS)
     if root is not None:
-        env = repo_gate_env.gate_env_for(env, root, _gate_python(root))
+        gated = repo_gate_env.gate_env_for(env, root, _gate_python(root))
+        if expected is not None:
+            expected.update(k for k in {*env, *gated} if env.get(k) != gated.get(k))
+        env = gated
     return {**env, **_child_scratch_pins(tmp)}
 
 
@@ -1952,6 +1999,16 @@ def _child_scratch_pins(tmp: Path) -> dict:
         pins[run_scratch.root_env_name(kind)] = path
         pins[pin_env] = path
     return pins
+
+
+#: Env keys the leg sets on purpose; every other key reaches the pytest child as the host has it.
+ISOLATION_KEYS = frozenset({
+    "PYTHONPATH", pyresolve.ENGINE_ROOT_ENV, "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PYTEST_ADDOPTS",
+    "TEMP", "TMP", "TMPDIR",
+    spawn_depth.ENV_KEY, spawn_depth.CURRENT_TEST_KEY, spawn_depth.COUNTED_KEY, *spawn_depth.BLAS_THREAD_KEYS,
+    run_scratch.root_env_name(run_scratch.SCRATCH), run_scratch.SCRATCH_PIN_ENV,
+    run_scratch.root_env_name(run_scratch.BUILD), run_scratch.BUILD_PIN_ENV,
+})
 
 
 EXPORT_RUN_STALL_ENV = "COORDINATOR_EXPORT_RUN_STALL_S"
@@ -2144,12 +2201,14 @@ def _untracked_imports(
                         for cand in (f"{stem}.py", f"{stem}/__init__.py"):
                             if cand in seen or cand in tracked or cand not in owned or cand.startswith(_SPARSE_EXCLUDE):
                                 continue
+                            # trap: `skip` reads the run records; most candidates (stdlib names x anchors) are no file at all
+                            if not (root / cand).is_file():
+                                continue
+                            seen.add(cand)
                             if skip is not None and skip(cand):
                                 continue
-                            if (root / cand).is_file():
-                                seen.add(cand)
-                                found[cand] = None
-                                todo.append(cand)
+                            found[cand] = None
+                            todo.append(cand)
     return list(found)
 
 
@@ -2318,7 +2377,9 @@ class ClaimLost(Exception):
 
 
 def _repo_segment(root: Path) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
+    """Scratch segment of the overlay holder and its identity log: `<repo>.overlay`, kept out of
+    `<scratch_root>/<repo>/`, which the consumer repo itself sweeps."""
+    return (re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo") + ".overlay"
 
 
 def _identity_record(root: Path, run_id: str = "", site: str = "") -> Callable[[dict], None]:
@@ -2458,6 +2519,43 @@ def _run_pytest_retrying(argv: list, dest: Path, env: dict) -> subprocess.Comple
             return _run(argv, dest, None, env=env, stall_s=stall_retry_window())
         except PytestStalled as second:
             raise second.after(first) from None
+
+
+def _reclaiming_lost_holder(root: Path, run_id: str, run_dirs: list, launch: Callable) -> tuple:
+    """`(result, lost_twice)`: `launch(holder, basetemp, tmp, marks)` under the holder `run_dirs[-1]`, run once more
+    under a fresh holder (appended to `run_dirs`) when the claim was lost while pytest was live, whatever pytest
+    returned or raised. `launch` appends each spawn mark to `marks` right before spawning and returns
+    `(result, gap)`. `lost_twice` is both gaps when the re-run lost its holder too, else `()`; a launch that
+    raised with its holder lost gives the exception as `result`, one that raised otherwise raises."""
+    gaps: list = []
+    while True:
+        holder = run_dirs[-1]
+        marks: list = []
+        try:
+            result, gap = launch(holder, holder / "bt", holder / "tmp", marks)
+        except (OSError, subprocess.SubprocessError) as exc:
+            gap = _post_exit_gap(holder, marks[-1]) if marks else ""
+            if not gap:
+                raise
+            result = exc
+        if not gap:
+            return result, ()
+        _identity_record(root, run_id, "post_exit")({**run_scratch.identity("post_exit_gap", holder), "gap": gap})
+        gaps.append(gap)
+        if len(gaps) == 2:
+            return result, tuple(gaps)
+        run_dirs.append(_claim_run_dirs(root, run_id)[0])
+
+
+def _lost_detail(gaps: Sequence[str]) -> str:
+    return f"infrastructure: {CLAIM_LOST_CAUSE}: {gaps[0]}; lost again on the retry: {gaps[1]}"
+
+
+def _lost_tail(result: object) -> str:
+    """The bounded output of a lost launch: the process's streams, or the text of the exception it raised."""
+    if isinstance(result, subprocess.CompletedProcess):
+        return (result.stdout + result.stderr).strip()[-_OUTPUT_TAIL:]
+    return str(result)[-_OUTPUT_TAIL:]
 
 
 TIER_EXCLUDED = ("cadence", "complete", "pending_fix", "designed_red")
@@ -2869,26 +2967,55 @@ def _peer_attributed_reds(root: Path, run_id: str, output: str, tmp: Path) -> fr
         return frozenset()
 
 
+def _observe_launch(observed: dict, argv: Sequence[str], cwd: Path, basetemp: Path, env: Mapping, expected: set) -> None:
+    """Record the facts of a pytest launch in `observed`; the env is the one `_run` hands the child."""
+    observed.update(
+        interpreter=str(argv[0]), cwd=str(cwd), basetemp=str(basetemp), env={**env, "PYTHONUNBUFFERED": "1"},
+        expected=expected,
+    )
+
+
 def _real_tree_verdict(
     root: Path, run_id: str, seeds: Sequence[str], marker: Optional[str], source: str, launched: Sequence[str],
+    observed: Optional[dict] = None,
 ) -> Optional[OverlayVerdict]:
     """The verdict of `seeds` run in the live worktree `root`, for an overlay that ran zero tests because it
     could not import `source`, a peer's uncommitted module (never carried into the mirror or the commit). Reds
     are classified by `retest_targeted.classify_real_tree_reds`: green when none, "red" naming the run's own
     reds, "pre_existing" (the landing's non-blocking token) when every red is attributed to a peer: a foreign
     verdict by attribution, not measured at base, and its detail says so. `None` when the real tree ran no
-    test either (a genuine infra failure keeps the overlay's own verdict) or could not be launched."""
+    test either (a genuine infra failure keeps the overlay's own verdict) or could not be launched. A holder lost
+    while pytest was live is re-run once; lost twice is "inconclusive" `CLAIM_LOST_CAUSE`, never `None`."""
     from coordinator_core.ops.dispatch_emit import retest_targeted
 
-    run_holder, basetemp, tmp = _claim_run_dirs(root, run_id)
-    try:
+    run_dirs: list = [_claim_run_dirs(root, run_id)[0]]
+    argvs: list = []
+
+    def launch(holder: Path, basetemp: Path, tmp: Path, marks: list) -> tuple:
         argv = _pytest_argv(root, root, basetemp, seeds, marker)
-        _ensure_run_dirs(run_holder)
-        ran = _run_pytest_retrying(argv, root, _pytest_env(tmp, root, seeds, root=root))
+        _ensure_run_dirs(holder)
+        marks.append(_record_holder_mark(root, holder, run_id, "real_tree_spawn"))
+        argvs.append(shlex.join(argv))
+        expected: set = set()
+        env = _pytest_env(tmp, root, seeds, root=root, expected=expected)
+        if observed is not None:
+            _observe_launch(observed, argv, root, basetemp, env, expected)
+        done = _run_pytest_retrying(argv, root, env)
+        return done, _post_exit_gap(holder, marks[-1])
+
+    try:
+        ran, lost_twice = _reclaiming_lost_holder(root, run_id, run_dirs, launch)
+        if lost_twice:
+            return OverlayVerdict(
+                "inconclusive", f"{_lost_detail(lost_twice)}: {_lost_tail(ran)}", tuple(seeds),
+                argv=(*launched, *argvs), cause=CLAIM_LOST_CAUSE,
+            )
         text = ran.stdout + ran.stderr
+        if observed is not None:
+            observed["output"] = text
         if not completed_a_test(text):
             return None
-        log = tmp / "real-tree.log"
+        log = run_dirs[-1] / "tmp" / "real-tree.log"
         log.write_text(text, encoding="utf-8", errors="replace", newline="\n")
         own, foreign = retest_targeted.classify_real_tree_reds(
             log, root, sorted({*_own_write_set(root, run_id), *_printed_writes(root, run_id)}),
@@ -2896,8 +3023,9 @@ def _real_tree_verdict(
     except (OSError, subprocess.SubprocessError):
         return None
     finally:
-        _finish_holder(run_holder, root, run_id, "real_tree_verdict")
-    argv_all = (*launched, shlex.join(argv))
+        for run_dir in run_dirs:
+            _finish_holder(run_dir, root, run_id, "real_tree_verdict")
+    argv_all = (*launched, *argvs)
     lead = f"real-tree run: the overlay could not import {source} (a peer's uncommitted hunk)"
     tail = text.strip()[-_OUTPUT_TAIL:]
     if ran.returncode == 0 or hygiene_only_exit(ran.returncode, text):
@@ -2949,13 +3077,31 @@ def verify(
             f"({', '.join(sorted({*found, *withheld}))}); no pytest argv was launched",
             seeds, cause=CAUSE_EMPTY_ARGV, **named,
         )
-    outcome = _verify_seeds(root, run_id, candidate_sha, kept, base_sha, leg, touched, marker)
+    observed: dict = {}
+    outcome = _verify_seeds(root, run_id, candidate_sha, kept, base_sha, leg, touched, marker, observed)
+    outcome = _with_observed(outcome, observed)
     return replace(outcome, **named) if found else outcome
+
+
+def _with_observed(outcome: OverlayVerdict, observed: Mapping) -> OverlayVerdict:
+    """`outcome` with the leg's environment against this host's, and a record per failing id, from what the
+    launches left in `observed`; unchanged when no pytest launched."""
+    if "env" not in observed:
+        return outcome
+    record = verify_red_detail.leg_env(
+        observed["interpreter"], observed["cwd"], observed["basetemp"], observed["env"], os.environ,
+        verify_red_detail.plugins_of(observed["interpreter"]), observed["expected"],
+    )
+    return replace(
+        outcome, leg_env=record,
+        env_mismatch=verify_red_detail.env_mismatch(record, sys.executable, verify_red_detail.plugins_of(sys.executable)),
+        red_details=verify_red_detail.red_details(observed.get("output", ""), outcome.failing) if outcome.failing else (),
+    )
 
 
 def _verify_seeds(
     root: Path, run_id: str, candidate_sha: str, seeds: Sequence[str], base_sha: Optional[str] = None,
-    leg: LegHook = _no_leg, touched: Sequence[str] = (), marker: Optional[str] = None,
+    leg: LegHook = _no_leg, touched: Sequence[str] = (), marker: Optional[str] = None, observed: Optional[dict] = None,
 ) -> OverlayVerdict:
     """Advance `root`'s persistent mirror to `candidate_sha`, run pytest over `seeds` there with `coordinator_core`
     resolved from the mirror (pytest runs the scoped files in sequence in one process, no workers, no grant), then a second pytest over the test files that mention a `touched` module (the
@@ -2967,10 +3113,13 @@ def _verify_seeds(
     every failing node id (both shards) also fails at `base_sha` (re-run in the same mirror, those ids only) or,
     for the ids the base does not cover, at the repo's current HEAD (a second re-run, skipped when HEAD is the
     candidate, carries it, or is the base; an unmeasured HEAD excuses nothing) is "pre_existing": the run did
-    not cause it. A test file that fails to collect is red. Never raises: a setup
+    not cause it. A test file that fails to collect is red. A pytest whose holder was lost while it was live is
+    re-run once in a fresh holder; a second loss of the seeds, or of the shard after passing seeds, is
+    "inconclusive" `CLAIM_LOST_CAUSE`. Never raises: a setup
     failure, a busy mirror, a timeout or a run that collected nothing is "inconclusive". `leg(name)` is a
     context-manager factory entered around the "pytest" leg and may yield a dict to receive `files_written` (see `overlay_verify_measure`); the
-    default is a no-op."""
+    default is a no-op. An `observed` dict receives the last launch's facts and the output behind the verdict."""
+    observed = {} if observed is None else observed
     seeds = tuple(seeds)
     if not seeds:
         return OverlayVerdict("inconclusive", "the landing set has no test seeds", seeds)
@@ -2993,11 +3142,16 @@ def _verify_seeds(
     in_seeds = False
     foreign_src = ""
     lost = ""
-    seeds_gap = ""
-    shard_gap = ""
+    shard_lost_twice: tuple = ()
     try:
         with clean_export(root, run_id, ()) as dest:
             sha = _commit_sha(root, candidate_sha)
+            gone = own_paths_missing(root, dest, run_id)
+            if gone:
+                return OverlayVerdict(
+                    "inconclusive", f"{CAUSE_OWN_DELTA_MISSING}: {', '.join(gone)}", seeds,
+                    cause=CAUSE_OWN_DELTA_MISSING,
+                )
             own_overlay: list = []
             picked, scan_note = _with_importers(
                 dest, seeds, touched, None,
@@ -3008,51 +3162,83 @@ def _verify_seeds(
             )
             extras = picked[len(seeds):]
             run_seeds = narrow_touched_tests(root, dest, base_sha, sha, seeds, touched)
-            run_holder, basetemp, tmp = _claim_run_dirs(root, run_id)
-            run_dirs.append(run_holder)
-            env = _pytest_env(tmp, dest, [*run_seeds, *extras], root=root)
+            run_dirs.append(_claim_run_dirs(root, run_id)[0])
             shard_note = ""
             shard: Optional[subprocess.CompletedProcess] = None
-            with leg("pytest"):
+
+            def seeds_launch(holder: Path, basetemp: Path, tmp: Path, marks: list) -> tuple:
+                nonlocal in_seeds
+                expected: set = set()
+                env = _pytest_env(tmp, dest, [*run_seeds, *extras], root=root, expected=expected)
                 in_seeds = True
-                _ensure_run_dirs(run_holder)
-                _require_claim(run_holder, basetemp, tmp)
-                seeds_mark = _record_holder_mark(root, run_holder, run_id, "seeds_spawn")
-                seeds_argv = _pytest_argv(root, dest, basetemp, run_seeds)
-                launched.append(shlex.join(seeds_argv))
-                ran = _run_pytest_retrying(seeds_argv, dest, env)
-                seeds_gap = _post_exit_gap(run_holder, seeds_mark)
-                _ensure_run_dirs(run_holder)
-                ran = _settle_empty_collection(root, dest, basetemp, run_seeds, seeds, env, ran)
+                _ensure_run_dirs(holder)
+                _require_claim(holder, basetemp, tmp)
+                marks.append(_record_holder_mark(root, holder, run_id, "seeds_spawn"))
+                argv = _pytest_argv(root, dest, basetemp, run_seeds)
+                launched.append(shlex.join(argv))
+                _observe_launch(observed, argv, dest, basetemp, env, expected)
+                done = _run_pytest_retrying(argv, dest, env)
+                gap = _post_exit_gap(holder, marks[-1])
+                if gap:
+                    return done, gap
+                done = _settle_empty_collection(root, dest, basetemp, run_seeds, seeds, env, done)
                 in_seeds = False
-                _ensure_run_dirs(run_holder)
-                ran, again = _rerun_tier_deselected(root, dest, basetemp, run_seeds, env, ran, marker)
+                gap = _post_exit_gap(holder, marks[-1])
+                if gap:
+                    return done, gap
+                done, again = _rerun_tier_deselected(root, dest, basetemp, run_seeds, env, done, marker)
                 if again:
                     launched.append(shlex.join(again))
-                seeds_gap = seeds_gap or _post_exit_gap(run_holder, seeds_mark)
-                if extras and not seeds_gap:
+                return done, _post_exit_gap(holder, marks[-1])
+
+            def shard_launch(holder: Path, basetemp: Path, tmp: Path, marks: list) -> tuple:
+                expected: set = set()
+                env = _pytest_env(tmp, dest, [*run_seeds, *extras], root=root, expected=expected)
+                _ensure_run_dirs(holder)
+                _require_claim(holder, basetemp, tmp)
+                marks.append(_record_holder_mark(root, holder, run_id, "shard_spawn"))
+                argv = _pytest_argv(root, dest, basetemp, extras)
+                launched.append(shlex.join(argv))
+                _observe_launch(observed, argv, dest, basetemp, env, expected)
+                done = _run_pytest_retrying(argv, dest, env)
+                gap = _post_exit_gap(holder, marks[-1])
+                if gap:
+                    return done, gap
+                done, again = _rerun_tier_deselected(root, dest, basetemp, extras, env, done, marker)
+                if again:
+                    launched.append(shlex.join(again))
+                return done, _post_exit_gap(holder, marks[-1])
+
+            with leg("pytest"):
+                ran, seeds_lost_twice = _reclaiming_lost_holder(root, run_id, run_dirs, seeds_launch)
+                if seeds_lost_twice:
+                    return OverlayVerdict(
+                        "inconclusive", f"{_lost_detail(seeds_lost_twice)}: {_lost_tail(ran)}", seeds,
+                        argv=tuple(launched), cause=CLAIM_LOST_CAUSE,
+                    )
+                in_seeds = False
+                if extras:
                     shard_note = f"importer shard timed out: {len(extras)} file(s) unverified"
                     try:
-                        _ensure_run_dirs(run_holder)
-                        _require_claim(run_holder, basetemp, tmp)
-                        shard_mark = _record_holder_mark(root, run_holder, run_id, "shard_spawn")
-                        shard_argv = _pytest_argv(root, dest, basetemp, extras)
-                        launched.append(shlex.join(shard_argv))
-                        shard_ran = _run_pytest_retrying(shard_argv, dest, env)
-                        shard_gap = _post_exit_gap(run_holder, shard_mark)
-                        _ensure_run_dirs(run_holder)
-                        shard, again = _rerun_tier_deselected(root, dest, basetemp, extras, env, shard_ran, marker)
-                        if again:
-                            launched.append(shlex.join(again))
-                        shard_gap = shard_gap or _post_exit_gap(run_holder, shard_mark)
+                        done, shard_lost_twice = _reclaiming_lost_holder(root, run_id, run_dirs, shard_launch)
+                        shard = done if isinstance(done, subprocess.CompletedProcess) else None
                         shard_note = ""
+                        if shard_lost_twice and shard is None:
+                            shard_note = (
+                                f"importer shard did not complete ({type(done).__name__}, infrastructure: {CLAIM_LOST_CAUSE}: "
+                                f"{shard_lost_twice[1]}): {len(extras)} file(s) unverified"
+                            )
                     except PytestStalled as exc:
                         shard_note = f"importer shard stalled: {len(extras)} file(s) unverified ({exc})"
                     except subprocess.TimeoutExpired:
                         pass
                     except (OSError, subprocess.SubprocessError) as exc:
                         shard_note = f"importer shard did not complete (infrastructure, {type(exc).__name__}: {exc}): {len(extras)} file(s) unverified"
-            lost = seeds_gap or shard_gap or _claim_gap(run_holder, basetemp, tmp)
+            run_holder = run_dirs[-1]
+            tmp = run_holder / "tmp"
+            shard_gap = shard_lost_twice[1] if shard_lost_twice else ""
+            lost = shard_gap or _claim_gap(run_holder, run_holder / "bt", tmp)
+            seeds_lost = "" if shard_gap else lost
             runs = [ran] if shard is None else [ran, shard]
             full = "".join(r.stdout + r.stderr for r in runs)
             tail = full.strip()[-_OUTPUT_TAIL:]
@@ -3064,7 +3250,7 @@ def _verify_seeds(
                 completed_a_test(shard_out) or failing_ids(shard_out) or collection_error(shard.returncode, shard_out)
             )
             shard_lost = shard is not None and bool(lost)
-            if lost:
+            if lost and not shard_gap:
                 _identity_record(root, run_id, "post_exit")({**run_scratch.identity("post_exit_gap", run_holder), "gap": lost})
             if shard_unfinished or shard_summaryless or shard_lost:
                 cause_text = "; ".join(p for p in (lost, _infra_error_line(shard_out)) if p)
@@ -3075,8 +3261,17 @@ def _verify_seeds(
                 runs = [ran]
                 full = ran.stdout + ran.stderr
                 tail = full.strip()[-_OUTPUT_TAIL:]
+            observed["output"] = full
             notes = "; ".join(n for n in (_overlaid_note(own_overlay), scan_note, shard_note) if n)
             bad = [r for r in runs if r.returncode != 0 and not hygiene_only_exit(r.returncode, r.stdout + r.stderr)]
+            if shard_lost_twice and not bad:
+                return OverlayVerdict(
+                    "inconclusive",
+                    f"{_lost_detail(shard_lost_twice)}; importer shard did not complete"
+                    f"{'' if shard is None else f' (pytest exit {shard.returncode})'}: {len(extras)} file(s) unverified: "
+                    f"{', '.join(extras)}: {_lost_tail(ran)}",
+                    seeds, argv=tuple(launched), cause=CLAIM_LOST_CAUSE,
+                )
             if pin.source != SOURCE_KEY and any(_MODULE_MISSING in r.stdout + r.stderr for r in bad):
                 notes = "; ".join(n for n in (f"ModuleNotFoundError under an undeclared interpreter: {REMEDY}", notes) if n)
             ids = tuple(dict.fromkeys(i for r in runs for i in failing_ids(r.stdout + r.stderr)))
@@ -3116,7 +3311,7 @@ def _verify_seeds(
                         f"{' (the repo declares no resolvable pin)' if not pin.command else ''}: {kept}{tail}",
                         seeds, argv=tuple(launched),
                     )
-                if pin.source != SOURCE_KEY and not lost and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
+                if pin.source != SOURCE_KEY and not seeds_lost and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
                     return OverlayVerdict(
                         ENV_DEFECT,
                         f"verify could not run: a repo guard ended pytest (exit {bad[0].returncode}) before any test ran under "
@@ -3146,6 +3341,17 @@ def _verify_seeds(
                         raise waiting
             if failed and ids and not infra and not foreign_src and completed_a_test(full):
                 at_base = _peer_attributed_reds(root, run_id, full, tmp)
+                if not frozenset(ids) <= at_base:
+                    from coordinator_core.ops import test_leg_run
+
+                    landing = test_leg_run.failing_at_commit(root, ids, sha, TEST_TIMEOUT_S, own=owned)
+                    if landing is not None:
+                        dirt = [i for i in ids if i not in landing]
+                        ids = tuple(sorted(landing))
+                        if dirt:
+                            tail = f"red only with uncommitted edits of others, green at the landing's bytes: {', '.join(dirt)}: {tail}"
+                        if not ids:
+                            return OverlayVerdict("green", tail, seeds, argv=tuple(launched), summaries=summaries)
     except CoTenantDependency as exc:
         from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
@@ -3186,20 +3392,16 @@ def _verify_seeds(
     if foreign_src:
         unclaimed = _unclaimed_dirty_test_seeds(root, run_id, seeds, touched)
         live_seeds = tuple(s for s in seeds if s not in unclaimed)
-        fallback = _real_tree_verdict(root, run_id, live_seeds, marker, foreign_src, argv) if live_seeds else None
+        real: dict = {}
+        fallback = _real_tree_verdict(root, run_id, live_seeds, marker, foreign_src, argv, real) if live_seeds else None
         if fallback is not None:
+            observed.update(real)
             if unclaimed:
                 names = ", ".join(sorted({s.split("::", 1)[0] for s in unclaimed}))
                 fallback = replace(
                     fallback, detail=f"unclaimed dirty test file(s) kept out of the real-tree run (mirror blob only): {names}; {fallback.detail}",
                 )
             return fallback
-    if not bad and seeds_gap:
-        return OverlayVerdict(
-            "inconclusive",
-            f"infrastructure: {CLAIM_LOST_CAUSE}: {seeds_gap}; the holder changed after the seeds pytest exited: {tail}",
-            seeds, argv=argv, summaries=summaries, cause=CLAIM_LOST_CAUSE,
-        )
     if not bad:
         if any(r.returncode for r in runs):
             codes = ", ".join(str(r.returncode) for r in runs if r.returncode)
@@ -3216,15 +3418,16 @@ def _verify_seeds(
         return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
         zero_ran = not completed_a_test(full)
-        if seeds_gap or (lost and zero_ran) or (not ids and not collected):
-            named = "; ".join(p for p in (f"claim_lost: {lost}" if lost else "", _infra_error_line(full)) if p)
+        if (seeds_lost and zero_ran) or (not ids and not collected):
+            named = "; ".join(p for p in (f"claim_lost: {seeds_lost}" if seeds_lost else "", _infra_error_line(full)) if p)
             return OverlayVerdict(
                 "red",
                 "; ".join(p for p in (
                     "infrastructure: " + (named or "pytest ended with no failed test id"),
                     "no test ran" if zero_ran else "", process_facts(bad[0], dest, seeds), tail,
                 ) if p),
-                seeds, failing=ids, argv=argv, summaries=summaries, cause=ZERO_RUN_TEST_INFRA,
+                seeds, failing=ids, argv=argv, summaries=summaries,
+                cause=zero_run_cause(full) if zero_ran else ZERO_RUN_TEST_INFRA,
             )
         from coordinator_core.ops.dispatch_emit.reverify_delivery import ruled_pre_existing_ids
 
@@ -3244,8 +3447,9 @@ def _verify_seeds(
         body = f"test collection failed: {tail}" if collected else tail
         zero = not completed_a_test(full)
         facts = process_facts(bad[0], dest, seeds) if zero else ""
+        stalled = zero and zero_run_cause(full) == PACK_READ_STALL_HALT_KIND
         own_path = ""
-        if collected and zero and not infra:
+        if collected and zero and not infra and not stalled:
             from coordinator_core.git.git_state import head_blobs
 
             created = [p for p in owned if p not in head_blobs(root, sorted(owned))]
@@ -3253,16 +3457,18 @@ def _verify_seeds(
         lead = f"run-owned collection failure: {own_path}" if own_path else ""
         return OverlayVerdict(
             "red", "; ".join(p for p in (lead, "no test ran" if zero else "", setup, facts, f"{kept}{body}") if p), seeds, failing=ids, argv=argv,
-            summaries=summaries, cause=ZERO_RUN_TEST_INFRA if infra else ZERO_RUN_OWNED_COLLECTION if own_path else "",
+            summaries=summaries,
+            cause=PACK_READ_STALL_HALT_KIND if stalled
+            else ZERO_RUN_TEST_INFRA if infra else ZERO_RUN_OWNED_COLLECTION if own_path else "",
         )
     if not completed_a_test(full):
         return OverlayVerdict(
             "red",
             "; ".join(p for p in (
-                "pytest process error: no test ran", f"claim_lost: {lost}" if lost else "", _infra_error_line(full) or first_setup_error(full),
+                "pytest process error: no test ran", f"claim_lost: {seeds_lost}" if seeds_lost else "", _infra_error_line(full) or first_setup_error(full),
                 process_facts(bad[0], dest, seeds), f"{kept}{tail}",
             ) if p),
-            seeds, argv=argv, cause=ZERO_RUN_TEST_INFRA,
+            seeds, argv=argv, cause=zero_run_cause(full),
         )
     return OverlayVerdict(
         "inconclusive", f"pytest exit {bad[0].returncode}: {process_facts(bad[0], dest)}: {tail}", seeds, argv=argv,
@@ -3276,31 +3482,49 @@ def overlay_candidate(measured: dict) -> Optional[str]:
     return sha if isinstance(sha, str) else None
 
 
-def name_peer_owners(outcome: OverlayVerdict, measured: dict) -> OverlayVerdict:
+def _is_infrastructure(outcome: OverlayVerdict) -> bool:
+    return (
+        outcome.cause in (CLAIM_LOST_CAUSE, ZERO_RUN_TEST_INFRA, PACK_READ_STALL_HALT_KIND)
+        or outcome.detail.startswith("infrastructure:")
+    )
+
+
+def name_peer_owners(outcome: OverlayVerdict, measured: dict, root: Optional[Path] = None) -> OverlayVerdict:
     """`outcome` with the peer hunks of the measured record named. A path whose peer hunks were split out is
     noted on any verdict; a path whose peer hunks could not be split turns a red into "inconclusive" (the
-    red may be the peer's, so it is never a caused red) naming the owning run."""
+    red may be the peer's, so it is never a caused red) naming the owning run. An infrastructure outcome keeps
+    its verdict and cause, its detail leads, and the peer facts follow with no claim about whose red it is.
+    Given `root`, an owner that is halted also carries its release call."""
     peers = measured.get("peer_hunks")
     if not isinstance(peers, dict) or not peers:
         return outcome
     kept = {p: v for p, v in peers.items() if isinstance(v, dict) and v.get("split")}
     left = {p: v for p, v in peers.items() if isinstance(v, dict) and not v.get("split")}
+
+    def _release(path: str, owner: object) -> str:
+        if root is None or not isinstance(owner, str):
+            return ""
+        from coordinator_core.ops.dispatch_emit.release_halted_path import _release_suffix
+
+        return _release_suffix(root, owner, path)
+
     def _named(group: dict) -> str:
-        return "; ".join(f"{p} (run {v.get('owner')}, lines {v.get('lines')})" for p, v in sorted(group.items()))
+        return "; ".join(
+            f"{p} (run {v.get('owner')}, lines {v.get('lines')}{_release(p, v.get('owner'))})" for p, v in sorted(group.items())
+        )
     notes = []
     if kept:
         notes.append(f"peer hunks split out of the overlay candidate: {_named(kept)}")
     verdict = outcome.verdict
+    infrastructure = _is_infrastructure(outcome)
     if left:
         notes.append(f"peer hunks that could not be split out stay in the candidate: {_named(left)}")
-        if outcome.red:
+        if outcome.red and not infrastructure:
             verdict = "inconclusive"
             notes.append("the red may belong to that run's hunks, not this run: re-run once the owner lands or releases them")
-    return OverlayVerdict(
-        verdict, f"{'; '.join(notes)}: {outcome.detail}", outcome.seeds, outcome.timed_out, outcome.failing,
-        outcome.argv, outcome.cause, outcome.guard_refusal, outcome.summaries, outcome.foreign_untracked,
-        outcome.foreign_untracked_parked,
-    )
+    if infrastructure:
+        return replace(outcome, detail="; ".join([outcome.detail, *notes]))
+    return replace(outcome, verdict=verdict, detail=f"{'; '.join(notes)}: {outcome.detail}")
 
 
 def keyed_components(measured: dict) -> dict:
@@ -3349,6 +3573,9 @@ def write_verdict(root: Path, run_id: str, measured: dict, outcome: OverlayVerdi
                 **({"summaries": list(outcome.summaries)} if outcome.summaries else {}),
                 **({"foreign_untracked": list(outcome.foreign_untracked)} if outcome.foreign_untracked else {}),
                 **({"foreign_untracked_parked": list(outcome.foreign_untracked_parked)} if outcome.foreign_untracked_parked else {}),
+                **({"leg_env": outcome.leg_env, "env_mismatch": list(outcome.env_mismatch)} if outcome.leg_env else {}),
+                **({"red_details": list(outcome.red_details)} if outcome.red_details else {}),
+                **({"red_class": outcome.red_class} if outcome.red_class else {}),
             },
             indent=2, sort_keys=True,
         ),
@@ -3589,22 +3816,26 @@ def check_verdict(root: Path, run_id: str, measured: dict, git_root: Optional[Pa
             return OverlayVerdict("mismatch", f"{STALE_DETAIL}: {newer}", seeds)
     verdict = data.get("verdict")
     cause = str(data.get("zero_run_cause") or "")
+    recorded = {
+        "red_details": tuple(data.get("red_details") or ()), "leg_env": dict(data.get("leg_env") or {}),
+        "env_mismatch": tuple(data.get("env_mismatch") or ()), "red_class": str(data.get("red_class") or ""),
+    }
     if verdict == "inconclusive":
         return OverlayVerdict(
             "inconclusive", str(data.get("detail", "")), seeds, data.get("timed_out") is True,
-            argv=tuple(data.get("argv") or ()), cause=cause, summaries=tuple(data.get("summaries") or ()),
+            argv=tuple(data.get("argv") or ()), cause=cause, summaries=tuple(data.get("summaries") or ()), **recorded,
         )
     if verdict not in ("green", "red", "pre_existing", ENV_DEFECT):
-        return OverlayVerdict("missing", f"overlay verdict was {verdict!r}: {data.get('detail', '')}", seeds)
+        return OverlayVerdict("missing", f"overlay verdict was {verdict!r}: {data.get('detail', '')}", seeds, **recorded)
     if cause in UNCOUNTED_CAUSES or (verdict != ENV_DEFECT and seeds and not any(str(a).strip() for a in data.get("argv") or ())):
         return OverlayVerdict(
             "missing", f"overlay verdict {verdict!r} measured nothing ({cause or CAUSE_EMPTY_ARGV}): {data.get('detail', '')}", seeds,
-            cause=cause or CAUSE_EMPTY_ARGV,
+            cause=cause or CAUSE_EMPTY_ARGV, **recorded,
         )
     return OverlayVerdict(
         verdict, str(data.get("detail", "")), seeds, failing=tuple(data.get("failing_ids") or ()),
         argv=tuple(data.get("argv") or ()), cause=str(data.get("zero_run_cause") or ""),
-        guard_refusal=str(data.get("guard_refusal") or ""), summaries=tuple(data.get("summaries") or ()),
+        guard_refusal=str(data.get("guard_refusal") or ""), summaries=tuple(data.get("summaries") or ()), **recorded,
     )
 
 
@@ -4290,8 +4521,9 @@ def inseparable_peer_hunks(root: Path, run_id: str, paths: Sequence[str], merged
     """`[{path, lines, run}]` for each of `paths` the run touched whose worktree carries a peer's hunk the run's own hunks
     cannot be separated from: `_peer_trimmed` keeps a block whole that merges own and peer lines (a coarse block past the
     match bound too, unless `merged_only`), or `checkpoint_own_blobs` withholds the path (not under `merged_only`). `lines` is
-    `"a-b"`, `run` the owning peer run id(s). `[]` when none, or on any read failure (a path judged unreadable is never
-    named). Never raises."""
+    `"a-b"`, `run` the owning peer run id(s), `release` (only when a named run is halted) its release calls. A path the
+    run owns whole is never listed, nor is a non-live peer whose recorded hunks are not in the file. `[]` when none, or
+    on any read failure (a path judged unreadable is never named). Never raises."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
 
     found: list = []
@@ -4305,11 +4537,14 @@ def inseparable_peer_hunks(root: Path, run_id: str, paths: Sequence[str], merged
         head = heads.get(rel)
         try:
             tree = (root / rel).read_bytes()
-            from coordinator_core.ops.dispatch_emit.hunk_provenance import parent_ask_ids
+            from coordinator_core.ops.dispatch_emit import hunk_provenance
 
-            own_ids = set(parent_ask_ids(root, run_id))
+            own_ids = set(hunk_provenance.parent_ask_ids(root, run_id))
             peers = tuple(p for p in co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id) if p not in own_ids)
-            if head is None or tree == head or not peers:
+            if head is None or tree == head or not peers or hunk_provenance.owned_whole(root, run_id, rel):
+                continue
+            peers = tuple(p for p in peers if hunk_provenance._still_holds_hunks(root, p, rel))
+            if not peers:
                 continue
             kept: list = []
             _peer_trimmed(root, run_id, rel, head, tree, kept_whole=kept)
@@ -4323,13 +4558,22 @@ def inseparable_peer_hunks(root: Path, run_id: str, paths: Sequence[str], merged
 
                 keys = (ohc._key(head), ohc._key(tree))
                 spans = [(j1 + 1, j2) for _t, _i1, _i2, j1, j2 in ohc.split_opcodes(*keys)]
+        except FileNotFoundError:  # a deleted file holds no peer hunk
+            continue
         except Exception as exc:  # noqa: BLE001 -- an unreadable side names nothing
             print(f"[clean-export] advisory: peer hunks of {rel} not read ({type(exc).__name__}: {exc}); it is not named inseparable", file=sys.stderr)
             continue
         if spans:
-            found.append({
+            entry = {
                 "path": rel, "lines": f"{min(a for a, _ in spans)}-{max(b for _, b in spans)}", "run": ", ".join(peers),
-            })
+            }
+            from coordinator_core.ops.dispatch_emit.release_halted_path import _release_suffix, release_call
+
+            calls = [c for c in (release_call(root, p, rel) for p in peers) if c]
+            if calls:
+                entry["release"] = calls
+                entry["release_suffix"] = "".join(_release_suffix(root, p, rel) for p in peers)
+            found.append(entry)
     return found
 
 
@@ -4337,6 +4581,7 @@ def inseparable_detail(found: Sequence[Mapping]) -> str:
     """The `overlay_inseparable` detail for `found` (`inseparable_peer_hunks`): per file, the peer hunk lines, the owning run and the next action."""
     return " | ".join(
         f"{e['path']}: peer hunk lines {e['lines']} (run {e['run']}); next action: land or release that run's hunks, then resume this run"
+        f"{e.get('release_suffix', '')}"
         for e in found
     )
 
@@ -4347,7 +4592,9 @@ def _zero_run_red(verdict: OverlayVerdict) -> bool:
 
 def unresolved_peer_hunk_detail(found: Sequence[Mapping]) -> str:
     """One `unresolved peer hunk: <file> lines <a-b> (run <id>)` clause per entry of `found` (`inseparable_peer_hunks`), `"; "`-joined."""
-    return "; ".join(f"unresolved peer hunk: {e['path']} lines {e['lines']} (run {e['run']})" for e in found)
+    return "; ".join(
+        f"unresolved peer hunk: {e['path']} lines {e['lines']} (run {e['run']}){e.get('release_suffix', '')}" for e in found
+    )
 
 
 def _list_unresolved_peer_hunks(root: Path, run_id: str, verdict: OverlayVerdict, touched: Sequence[str]) -> OverlayVerdict:
@@ -4369,6 +4616,52 @@ def name_inseparable(root: Path, run_id: str, verdict: OverlayVerdict, touched: 
     if not found:
         return verdict
     return replace(verdict, detail=f"{inseparable_detail(found)}: {verdict.detail}", cause=OVERLAY_INSEPARABLE)
+
+
+_RERUN_ARGV_CHARS = 30000  # under the Windows command-line length
+_RERUN_HELD_CONSTANT = (
+    "rerun of the failing ids in the working tree without the leg's temp, scratch, depth and thread settings; "
+    "same interpreter, PYTHONPATH, engine root and gate env; environments compared, not a clean copy"
+)
+
+
+def classify_red_verdict(root: Path, run_id: str, outcome: OverlayVerdict, paths: Sequence[str]) -> OverlayVerdict:
+    """A red `outcome` with `red_class` set from a rerun of its failing ids outside the leg's environment and the
+    answer appended to `detail`; any other verdict is returned as is. The verdict itself never changes and this
+    never raises: a rerun that cannot tell is "unclassified" with the reason."""
+    if not outcome.red:
+        return outcome
+
+    def classed(red_class: str, why: str) -> OverlayVerdict:
+        return replace(outcome, red_class=red_class, detail=f"{outcome.detail}; red_class={red_class} ({why})")
+
+    if outcome.cause == PACK_READ_STALL_HALT_KIND:
+        return classed("unclassified", "the pack read stalled: nothing was rerun")
+    if not outcome.failing:
+        return classed("unclassified", "the red names no failing test id")
+    try:
+        from coordinator_core.bash_guards._test_run_admission import scoped_leg_argv
+
+        delta, overrides = own_delta(root, run_id, paths)
+        py = _gate_python(root)
+        ids = list(outcome.failing)
+        flags = [
+            "-q", "-p", "no:cacheprovider", "-m", "", "--rootdir", str(root.resolve()),
+            *(["-n", "0"] if _xdist_known_present(py) else []),
+        ]
+        argv = scoped_leg_argv(py, [*flags, *ids])
+        if len(subprocess.list2cmdline(argv)) > _RERUN_ARGV_CHARS:
+            argv = scoped_leg_argv(py, [*flags, *dict.fromkeys(i.split("::", 1)[0] for i in ids)])
+        ran = run_in_export(root, run_id, delta, argv, overrides)
+        output = (ran.stdout or "") + (ran.stderr or "")
+        failed = failing_ids(output)
+        red_class = verify_red_detail.classify_red(ran.returncode, output, failed, ids)
+    except Exception as exc:  # noqa: BLE001 - LockTimeout is no OSError; no failure here may cost the red verdict
+        return classed("unclassified", f"the rerun could not run: {type(exc).__name__}: {exc}")
+    again = verify_red_detail.failed_again(failed, ids)
+    return classed(
+        red_class, f"{_RERUN_HELD_CONSTANT}: pytest exit {ran.returncode}, failed again: {', '.join(again) or 'none'}",
+    )
 
 
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
@@ -4834,6 +5127,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     the mirror lock and exits with its status; a failed export or a timed-out command exits 2 with the cause
     on stderr."""
     global _EXPORT_GUARD
+    from coordinator_core.git.git_objects import PackReadDeadline
     from coordinator_core.ops.dispatch_emit.landing_reach import seeds_for_landing
 
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -4889,9 +5183,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.export_run:
         overlay_budget = overlay_budget_s(max(len(paths), dirty_path_count(root)))
         _EXPORT_GUARD = guard = _ExportGuard(root, args.run_id, overlay_budget, os.getppid()).start()
+        guard.command = tuple(command)
         try:
             with _claim_scope():
+                guard.phase = "own_delta"
                 delta, overrides = own_delta(root, args.run_id, paths)
+                guard.phase = "clean export"
                 ran = run_in_export(root, args.run_id, delta, command, overrides)
         except CoTenantDependency as exc:
             from coordinator_core.ops.dispatch_emit import co_tenant_owner
@@ -4946,16 +5243,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     live: list = []
     mirrored = False
     try:
-        landing_seeds = seeds_for_landing(root, paths)
-        live = live_seeds(root, landing_seeds, measured.get("base_sha"))
-        if landing_seeds and not live:
-            verdict = OverlayVerdict("green", "every test seed of the landing set was deleted by the run", ())
-        else:
-            mirrored = True
-            verdict = verify(
-                root, args.run_id, sha, live, base_sha=measured.get("base_sha"), touched=paths,
+        try:
+            landing_seeds = seeds_for_landing(root, paths)
+            live = live_seeds(root, landing_seeds, measured.get("base_sha"))
+            if landing_seeds and not live:
+                verdict = OverlayVerdict("green", "every test seed of the landing set was deleted by the run", ())
+            else:
+                mirrored = True
+                verdict = verify(
+                    root, args.run_id, sha, live, base_sha=measured.get("base_sha"), touched=paths,
+                )
+            verdict = classify_red_verdict(root, args.run_id, verdict, paths)
+            outcome = name_peer_owners(name_inseparable(root, args.run_id, verdict, paths), measured, root=root)
+        except PackReadDeadline as exc:
+            outcome = OverlayVerdict(
+                "inconclusive", f"{type(exc).__name__}: {exc}", tuple(live), cause=PACK_READ_STALL_HALT_KIND,
             )
-        outcome = name_peer_owners(name_inseparable(root, args.run_id, verdict, paths), measured)
         written = write_verdict(root, args.run_id, measured, outcome, measured_at)
     finally:
         _release_inflight(root, args.run_id)

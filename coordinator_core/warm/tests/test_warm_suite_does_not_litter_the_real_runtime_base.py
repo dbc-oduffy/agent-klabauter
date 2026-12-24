@@ -101,6 +101,19 @@ _WRITER_MODULES = (
     "coordinator_core/warm/tests/test_publish_warms_successor.py",
     # POSIX election arm; wraps `supervisor.write_discovery`.
     "coordinator_core/warm/tests/test_supervisor_posix_election.py",
+    # Registered 2026-12-23, found by this guard: election, pair stop, handover and telemetry tests.
+    "coordinator_core/warm/tests/test_boot_refuses_under_publish_marker.py",
+    "coordinator_core/warm/tests/test_election.py",
+    "coordinator_core/warm/tests/test_election_posix.py",
+    "coordinator_core/warm/tests/test_pair_stop_drains_in_flight.py",
+    "coordinator_core/warm/tests/test_pair_stop_preserves_run_tokens_spawns.py",
+    "coordinator_core/warm/tests/test_pool_intent_reconcile.py",
+    "coordinator_core/warm/tests/test_publish_handover_cut_mechanism.py",
+    "coordinator_core/warm/tests/test_publish_swap_inflight_never_worker_died.py",
+    "coordinator_core/warm/tests/test_request_telemetry_size_bounded.py",
+    "coordinator_core/warm/tests/test_skew_drain_before_exit.py",
+    "coordinator_core/warm/tests/test_stall_dump_engine_stamp_header.py",
+    "coordinator_core/warm/tests/test_warm_request_telemetry.py",
 )
 
 

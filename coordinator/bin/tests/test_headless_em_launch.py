@@ -2378,3 +2378,61 @@ def test_muse_offline_echo_comparator_native(home, tmp_path):
     if any(_MUSE_GRANT_CARD.encode() in bodies[index] for index in (0, 1, 3, 4)):
         failures.append("loopback control body contains card")
     assert not failures, failures
+
+
+def _admit_freely(monkeypatch):
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(hel, "_register_launch", lambda admission, child: None)
+    monkeypatch.setattr(spawn_admission, "release_spawn", lambda admission, child: None)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_admitted_uses_the_flag_form_that_keeps_output(monkeypatch, capture):
+    from coordinator_core import win_portability
+
+    _admit_freely(monkeypatch)
+    monkeypatch.setattr(win_portability, "no_console_creationflags", lambda: {"creationflags": 1})
+    monkeypatch.setattr(win_portability, "no_console_passthrough_kwargs",
+                        lambda: {"creationflags": 2, "stdout": 1, "stderr": 2})
+    seen: dict = {}
+
+    class _Child:
+        returncode = 0
+
+        def __init__(self, cmd, **kw):
+            seen.update(kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self):
+            return None, None
+
+    monkeypatch.setattr(hel.subprocess, "Popen", _Child)
+    hel._run_admitted(None, ["x"], {}, capture=capture)
+    assert seen["creationflags"] == (1 if capture else 2)
+    assert seen["stdout"] == (hel.subprocess.PIPE if capture else 1)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_admitted_delivers_child_output(monkeypatch, capsys, capture):
+    _admit_freely(monkeypatch)
+    child = "import sys; sys.stdout.write('to-out'); sys.stderr.write('to-err')"
+    done = hel._run_admitted(None, [sys.executable, "-c", child], dict(os.environ), capture=capture)
+    seen = capsys.readouterr()
+    if capture:
+        assert (done.stdout, done.stderr, seen.out) == (b"to-out", b"to-err", "")
+    else:
+        assert (done.stdout, seen.out, seen.err) == (None, "to-out", "to-err")
+
+
+def test_no_window_kwargs_without_an_engine(monkeypatch):
+    monkeypatch.setitem(sys.modules, "coordinator_core.win_portability", None)
+    monkeypatch.setattr(hel.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    assert hel._no_console_kwargs() == {"creationflags": 0x08000000}
+    assert hel._no_console_kwargs(passthrough=True) == {
+        "creationflags": 0x08000000, "stdout": sys.stdout, "stderr": sys.stderr}

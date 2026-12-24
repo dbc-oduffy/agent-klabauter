@@ -580,7 +580,10 @@ def _kept_blob_supply(
         key = kept_work._norm(rel)
         if key is not None:
             blobs[key] = blob
-    candidates = [p for p in landing if p in blobs]
+    from coordinator_core.contract.landing_render import GENERATED
+
+    # a catalog's recorded blob is the whole regenerated file, peers' entries included
+    candidates = [p for p in landing if p in blobs and p not in GENERATED]
     if not candidates:
         return {}
     holds = halted_hold_release.without_released_paths(worktree_root, merge_ancestry_release.release(
@@ -653,9 +656,12 @@ def _measured_blob_supply(
         return {}
     if not isinstance(blobs, dict) or not isinstance(base, str):
         return {}
+    from coordinator_core.contract.landing_render import GENERATED
+
     drifted = [
         p for p in landing
-        if isinstance(blobs.get(p), str) and expected.get(p) and commit.checkin_blob_sha(worktree_root, p) != blobs[p]
+        if p not in GENERATED and isinstance(blobs.get(p), str) and expected.get(p)
+        and commit.checkin_blob_sha(worktree_root, p) != blobs[p]
     ]
     if not drifted:
         return {}
@@ -2884,6 +2890,18 @@ def _terminal_commit_inner(
     own_evidence_write: Optional[tuple] = None
     if not anchor_only:
         _derive_judge_status(inline_review)
+    # An anchor-only rerun can stamp the plan too, so it is not exempt.
+    engine_run: Optional[dict] = None
+    if isinstance(inline_review, dict) and isinstance(inline_review.get("criterion"), dict):
+        from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+        engine_run = apply_engine_verdict(
+            worktree_root,
+            ask_run_dir.name if ask_run_dir is not None else _run_id_of(params, ask_run_dir, script_path_raw),
+            request.plan_path, inline_review,
+            bool(request.plan_path)
+            and _close_kind(_read_rel(worktree_root, request.plan_path)) == ("xs-s-run", False),
+        )
     register_failure = (
         None if anchor_only else _register_gate(
             worktree_root, request.plan_path, inline_review,
@@ -4551,10 +4569,12 @@ def _terminal_commit_inner(
         )
 
     closure_withheld: dict = {}
+    no_baseline: list = []
     if integrity_extra.get("supplied_blobs"):
         settled_supplied = {
             p: b for p, b in integrity_extra.pop("supplied_blobs").items() if p not in own_images
         }
+        from coordinator_core.ops.dispatch_emit import land_run as _land_run
         from coordinator_core.ops.dispatch_emit.hunk_provenance import is_no_baseline_detail
 
         no_baseline = sorted(
@@ -4562,12 +4582,33 @@ def _terminal_commit_inner(
             if e.get("reason") == "foreign-hunk-settled" and is_no_baseline_detail(e.get("detail", ""))
         )
         if no_baseline:
-            # HEAD's blob lands for these: the path is a peer's dirt, reported as residue, never staged.
+            # Nothing of these lands: the path leaves the landing set, stays dirty and is named in the reply.
             for e in integrity_extra["provenance"]:
                 if e["path"] in no_baseline:
                     e["reason"] = "foreign-path-no-baseline"
                     e["detail"] = "run has no write_baseline for the path: left dirty in the worktree, not committed"
             foreign_excluded = sorted({*foreign_excluded, *no_baseline})
+            credited = {p for c in contributing_chunks for p in c.paths}  # the run's own records are not product
+            product = ({*all_paths, *no_baseline} & credited) | {*deleted_paths, *untrack}
+            unlanded_own = _land_run._own_product_unlanded(product, product - set(no_baseline))
+            if unlanded_own:
+                _unstamp_landed()
+                _remove(worktree_root, receipt_paths)
+                return _error(
+                    f"{_land_run.NOT_LANDED_REFUSED}: nothing committed; the run has no write_baseline for "
+                    f"{', '.join(unlanded_own)} and its edit journal does not prove the bytes on disk are its own. "
+                    "Check the diff, then commit the run's own lines by hand",
+                    refused=_land_run.NOT_LANDED_REFUSED, unlanded_paths=unlanded_own,
+                    **{k: v for k, v in integrity_extra.items() if k != "supplied_blobs"},
+                    **{_ls.FOREIGN_EXCLUDED_KEY: foreign_excluded},
+                )
+            all_paths[:] = [p for p in all_paths if p not in no_baseline]
+            commit_params["paths"] = all_paths
+            settled_supplied = {p: b for p, b in settled_supplied.items() if p not in no_baseline}
+            if "expected_content_sha256" in commit_params:
+                commit_params["expected_content_sha256"] = {
+                    p: h for p, h in commit_params["expected_content_sha256"].items() if p not in no_baseline
+                }
         commit_params["supplied_blobs"] = {**commit_params.get("supplied_blobs", {}), **settled_supplied}
         if "expected_content_sha256" in commit_params:
             commit_params["expected_content_sha256"] = {
@@ -4914,6 +4955,8 @@ def _terminal_commit_inner(
             reply, "shell_overlaps",
             lambda: hand_edit_record.overlap_notes(worktree_root, art_run_id, [*all_paths, *deleted_paths]),
         )
+    if no_baseline:
+        reply["unlanded_paths"] = no_baseline
     if closure_withheld:
         reply["own_hunk_closure_withheld"] = dict(sorted(closure_withheld.items()))
     if measured_supplied:
@@ -5417,6 +5460,10 @@ def _terminal_commit_inner(
         criterion = inline_review.get("criterion")
         if isinstance(criterion, dict) and criterion.get("status"):
             reply["criterion_status"] = criterion["status"]
+        from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+
+        if engine_run_summary(engine_run):
+            reply["engine_falsifier"] = engine_run_summary(engine_run)
         if ledger is not None and isinstance(params.get("ledger_verdict"), dict) and "sha" in reply:
             reply.pop("post_commit_owed", None)
             owed = _lifecycle_owed(
@@ -5427,7 +5474,7 @@ def _terminal_commit_inner(
     if reply.get("committed") and reply.get("sha"):
         residue = _commit_residue(
             worktree_root, request, snapshot, report_cache, session_id,
-            excluded=local_bookkeeping | set(all_paths) | set(deleted_paths) | set(untrack) | set(scope.get("landed", ())) | set(dropped_absent) | set(wh_map) | set(never_commit_dropped) | set(closure_withheld) | {p for ps in sibling_paths.values() for p in ps},
+            excluded=local_bookkeeping | set(all_paths) | set(deleted_paths) | set(untrack) | set(scope.get("landed", ())) | set(dropped_absent) | set(wh_map) | set(never_commit_dropped) | set(closure_withheld) | set(no_baseline) | {p for ps in sibling_paths.values() for p in ps},
             unfinished=incomplete_chunks | held_ids,
             commit_v2_mod=commit_v2_mod,
         )
@@ -5449,7 +5496,7 @@ def _terminal_commit_inner(
                 declared_writes, snapshot.changed,
                 set(all_paths) | set(deleted_paths) | set(untrack) | set(scope.get("landed", ())) | set(dropped_absent)
                 | set(wh_map) | set(never_commit_dropped) | set(held_paths) | set(sibling_withheld)
-                | set(closure_withheld) | set(_local) | {p for ps in sibling_paths.values() for p in ps},
+                | set(closure_withheld) | set(no_baseline) | set(_local) | {p for ps in sibling_paths.values() for p in ps},
             )
             if product_residue:
                 reply["product_residue"] = product_residue

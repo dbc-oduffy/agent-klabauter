@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.comment_strip import engine
+from coordinator_core.testing import git_setup
 from coordinator_core.source_edit_gate.gate import GateResult
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -39,7 +40,7 @@ def _load_cli():
 
 
 def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, creationflags=_NO_CONSOLE)
+    git_setup.run(["git", *args], cwd=cwd, check=True, creationflags=_NO_CONSOLE)
 
 
 def _git_repo_bytes(tmp_path: Path, files: dict[str, bytes]) -> Path:

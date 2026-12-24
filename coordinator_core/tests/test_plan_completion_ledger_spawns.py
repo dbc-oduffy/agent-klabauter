@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import plan_completion_ledger as led
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -16,7 +17,7 @@ _NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

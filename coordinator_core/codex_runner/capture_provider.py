@@ -89,11 +89,15 @@ def spawn_collector(identity, stdin, stdout) -> subprocess.Popen:
     Lives here, not in workflow.py: the collector is a plain Python parser that never runs codex, so the
     codex spawn-site ratchet (test_every_codex_spawn_site_shaped) must not see it as an unshaped child.
     """
+    # Imported here: as a bare `-I` script this module has no engine on sys.path.
+    from coordinator_core import tenant_priority
     from coordinator_core.win_portability import no_console_creationflags
 
+    argv = [sys.executable, "-I", str(Path(__file__)), json.dumps(identity)]
     return subprocess.Popen(
-        [sys.executable, "-I", str(Path(__file__)), json.dumps(identity)],
-        stdin=stdin, stdout=stdout, close_fds=True, **no_console_creationflags(),
+        argv, stdin=stdin, stdout=stdout, close_fds=True,
+        **no_console_creationflags(),
+        **tenant_priority.popen_kwargs(argv),
     )
 
 

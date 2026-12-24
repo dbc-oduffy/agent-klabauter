@@ -133,13 +133,15 @@ def test_a_criterion_credited_item_is_held_to_all_live_spine_writes(tmp_path):
     _touch(tmp_path, "b.py")
     ran = (EDIT - timedelta(minutes=1)).isoformat()
     verdict = {"items": [{"id": "criterion", "status": "met", "evidence": "verified", TESTS_RAN_AT_KEY: ran}]}
-    out = rl.judge(_ledger("R1"), verdict, repo_root=tmp_path, plan_text=PLAN)
+    basis = (EDIT, {i.id: rl._row_digest({rl.rr.ROW_TEXT: i.text}) for i in _ledger("R1").items})
+    out = rl.judge(_ledger("R1"), verdict, repo_root=tmp_path, plan_text=PLAN, verdict_basis=basis)
     assert _stale_ids(out) == ["R1"]
     fresh = {"items": [{
         "id": "criterion", "status": "met", "evidence": "verified",
         TESTS_RAN_AT_KEY: (EDIT + timedelta(minutes=1)).isoformat(),
     }]}
-    assert rl.judge(_ledger("R1"), fresh, repo_root=tmp_path, plan_text=PLAN)["pass"] is True
+    out = rl.judge(_ledger("R1"), fresh, repo_root=tmp_path, plan_text=PLAN, verdict_basis=basis)
+    assert out["pass"] is True
 
 
 REL = "state/sizings/2026-11-23-fresh.yaml"

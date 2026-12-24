@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import checkin_form
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd, **kw) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags(), **kw
     ).stdout.decode().strip()
 
@@ -52,6 +53,15 @@ def test_minus_text_path_keeps_raw_bytes(tmp_path):
     assert checkin_form(repo, "x.dat", data) == data
 
 
-def test_text_eol_crlf_with_cr_bytes_refused(tmp_path):
+def test_text_eol_crlf_becomes_lf_and_matches_git(tmp_path):
     repo = _repo(tmp_path, attrs=b"*.txt text eol=crlf\n")
+    data = b"one\r\ntwo\r\n"
+    out = checkin_form(repo, "x.txt", data)
+    assert out == b"one\ntwo\n"
+    sha = hashlib.sha1(b"blob %d\0" % len(out) + out).hexdigest()
+    assert sha == _git(["hash-object", "--stdin", "--path=x.txt"], repo, input=data)
+
+
+def test_attr_macro_with_cr_bytes_refused(tmp_path):
+    repo = _repo(tmp_path, attrs=b"[attr]crlf text eol=crlf\n*.txt crlf\n")
     assert checkin_form(repo, "x.txt", b"one\r\ntwo\r\n") is None

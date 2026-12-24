@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -1138,7 +1139,7 @@ def _git_checkout_plugin(tmp_path: Path) -> Path:
         (tmp_path / rel).write_text(text, encoding="utf-8", newline="")
     ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
     for argv in (["init", "-q"], ["add", "."], [*ident, "commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", "-C", str(tmp_path), *argv], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(tmp_path), *argv], check=True, capture_output=True)
     assert not (tmp_path / "coordinator" / ".coordinator").exists()
     return tmp_path / "coordinator"
 

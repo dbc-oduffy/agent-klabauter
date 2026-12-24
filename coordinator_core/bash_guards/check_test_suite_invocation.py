@@ -3800,13 +3800,13 @@ def _group_em_leg(
     caller's ``(granted, record)`` so the deny's diagnosis of that grant is unchanged.
     """
     try:
-        from coordinator_core.group_em.suite_grant import check_group_em_suite_grant
+        from coordinator_core.session.suite_authority import group_em_authority
 
-        em_granted, em_record = check_group_em_suite_grant(cwd, repo_root=resolve_git_root(cwd) or cwd)
+        em = group_em_authority(cwd, repo_root=resolve_git_root(cwd) or cwd)
     except Exception:
         return granted, record
-    if em_granted:
-        return True, em_record
+    if em.authorized:
+        return True, em.record
     return granted, record
 
 

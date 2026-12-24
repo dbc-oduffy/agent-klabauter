@@ -368,7 +368,7 @@ def test_out_of_repo_write_block_explicit_wins_on_both_profiles(reg, tmp_path: P
 @pytest.mark.parametrize("block", ["on", "off"])
 def test_out_of_repo_write_guards_never_deny_whatever_the_feature(reg, name, block) -> None:
     _write(reg, '"coordinator.feature.%s" = "%s"\n' % (_OOR, block))
-    assert _nudges(mp.apply_guard_level(name, _deny()))
+    _assert_level_policy(name)
 
 
 def test_features_are_independent(reg) -> None:
@@ -454,6 +454,19 @@ _OFF_LIST_OUT_OF_REPO = (
 )
 
 
+#: The level policy keeps these two denies; each guard raises one only for a
+#: write into another git repo with ``out_of_repo_write_block`` on.
+_CROSS_REPO_DENIERS = ("bump-foreign-repo-write", "bump-out-of-repo-tool-write")
+
+
+def _assert_level_policy(name: str) -> None:
+    out = mp.apply_guard_level(name, _deny())
+    if name in _CROSS_REPO_DENIERS:
+        assert out["guardLevel"] == "floor" and mp.is_deny_envelope(out)
+    else:
+        assert _nudges(out)
+
+
 @pytest.mark.parametrize("name", _OFF_LIST_OUT_OF_REPO)
 def test_fresh_author_box_denies_no_recoverable_out_of_repo_write(reg, tmp_path: Path, name) -> None:
     repo = tmp_path / "authoring"
@@ -461,7 +474,7 @@ def test_fresh_author_box_denies_no_recoverable_out_of_repo_write(reg, tmp_path:
     (repo / ".coordinator-dev-repo").write_text("")
     _write(reg, '"repos.content" = "%s"\n' % repo.as_posix())
     assert mp.machine_profile() == "author" and mp.out_of_repo_write_blocked() is True
-    assert _nudges(mp.apply_guard_level(name, _deny()))
+    _assert_level_policy(name)
     assert mp.guard_level(name) == "warn"
 
 

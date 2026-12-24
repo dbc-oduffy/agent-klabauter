@@ -294,6 +294,19 @@ def _review_write_events(
     return out
 
 
+def _sink_idle_since(sink: Path, since: float) -> bool:
+    """Whether the live sink was last appended before `since`, so no member of its family holds a later
+    event: rotated generations are older still. An absent or unreadable live sink is not idle."""
+    try:
+        return sink.stat().st_mtime < since - _SINK_CLOCK_SLACK_S
+    except OSError:
+        return False
+
+
+#: Filesystem mtimes may round below the event's own clock.
+_SINK_CLOCK_SLACK_S = 2.0
+
+
 def _agent_newest_hashed_writes(hub: str, agent_id: str, paths: set) -> dict:
     """``{path: (sha256, epoch)}`` of one agent sink's newest write per path of ``paths``; a path
     whose newest write is hashless, or an unreadable sink, has no entry."""
@@ -375,7 +388,10 @@ def _run_agent_write_events(
                 if bound not in agent_ids:
                     agent_ids.append(bound)
         for agent_id in agent_ids:
-            owner, conclusive = touch_record.agent_owner_sid(str(Path(hub) / ".agents" / agent_id))
+            agent_dir = Path(hub) / ".agents" / agent_id
+            if _sink_idle_since(touch_record.sink_path(agent_dir), since):
+                continue
+            owner, conclusive = touch_record.agent_owner_sid(str(agent_dir))
             if not conclusive or owner != session_id:
                 continue
             for p, v in _agent_newest_hashed_writes(hub, agent_id, wanted).items():
@@ -1193,16 +1209,16 @@ def _epoch_of(stamp: object) -> Optional[float]:
 
 
 def _withhold_reasons(worktree_root: Path, artifacts, record_dir_rel: Optional[str]) -> dict:
-    """``{path: reason}`` the EM withheld via ``workflow.revise withhold_paths``, read from this
-    run's record dir and the superseded predecessor dirs ``artifacts`` already carries (a
-    predecessor's entries are read first, so this run's own win). Empty with no bound sizing:
-    ``superseded_runs`` then yields no predecessor, so only the run's own dir is read."""
+    """``{path: reason}`` the EM withheld via ``workflow.revise withhold_paths``, over the run's
+    lineage (``run_withhold.lineage_dirs``) and the same-sizing runs it supersedes
+    (``artifacts.record_dirs``); the run's own entries win. The run id is the last segment
+    of ``record_dir_rel``, else ``artifacts.run_id`` (a plan-launched run has no record dir of its own)."""
     from coordinator_core.ops.dispatch_emit import run_withhold
 
-    dirs = list(artifacts.record_dirs) if artifacts is not None else []
-    if record_dir_rel and record_dir_rel not in dirs:
-        dirs.insert(0, record_dir_rel)
-    return run_withhold.read(worktree_root / d for d in reversed(dirs))
+    run_id = Path(record_dir_rel).name if record_dir_rel else getattr(artifacts, "run_id", None)
+    superseded = [worktree_root / d for d in reversed(getattr(artifacts, "record_dirs", None) or ())]
+    lineage = run_withhold.lineage_dirs(worktree_root, run_id) if run_id else []
+    return run_withhold.read([*(d for d in superseded if d not in lineage), *lineage])
 
 
 _RESOLUTION_SHA = re.compile(r"^[0-9a-f]{7,64}$")

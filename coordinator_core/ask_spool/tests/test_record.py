@@ -291,16 +291,19 @@ def test_long_mint_is_not_stolen_by_a_respool(tmp_path: Path, monkeypatch: pytes
 def test_only_file_exists_from_os_open_means_already_spooled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = os.open
 
-    def deny(path, flags, mode: int = 0o777) -> int:
+    def deny(path, flags, mode: int = 0o777, **kwargs) -> int:
         if str(path).endswith(record.TMP_SUFFIX):
             raise PermissionError(path)
-        return real(path, flags, mode)
+        return real(path, flags, mode, **kwargs)
 
     monkeypatch.setattr(record.os, "open", deny)
     with pytest.raises(PermissionError):
         _spool(tmp_path)
 
-    def exists(path, flags, mode: int = 0o777):
+    # trap: `os` is process-wide, so another test's directory cleanup can call this stub; only the spool is faked.
+    def exists(path, flags, mode: int = 0o777, **kwargs):
+        if kwargs or not str(path).startswith(str(tmp_path)):
+            return real(path, flags, mode, **kwargs)
         raise FileExistsError(path)
 
     monkeypatch.setattr(record.os, "open", exists)
@@ -493,25 +496,28 @@ def test_withdraw_header_rewrite_failure_propagates_after_the_rename(tmp_path: P
     assert [n for n in os.listdir(record.spool_dir(root)) if n.endswith(record.TMP_SUFFIX)] == []
 
 
-def test_respool_of_withdrawn_id_is_noop(tmp_path: Path) -> None:
+def test_respool_of_withdrawn_id_remints_fresh_id(tmp_path: Path) -> None:
     root = str(tmp_path)
     sid, _ = _spool(tmp_path)
     record.withdraw(root, sid, "r")
     again, created = _spool(tmp_path)
-    assert (again, created) == (sid, False)
-    assert record.list_pending(root) == []
+    assert created and again != sid
+    assert os.path.exists(record.entry_path(root, sid, record.WITHDRAWN_SUFFIX))
+    assert record.list_pending(root) == [again]
+    assert _spool(tmp_path) == (again, False)
 
 
-def test_respool_of_legacy_withdrawn_id_is_noop(tmp_path: Path) -> None:
+def test_respool_of_legacy_withdrawn_id_remints_fresh_id(tmp_path: Path) -> None:
     root = str(tmp_path)
     sid = record.spool_id_for("s1", "tu1", b"x")
     os.makedirs(record.spool_dir(root))
     legacy = record.entry_path(root, sid, record.LEGACY_WITHDRAWN_SUFFIX)
     with open(legacy, "wb") as fh:
         fh.write(b"{}\n")
-    assert _spool(tmp_path, payload=b"x") == (sid, False)
+    fresh, created = _spool(tmp_path, payload=b"x")
+    assert created and fresh != sid
     assert os.path.exists(legacy)
-    assert record.list_pending(root) == []
+    assert record.list_pending(root) == [fresh]
 
 
 def _payload(args):

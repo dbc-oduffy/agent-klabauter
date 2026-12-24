@@ -22,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_refuses_blob_
 )
 from coordinator_core.session import touch_record
 from pathlib import Path
+from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -73,7 +74,7 @@ def test_a_different_sessions_rewrite_of_the_kept_path_still_refuses(repo, monke
     assert out["refused"] == "blob-drift"
     assert out["blob_drift"][0]["path"] == "a.py"
     assert len(seen) == 1
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert_no_product_landed(repo, head)
 
 
 def test_a_kept_blob_for_another_path_owns_nothing(repo, monkeypatch: pytest.MonkeyPatch) -> None:

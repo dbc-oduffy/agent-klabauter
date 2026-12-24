@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib.util
 import os
@@ -49,6 +50,18 @@ def _hold(mod, lock: Path) -> int:
 def _age(path: Path, seconds: float) -> None:
     then = time.time() - seconds
     os.utime(path, (then, then))
+
+
+@contextlib.contextmanager
+def _held(mod, lock: Path, content: str):
+    """Hold the OS lock through a second handle, as another writer would."""
+    lock.write_text(content, encoding="utf-8")
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        assert mod._try_os_lock(fd)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _assert_refused(mod) -> None:
@@ -149,3 +162,21 @@ def test_unsupported_lock_is_named_not_reported_as_contention(mod, monkeypatch):
             pytest.fail("write went ahead without a lock")
     assert "cannot lock" in str(exc.value)
     assert "another writer" not in str(exc.value)
+
+
+@pytest.mark.parametrize("holder", ["live", "dead", "unreadable"])
+def test_held_lock_times_out_whatever_the_file_says_or_its_age(mod, tmp_path, holder):
+    lock = tmp_path / _OLD_LOCK
+    content = {"live": str(os.getpid()), "dead": str(_DEAD_PID), "unreadable": ""}[holder]
+    with _held(mod, lock, content):
+        _age(lock, 3600)
+        _assert_refused(mod)
+        assert lock.exists()
+
+
+@pytest.mark.parametrize("content", ["dead", "own"])
+def test_unheld_lock_file_is_acquired_at_once(mod, tmp_path, content):
+    lock = tmp_path / _OLD_LOCK
+    lock.write_text(str(_DEAD_PID if content == "dead" else os.getpid()), encoding="utf-8")
+    with mod._registry_write_lock(timeout_s=0.2):
+        pass

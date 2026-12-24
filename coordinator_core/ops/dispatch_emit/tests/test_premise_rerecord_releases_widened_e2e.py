@@ -117,6 +117,8 @@ def _repo(root: Path) -> Path:
 def repo(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    monkeypatch.setattr(op, "_with_bound_identity", lambda params, root: {
+        **params, "session_id": SESSION, "caller": "claude-em", "cwd": str(root)})
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: False)
     monkeypatch.setattr(warp_live, "MINTED_RUNNER_GRACE_SECONDS", -1)

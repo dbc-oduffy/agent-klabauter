@@ -2,6 +2,7 @@ import asyncio
 import subprocess
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.docindex.render import OPEN_SENTINEL
 from coordinator_core.ops.docindex_emit import _docindex_emit
 import pytest
@@ -18,7 +19,7 @@ _INDEX = (
 
 
 def _repo(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     (tmp_path / "entries").mkdir()
     (tmp_path / "entries" / "alpha.md").write_text("---\nsystem: alpha\n---\n# Alpha\n", encoding="utf-8")
     (tmp_path / "index.md").write_text(_INDEX, encoding="utf-8")
@@ -52,7 +53,7 @@ def test_discovery_finds_a_declared_index_and_skips_a_body_only_mention(tmp_path
     root = _repo(tmp_path)
     (root / "notes.md").write_text("---\ntitle: n\n---\nindex_source_dir: entries/ is how an index declares itself\n", encoding="utf-8")
     (root / "plain.md").write_text("no frontmatter at all\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "."], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), "add", "."], check=True, **no_console_creationflags())
     emitted = _docindex_emit({"target_root": str(root)}, repo_root=None)
     emitted = asyncio.run(emitted) if asyncio.iscoroutine(emitted) else emitted
     assert [r["index_path"] for r in emitted["results"]] == ["index.md"]

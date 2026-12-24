@@ -350,8 +350,8 @@ def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str, pipe_b
             )
         if kind == "scratch":
             return _record(
-                f"BLOCKED: `{toks[0]}` over scratch root {target} reads every run's output and floods the file cache.",
-                " Scope it to one run dir, e.g. scratch/<run>; for content lookups use project_semantic_search.",
+                f"BLOCKED: `{toks[0]}` over scratch root {target} reads every run's output.",
+                " Scope to one run dir (scratch/<run>), or use project_semantic_search.",
                 AdaptableOffer(template="scan one scratch run dir", what_to_adapt="the run dir"),
             )
     return None

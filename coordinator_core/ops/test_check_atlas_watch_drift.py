@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import check_atlas_watch_drift
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.check_atlas_watch_drift import run
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -26,10 +27,10 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _init_repo(root):
     root = str(root)
-    subprocess.run(["git", "init", "-q", root], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "user.email", "test@example.com"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "user.name", "Test"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", root, "config", "commit.gpgsign", "false"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", root], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "user.email", "test@example.com"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "user.name", "Test"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", root, "config", "commit.gpgsign", "false"], check=True, **no_console_passthrough_kwargs())
     systems = os.path.join(root, "docs", "architecture", "systems")
     os.makedirs(systems, exist_ok=True)
     return root, systems
@@ -322,7 +323,7 @@ def test_unknown_arg_emits_error(tmp_path):
 
 def test_no_atlas_dir_returns_empty(tmp_path):
     repo = str(tmp_path)
-    subprocess.run(["git", "init", "-q", repo], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", repo], check=True, **no_console_passthrough_kwargs())
     lines, rc = run([], cwd=Path(repo))
     assert rc == 0
     assert lines == []

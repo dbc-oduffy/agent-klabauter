@@ -132,7 +132,7 @@ def _fold_with(overlay_js: str, halted: bool = False, test: dict | None = None) 
         f"let _verifyTest = null; let _verify = {{ test: {initial} }};\n"
         f"{fold}\nprocess.stdout.write(JSON.stringify(_verify.test)); }})();\n"
     )
-    done = subprocess.run([node, "-"], input=program, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([node, "-"], input=program, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

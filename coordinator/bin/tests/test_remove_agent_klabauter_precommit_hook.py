@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Real `git`/interpreter subprocess spawns -- cadence-tier, not the per-commit
 # fast path. Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py.
@@ -63,7 +64,7 @@ def _no_console_creationflags() -> int:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,

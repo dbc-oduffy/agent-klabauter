@@ -27,6 +27,7 @@ from typing import List
 import pytest
 
 import coordinator_core.ops.backfill_deliverable_spine as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.backfill_deliverable_spine import (
     build_plan_sizing_index,
     classify_artifact,
@@ -609,7 +610,7 @@ def test_write_stamps_sizing_with_citing_plans_deliverable_id_unchanged(tmp_path
     """
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         timeout=15,
@@ -869,7 +870,7 @@ def test_main_only_kind_absent_is_byte_identical_to_default(tmp_path: Path):
 def test_main_only_kind_sizing_stamps_sizing_leaves_handoff_unchanged(tmp_path: Path):
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         timeout=15,
@@ -967,7 +968,7 @@ def test_main_write_reports_schema_invalid_sizing_as_write_failed_not_stamped(tm
     """
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         timeout=15,

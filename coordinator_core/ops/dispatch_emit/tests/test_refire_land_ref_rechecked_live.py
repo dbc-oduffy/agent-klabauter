@@ -126,7 +126,7 @@ def test_a_refire_after_the_land_ref_caught_up_proceeds_and_carries_no_recorded_
 
 def test_an_unanswerable_live_check_does_not_claim_the_ref_is_no_longer_diverged(world, monkeypatch) -> None:
     root, run, now = world
-    monkeypatch.setattr(unlanded_ask, "_land_ref_state", lambda main, rid: "unknown")
+    monkeypatch.setattr(unlanded_ask, "_land_verdict", lambda main, rid: None)
 
     acts = unlanded_ask.tick(root, now)
 

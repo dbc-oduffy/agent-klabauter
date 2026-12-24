@@ -184,3 +184,108 @@ def test_a_stale_script_recompose_with_the_identity_rewritten_mid_build_keeps_th
     _assert_refused(reply, rd, before, repo, "worker")
     assert (rd / halt_resume_build.COMPOSED_SCRIPT_FILE).read_text(encoding="utf-8") == "// kept stale script\n"
     assert (rd / "resume.json").read_bytes() == before["resume.json"]
+
+
+CALLER, OTHER = "c" * 8 + "-1111-4222-8333-444455556666", "d" * 8 + "-1111-4222-8333-444455556666"
+
+
+def _resumable(monkeypatch: pytest.MonkeyPatch, rd: Path, mutate) -> None:
+    _stub_compose(monkeypatch, rd, mutate)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda *a: {"native": False})
+
+
+def test_the_calling_sessions_own_driver_write_mid_recompose_resumes(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_driver_session_at
+
+    rd = _halt(repo)
+    _write_stage(rd)
+    _resumable(monkeypatch, rd, lambda: record_driver_session_at(rd, CALLER))
+    reply = halt_pauses.resume_paused({"run_id": RUN, "session_id": CALLER}, repo)
+    assert reply["exit_code"] == 0, reply
+    assert reply["fire_args"]["runToken"] == run_token.escrowed(repo, RUN)
+
+
+def test_another_sessions_driver_write_mid_recompose_is_still_refused(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_driver_session_at
+
+    rd = _halt(repo)
+    _write_stage(rd)
+    before = _tree(rd)
+    _resumable(monkeypatch, rd, lambda: record_driver_session_at(rd, OTHER))
+    reply = halt_pauses.resume_paused({"run_id": RUN, "session_id": CALLER}, repo)
+    _assert_refused(reply, rd, before, repo, "run_stage_sha256")
+
+
+def test_the_calling_sessions_own_adopt_recomposes_once_and_resumes(repo, monkeypatch) -> None:
+    rd = _halt(repo)
+    _write_stage(rd)
+    composes = []
+
+    def compose(root, run_id):
+        composes.append(1)
+        (rd / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// script\n", encoding="utf-8")
+        if len(composes) == 1:
+            _write_stage(rd, worker=CALLER)
+        return "// script\n", ""
+
+    monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda *a: {"native": False})
+    reply = halt_pauses.resume_paused({"run_id": RUN, "session_id": CALLER}, repo)
+    assert reply["exit_code"] == 0, reply
+    assert len(composes) == 2 and reply["worker"] == CALLER
+
+
+def test_an_adopt_to_another_session_or_a_second_change_after_it_is_refused(repo, monkeypatch) -> None:
+    rd = _halt(repo)
+    _write_stage(rd)
+    before = _tree(rd)
+    _resumable(monkeypatch, rd, lambda: _write_stage(rd, worker=OTHER))
+    _assert_refused(halt_pauses.resume_paused({"run_id": RUN, "session_id": CALLER}, repo), rd, before, repo, "worker")
+
+    composes = []
+
+    def compose(root, run_id):
+        composes.append(1)
+        (rd / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// script\n", encoding="utf-8")
+        _write_stage(rd, worker=CALLER) if len(composes) == 1 else _write_stage(rd, fire=FIRE_B, worker=CALLER)
+        return "// script\n", ""
+
+    _write_stage(rd)
+    before = _tree(rd)
+    monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
+    _assert_refused(halt_pauses.resume_paused({"run_id": RUN, "session_id": CALLER}, repo), rd, before, repo, "fire_id")
+    assert len(composes) == 2
+
+
+def _dead_resumer(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    rd = _halt(repo)
+    (rd / "run-stage.json").write_text(
+        json.dumps({"fire_id": FIRE_A, "session_id": WORKER_A, "stage": "executing"}), encoding="utf-8"
+    )
+    assert halted_run.mark_resumed(rd)
+    assert halted_run.read_strict(rd)["status"] == halted_run.STATUS_RESUMED
+    _resumable(monkeypatch, rd, lambda: None)
+    return rd
+
+
+def test_a_resumed_marker_whose_fire_and_owner_are_dead_is_rehalted_and_resumes(repo, monkeypatch) -> None:
+    from coordinator_core.warm import live_runs
+
+    rd = _dead_resumer(repo, monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda *a, **k: False)
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda *a, **k: False)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 0, reply
+    assert halted_run.read_strict(rd)["halted"] in ("fire_ended", "criterion_not_met")
+
+
+@pytest.mark.parametrize("live", ["fire", "owner"])
+def test_a_resumed_marker_with_a_live_fire_or_owner_keeps_the_refusal(repo, monkeypatch, live) -> None:
+    from coordinator_core.warm import live_runs
+
+    rd = _dead_resumer(repo, monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda *a, **k: live == "fire")
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda *a, **k: live == "owner")
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1 and "no halted marker" in reply["error"], reply
+    assert halted_run.read_strict(rd)["status"] == halted_run.STATUS_RESUMED

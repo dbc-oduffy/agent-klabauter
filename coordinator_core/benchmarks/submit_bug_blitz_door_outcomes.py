@@ -125,8 +125,9 @@ def _unique_engine_root(parent: Path) -> Path:
     exits 1 without output."""
     root = parent / "stub-engine"
     (root / "coordinator_core").mkdir(parents=True)
-    (root / "coordinator_core" / "_engine_stamp").write_text(
-        f"bug-blitz-outcomes-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8", newline="\n")
+    identity = f"bug-blitz-outcomes-{os.getpid()}-{time.time_ns()}\n"
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (root / "coordinator_core" / name).write_text(identity, encoding="utf-8", newline="\n")
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     cold = "import sys\nsys.stdin.read()\nsys.exit(1)\n"

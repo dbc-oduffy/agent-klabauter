@@ -158,7 +158,7 @@ def test_a_delegated_child_appends_to_the_parents_log(tmp_path, monkeypatch):
 
 
 def test_a_nested_tee_on_the_inherited_log_writes_each_line_once(tmp_path, monkeypatch):
-    """The in-process commit-clone delegation opens a tee inside the parent's tee on the same path."""
+    """The in-process pinned-source delegation opens a tee inside the parent's tee on the same path."""
     monkeypatch.delenv(pa.ROUND_LOG_ENV, raising=False)
     with pa.tee_round_log(tmp_path, "alpha") as parent_path:
         print("parent-line")

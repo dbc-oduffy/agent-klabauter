@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -94,6 +95,8 @@ _HOOK_GUARDS = frozenset(
         "refuse-session-child-running-custody",
         "bump-out-of-repo-tool-write",
         "submit-engine-ask",
+        "guard-grep-tool-scope",
+        "guard-engine-corpus-only",
     }
 )
 
@@ -107,7 +110,7 @@ def _registered() -> list:
 def _git(root: Path, *args: str) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
     )
 
@@ -155,7 +158,7 @@ def _stale_scratch_index(repo: Path, tmp_path: Path) -> Path:
     from coordinator_core.win_portability import no_console_creationflags
 
     def run(*args: str, with_index: bool = False) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "commit.gpgsign=false", *args],
             cwd=str(repo),
             env=env if with_index else None,
@@ -245,6 +248,26 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
                 {"command": "git checkout -b topic-live-deny"},
                 str(tmp_path),
             )
+        )
+    if name == "guard-engine-corpus-only":
+        from coordinator_core.hooks import guard_engine_corpus_only as mod
+
+        (tmp_path / "coordinator.local.md").write_text(
+            "---\ncode_lookup: engine_corpus_only\n---\n", encoding="utf-8"
+        )
+        return mod._handler(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "example-retrieval-repo search needle"},
+                "agent_id": _AGENT_ID,
+                "cwd": str(tmp_path),
+            }
+        )
+    if name == "guard-grep-tool-scope":
+        from coordinator_core.hooks import guard_grep_tool_scope as mod
+
+        return mod.evaluate(
+            {"tool_name": "Grep", "tool_input": {"pattern": "needle", "path": "/"}, "cwd": str(tmp_path)}
         )
     if name == "block-worktree-tool":
         from coordinator_core.hooks import block_worktree_tool as mod

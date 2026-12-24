@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.bash_guards._message_size import MESSAGE_PROSE_CAP_BYTES
@@ -433,7 +434,7 @@ class TestOwnerNameProvenanceNote:
         from coordinator_core.win_portability import no_console_creationflags
 
         def _git(root: str, *args: str) -> None:
-            subprocess.run(
+            git_setup.run(
                 ["git", *args],
                 cwd=root,
                 check=True,
@@ -548,7 +549,7 @@ class TestOwnerNameProvenanceNote:
         from coordinator_core.win_portability import no_console_creationflags
 
         def _git(root: str, *args: str) -> None:
-            subprocess.run(
+            git_setup.run(
                 ["git", *args],
                 cwd=root,
                 check=True,
@@ -639,7 +640,7 @@ class TestOwnerNameProvenanceNote:
         from coordinator_core.win_portability import no_console_creationflags
 
         def _git(root: str, *args: str) -> None:
-            subprocess.run(
+            git_setup.run(
                 ["git", *args],
                 cwd=root,
                 check=True,
@@ -876,7 +877,7 @@ class TestBulkRefusalIsReachedThroughCheckValidateCommit:
         from coordinator_core.win_portability import no_console_creationflags
 
         def _git(*args):
-            subprocess.run(
+            git_setup.run(
                 ["git", *args],
                 cwd=str(tmp_path),
                 check=True,

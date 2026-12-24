@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import grind_stages
 from coordinator_core.ops.dispatch_emit.queue_emit import emit_queue_script
 from coordinator_core.ops.dispatch_emit.queue_select import select_rows
@@ -55,7 +56,7 @@ _REAL_SCHEMA = _REPO_ROOT / "coordinator_core" / "frontmatter" / "schemas" / "bu
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,

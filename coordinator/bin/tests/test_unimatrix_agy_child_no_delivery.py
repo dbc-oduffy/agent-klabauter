@@ -48,10 +48,19 @@ def _run(hook, monkeypatch, conv):
 
 def test_child_conversation_gets_no_delivery_and_a_refusal_line(hook, env, monkeypatch, tmp_path):
     _store(env, "childconv", b"\x0a\x10parent_cascade_id\x12abc")
+    path = tmp_path / "settings" / "unimatrix" / "agy-legs" / "childconv.log"
+    path.parent.mkdir(parents=True)
+    path.write_text("")  # a proven child never creates a log; an existing one takes the line
     out, calls = _run(hook, monkeypatch, "childconv")
     assert out == {} and calls == []
-    log = (tmp_path / "settings" / "unimatrix" / "agy-legs" / "childconv.log").read_text()
-    assert "child-refused childconv" in log
+    assert "child-refused childconv" in path.read_text()
+
+
+def test_child_refusal_never_creates_a_child_log(hook, env, monkeypatch, tmp_path):
+    _store(env, "childconv", b"\x0a\x10parent_cascade_id\x12abc")
+    out, calls = _run(hook, monkeypatch, "childconv")
+    assert out == {} and calls == []
+    assert not (tmp_path / "settings" / "unimatrix" / "agy-legs" / "childconv.log").exists()
 
 
 def test_top_level_conversation_still_receives(hook, env, monkeypatch):

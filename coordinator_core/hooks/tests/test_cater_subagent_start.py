@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.hooks.cater_subagent_start as cater_subagent_start
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.process_time import in_process_time_ms
 from coordinator_core.hooks.cater_subagent_start import (
     ADDITIONAL_CONTEXT_CHAR_CAP,
@@ -92,7 +93,7 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # trimming this fixture's 3 spawns to 1 is what keeps that call clear of
     # the timeout rather than flaking into a false "sidecar_provisioning:
     # missed" read.
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "coordinator" / "snippets").mkdir(parents=True)
     # `resolve_plugin_root()` (provision_report.py) resolves the
     # coordinator-claude plugin's CONTENT root independently of this
@@ -633,7 +634,7 @@ def test_explicit_cwd_still_keys_the_sidecar_on_the_named_target(
     refusing everything."""
     ambient = tmp_path / "ambient-repo"
     ambient.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=ambient, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=ambient, check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(ambient)
 
     payload = _payload(ELIGIBLE_TYPE, "session-k47-explicit-cwd", str(git_repo))
@@ -1287,7 +1288,7 @@ def test_real_run_report_sidecar_provisioned_and_marker_present(tmp_path: Path) 
     # (against the sibling coordinator-content-repo checkout, right below) clear of the
     # load-driven contention that flaked it into a false
     # "sidecar_provisioning: missed" read.
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     policy_file = Path(CONTENT_ROOT) / "coordinator" / "subagent-sandbox-policy.yaml"
     if not policy_file.is_file():
@@ -1426,7 +1427,7 @@ def test_named_raw_fallback_shape_gets_a_sentinel_on_the_eligible_arm(tmp_path: 
 
     from coordinator_core.hooks import cater_subagent_start as mod
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     monkeypatch.setattr(mod, "_provision", lambda *a, **k: "")
     _force_sidecar_eligible(monkeypatch, mod, "coordinator:executor")
 
@@ -1448,7 +1449,7 @@ def test_sentinel_write_is_idempotent_for_a_refired_dispatch(tmp_path: Path, mon
 
     from coordinator_core.hooks import cater_subagent_start as mod
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     monkeypatch.setattr(mod, "_provision", lambda *a, **k: "")
     _force_sidecar_eligible(monkeypatch, mod, "coordinator:executor")
 
@@ -1480,7 +1481,7 @@ def test_a_non_receipt_type_gets_a_sentinel_without_a_receipt_block(tmp_path: Pa
 
     from coordinator_core.hooks import cater_subagent_start as mod
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     monkeypatch.setattr(mod, "_provision", lambda *a, **k: "")
     _force_sidecar_eligible(monkeypatch, mod, "coordinator:executor")
 
@@ -1796,8 +1797,10 @@ def test_any_worker_on_a_served_repo_gets_the_rag_line_once(
     git_repo: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:
     _serve(monkeypatch, True)
-    result = compose_catering(_payload(agent, "s-rag", str(git_repo)), cwd=str(git_repo))
-    assert _delivered(result, git_repo).count(_RAG_MARK) == 1
+    result = _delivered(
+        compose_catering(_payload(agent, "s-rag", str(git_repo)), cwd=str(git_repo)), git_repo
+    )
+    assert result.count(_RAG_MARK) == 1
 
 
 def test_worker_on_an_unserved_repo_gets_no_rag_line(
@@ -1832,6 +1835,18 @@ def test_rag_line_is_not_repeated_when_the_spawn_prompt_carries_it(
     monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: f"task\n{_RAG_MARK} select it")
     result = compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo))
     assert _RAG_MARK not in result
+
+
+def test_rag_line_is_withheld_when_the_spawn_prompt_carries_the_engine_corpus_mark(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+    from coordinator_core.ops.dispatch_emit.code_lookup import CodeLookup, brief_line
+
+    _serve(monkeypatch, True)
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\n" + brief_line(CodeLookup("engine_corpus_only", "b" * 40, "param")))
+    result = compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo))
+    assert _RAG_MARK not in _delivered(result, git_repo)
 
 
 def test_rag_line_is_withheld_when_the_spawn_prompt_carries_the_plugin_token(

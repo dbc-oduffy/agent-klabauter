@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -108,6 +109,9 @@ def test_an_admit_sets_executing_without_a_spawn(tmp_path: Path, monkeypatch: py
     assert run_token.admits(tmp_path, RUN_ID, "wrong", SCRIPT) is False
     assert "phase" not in _read(d)
     assert run_token.admits(tmp_path, RUN_ID, TOKEN, SCRIPT) is True
+    for thread in threading.enumerate():
+        if thread.name == "run-activity-heartbeat":
+            thread.join(timeout=10)
     data = _read(d)
     assert data["phase"] == "executing" and data["stage"] == "staged"
     assert spawns == []

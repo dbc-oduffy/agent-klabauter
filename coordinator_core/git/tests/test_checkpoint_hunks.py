@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from coordinator_core.git import checkpoint_hunks as ch
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 import pytest
 
@@ -147,7 +149,7 @@ def _verify_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, green: bool
 
     def git(*args: str) -> None:
         env = {**_ENV, "PATH": os.environ["PATH"]}
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, env=env)
+        git_setup.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     for name in ("a.py", "b.py", "c.py"):

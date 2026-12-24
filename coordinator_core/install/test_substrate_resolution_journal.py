@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import resolution_journal
+from coordinator_core.testing import git_setup
 from coordinator_core.install import substrate
 from coordinator_core.install.receipt import derive_receipt_entries
 from coordinator_core.install.write_surface import ShapedClause, WriteSurfaceEntry
@@ -48,6 +49,7 @@ _SHAPED_CLAUSE_INDICES = (
     substrate._CLAUSE_ML_FAMILY,
     substrate._CLAUSE_ML_EXPLICIT,
     substrate._CLAUSE_PLATFORM_LOCALIZE,
+    substrate._CLAUSE_RM_FAMILY,
     substrate._CLAUSE_ORPHAN_SWEEP,
     substrate._CLAUSE_PRUNE_ORPHANED_STATIC,
     substrate._CLAUSE_CAREFUL_BACKUP,
@@ -71,7 +73,7 @@ def test_clause_indices_point_at_the_declared_shaped_clauses():
     """Sanity-pins the `_CLAUSE_*` constants against `WRITE_SURFACE.clauses`
     itself — every one of the ten must resolve to an actual `ShapedClause`
     at that position, never a `StaticClause` or the wrong shaped clause."""
-    assert len(_SHAPED_CLAUSE_INDICES) == 9
+    assert len(_SHAPED_CLAUSE_INDICES) == 10
     for idx in _SHAPED_CLAUSE_INDICES:
         clause = substrate.WRITE_SURFACE.clauses[idx]
         assert isinstance(clause, ShapedClause), (
@@ -302,7 +304,7 @@ def test_prune_orphaned_static_names_never_got_there_leaves_no_row(tmp_path):
 
 
 def _git(*args, cwd):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, **no_console_creationflags(),
     )
     assert proc.returncode == 0, proc.stderr
@@ -416,6 +418,9 @@ def test_install_bin_resolvers_journals_all_four_shaped_clauses(tmp_path, monkey
         _write(ch_bin / f, f"ch-src::{f}\n")
 
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
+    # Trap: the env var alone does not pin either root; unpatched, this reads the box's published engine.
+    monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test"))
+    monkeypatch.setattr(substrate, "_door_engine_root", lambda: None)
 
     substrate._install_bin_resolvers(
         ml_bin, ch_bin, bin_dst,
@@ -435,6 +440,9 @@ def test_install_bin_resolvers_journals_all_four_shaped_clauses(tmp_path, monkey
     platform_localize_paths = {e.path for e in per_clause[substrate._CLAUSE_PLATFORM_LOCALIZE].entries}
     assert platform_localize_paths == {str(bin_dst / e.name) for e in bin_manifest.platform_localize}
 
+    rm_family_paths = {e.path for e in per_clause[substrate._CLAUSE_RM_FAMILY].entries}
+    assert rm_family_paths == {str(bin_dst / n) for n in substrate.rm_family_names(_REPO_ROOT)}
+
     # ONE JOURNALLED PATH PER NAME, not two. The `.cmd` half is no longer
     # written (PM ruling 2026-08-29, one native entrypoint per platform), so
     # it is no longer journalled either -- and the journal feeding
@@ -444,7 +452,13 @@ def test_install_bin_resolvers_journals_all_four_shaped_clauses(tmp_path, monkey
     # root journals the native image at the same one-per-name cardinality.
     agent_bin = Path(_REPO_ROOT) / "coordinator" / "bin"
     agent_map = substrate._derive_agent_helper_target_map(agent_bin)
-    expected_agent_paths = {str(bin_dst / f) for f in agent_map}
+    publisher_only = substrate._publisher_only_names(_REPO_ROOT)
+    launchable = substrate._publisher_only_names(_REPO_ROOT, "PUBLISHER_ONLY_LAUNCHABLE")
+    expected_agent_paths = {
+        str(bin_dst / f) for f, target in agent_map.items()
+        if not substrate._is_publisher_only_name(f, target, publisher_only)
+        or substrate._is_publisher_only_name(f, target, launchable)
+    }
     agent_forwarder_paths = {e.path for e in per_clause[substrate._CLAUSE_AGENT_HELPER_FORWARDERS].entries}
     assert agent_forwarder_paths == expected_agent_paths
     assert not any(p.endswith(".cmd") for p in agent_forwarder_paths)
@@ -496,7 +510,7 @@ def test_orphan_sweep_resolution_round_trips_through_derive_receipt_entries(tmp_
     resolutions = journal[substrate._WRITER_ID]
 
     # derive_receipt_entries needs a resolution for EVERY ShapedClause in
-    # WRITE_SURFACE — supply empty resolutions for the nine this test didn't
+    # WRITE_SURFACE — supply empty resolutions for the others this test didn't
     # exercise, proving read_journal()'s per-clause dict is exactly the
     # shape derive_receipt_entries expects (never crashes on the one clause
     # this test actually populated).

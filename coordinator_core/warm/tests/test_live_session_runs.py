@@ -80,6 +80,60 @@ def test_a_halted_parked_finished_stale_or_dead_run_does_not_count(runs, kw):
     assert _ids() == []
 
 
+@pytest.mark.parametrize("home", ["state", "scratch"])
+def test_a_died_mid_stage_halt_marker_in_either_record_home_ends_a_fresh_run(runs, home):
+    runs.add("ask-20261218T140754-391bad")
+    run_dir = runs.root / home / "warp" / "ask-20261218T140754-391bad"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "halted.json").write_text(json.dumps({"status": "halted", "reason": "died_mid_stage"}), encoding="utf-8")
+    assert _ids() == []
+
+
+def test_a_resumed_marker_in_scratch_does_not_end_a_fresh_run(runs):
+    runs.add("ask-20261218T140754-391bad")
+    run_dir = runs.root / "scratch" / "warp" / "ask-20261218T140754-391bad"
+    run_dir.mkdir(parents=True)
+    (run_dir / "halted.json").write_text(json.dumps({"status": "resumed"}), encoding="utf-8")
+    assert _ids() == ["ask-20261218T140754-391bad"]
+
+
+def test_a_fresh_run_whose_owner_session_the_registry_reports_dead_does_not_count(runs, monkeypatch):
+    from coordinator_core.session import host_session_registry
+
+    asked = []
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, *a, **k: asked.append(sid) or True)
+    runs.add("dead-owner-run")
+    assert _ids() == []
+    assert asked == [SESSION]
+
+
+def test_a_fresh_run_with_an_unknown_owner_still_counts(runs, monkeypatch):
+    from coordinator_core.session import host_session_registry
+
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, *a, **k: False)
+    runs.add("unknown-owner-run")
+    assert _ids() == ["unknown-owner-run"]
+
+
+def test_a_registry_read_failure_never_reads_as_dead(runs, monkeypatch):
+    from coordinator_core.session import host_session_registry
+
+    def boom(*a, **k):
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(host_session_registry, "host_gone", boom)
+    runs.add("unreadable-registry-run")
+    assert _ids() == ["unreadable-registry-run"]
+
+
+def test_the_registry_is_not_read_for_a_run_with_a_live_owner_signal(runs, monkeypatch):
+    from coordinator_core.session import host_session_registry
+
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda *a, **k: pytest.fail("registry read"))
+    runs.add("live-signal-run", owner=("live", "heartbeat"))
+    assert _ids() == ["live-signal-run"]
+
+
 def test_a_run_replaced_by_a_later_run_of_its_sizing_does_not_count(runs):
     warp = Path(record_homes.home_dir(str(runs.root), "warp"))
     old, new = "warp-2026-12-18-x-1b73ba-20261218T130000-bbbbbb", "warp-2026-12-18-x-1b73ba-20261218T150000-aaaaaa"

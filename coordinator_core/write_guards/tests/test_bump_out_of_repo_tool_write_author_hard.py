@@ -208,7 +208,7 @@ def test_session_share_dir_passes(tmp_path, monkeypatch):
 def test_lessons_outbox_passes(tmp_path, monkeypatch):
     sid = "sess-hard-lessons"
     own = _session(tmp_path, monkeypatch, sid)
-    doe = _repo(tmp_path, "DoE-claude")
+    doe = _repo(tmp_path, "coordinator-content-repo")
 
     assert guard.check(_payload("Write", doe / "state" / "lessons-outbox" / "l.yaml", sid, own)) is None
 

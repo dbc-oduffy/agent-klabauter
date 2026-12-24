@@ -37,6 +37,7 @@ def test_tier_excluded_seeds_are_the_tier_green_not_an_inconclusive_refusal(tmp_
     head = _commit(root, {
         seeds[0]: _TIERED.format(tier="cadence", n=1),
         seeds[1]: _TIERED.format(tier="complete", n=2),
+        "pytest.ini": "[pytest]\nmarkers =\n    cadence: tier\n    complete: tier\n",
     })
 
     out = cov.verify(root, "run1", head, seeds)

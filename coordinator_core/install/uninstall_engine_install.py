@@ -104,7 +104,7 @@ def candidate_interpreters(environ: Optional[Mapping[str, str]] = None) -> list[
                 continue
             for name in _PATH_NAMES:
                 path = os.path.join(entry, name)
-                if os.path.isfile(path) and os.access(path, os.X_OK):
+                if os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
                     found.append(path)
     seen: set[str] = set()
     out: list[str] = []

@@ -21,7 +21,7 @@ from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
 SELF = "5e1f0000-0000-4000-8000-0000000000c6"
 DECLARED = "pred/declared.py"
@@ -93,8 +93,8 @@ def _fire(repo: Path, monkeypatch) -> dict:
     )
 
 
-def _committed(repo: Path) -> list:
-    out = _git(["show", "--numstat", "--format=", "HEAD"], repo)
+def _committed(repo: Path, sha: str) -> list:
+    out = _git(["show", "--numstat", "--format=", sha], repo)
     return sorted(ln.split("\t")[-1] for ln in out.splitlines() if ln.strip())
 
 
@@ -102,8 +102,8 @@ def test_footprint_declared_edit_after_checkpoints_lands_and_peer_edit_stays_dir
     _stage(repo, [DECLARED, "a.py"])
     out = _fire(repo, monkeypatch)
     assert out["committed"] is True, out
-    assert DECLARED in _committed(repo)
-    assert PEER not in _committed(repo)
+    assert DECLARED in _committed(repo, out["sha"])
+    assert PEER not in _committed(repo, out["sha"])
     assert _git(["status", "--porcelain", "--", DECLARED], repo).strip() == ""
     assert _git(["status", "--porcelain", "--", PEER], repo).strip() != ""
 
@@ -112,5 +112,5 @@ def test_without_a_footprint_the_unclaimed_edit_is_not_landed(repo, monkeypatch)
     _stage(repo, None)
     out = _fire(repo, monkeypatch)
     assert out["committed"] is True, out
-    assert DECLARED not in _committed(repo)
+    assert DECLARED not in _committed(repo, out["sha"])
     assert _git(["status", "--porcelain", "--", DECLARED], repo).strip() != ""

@@ -130,6 +130,10 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "size-reword", "rewords a refused exit criterion; absorbed the gate op and sizing-assemble that ran after it"),
     _earns("ask", "accept", "the APM rules on the exit criterion", _TIER_CONTESTED_RULING),
     _earns("ask", "xl-exit", "the APM picks the XL exit; absorbed the split fanout op", _TIER_CONTESTED_RULING),
+    _earns(
+        "ask", "falsifier", "authors and records the baseline falsifier before any plan leg, blinded to the plan's ACs",
+        "authors the check the close is judged by, so it runs on the falsifier agent's own tier",
+    ),
     _earns("ask", "plan", "authors the plan", _TIER_AUTHORS_PLAN),
     _earns("ask", "plan-review", "reviews the plan", _TIER_CONTESTED_RULING),
     _earns(

@@ -11,7 +11,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_commit_pending_e2e
     _xs_arm,
 )
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _DOC = "docs/a.md"
 

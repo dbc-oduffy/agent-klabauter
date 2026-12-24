@@ -13,11 +13,11 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose, retest_targeted
 from coordinator_core.ops.dispatch_emit.acceptance_gate import DEMOTE_RED_JS, FLUSH_FAILURE_EXIT, TEST_INFRA_ITEM_KEY
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, needed_decls, unshare_array_literals
 from coordinator_core.session.record_homes import record_path
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _SIZING = "state/sizings/x.yaml"
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
@@ -77,9 +77,12 @@ def _emitted_parts(script: str) -> tuple[str, str]:
 
 def _run(script: str, items: list, *, results: list, test_result: str, targets: list, passes: int = 1) -> dict:
     decls, normalise = _emitted_parts(script)
-    program = (
+    harness = (
         f"let _ledger = {{ items: {json.dumps(items)} }}; let _halted = null; const _runId = 'r';\n"
         f"const _manifest = {{ test_targets: {json.dumps(targets)} }}; const _testResult = {test_result};\n"
+    )
+    program = (
+        harness + needed_decls(script, decls + normalise, harness) + "\n"
         f"{decls}\n_acceptResults = _acceptOf({{ results: {json.dumps(results)} }});\n"
         f"const _normaliseLedger = () => {{{normalise}}};\n"
         + "_normaliseLedger();\n" * passes
@@ -101,7 +104,7 @@ def _exit(code) -> list:
 
 @needs_node
 def test_the_emitted_script_carries_the_strip_the_demotion_and_the_coercion_verbatim(monkeypatch):
-    script = _script(monkeypatch)
+    script = unshare_array_literals(_script(monkeypatch))
     assert ask_compose.TEST_INFRA_STRIP_JS in script
     assert DEMOTE_RED_JS.replace("\n", "\n  ").rstrip(" ") in script
     coerce = ask_compose.TEST_INFRA_COERCE_JS.replace("REFIRE_EXPR", ask_compose._refire_js(_SIZING))

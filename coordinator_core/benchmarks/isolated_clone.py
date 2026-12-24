@@ -146,7 +146,8 @@ def _reap_stale_clones(scratch: Path) -> None:
                 continue
         except OSError:
             continue
-        reap_processes_under(entry)
+        if reap_processes_under(entry).foreign:
+            continue  # trap: POSIX deletes a folder out from under a live process; Windows refuses.
         _rmtree_clearing_readonly(entry)
 
 
@@ -182,7 +183,7 @@ def mkdtemp_for_clone(source_root: Path, *, prefix: str) -> Path:
     return mkdtemp_in(prefix, scratch)
 
 
-_SHORT_PREFIX_MAX = 6
+_SHORT_PREFIX_MAX = 4
 
 
 def _short_clone_prefix(prefix: str) -> str:
@@ -563,8 +564,14 @@ def clone_engine(source_root: Path, root: Path, *, entrypoint: str) -> None:
     bin_dst.mkdir(parents=True)
     os.link(bin_src / f"{entrypoint}.py", bin_dst / f"{entrypoint}.py")
     _link_tree(bin_src / "lib", bin_dst / "lib")
+    identity = f"sha:isolated-clone-{time.time_ns()}\n"
     with (package / stamp_name).open("x", encoding="utf-8") as stamp:
-        stamp.write(f"sha:isolated-clone-{time.time_ns()}\n")
+        stamp.write(identity)
+    head = package / "_engine_source_head"
+    # `warm.skew` refuses a stamped root that has no head record.
+    # A linked record is the source tree's own inode, so it is never rewritten.
+    if not head.exists():
+        head.write_text(identity, encoding="utf-8")
 
 
 def engine_env(engine_root: Path) -> dict:

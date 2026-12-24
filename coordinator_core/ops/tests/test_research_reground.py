@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops import _research_grounding as rg
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import research_reground as rr
 from coordinator_core.ops.research_close import _handler as close_handler
 from coordinator_core.ops.research_reground import _handler
@@ -37,7 +39,7 @@ RUN = "run1"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )
@@ -101,7 +103,7 @@ def test_happy_path_moves_report_aside_and_emits_script(repo, scratch):
     assert out["script"] == script.as_posix() and "\\" not in out["script"]
     assert out["next_action"] == {"tool": "Workflow", "scriptPath": out["script"]}
     assert out["then"]["op"] == "research.close"
-    assert out["brief"] == f"scratch/warp/{RUN}/reground-1.md"
+    assert out["brief"] == (scratch.resolve() / "reground-1.md").as_posix()
     text = script.read_text(encoding="utf-8")
     assert text.count("agent(") == 1 and out["brief"] in text
     receipt = json.loads(Path(str(script) + ".emitted.json").read_text(encoding="utf-8"))
@@ -468,3 +470,22 @@ def test_stale_grader_invented_rulings_reground_then_close(repo, scratch):
 def test_brief_ends_with_the_ruling_note(repo, scratch):
     _reground(repo)
     assert (scratch / "reground-1.md").read_text(encoding="utf-8").endswith(rg.RULING_NOTE)
+
+
+@pytest.mark.parametrize(
+    ("setting", "spawned"),
+    [("", 0), ("code_lookup: engine_corpus_only\n", 1), ("code_lookup: engine_corpus_only\ncode_lookup_commit: HEAD\n", 1)],
+    ids=["no-setting", "unpinned", "pinned"],
+)
+def test_reground_resolves_the_code_lookup_commit_in_one_git_call(repo, scratch, monkeypatch, setting, spawned):
+    """One `git rev-parse` per reground whatever the digest count, none without the repo setting."""
+    for n in range(12):
+        (scratch / f"digest-extra-{n}.md").write_text(f"extra {n}\n")
+    (repo / "coordinator.local.md").write_text(f"---\n{setting}---\n", encoding="utf-8")
+
+    with _count_spawns_attributed(monkeypatch) as spawns:
+        out = _reground(repo)
+
+    assert not out.get("error"), out
+    assert len(spawns) == spawned, spawns
+    assert all("run_git" in str(s) and "rev-parse" in str(s) for s in spawns), spawns

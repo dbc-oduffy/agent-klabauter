@@ -22,11 +22,12 @@ THE PUSH RUNS DETACHED (DR-329, docs/decisions/DR-329-push-runs-on-a-
 cadence-not-on-every-commit.md). The sweep runs inline on the watchdog
 thread but only reads and launches: `_sweep_one` reads the repo's job file
 (`push_background.read_push_job`) and starts at most one detached
-`push_background` child per repo, whose attempts run for at least
+`push_background` child per sweep, which serves each repo on its own thread and whose attempts run for at least
 `CADENCE_PUSH_ATTEMPT_BUDGET_SECS` with retry and backoff. A job record maps
 to a result: pushed and failed are consumed once, queued (a timeout, last
 stderr logged as `sweep-queued`) relaunches next sweep, and a live job is
-`in_flight`. Only a definitive reject ("failed") feeds the PUSH FAILING
+`in_flight`. A failed job whose local-only commits all duplicate upstream ones
+is `behind`. Only a definitive reject ("failed") feeds the PUSH FAILING
 streak; queued and in_flight never do. A record bound to another HEAD sha is
 stale and read as absent. The per-repo sweep lock guards the read-and-launch
 step only.
@@ -123,6 +124,7 @@ and-when.md C2/C8); only the read primitives (`_read_pending_record`,
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import json
 import os
 import re
@@ -136,6 +138,7 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.git_objects import cas_ref
 from coordinator_core.git.git_objects import read_ref_loose_or_packed as _ref_sha
+from coordinator_core.git.run import run_git
 from coordinator_core.hooks.auto_push import branch_gate, log_failure
 from coordinator_core.ops.ceremony.git_native import push_refspec
 from coordinator_core.ops.ceremony.push import (
@@ -165,6 +168,7 @@ from coordinator_core.warm.push_background import (
     STATE_RUNNING,
     job_pid_alive,
     launch_push_job,
+    one_process,
     read_push_job,
 )
 from coordinator_core.warm.push_sweep_order import (
@@ -575,23 +579,15 @@ def _declined_as_held_clone(root: Path) -> bool:
 # No `drain_pending_push` call in this module; see its docstring's DOES NOT
 # DRAIN section for why.
 def _sweep_one(repo_root: Union[str, Path], scope_gate: bool = False) -> str:
-    """Returns "pushed", "skipped", "failed", "queued" or "in_flight" for the sweep telemetry row
-    (the last two are non-failures the telemetry folds into skipped).
+    """Returns "pushed", "skipped", "failed", "behind", "queued" or "in_flight" for the sweep
+    telemetry row (the last three are non-failures the telemetry folds into skipped).
 
     `scope_gate` (the due arm only) skips anything but an owned work/* branch
     on an owned remote; the 600s full sweep keeps its wider scope.
 
-    Push exactly one repo -- declining outright if another sweeper
-    already holds this repo's lock. The per-repo bound is enforced by
-    `push_with_retry`'s own ladder deadline inside `push_outstanding` itself,
-    keyed to the repo's resolved ceiling -- see the module docstring's
-    SWEEP COST BUDGET section, not re-implemented here. Passes the
-    cadence's OWN budget as the resolver default -- never the interactive
-    `PUSH_RETRY_BUDGET_SECS` `push_outstanding` defaults to for every other
-    caller. Passes `use_streamed_push=True` (P052-C3, 2026-09-10): the
-    cadence sweep is the one sanctioned consumer of `push_with_retry`'s
-    progress-watched, silence-stall-detecting push leg -- see that
-    parameter's own docstring in `ops.ceremony.push`.
+    Reads and launches for exactly one repo (`_read_and_launch`), declining
+    outright if another sweeper already holds this repo's lock. The push
+    itself runs in the detached job.
     """
     root = Path(repo_root)
     if machine_profile() != "author":
@@ -643,12 +639,32 @@ def _consume_job(root: Path, job: dict) -> None:
         pass
 
 
+def _only_duplicates_upstream(root: Path, sha: Optional[str]) -> bool:
+    """True when every commit in `sha` missing from the push remote's tracking ref has a
+    patch-equivalent there and none is a merge. False on any doubt; never raises."""
+    try:
+        branch = head_branch(root)
+        remote = resolve_push_remote(root, branch) if branch else None
+        if remote is None or sha is None:
+            return False
+        upstream = f"refs/remotes/{remote}/{branch}"
+        cherry = run_git(["-C", str(root), "cherry", upstream, sha])
+        if cherry.returncode != 0 or any(line.startswith("+") for line in cherry.stdout.splitlines()):
+            return False
+        # `git cherry` omits merge commits, and a local-only merge is unpushed.
+        merges = run_git(["-C", str(root), "rev-list", "--merges", "--max-count=1", f"{upstream}..{sha}"])
+        return merges.returncode == 0 and not merges.stdout.strip()
+    except Exception:  # noqa: BLE001 -- on doubt, the push stays failed
+        return False
+
+
 def _read_and_launch(root: Path, sha: Optional[str]) -> str:
     """Map the repo's push-job record to a sweep result, launching the detached job when none is live.
 
     A record whose sha differs from `sha` is stale and read as absent. pushed/failed records are
-    consumed once; queued (and running with a dead pid) logs its last stderr as `sweep-queued`,
-    relaunches, and never counts toward the failure streak."""
+    consumed once; a failed record whose local-only commits all duplicate upstream ones is
+    `behind`, not `failed`, and logs nothing. queued (and running with a dead pid) logs its last
+    stderr as `sweep-queued`, relaunches, and never counts toward the failure streak."""
     job = read_push_job(root)
     if job is not None and job.get("sha") != sha:
         job = None
@@ -658,6 +674,8 @@ def _read_and_launch(root: Path, sha: Optional[str]) -> str:
         return "pushed"
     if job is not None and state == STATE_FAILED:
         _consume_job(root, job)
+        if _only_duplicates_upstream(root, sha):
+            return "behind"
         _feed_failure_detector(root, _JobOutcome(job, failed=True))
         return "failed"
     if job is not None and state == STATE_RUNNING and job_pid_alive(job):
@@ -729,7 +747,10 @@ def mark_moved_heads(
 def _read_due_marker(root: Path) -> Optional[str]:
     """Content of `<common-dir>/push-due` (the sha a cold commit left), or None. No spawn, never raises."""
     try:
-        return (resolve_git_common_dir(root) / PUSH_DUE_MARKER).read_text(encoding="utf-8").strip()
+        marker = resolve_git_common_dir(root) / PUSH_DUE_MARKER
+        if not marker.exists():
+            return None
+        return marker.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
 
@@ -1374,16 +1395,19 @@ def sweep_repos(
         admitted.append(root)
     results: dict = {}
     if admitted:
-        with concurrent.futures.ThreadPoolExecutor(
+        with one_process() as not_started, concurrent.futures.ThreadPoolExecutor(
             max_workers=len(admitted), thread_name_prefix="push-sweep"
         ) as pool:
             extra = (True,) if due_only else ()
-            futures = {root: pool.submit(_sweep_one, root, *extra) for root in admitted}
+            futures = {
+                root: pool.submit(contextvars.copy_context().run, _sweep_one, root, *extra) for root in admitted
+            }
         for root, future in futures.items():
             try:
                 results[root] = future.result()
             except Exception:  # noqa: BLE001 -- a sweep push must never raise
                 results[root] = "failed"
+        results.update(dict.fromkeys(not_started, "failed"))
     for root in admitted:
         result = results[root]
         with _cadence_lock:

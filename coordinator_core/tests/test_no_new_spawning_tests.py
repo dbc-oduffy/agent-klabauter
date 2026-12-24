@@ -379,6 +379,11 @@ _SPAWN_ATTRS = frozenset(
     }
 )
 
+#: The git setup seam forwards argv to real git on any shape it does not model.
+_GIT_SEAM_ATTRS = frozenset({"run", "check_output", "check_call", "call", "real_git"})
+_GIT_SEAM_PACKAGE = "coordinator_core.testing"
+_SPAWN_ATTRS |= {("git_setup", attr) for attr in _GIT_SEAM_ATTRS}
+
 _REAL_BINARIES = frozenset(
     {"git", "bash", "sh", "pwsh", "powershell", "node", "npm", "python", "python3"}
 )
@@ -479,6 +484,16 @@ def _collect_spawn_aliases(scope: ast.Module | list[ast.stmt]) -> dict[str, tupl
     aliases: dict[str, tuple[str, str]] = {}
     for node in body:
         if isinstance(node, ast.ImportFrom):
+            if not node.level and node.module == _GIT_SEAM_PACKAGE:
+                for alias in node.names:
+                    if alias.name == "git_setup" and alias.asname:
+                        aliases[alias.asname] = ("git_setup", _MODULE_ALIAS)
+                continue
+            if not node.level and node.module == f"{_GIT_SEAM_PACKAGE}.git_setup":
+                for alias in node.names:
+                    if alias.name in _GIT_SEAM_ATTRS:
+                        aliases[alias.asname or alias.name] = ("git_setup", alias.name)
+                continue
             if node.level or node.module not in _SPAWN_ATTR_NAMES_BY_MODULE:
                 continue
             valid_attrs = _SPAWN_ATTR_NAMES_BY_MODULE[node.module]
@@ -1701,6 +1716,19 @@ def _scan_source(src: str) -> _FunctionSpawnScanner:
     scanner = _FunctionSpawnScanner("<fixture>", _collect_spawn_aliases(tree))
     scanner.visit(tree)
     return scanner
+
+
+@pytest.mark.parametrize(
+    "imports, callee",
+    [
+        ("from coordinator_core.testing import git_setup", "git_setup.run"),
+        ("from coordinator_core.testing import git_setup as gs", "gs.check_output"),
+        ("from coordinator_core.testing.git_setup import real_git", "real_git"),
+    ],
+)
+def test_git_setup_seam_call_counts_as_a_spawn(imports: str, callee: str) -> None:
+    scanner = _scan_source(f'{imports}\ndef test_x(repo):\n    {callee}(["git", "init"], cwd=repo)\n')
+    assert list(scanner.func_spawns) == ["test_x"]
 
 
 def test_function_scoped_spawn_import_is_not_invisible() -> None:

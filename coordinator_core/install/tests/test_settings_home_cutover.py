@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import settings_home_cutover as cut
+from coordinator_core.testing import git_setup
 
 REPO = Path(__file__).resolve().parents[3]
 OLD_NAME = cut.SOURCE_DIR_NAME
@@ -1509,7 +1510,7 @@ def test_cli_dry_run_live_children_owned_pass_and_foreign_refuses(tmp_path):
 def _engine_repo(tmp_path, *blobs):
     """A throwaway git repo whose object store holds exactly `blobs`."""
     repo = tmp_path / "engine"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     for blob in blobs:
         subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=blob, check=True, capture_output=True)
     return repo
@@ -1569,7 +1570,7 @@ def test_shipped_source_from_a_second_source_clone_is_not_a_holder(tmp_path):
     shipped = _shipped_source()
     engine = _engine_repo(tmp_path)
     other = tmp_path / "other"
-    subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(other), "hash-object", "-w", "--stdin"], input=shipped, check=True, capture_output=True)
     ctx = make_ctx(tmp_path, run=_real_git_run(), hooks=_hooks(engine_clone=lambda c: [engine, other]))
     populate(ctx)
@@ -1702,7 +1703,7 @@ class LaunchctlRun(FakeRun):
 
     def __call__(self, argv, env=None, timeout=30, input=None):
         if argv[0] == "launchctl" and argv[1] in ("bootout", "bootstrap", "print"):
-            label = argv[-1].rsplit("/", 1)[-1] if argv[1] != "bootstrap" else json_label(argv[-1])
+            label = argv[-1].replace("\\", "/").rsplit("/", 1)[-1] if argv[1] != "bootstrap" else json_label(argv[-1])
             self.calls.append(list(argv))
             if argv[1] == "bootout":
                 self.loaded.discard(label)

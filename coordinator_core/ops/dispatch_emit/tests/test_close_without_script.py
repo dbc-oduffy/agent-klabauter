@@ -14,7 +14,9 @@ import subprocess
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
 from coordinator_core.benchmarks import close_without_script_full_path as bench
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import terminal_commit_full_path as scripted
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.ceremony import close_background
@@ -91,7 +93,7 @@ class Env:
         return bench.write_task_output(self.repo, list(falsifier), criterion, name)
 
     def git(self, *args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=self.repo, capture_output=True, text=True, check=True, **no_console_creationflags()
         ).stdout
 
@@ -120,7 +122,10 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", bench.SESSION_ID)
     monkeypatch.setattr(terminal_commit_closeout, "CLOSE_JOB_SCRIPT", str(noop))
     monkeypatch.setattr(claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff-claims", "b.md")], []))
+    # The completion gate stamps a plan only on a judge-authored verdict.
+    monkeypatch.setitem(scripted.INLINE_REVIEW["criterion"], "authored_by", JUDGE_AGENT)
     repo, _ = bench.build_fixture(parent)
+    (repo / "archive").mkdir(exist_ok=True)  # onboarded: an un-onboarded repo gets no plan flip
     launches: list = []
     monkeypatch.setattr(close_background, "_launch_close_review", lambda ctx: launches.append(ctx) or True)
     (repo / bench.SCRIPT).unlink(missing_ok=True)
@@ -446,6 +451,24 @@ def test_broken_falsifier_mints_but_withholds_the_flip(env) -> None:
 
     assert out["review_stamp"] == "minted" and out["plan_status"] == "not-stamped"
     assert "BROKEN" in out["plan_status_reason"] and env.plan()["status"] == "executing"
+
+
+@pytest.mark.parametrize(
+    "lacking, named",
+    [
+        ({"authored_by": "coordinator:executor"}, "verdict not judge-authored"),
+        ({"falsifier": {}}, "no captured falsifier output"),
+    ],
+)
+def test_rejudge_over_an_unbacked_original_verdict_withholds_the_flip(env, lacking, named) -> None:
+    env.new_record(criterion={**MET, "status": "not_met", "reason": "r", **lacking})
+    env.review_criterion(status="not_met")
+    _rejudge_record(env, {"status": "met", "observation": "now true"})
+
+    out = env.call()
+
+    assert out["plan_status"] == "not-stamped" and named in out["plan_status_reason"]
+    assert env.plan()["status"] == "executing"
 
 
 def test_register_failure_withholds_the_flip_and_the_demotion_sticks(env, monkeypatch: pytest.MonkeyPatch) -> None:

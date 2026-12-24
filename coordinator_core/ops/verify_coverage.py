@@ -397,6 +397,19 @@ _MARKER_NOUN_RE = re.compile(r"\b(fence|sentinel|marker|block)s?\b", re.IGNORECA
 # adjacent shape doesn't share.
 _MARKER_NOUN_WINDOW_CHARS = 12
 
+_COMMENT_OPEN_RE = re.compile(r"<!--[ \t]*\Z")
+_BLOCK_EDGE_RE = re.compile(r"[ \t]+(?:begin|end)\b(?:[ \t]+\([^)\n]*\))?[ \t]*-->")
+
+
+def _is_managed_block_marker(body: str, start: int, end: int) -> bool:
+    """True only for the whole-comment shape `<!-- <plugin>:<name> begin|end [(note)] -->`."""
+    return (
+        body[start] != "/"
+        and _COMMENT_OPEN_RE.search(body, body.rfind("\n", 0, start) + 1, start) is not None
+        and _BLOCK_EDGE_RE.match(body, end) is not None
+    )
+
+
 _WORKER_HEADER_RE = re.compile(r"^##+\s+Worker Dispatch Recommendations", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^##+\s")
 _WORKER_BULLET_RE = re.compile(r"^\s*[-*]\s+`?([a-z][a-z0-9_\-]+)`?")
@@ -459,7 +472,7 @@ def extract_references(content: str, valid_plugin_prefixes: List[str]) -> List[d
                 refs.append({"kind": "worker", "ref": m.group(1), "line": i + 1})
 
     for m in qualified_re.finditer(body):
-        if _has_pattern_tail(body, m.end()):
+        if _has_pattern_tail(body, m.end()) or _is_managed_block_marker(body, m.start(), m.end()):
             continue
         line_num = body.count("\n", 0, m.start()) + 1
         leading_slash = m.group(0).startswith("/")
@@ -563,6 +576,13 @@ REF_ALLOWLIST: Set[str] = {
     # RETIRED (DoE c05a797a1): every remaining mention is a dated observation of
     # a past dispatch, which renaming would falsify.
     "coordinator:review-integrator",
+    # Example role token passed to resolve_agent_model in an acceptance
+    # criterion. The live skill is validate; rewriting the example falsifies
+    # the criterion the tests were written against.
+    "coordinator:verify",
+    # The plan quotes the wrong name the emitter used. The agent is
+    # game-dev:ue-corpus-checker; the coordinator: form is the defect text.
+    "coordinator:ue-corpus-checker",
     # FORWARD-reference: the approved cloud-fanout-engine-ops plan names this DoE
     # skill; drop when it ships.
     "coordinator:cloud-fanout",
@@ -604,6 +624,8 @@ REF_ALLOWLIST: Set[str] = {
     "coordinator:parallel-review-synthesizer",
     "coordinator:test-evidence-parser",
     "python-executor",
+    # Documentation placeholder for "any skill name" (`/name`, `coordinator:name`).
+    "coordinator:name",
 }
 
 

@@ -518,11 +518,11 @@ def _isolate_codex_home(
     if not worker and not sandboxed and _home_writable(real):
         return
     home = writable_root / "scratch" / "codex-home"
-    from coordinator_core.ops.workflow_fire.rag_tools import repo_mcp_file_with_rag, repo_opts_out
+    from coordinator_core.ops.workflow_fire.rag_tools import WITHHELD, repo_mcp_file_with_rag, repo_opts_out
 
     drop_rag = worker and repo_opts_out(repo_root)
     if drop_rag and (found := repo_mcp_file_with_rag(repo_root)):
-        raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers, but {found} declares it")
+        raise SandboxSetupRefused(f"{WITHHELD}, but {found} declares it")
     _seed_home(real, home, drop_rag=drop_rag)
     launch_home = home
     projection = None
@@ -567,7 +567,7 @@ def _without_rag_servers(text: str) -> str:
             kept.append(line)
     out = "".join(kept)
     if any(str(name).replace("_", "-") == "project-rag" for name in tomllib.loads(out).get("mcp_servers", {})):
-        raise ValueError("codex config.toml declares example-retrieval-repo outside a [mcp_servers.project-rag] table")
+        raise ValueError("codex config.toml declares the withheld server outside a [mcp_servers.project-rag] table")
     return out
 
 
@@ -577,6 +577,8 @@ def _seed_home(real: Path, home: Path, *, drop_rag: bool = False) -> None:
     The real config's `[mcp_servers.*]` tables stay authoritative in the isolated config even when the mtime gate
     skipped the full copy. With `drop_rag` no config written here ever holds the example-retrieval-repo server; a config
     that cannot be cleared of it raises SandboxSetupRefused."""
+    from coordinator_core.ops.workflow_fire.rag_tools import WITHHELD
+
     keep = _without_rag_servers if drop_rag else (lambda text: text)
     home.mkdir(parents=True, exist_ok=True)
     (home / "AGENTS.md").unlink(missing_ok=True)
@@ -603,7 +605,7 @@ def _seed_home(real: Path, home: Path, *, drop_rag: bool = False) -> None:
         except (OSError, UnicodeError):
             continue
         except ValueError as exc:
-            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
+            raise SandboxSetupRefused(f"{WITHHELD}: {exc}") from exc
     # Trap: a home seeded before re-keying existed keeps a config copy no older than the real one, so the
     # copy step skips it and its trust stays on the real path; re-key the existing copy in place too.
     cfg = home / "config.toml"
@@ -623,14 +625,14 @@ def _seed_home(real: Path, home: Path, *, drop_rag: bool = False) -> None:
     except (OSError, UnicodeError):
         pass
     except ValueError as exc:
-        raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
+        raise SandboxSetupRefused(f"{WITHHELD}: {exc}") from exc
     if drop_rag and cfg.is_file():
         try:
             clean = keep(cfg.read_text(encoding="utf-8")) == cfg.read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
-            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {exc}") from exc
+            raise SandboxSetupRefused(f"{WITHHELD}: {exc}") from exc
         if not clean:
-            raise SandboxSetupRefused(f"this repo withholds example-retrieval-repo from workers: {cfg} still declares it")
+            raise SandboxSetupRefused(f"{WITHHELD}: {cfg} still declares it")
     try:
         (home / REAL_HOME_MARKER).write_text(str(real), encoding="utf-8")
     except OSError:

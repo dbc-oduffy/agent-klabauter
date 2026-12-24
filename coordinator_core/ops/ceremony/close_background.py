@@ -9,7 +9,8 @@ This job pays ``BACKGROUND_LEGS`` in order and rewrites the record through
 ``run_close.record_leg_outcome``; the reader (``run_close.read_close_job``) turns a leg this job
 never recorded into ``failed``. The landing's deferred legs (review-stamp mint, coded stamp, sizing
 ship, implemented flip, deliverable cascade, completion entry, baton ship, lessons) write tracked
-records; ``close-commit`` then lands exactly the paths those legs wrote in one commit.
+records; ``close-commit`` appends a plan-completion ledger row for each plan they completed, then
+lands exactly the written paths in one commit.
 
 Negative-spec:
   - Runs only the legs the record still lists as ``queued``, and none once its deadline passed.
@@ -39,12 +40,13 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import logging
 import os
 import re
 import sys
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -81,6 +83,7 @@ _WHOLE_PLAN_LEGS = frozenset({
     "completion-entry", "baton-ship", "baton-drain", "post-close",
 })
 _PARTIAL_CLOSE = "partial close: "
+_LOG = logging.getLogger(__name__)
 
 
 def owed_on_reclose(statuses: Mapping[str, str]) -> list[str]:
@@ -127,6 +130,7 @@ class JobContext:
     written: list = field(default_factory=list)
     trailers: list = field(default_factory=list)
     withheld_wait: str = ""
+    coded: dict[str, set[str]] = field(default_factory=dict)
     """``record`` is the parsed close-job record; ``written`` the repo-relative paths the legs wrote
     (what ``close-commit`` lands); ``trailers`` the lines the close commit's message carries."""
 
@@ -233,8 +237,67 @@ def _orientation_refresh(ctx: JobContext) -> LegResult:
     return LegResult("ran", "pinboard-only refresh")
 
 
+_MEMO_HOLD_DETAIL_CAP = 600
+
+
+def _memo_hold(ctx: JobContext, inbox: Path, name: str) -> Optional[LegResult]:
+    """The outcome that keeps the source memo open, or None when it may be resolved.
+
+    Records this run's covered items on the memo when the plan declares some and items are left.
+    """
+    def held(status: str, text: str) -> LegResult:
+        return LegResult(status, _leg_full(status, text, ctx).detail[:_MEMO_HOLD_DETAIL_CAP])
+
+    plan_rel = _plan_rel(ctx)
+    plan_text = _read(ctx, plan_rel) if plan_rel else None
+    criterion = _criterion(ctx)
+    unfinished = ["unlanded"] if _inputs(ctx).get("unlanded") else []
+    if _inputs(ctx).get("incomplete") and (plan_text is None or _incomplete_rows(ctx, plan_rel, plan_text)):
+        unfinished.append("incomplete")
+    if criterion is not None and criterion.get("status") == "not_met":
+        unfinished.append("criterion not_met")
+    if unfinished:
+        return held("failed", f"source memo {name} left open: run has {', '.join(unfinished)}")
+
+    from coordinator_core.ops.memo import item_coverage
+
+    coverage = None
+    if plan_rel:
+        if plan_text is None:
+            return held("failed", f"source memo {name} left open: plan {plan_rel} is unreadable")
+        try:
+            coverage = item_coverage.plan_coverage(plan_text)
+        except ValueError as exc:
+            return held("failed", f"source memo {name} left open: plan {plan_rel} is malformed: {exc}")
+    try:
+        memo_text = inbox.read_text(encoding="utf-8")
+        if coverage is None:
+            if item_coverage.needs_declaration(memo_text):
+                return held("ran", f"source memo {name} left open: coverage was not declared")
+            return None
+        if not coverage.covered:
+            return held("ran", f"source memo {name} left open: the plan covers no item")
+        if not item_coverage.outstanding(memo_text, coverage):
+            return None
+    except (OSError, ValueError) as exc:
+        return held("failed", f"source memo {name} left open: memo is unreadable: {type(exc).__name__}: {exc}")
+
+    recorded = item_coverage.record_coverage(inbox, coverage, ctx.run_id, ctx.terminal_sha or "unrecorded")
+    if int(recorded.get("exit_code", 1)) != 0:
+        return held("failed", f"source memo {name} left open: coverage not recorded: {recorded.get('error')}")
+    left = recorded["outstanding"]
+    if not left:
+        return None
+    return held(
+        "ran",
+        f"source memo {name} left open: covered {', '.join(coverage.covered)}; outstanding {', '.join(left)}",
+    )
+
+
 def _memo_lifecycle(ctx: JobContext) -> LegResult:
-    """Resolve the plan's own source memo from the inbox; already archived is discharged."""
+    """Resolve the plan's own source memo from the inbox; already archived is discharged.
+
+    A memo with items outstanding stays in the inbox and no close reply is sent (``_memo_hold``)."""
     if not ctx.source_memo:
         return LegResult("not-applicable", "plan names no source memo")
     from coordinator_core.memo_corpus import memo_corpus_root
@@ -246,6 +309,10 @@ def _memo_lifecycle(ctx: JobContext) -> LegResult:
         if (corpus / "archive" / name).is_file():
             return LegResult("discharged", "source memo already archived")
         return LegResult("failed", run_close.scrub_detail(f"source memo {name} is in neither inbox nor archive"))
+
+    hold = _memo_hold(ctx, inbox, name)
+    if hold is not None:
+        return hold
 
     from coordinator_core import archive_stamp
     from coordinator_core.ops.ceremony.memo_close_reply import send_close_reply
@@ -358,7 +425,7 @@ def _spine_rows(text: str) -> list:
     return [r for r in rows if isinstance(r, dict) and r.get("id")] if isinstance(rows, list) else []
 
 
-def _withheld_wait(ctx: JobContext) -> str:
+def _withheld_wait(ctx: JobContext, *, source: Optional[str] = None) -> str:
     """Name the settled criterion's withheld clauses whose owners still owe delivery on this plan."""
     clauses = (_criterion(ctx) or {}).get("withheld_clauses")
     if clauses is None or clauses == []:
@@ -369,12 +436,10 @@ def _withheld_wait(ctx: JobContext) -> str:
 
     clauses = clauses if isinstance(clauses, list) else [clauses]
     plan = _plan_rel(ctx)
-    source = (_read(ctx, plan) or "") if plan else ""
+    if source is None:
+        source = (_read(ctx, plan) or "") if plan else ""
     rows = {r["id"]: with_canonical_disposition(r) for r in _spine_rows(source) if isinstance(r["id"], str)}
-    owners = {
-        rid for clause in clauses if isinstance(clause, dict) and isinstance(clause.get("rows"), list)
-        for rid in clause["rows"] if isinstance(rid, str) and rid
-    }
+    owners = _owner_ids(clauses)
     delivered = {rid for rid in owners & rows.keys() if rows[rid].get("disposition") in ("coded", "delivered_elsewhere")}
     open_ids = [rid for rid in sorted(owners & rows.keys()) if rows[rid].get("disposition") == "open"]
     try:
@@ -794,6 +859,7 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
             return _leg("failed", f"{plan}: stamped spine fails schema: {invalid}", ctx)
         replace_text(ctx.root / plan, updated)
         _note_written(ctx, plan)
+        ctx.coded[plan] = flipped_all
         coded += len(flipped_all)
     detail = f"{coded} row(s) coded ({sha[:7]})"
     if no_delta:
@@ -831,6 +897,32 @@ def _sibling_wait_notes(entries: Any) -> dict[str, str]:
     return notes
 
 
+def _incomplete_rows(ctx: JobContext, plan_rel: str, text: str) -> list[str]:
+    """The record's incomplete rows the plan has not since closed or the EM discharged: landing a row
+    late never clears it from the record."""
+    from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS, drop_em_discharged
+
+    recorded = [str(c) for c in (_inputs(ctx).get("incomplete") or ())]
+    if not recorded:
+        return []
+    rows = _spine_rows(text)
+    resolved = {
+        str(r.get("id")) for r in rows if (r.get("disposition") or "open") in NON_DISPATCHABLE_DISPOSITIONS
+    }
+    remaining = [c for c in recorded if c not in resolved]
+    return list(drop_em_discharged(ctx.root / plan_rel, text, rows, remaining)) if remaining else []
+
+
+def _close_engine_run(record: Mapping[str, Any]) -> Optional[dict]:
+    """Only jobs queued before the falsifier mark may rely on the judge alone."""
+    from coordinator_core.ops.dispatch_emit.completion_gate import recorded_engine_run
+
+    engine = recorded_engine_run(record)
+    if engine is None and record.get(run_close.ENGINE_RUN_EXPECTED_KEY) is not True:
+        return {"status": "not_applicable", "reason": "the close was queued before landings recorded a falsifier result"}
+    return engine
+
+
 def _plan_flip(ctx: JobContext) -> LegResult:
     """Write the plan's ``implemented`` status (uncommitted; ``close-commit`` lands it) once its minted
     review stamp records a met criterion, no cascade (the ``deliverable-cascade`` leg owns it)."""
@@ -857,17 +949,7 @@ def _plan_flip(ctx: JobContext) -> LegResult:
             ctx,
         )
     inputs = _inputs(ctx)
-    from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS
-
-    resolved = {
-        str(r.get("id")) for r in _spine_rows(text)
-        if (r.get("disposition") or "open") in NON_DISPATCHABLE_DISPOSITIONS
-    }
-    remaining = [c for c in (inputs.get("incomplete") or ()) if str(c) not in resolved]
-    if remaining:
-        from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
-
-        remaining = drop_em_discharged(ctx.root / plan_rel, text, _spine_rows(text), [str(c) for c in remaining])
+    remaining = _incomplete_rows(ctx, plan_rel, text)
     if remaining:
         return _leg("failed", f"incomplete chunks remain: {sorted(remaining)}", ctx)
     fm = _plan_fm(text)
@@ -918,6 +1000,15 @@ def _plan_flip(ctx: JobContext) -> LegResult:
     if not observation:
         return _leg("failed", "criterion observation is empty")
     from coordinator_core.ops import plan_status_transition
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_blocker
+
+    engine = _close_engine_run(ctx.record)
+    unrun = engine_run_blocker(engine)
+    if unrun:
+        return _leg("failed", f"{unrun}; send the run's landing op again to record its result", ctx)
+    if engine["status"] not in ("pass", "not_possible", "not_applicable"):
+        reason = str(engine.get("reason") or f"engine falsifier {engine['status']}")
+        return _leg("failed", f"{reason}; {engine['next']}" if engine.get("next") else reason, ctx)
 
     import contextlib
     import io
@@ -1185,6 +1276,16 @@ def _landed_wired_proof(ctx: JobContext) -> dict:
     return proof if isinstance(proof, dict) else {}
 
 
+def _sizing_held_incomplete(ctx: JobContext, plan_rel: str) -> bool:
+    """True while a recorded incomplete row is still unlanded or open in the plan, or the plan is unreadable."""
+    if not _inputs(ctx).get("incomplete"):
+        return False
+    if _inputs(ctx).get("unlanded"):
+        return True
+    text = _read(ctx, plan_rel)
+    return text is None or bool(_incomplete_rows(ctx, plan_rel, text))
+
+
 def _sizing_ship(ctx: JobContext) -> LegResult:
     """Write the judged register rows back onto the cited sizing, then ship it through ``sizing.ship``;
     an applied ship stamps the resolution and adds the ``Sizing-Shipped`` trailer to the close commit."""
@@ -1234,7 +1335,7 @@ def _sizing_ship(ctx: JobContext) -> LegResult:
             notes.append("ledger-met register rows written")
         elif settled.get("register_writeback_error"):
             return _leg_full("failed", f"ledger-met rows: {settled['register_writeback_error']}", ctx)
-    if _inputs(ctx).get("incomplete") and not ctx.withheld_wait:
+    if not ctx.withheld_wait and _sizing_held_incomplete(ctx, plan_rel):
         return _leg_full(
             "ran" if notes else "not-applicable", "; ".join([*notes, "run incomplete: sizing stays live"]), ctx
         )
@@ -1365,185 +1466,99 @@ def _run_closed_lines(ctx: JobContext) -> list:
     return run_closed_trailer_lines(b for b in closing_bases(ctx.root, ctx.run_id, ctx.record) if b not in closed)
 
 
-_USAGE_COMMIT_LABELS = frozenset({"commit", "halt-commit"})
-
-
-def _locate_land_wf_dir(session_dir: Path, run_id: str) -> Optional[Path]:
-    """The one ``wf_`` dir whose commit-labelled agent transcript names the run's
-    ``terminal-commit-params.json``, settled or not (the close job may outlive that agent).
-    The journal gates the reads; None when absent or ambiguous."""
-    from coordinator_core.usage import agent_usage
-
-    if not run_id or Path(run_id).name != run_id:
-        return None
-    needle = f"scratch/warp/{run_id}/terminal-commit-params.json"
-    wf_root = session_dir / "subagents" / "workflows"
-    try:
-        wf_dirs = [Path(e.path) for e in os.scandir(wf_root) if e.name.startswith("wf_") and e.is_dir()]
-    except OSError:
-        return None
-    hits = []
-    for wf in wf_dirs:
-        for agent_id, label in agent_usage.started_agents(str(wf / "journal.jsonl")):
-            if label not in _USAGE_COMMIT_LABELS or Path(agent_id).name != agent_id:
-                continue
-            try:
-                with open(wf / f"agent-{agent_id}.jsonl", "rb") as handle:
-                    head = handle.read(8192).decode("utf-8", errors="replace")
-            except OSError:
-                continue
-            if needle in head.replace("\\\\", "/").replace("\\/", "/"):
-                hits.append(wf)
-                break
-    return hits[0] if len(hits) == 1 else None
-
-
-def _usage_wf_dir(ctx: JobContext) -> tuple:
-    """``(wf_dir, reason)``: the run's Workflow dir via ``run_locate`` then the land-params locator."""
-    from coordinator_core.usage import run_locate
-
-    sid = ctx.record.get("session_id")
-    if not isinstance(sid, str) or not sid:
-        return None, "close record carries no session_id"
-    session = run_locate.session_dir_for(sid)
-    if session is None:
-        return None, "session dir not found or ambiguous"
-    run_id = run_close.bare_run_id(ctx.run_id)
-    wf = run_locate.locate_run_dir(session, run_id) or _locate_land_wf_dir(session, run_id)
-    return (wf, "") if wf is not None else (None, "wf dir not located for the run")
-
-
-_RUN_STAMP = re.compile(r"(\d{8}T\d{6})")
-
-
-def _usage_window(run_id: str) -> Optional[tuple]:
-    """``(start, now)``: start is the UTC stamp a run id carries, end is the close time; None without a stamp.
-    Scopes the host ledger to this run; None leaves it unscoped, so every non-Claude record of the parent
-    session counts, including a sibling run's."""
-    from datetime import timezone
-
-    found = _RUN_STAMP.search(run_id)
-    if found is None:
-        return None
-    try:
-        start = datetime.strptime(found.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
-        return start, datetime.now(timezone.utc)
-    except ValueError:
-        return None
-
-
-def _merge_scans(scan: Optional[dict], ledger: Optional[dict]) -> Optional[dict]:
-    """One ``scan_run``-shaped record from the Claude scan and the host ledger scan: agents concatenated,
-    ``by_model`` and ``run_total`` re-summed over the parts."""
-    parts = [part for part in (scan, ledger) if part]
-    if not parts:
-        return None
-    if len(parts) == 1:
-        return dict(parts[0])
-    from coordinator_core.usage.agent_usage import UNKNOWN, _add, _zero
-    from coordinator_core.usage.price_table import TOKEN_FIELDS
-
-    merged = {key: value for key, value in parts[0].items() if key not in ("agents", "by_model", "run_total")}
-    merged["agents"] = [agent for part in parts for agent in part.get("agents") or []]
-    by_model: dict = {}
-    total = {**_zero(), "unpriced_tokens": 0}
-    for agent in merged["agents"]:
-        tokens = {f: agent[f] for f in TOKEN_FIELDS}
-        bucket = by_model.setdefault(agent.get("model") or UNKNOWN, {**_zero(), "agents": 0})
-        bucket["agents"] += 1
-        _add(bucket, tokens, agent.get("usd"))
-        _add(total, tokens, agent.get("usd"))
-        total["unpriced_tokens"] += agent.get("unpriced_tokens") or 0
-    base = (scan or {}).get("run_total") or {}
-    for extra in ("grep_calls", "rag_calls", "rag_uptake"):
-        if extra in base:
-            total[extra] = base[extra]
-    merged["by_model"] = by_model
-    merged["run_total"] = total
-    return merged
-
-
 def _record_usage(ctx: JobContext) -> str:
-    """Merge the run's figures into the warp ``usage.json`` (``as_of`` preserved: sibling_hold reads it as
-    the landed marker) and write the ceremony-keyed spend row. Figures are the Claude ``scan_run`` plus the
-    host ledger's non-Claude workers; every path that leaves them unfilled records ``usage_reason``. Returns
-    a note for the leg's detail when no ``usage.json`` could carry a reason (record dir absent), else "".
-    Never raises and never changes the leg's outcome."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
-
-    run_id = run_close.bare_run_id(ctx.run_id)
-    rel = f"{RECORD_DIR_ROOT}/{run_id}/usage.json"
-    target = ctx.root / rel
+    """Record the run's figures (``run_record.record``) and write the ceremony-keyed spend row. Returns a
+    note for the leg's detail when ``usage.json`` could carry no reason, else "". Never raises and never
+    changes the leg's outcome."""
     try:
-        from coordinator_core.session.claimed_write import replace_text
-        from coordinator_core.usage import host_usage, run_spend, usage_record
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+        from coordinator_core.usage import run_record, run_spend
 
-        if not target.parent.is_dir():
-            return "usage not recorded: run record dir absent"
-        try:
-            body = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            body = None
-        body = dict(body) if isinstance(body, dict) else {"unsettled": []}
-        if "run_total" in body and not usage_record.defects(body):
-            return ""
-        wf, reason = _usage_wf_dir(ctx)
-        scan = None
-        if wf is not None:
-            from coordinator_core.usage.agent_usage import scan_run
-
-            scan = scan_run(str(wf))
+        run_id = run_close.bare_run_id(ctx.run_id)
         sid = ctx.record.get("session_id")
-        ledger = None
-        if isinstance(sid, str) and sid:
-            ledger = host_usage.ledger_scan(
-                sid, run_id, _usage_window(run_id), exclude_providers=("claude",) if wf is not None else ())
-        merged = _merge_scans(scan, ledger)
-        if merged is None:
-            body["usage_reason"] = reason or "no agent usage found for the run"
-        else:
-            body.update(merged)
-            body.pop("usage_reason", None)
-            missing = usage_record.defects(body)
-            if missing:
-                body["usage_reason"] = "usage empty: " + "; ".join(missing)
-            spent = run_spend.record_run(str(wf or ""), str(ctx.root), run_id, "emit", scan=merged)
+        result = run_record.record(
+            ctx.root, run_id, figures_as_of="close", session_ids=(sid,) if isinstance(sid, str) and sid else ())
+        if result["scan"]:
+            spent = run_spend.record_run("", str(ctx.root), run_id, "emit", scan=result["scan"])
             if spent.get("spend_row"):
                 _note_written(ctx, spent["spend_row"])
-        replace_text(target, json.dumps(body, indent=2, sort_keys=True) + "\n")
-        _note_written(ctx, rel)
+        if not result["written"]:
+            return result["reason"]
+        _note_written(ctx, f"{RECORD_DIR_ROOT}/{run_id}/usage.json")
         return ""
     except Exception as exc:  # noqa: BLE001 - telemetry never fails the close
-        return _record_usage_failure(ctx, target, rel, exc)
+        return f"usage scan failed: {type(exc).__name__}"
 
 
-def _record_usage_failure(ctx: JobContext, target: Path, rel: str, exc: BaseException) -> str:
-    """Best effort: stamp ``usage_reason: "usage scan failed: <repr>"`` onto ``usage.json``; never raises.
-    Returns the leg-detail note when the reason could not be written to the file, else ""."""
-    note = f"usage scan failed: {type(exc).__name__}"
-    try:
-        from coordinator_core.session.claimed_write import replace_text
+def _status_of(data: bytes) -> str:
+    from coordinator_core import plan_completion_ledger as ledger
+    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
 
-        if not target.parent.is_dir():
-            return note + " (run record dir absent)"
-        try:
-            body = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            body = None
-        body = dict(body) if isinstance(body, dict) else {"unsettled": []}
-        body["usage_reason"] = run_close.scrub_detail(f"usage scan failed: {exc!r}")
-        replace_text(target, json.dumps(body, indent=2, sort_keys=True) + "\n")
-        _note_written(ctx, rel)
+    text = data.replace(b"\r\n", b"\n").decode("utf-8", errors="replace")
+    return read_fm_field_unquoted(ledger.frontmatter(text), "status") or ""
+
+
+def _record_completion_row(ctx: JobContext, rel: str) -> str:
+    """Append ``rel``'s ledger row when its disk status newly reads completed against HEAD; returns "" or
+    why the row is missing."""
+    from coordinator_core import plan_completion_ledger as ledger
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.git_state import head_blobs
+
+    path = ctx.root / rel
+    if not path.is_file():
         return ""
-    except Exception:  # noqa: BLE001 - the reason write is best effort too
-        return note + " (reason not written)"
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    status = _status_of(data)
+    if status not in ledger.COMPLETED_STATUSES:
+        return ""
+    at_head = head_blobs(ctx.root, [rel]).get(rel)
+    if at_head is not None:
+        found = read_object(ctx.common_dir, at_head[1])
+        if found is None:
+            return "its HEAD blob is unreadable"
+        if _status_of(found[1]) == status:
+            return ""
+    if not ctx.terminal_sha:
+        return "the run has no terminal commit"
+    blob = ledger.blob_id(data)
+    if not ledger.has_blob(ctx.root, blob):
+        text = data.decode("utf-8", errors="replace")
+        ledger.append_row(ctx.root, ledger.make_row(
+            rel, status, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ctx.terminal_sha,
+            data, ledger.tshirt(ctx.root, ledger.frontmatter(text)), ledger.spine_writes(text),
+        ))
+    _note_written(ctx, ledger.LEDGER)
+    return "" if ledger.has_blob(ctx.root, blob) else "the ledger append has not landed"
+
+
+def _record_completions(ctx: JobContext) -> str:
+    """One plan-completion row for each plan this close newly completed (the run's plan or a ``.md`` under
+    ``docs/plans/``), noted for the close commit; returns "" or the reason a row is missing."""
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+
+    if not process_artifact_policy.hosts_coordinator_state(ctx.root):
+        return ""
+    own = _plan_rel(ctx)
+    missing = []
+    for rel in [p for p in ctx.written if p.endswith(".md") and (p == own or p.startswith("docs/plans/"))]:
+        try:
+            why = _record_completion_row(ctx, rel)
+        except Exception as exc:  # noqa: BLE001 -- one plan's row never blocks the others or the flip's commit
+            why = f"{type(exc).__name__}: {exc}"
+        if why:
+            missing.append(f"{rel} ({why})")
+    return "completion row missing: " + "; ".join(missing) if missing else ""
 
 
 def _close_commit(ctx: JobContext) -> LegResult:
-    """Record usage, then land the legs' paths (``_land_close_commit``); a usage path that could write no
-    ``usage.json`` is named in the leg's detail."""
+    """Record usage and plan completions, then land the legs' paths (``_land_close_commit``). A missing
+    completion row fails the leg; a usage path that could write no ``usage.json`` is named in its detail."""
     note = _record_usage(ctx)
+    missing = _record_completions(ctx)
     result = _land_close_commit(ctx)
+    if missing:
+        return _leg_full("failed", "; ".join(part for part in (missing, result.detail, note) if part), ctx)
     if not note:
         return result
     return _leg(result.status, "; ".join(part for part in (result.detail, note) if part), ctx)
@@ -1563,6 +1578,7 @@ def _land_close_commit(ctx: JobContext) -> LegResult:
         return _leg("not-applicable", "no leg wrote a tracked path")
     from functools import partial
 
+    from coordinator_core import plan_completion_ledger as ledger
     from coordinator_core.git.commit import (
         CommitRefused,
         FilterUnsupported,
@@ -1604,6 +1620,9 @@ def _land_close_commit(ctx: JobContext) -> LegResult:
             if "compare-and-swap failed" not in reason:
                 break
             continue
+        if ledger.LEDGER in outcome.staged_preferred:
+            return _leg("failed", f"{ledger.LEDGER}: the staged copy was committed at {outcome.sha[:10]}, "
+                        "not this close's rows", ctx)
         return _leg("ran", f"{len(paths)} path(s) landed at {outcome.sha[:10]}")
     return _leg("failed", f"close commit not landed; still dirty: {', '.join(paths)} ({reason})", ctx)
 
@@ -1796,6 +1815,7 @@ def _clean_clone_proof(ctx: JobContext) -> LegResult:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            creationflags=kwargs.pop("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0)),
             **kwargs,
         )
     except Exception as exc:  # noqa: BLE001 -- a spawn failure is this leg's failure, not the job's
@@ -1853,7 +1873,7 @@ def _queued_legs(
 def _sizing_unshipped(ctx: JobContext) -> bool:
     """True when the plan cites a sizing whose on-disk ``status`` is still ``sized`` or ``routed``."""
     plan_rel = _plan_rel(ctx)
-    if not plan_rel or not ctx.terminal_sha or _inputs(ctx).get("incomplete"):
+    if not plan_rel or not ctx.terminal_sha or _sizing_held_incomplete(ctx, plan_rel):
         return False
     from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
 
@@ -1862,15 +1882,19 @@ def _sizing_unshipped(ctx: JobContext) -> bool:
     return text is not None and read_fm_field_unquoted(text, "status") in ("sized", "routed")
 
 
-def _legs_owed(ctx: JobContext, record: Any) -> list[str]:
-    """The queued legs, held whole-plan legs, and the close commit for their writes."""
-    owed = set(_queued_legs(ctx.root, ctx.run_id, record=record))
-    legs = record.get("legs") if isinstance(record, dict) else None
-    waiting = {
+def _waiting_legs(legs: Mapping[str, Any]) -> set[str]:
+    return {
         leg for leg, value in (legs or {}).items()
         if leg in _WHOLE_PLAN_LEGS and isinstance(value, dict)
         and str(value.get("detail", "")).startswith(_PARTIAL_CLOSE)
     }
+
+
+def _legs_owed(ctx: JobContext, record: Any) -> list[str]:
+    """The queued legs, held whole-plan legs, and the close commit for their writes."""
+    owed = set(_queued_legs(ctx.root, ctx.run_id, record=record))
+    legs = record.get("legs") if isinstance(record, dict) else None
+    waiting = _waiting_legs(legs)
     if waiting and not ctx.withheld_wait:
         if "close-commit" in legs:
             owed.add("close-commit")
@@ -1904,11 +1928,269 @@ def _no_legs_cause(root: Path, run_id: str) -> str:
     return f"no leg is queued and no sizing-ship is owed (cited sizing shipped or none cited): {statuses}"
 
 
+def _owner_ids(clauses: list) -> set[str]:
+    return {
+        rid for clause in clauses if isinstance(clause, dict) and isinstance(clause.get("rows"), list)
+        for rid in clause["rows"] if isinstance(rid, str) and rid
+    }
+
+
+def _waiter_path(root: Path, plan: str) -> Path:
+    import hashlib
+
+    key = hashlib.sha256(plan.encode("utf-8")).hexdigest()
+    return root / run_close.close_job_path(f"withheld/{key}")
+
+
+def _run_name(value: object) -> bool:
+    return isinstance(value, str) and bool(_RUN_ID_SHAPE.fullmatch(value)) and ".." not in value
+
+
+def _waiters(path: Path, plan: str) -> tuple[list[dict], list[dict]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], []
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, list) or data.get("plan") != plan:
+        raise ValueError("wrong plan or missing runs")
+    for entry in runs:
+        if not (
+            isinstance(entry, dict) and _run_name(entry.get("id"))
+            and isinstance(entry.get("sha"), str) and _FULL_SHA.fullmatch(entry["sha"])
+            and isinstance(entry.get("rows"), list) and all(isinstance(r, str) for r in entry["rows"])
+        ):
+            raise ValueError("invalid waiting run")
+    pending = data.get("pending", [])
+    if not isinstance(pending, list) or not all(
+        isinstance(job, dict) and _run_name(job.get("source")) and _run_name(job.get("payer"))
+        and (job.get("resume") is None or _run_name(job["resume"]))
+        and isinstance(job.get("rows"), list) and all(isinstance(r, str) for r in job["rows"])
+        for job in pending
+    ):
+        raise ValueError("invalid pending wake")
+    return runs, pending
+
+
+def _write_waiters(path: Path, plan: str, runs: list[dict], pending: list[dict]) -> None:
+    if runs:
+        run_close._write_atomic(path, {"plan": plan, "runs": runs, "pending": pending})
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _waiter(ctx: JobContext) -> dict:
+    clauses = (_criterion(ctx) or {}).get("withheld_clauses") or []
+    rows = _owner_ids(clauses if isinstance(clauses, list) else [clauses])
+    return {"id": ctx.run_id, "sha": ctx.terminal_sha, "rows": sorted(rows)}
+
+
+def _index_wait(ctx: JobContext, plan: str, waiting: bool) -> bool:
+    from coordinator_core.locked_write import held_lock
+
+    path = _waiter_path(ctx.root, plan)
+    with held_lock(path, timeout=0.1, holder_label="partial close"):
+        prior, pending = _waiters(path, plan)
+        runs = [i for i in prior if i["id"] != ctx.run_id or (not waiting and i["sha"] != ctx.terminal_sha)]
+        if waiting:
+            entry = _waiter(ctx)
+            if not entry["rows"] or not _run_name(ctx.run_id) or not _FULL_SHA.fullmatch(ctx.terminal_sha or ""):
+                return False
+            if entry in prior:
+                return True
+            runs.append(entry)
+        if runs != prior:
+            _write_waiters(path, plan, runs, pending)
+    return waiting
+
+
+def _catch_up_waiter(ctx: JobContext, plan: str) -> None:
+    """A landing can commit and finish its scan before this run registers."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.git_state import head_sha
+
+    oid = _blob(ctx, head_sha(ctx.root, fresh=True), plan)
+    found = read_object(ctx.common_dir, oid) if isinstance(oid, str) else None
+    if not found or found[0] != "blob" or _withheld_wait(ctx, source=found[1].decode("utf-8")):
+        return
+    if not _launch_continuation(ctx, wake={plan: _waiter(ctx)["rows"]}, resume=ctx.run_id):
+        _LOG.warning("Waiting close %s needs re-close", ctx.run_id)
+
+
+def _schedule_waiters(ctx: JobContext) -> None:
+    matches = {}
+    for plan, flipped in ctx.coded.items():
+        try:
+            runs, _ = _waiters(_waiter_path(ctx.root, plan), plan)
+        except (ValueError, OSError) as exc:
+            _LOG.warning("Waiting closes for %s are unreadable (%s)", plan, type(exc).__name__)
+            continue
+        if not runs:
+            _LOG.debug("No waiting closes for %s", plan)
+        rows = flipped.intersection(r for run in runs if run["id"] != ctx.run_id for r in run["rows"])
+        if rows:
+            matches[plan] = sorted(rows)
+    if matches and not _launch_continuation(ctx, wake=matches):
+        _LOG.warning("Waiting closes after %s need re-close", ctx.run_id)
+
+
+@dataclass(frozen=True)
+class _Wake:
+    plan: str
+    entry: dict
+    origin: str
+    payer: str
+    continuation: bool
+
+
+def _wake_ready(ctx: JobContext, wake: _Wake) -> bool:
+    """The lookup only locates a close job. Its current verdict and the live plan decide."""
+    if (
+        _plan_rel(ctx) != wake.plan or ctx.record.get("run_id") != ctx.run_id
+        or ctx.withheld_wait or _waiter(ctx) != wake.entry
+        or (_criterion(ctx) or {}).get("status") != "met" or ctx.record.get("falsifier_broken") is not None
+        or _inputs(ctx).get("unlanded")
+    ):
+        return False
+    legs = ctx.record["legs"]
+    if not _waiting_legs(legs) and not (wake.continuation and any(_deferrals(ctx.record, leg) for leg in legs)):
+        return False
+    text = _read(ctx, wake.plan)
+    if not text or _incomplete_rows(ctx, wake.plan, text):
+        return False
+    latest = run_close._load(ctx.root, wake.origin)
+    if not latest or latest.get("run_id") != wake.origin:
+        return False
+    if latest.get("plan_rel") == wake.plan and (
+        latest.get("falsifier_broken") is not None
+        or (latest.get("criterion") or {}).get("status") in {"not_met", "indeterminate"}
+    ):
+        return False
+    records = [ctx.record]
+    if latest.get("plan_rel") == wake.plan:
+        records.append(latest)
+    for record in records:
+        if (_close_engine_run(record) or {}).get("status") not in ("pass", "not_possible", "not_applicable"):
+            return False
+    receipt = _inputs(ctx).get("review_record")
+    if receipt:
+        from coordinator_core.ops.review_stamp import _load_sidecar
+
+        data = _load_sidecar(ctx.root / receipt)
+        if not data or (data.get("criterion") or {}).get("status") != "met":
+            return False
+    stamp = _plan_fm(text).get("review_stamp") or {}
+    return not stamp.get("criterion") or stamp["criterion"].get("status") == "met"
+
+
+def _paid_legs(ctx: JobContext, plan: str, payer: str) -> set[str]:
+    """Share only confirmed payments for this implemented plan. A different baton is still owed."""
+    if payer == ctx.run_id or not _run_name(payer):
+        return set()
+    record = run_close._load(ctx.root, payer)
+    if (not record or record.get("run_id") != payer or record.get("plan_rel") != plan
+            or (record.get("criterion") or {}).get("status") != "met" or record.get("falsifier_broken") is not None):
+        return set()
+    legs = record["legs"]
+    if any(legs.get(k, {}).get("status") != "ran" for k in ("plan-reconciliation", "close-commit")):
+        return set()
+    fm = _plan_fm(_read(ctx, plan) or "")
+    stamp = fm.get("review_stamp") or {}
+    if (fm.get("status") != "implemented" or (stamp.get("criterion") or {}).get("status") != "met"
+            or not record.get("terminal_sha") or stamp.get("terminal_commit_sha") != record["terminal_sha"]):
+        return set()
+    shared = {"review-stamp", "plan-reconciliation", "sizing-ship", "deliverable-cascade", "completion-entry"}
+    if ctx.claimed_batons and set(ctx.claimed_batons) <= set(record.get("claimed_batons") or ()):
+        from coordinator_core.ops.dispatch_emit.run_close_baton_ship import _has_ledger_row, _stamped
+
+        sha = record["terminal_sha"]
+        if all((body := _read(ctx, path)) and _stamped(body, sha) and _has_ledger_row(body, payer, sha)
+               for path in ctx.claimed_batons):
+            shared.add("baton-ship")
+    return {k for k in shared if legs.get(k, {}).get("status") in ("ran", "discharged")}
+
+
+def _wake_plan(origin: JobContext, plan: str, request: dict, started: float) -> None:
+    from contextlib import ExitStack
+
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    path = _waiter_path(origin.root, plan)
+
+    def index_lock():
+        return held_lock(path, timeout=0.1, holder_label="wake lookup")
+
+    with ExitStack() as active:
+        with index_lock():
+            runs, pending = _waiters(path, plan)
+            if not runs:
+                return
+            try:
+                active.enter_context(held_lock(path.with_suffix(".wake"), timeout=0, holder_label="wake closes"))
+            except LockTimeout:
+                if request not in pending:
+                    _write_waiters(path, plan, runs, [*pending, request])
+                return
+
+        last_payer = ""
+        while True:
+            source = request["source"]
+            paid_by = last_payer if last_payer and _paid_legs(origin, plan, last_payer) else request["payer"]
+            catch_up = request.get("resume") == source
+            for entry in runs:
+                rid = entry["id"]
+                if catch_up != (rid == source) or not set(request["rows"]).intersection(entry["rows"]):
+                    continue
+                ctx = JobContext(origin.root, origin.common_dir, rid, (), None)
+                wake = _Wake(plan, entry, source, paid_by, request.get("resume") == rid)
+
+                handed_off = False
+
+                def again(job: JobContext) -> bool:
+                    nonlocal handed_off
+                    handed_off = True
+                    # A continuation takes over this plan, including any queued landings.
+                    active.close()
+                    return _launch_continuation(
+                        replace(origin, run_id=source), wake={plan: request["rows"]}, payer=paid_by, resume=job.run_id,
+                    )
+
+                left = JOB_BUDGET_MS - (time.process_time() - started) * 1000
+                try:
+                    outcome = run_and_continue(ctx, launch=again, wake=wake, budget_ms=max(left, 0.0))
+                except (OSError, ValueError, TypeError) as exc:
+                    _LOG.warning("Waiting close %s unreadable (%s)", rid, type(exc).__name__)
+                    continue
+                if handed_off:
+                    return
+                if outcome and _paid_legs(origin, plan, rid):
+                    last_payer = paid_by = rid
+            with index_lock():
+                runs, pending = _waiters(path, plan)
+                if not pending:
+                    # A new landing must see either an owner that will drain it or a free lock.
+                    active.close()
+                    return
+                request = pending.pop(0)
+                _write_waiters(path, plan, runs, pending)
+
+
+def _wake_waiters(origin: JobContext, plans: dict, payer: str, resume: Optional[str]) -> None:
+    started = time.process_time()
+    for plan, flipped in plans.items():
+        request = {"source": origin.run_id, "rows": flipped, "payer": payer, "resume": resume}
+        try:
+            _wake_plan(origin, plan, request, started)
+        except Exception as exc:  # a re-close can still pay the original legs
+            _LOG.warning("Could not resume waiting closes for %s (%s)", plan, type(exc).__name__)
+
+
 def run_background(
     ctx: JobContext,
     runners: Optional[Mapping[str, Runner]] = None,
     budget_ms: float = JOB_BUDGET_MS,
     cpu_ms: Callable[[], float] = lambda: time.process_time() * 1000.0,
+    wake: Optional[_Wake] = None,
 ) -> dict[str, LegResult]:
     """Pay each owed background leg (``_legs_owed``) in ledger order and record its outcome.
 
@@ -1927,12 +2209,19 @@ def run_background(
         sha = record.get("terminal_sha") if isinstance(record, dict) else None
         if isinstance(sha, str) and sha:
             ctx = replace(ctx, terminal_sha=sha)
-    ctx = replace(ctx, withheld_wait=_withheld_wait(ctx))
+    ctx = replace(ctx, withheld_wait=_withheld_wait(ctx), coded={})
+    paid = set()
+    if wake:
+        if not _wake_ready(ctx, wake):
+            return {}
+        paid = _paid_legs(ctx, wake.plan, wake.payer)
     ran_any = False
     deferred: list[str] = []
     for leg in _legs_owed(ctx, record):
         spent = cpu_ms() - started
-        if ctx.withheld_wait and leg in _WHOLE_PLAN_LEGS and leg != "sizing-ship":
+        if wake and leg in paid:
+            result = LegResult("discharged", f"paid by {wake.payer}")
+        elif ctx.withheld_wait and leg in _WHOLE_PLAN_LEGS and leg != "sizing-ship":
             result = _leg_full("queued", ctx.withheld_wait, ctx)
         elif leg not in UNBUDGETED_LEGS and spent >= budget_ms:
             reason = f"job process time {spent:.0f}ms reached {budget_ms:.0f}ms"
@@ -1960,6 +2249,21 @@ def run_background(
         run_close.record_leg_outcome(ctx.root, ctx.run_id, "close-commit", again.status, again.detail)
     _settle_unqueued_review(ctx, outcomes.get("review-stamp"))
     _release_landed_claims(ctx)
+    plan = _plan_rel(ctx)
+    if plan and ctx.terminal_sha and ((_criterion(ctx) or {}).get("withheld_clauses")
+                                      or _waiting_legs(ctx.record.get("legs") or {})):
+        held = any((r.detail or "").startswith(_PARTIAL_CLOSE) for r in outcomes.values())
+        if held or (outcomes and not deferred):
+            try:
+                if _index_wait(ctx, plan, held) and not deferred:
+                    _catch_up_waiter(ctx, plan)
+            except Exception as exc:
+                _LOG.warning("Waiting close lookup for %s unavailable (%s)", plan, type(exc).__name__)
+    if ctx.coded and commit and commit.status == "ran":
+        try:
+            _schedule_waiters(ctx)
+        except Exception as exc:
+            _LOG.warning("Waiting closes after %s need re-close (%s)", ctx.run_id, type(exc).__name__)
     return outcomes
 
 
@@ -1993,12 +2297,12 @@ def _deferrals(record: Any, leg: str) -> int:
     return int(match.group(1)) if match else 0
 
 
-def _launch_continuation(ctx: JobContext) -> bool:
-    """Detach one new ``close_background.py`` job for the legs this job deferred."""
+def _launch_continuation(ctx: JobContext, **extra: Any) -> bool:
+    """Detach one continuation for deferred legs or newly delivered dependencies."""
     from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 
     engine = Path(__file__).resolve().parents[3]
-    params = json.dumps({"claimed_batons": list(ctx.claimed_batons), "source_memo": ctx.source_memo})
+    params = json.dumps({"claimed_batons": list(ctx.claimed_batons), "source_memo": ctx.source_memo, **extra})
     return spawn_detached(
         str(engine), str(Path(__file__).resolve()), [ctx.run_id, "--root", str(ctx.root), "--params", params]
     )
@@ -2097,7 +2401,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     owner = engine_children.adopt_self_as_owner()
     try:
         params = {**json.loads(args.params), "run_id": args.run_id}
-        run_and_continue(_context(root, resolve_git_common_dir(root), params))
+        ctx = _context(root, resolve_git_common_dir(root), params)
+        if "wake" in params:
+            _wake_waiters(ctx, params["wake"], params.get("payer", ctx.run_id), params.get("resume"))
+        else:
+            run_and_continue(ctx)
     except (ValueError, FileNotFoundError) as exc:
         print(run_close.scrub_detail(f"close.background: {type(exc).__name__}: {exc}"), file=sys.stderr)
         return 1

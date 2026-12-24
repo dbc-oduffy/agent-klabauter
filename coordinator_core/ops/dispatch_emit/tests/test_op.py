@@ -860,7 +860,7 @@ def _named_pipeline_script(tmp_path, monkeypatch, *, served: bool) -> str:
 def test_named_pipeline_emit_opens_with_the_prefetch_stage_on_a_served_repo(tmp_path, monkeypatch):
     script = _named_pipeline_script(tmp_path, monkeypatch, served=True)
     assert script.count("label: 'rag-prefetch'") == 1
-    assert "let _ragBlock = '';" in script
+    assert re.search(r"let _\w+ = '';", script)  # the emitter renames the prefetch block's identifier
 
 
 def test_named_pipeline_emit_on_an_unserved_repo_emits_no_prefetch(tmp_path, monkeypatch):

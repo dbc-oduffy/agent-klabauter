@@ -264,6 +264,11 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "closure_unresolved": "the closure imports names no halted run supplies: landing it ships code whose imports do not resolve",
     "cross_repo_owner_red": "the owner repo's own tests are red or ran none for this footprint: a refire re-derives the same empty home selection, and routing the change would hand the owner EM a red footprint",
     "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
+    # A human answer or act is owed; no engine step supplies it.
+    "needs_context": "a leg lacks context only a human can supply: proceeding guesses it",
+    "incomplete": "a coordination delivery was held, refused or unanswered: continuing claims a message nobody received",
+    "test_relay_hook_denied": "a hook denied the test relay: a refire reproduces the denial, and the permission is the user's",
+    "driver_exited_unstaged": "the fire exited before staging: with no resolvable sizing, abandoning the run is the owner's call",
     # Landed state: the commit stands and cannot be un-landed by a refire.
     "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",
 }

@@ -10,7 +10,9 @@ import pytest
 from coordinator_core.agent_pipe import bridge, contract
 from coordinator_core.ask_spool import drain, record
 from coordinator_core.ask_spool.tests.test_drain_held import Engine, _isolated, _read, gate  # noqa: F401 - fixtures and helpers
-from coordinator_core.ops.workflow_fire import headless, native_route, op
+from coordinator_core.ops.workflow_fire import fire, headless, native_route, op
+
+REAL_DEFAULT_FIRE = drain._default_fire
 
 UUID = "0f6c2b1e-1111-4222-8333-444455556666"
 
@@ -47,7 +49,8 @@ def fired(monkeypatch):
     calls: list = []
     monkeypatch.setattr(headless, "start", lambda *a, **k: calls.append(k) or {"fire_id": "x", "state": "running"})
     monkeypatch.setattr(op, "_fire_authorized", lambda *a, **k: calls.append(a) or {"fire_id": "x", "state": "running"})
-    monkeypatch.setattr(drain, "_default_fire", lambda root, run_id: calls.append(run_id) or {"fire_id": "d", "state": "running"})
+    monkeypatch.setattr(drain, "_default_fire", REAL_DEFAULT_FIRE)
+    monkeypatch.setattr(fire, "fire_workflow", lambda *a, **k: calls.append(k) or {"fire_id": "d", "state": "running"})
     return calls
 
 

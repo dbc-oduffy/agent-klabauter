@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.changelog_ops  # noqa: F401 -- registers changelog.backfill_gaps
+from coordinator_core.testing import git_setup
 from coordinator_core.ipc import dispatch_message
 from coordinator_core.session import touch_record
 from coordinator_core.session_hub_path import session_dir_for
@@ -26,7 +27,7 @@ def _git(repo: Path, *args: str, stamp: str | None = None) -> None:
     env = dict(os.environ)
     if stamp:
         env.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True,
         capture_output=True,

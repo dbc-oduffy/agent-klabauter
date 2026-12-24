@@ -32,12 +32,13 @@ from coordinator_core.ops.promote_shipped_in_flight_stubs import (
     main,
 )
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run(*args, cwd=None, check=True):
-    return subprocess.run(
+    return git_setup.run(
         list(args), cwd=cwd, check=check, capture_output=True, text=True,
         **no_console_creationflags(),
     )

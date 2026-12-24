@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -30,7 +31,7 @@ print(json.dumps({"rc": rc, "asyncio": "asyncio" in sys.modules}))
 
 
 def _git_init(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_creationflags())
 
 
 def _plan(root: Path) -> Path:

@@ -36,13 +36,27 @@ _POLL_SECS = 0.005
 _SCRATCH_KEY = "paths.scratch_root"
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 class DrillRefusal(RuntimeError):
     """A precondition the drill refuses to guess around."""
 
 
 def _bootstrap() -> None:
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
 
 
 def scratch_base() -> Path:
@@ -164,7 +178,7 @@ def kill_worker(pid: int) -> None:
 def spawn_safe_commit(root: Path, env_extra: dict) -> subprocess.Popen:
     env = {**os.environ, **_THREAD_CAPS, **env_extra}
     env.setdefault("COORDINATOR_SESSION_ID", str(uuid.uuid4()))
-    argv = [sys.executable, str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-safe-commit.py"), "kill drill commit", "--", *_PATHS]
+    argv = [_python(), str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-safe-commit.py"), "kill drill commit", "--", *_PATHS]
     return subprocess.Popen(
         argv, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=_NO_WINDOW
     )
@@ -175,7 +189,7 @@ def poll_status(root: Path, key: str, settle_secs: float, *, not_verdict: Option
     answer carries a `land_record.verdict` (other than `not_verdict`) or `settle_secs` pass.
     Returns the last parsed answer."""
     argv = [
-        sys.executable, str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-invoke.py"),
+        _python(), str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-invoke.py"),
         "warm.request_status", json.dumps({"key": key}), "--repo", str(root), "--bare",
     ]
     env = {**os.environ, **_THREAD_CAPS}

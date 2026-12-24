@@ -33,7 +33,7 @@ DLV = "dlv-alpha-aaaaaa"
 NODE = "tests/test_a.py::test_x"
 F = "pkg/shared.py"
 T = "tests/test_new.py"
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -135,22 +135,22 @@ def test_a_commit_of_only_bookkeeping_with_product_withheld_is_not_landed(repo):
 
     assert out.get("committed") is not True, out
     assert out.get("sha") is None, out
-    assert out.get("not_landed") is True, out
+    assert out.get("refused") == "land-not-landed", out
     assert F in out["error"] and T in out["error"], out
     assert out[shared_path_landing.LEDGER_WITHHELD_PRODUCT] == sorted([F, T]), out
     assert {F, T} <= _dirty(repo)
-    assert out["bookkeeping_sha"], out
-    assert _git(repo, "rev-parse", "HEAD").strip() == out["bookkeeping_sha"] != head
-    carried = set(_git(repo, "show", "--name-only", "--format=", out["bookkeeping_sha"]).split())
+    bookkeeping_sha = out["halt_commit"]["sha"]
+    assert bookkeeping_sha != head
+    carried = set(_git(repo, "log", "--name-only", "--format=", f"{head}..HEAD").split())
     assert carried and not carried & {F, T}, carried
 
 
 def test_a_commit_carrying_a_product_path_still_replies_committed(repo):
     token = _declare_run(repo)
 
-    out = _land(repo, token, withhold_paths=[{"path": F, "reason": "em keeps it"}])
+    out = _land(repo, token, withhold_paths=[{"path": T, "reason": "em keeps it"}])
 
     assert out["committed"] is True, out
     assert out["sha"], out
-    assert T in set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
-    assert not out.get("not_landed")
+    assert F in set(_git(repo, "show", "--name-only", "--format=", out["sha"]).split())
+    assert out.get("refused") != "land-not-landed", out

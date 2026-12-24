@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.ops import refusal_brief
 from coordinator_core.ops.dispatch_emit import merge_commit
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -158,6 +159,103 @@ def test_refusal_leaves_head_and_shared_index_unchanged(tmp_path, code):
     assert _index(root) == index
 
 
+_RECORD = ".coordinator-local/invoke-replies/refusal-dispatch.commit_merge.json"
+
+
+def _brief(out: dict) -> dict:
+    """The printed cut of ``out``; fails when the reason or next action did not survive it whole."""
+    printed = refusal_brief.brief(out, _RECORD)
+    # the CLI trims a brief whose size plus newline reaches CEILING_BYTES
+    assert printed is not None and refusal_brief.size(printed) < refusal_brief.CEILING_BYTES - 1, printed
+    assert printed["refused"] == out["refused"], printed
+    assert printed["fact"] == out["reason"], printed
+    assert printed["next"] == out["next"], printed
+    return printed
+
+
+@pytest.mark.parametrize("patch, fact", [
+    ({"expected_head": "abc"}, "expected_head"),
+    ({"message": " "}, "message"),
+    ({"conflicted": ["../x"]}, "conflicted"),
+    ({"resolved_dir": "../outside"}, "../outside"),
+    ({"merge_base": "-x"}, "merge_base"),
+    ({"theirs_ref": "no-such-ref"}, "no-such-ref"),
+])
+def test_bad_params_print_their_own_reason(tmp_path, patch, fact):
+    root, _, params = _build(tmp_path)
+
+    out = _call(root, {**params, **patch})
+
+    assert out["refused"] == "bad-params", out
+    assert fact in _brief(out)["fact"]
+
+
+def test_each_stale_or_unresolved_refusal_prints_reason_and_paths(tmp_path):
+    root, conflicted, params = _build(tmp_path)
+    head = params["expected_head"]
+    parent = _git(["rev-parse", "HEAD~1"], root).strip()
+
+    moved = _brief(_call(root, {**params, "expected_head": parent}))
+    assert head[:12] in moved["fact"] and parent[:12] in moved["fact"]
+
+    changed = _brief(_call(root, {**params, "conflicted": [conflicted[0], "ghost.txt"]}))
+    assert conflicted[1] in changed["fact"] and "ghost.txt" in changed["fact"]
+
+    _write(root, f"resolved/{conflicted[0]}", "<<<<<<< HEAD\n")
+    assert conflicted[0] in _brief(_call(root, params))["fact"]
+
+    (root / "resolved" / conflicted[0]).unlink()
+    assert conflicted[0] in _brief(_call(root, params))["fact"]
+
+
+def test_long_conflict_set_change_prints_whole_with_its_total(tmp_path):
+    root, conflicted, params = _build(tmp_path)
+    ghosts = [f"coordinator_core/ops/dispatch_emit/ghost_{i:02d}.py" for i in range(40)]
+
+    printed = _brief(_call(root, {**params, "conflicted": [*conflicted, *ghosts]}))
+
+    assert ghosts[0] in printed["fact"] and "of 40 shown)" in printed["fact"], printed
+
+
+_RECORDED = ["coordinator_core/contract/mcp-tools.json", "coordinator_core/contract/op-catalog.json",
+             "docs/reference/op-catalog.md"]
+
+
+def test_dirty_target_prints_all_three_recorded_paths():
+    out = merge_commit._refuse_dirty({"unfoldable": _RECORDED, "staged": [], "hunks": {}})
+
+    printed = _brief(out)
+
+    assert all(path in printed["fact"] for path in _RECORDED), printed
+    assert "discard" not in printed["next"]
+
+
+def test_dirty_target_too_long_to_print_names_what_fits_and_the_total():
+    paths = [f"coordinator_core/ops/dispatch_emit/long_module_name_{i:02d}.py" for i in range(40)]
+
+    printed = _brief(merge_commit._refuse_dirty({"unfoldable": paths, "staged": []}))
+
+    assert paths[0] in printed["fact"] and "of 40 shown)" in printed["fact"], printed
+
+
+def test_dirty_target_keeps_its_cause_when_files_were_not_restored():
+    out = merge_commit._refuse_dirty({"unfoldable": ["a.txt"], "staged": []}, ["peer.txt"])
+
+    fact = _brief(out)["fact"]
+
+    assert out["detail"]["restore_skipped"] == ["peer.txt"]
+    assert fact.startswith("cannot merge worktree edits: a.txt") and "not restored: peer.txt" in fact
+
+
+def test_unmergeable_and_staged_read_differently():
+    unfoldable = merge_commit._refuse_dirty({"unfoldable": ["a.txt"], "staged": []})
+    staged = merge_commit._refuse_dirty({"unfoldable": [], "staged": ["a.txt"]})
+
+    assert _brief(unfoldable)["fact"] != _brief(staged)["fact"]
+    assert unfoldable["next"] != staged["next"]
+    assert "staged" in staged["reason"]
+
+
 def test_rule_line_in_a_resolved_file_is_not_a_marker(tmp_path):
     root, conflicted, params = _build(tmp_path)
     _write(root, f"resolved/{conflicted[0]}", "Title\n=======\ntext\n")
@@ -300,6 +398,7 @@ def test_unexpected_staged_path_refuses_with_head_unmoved_and_sync_restored(tmp_
 
     assert out["ok"] is False and out["refused"] == "unexpected-staged", out
     assert out["detail"] == ["extra.txt"]
+    assert "extra.txt" in _brief(out)["fact"]
     assert _head(root) == old
     assert (root / "clean.txt").read_text() == "base\n"
     assert _git(["diff", "--cached", "--name-only", old], root).split() == ["extra.txt"]
@@ -330,6 +429,7 @@ def test_failure_after_the_dirty_fold_restores_the_original_bytes(tmp_path, monk
 
     assert out["ok"] is False, out
     assert out["refused"] == ("head-moved" if failure == "cas-lost" else "unexpected-staged"), out
+    assert ("cannot lock ref" if failure == "cas-lost" else "extra.txt") in _brief(out)["fact"]
     assert _head(root) == old
     assert (root / "clean.txt").read_bytes() == _LOCAL_LAST.encode()
     assert _git(["ls-files", "-s", "clean.txt"], root) == [l for l in index.splitlines(True) if "clean.txt" in l][0]
@@ -355,6 +455,8 @@ def test_restore_never_overwrites_a_peer_edit_made_after_the_fold(tmp_path, monk
     assert _head(root) == old
     assert (root / "clean.txt").read_bytes() == peer.encode()
     assert "clean.txt" in repr(out["detail"]), out
+    fact = _brief(out)["fact"]
+    assert "extra.txt" in fact and "not restored: clean.txt" in fact, fact
 
 
 def test_sync_failure_before_head_moves_leaves_head_and_deletes_untouched(tmp_path, monkeypatch):
@@ -371,6 +473,7 @@ def test_sync_failure_before_head_moves_leaves_head_and_deletes_untouched(tmp_pa
     out = _call(root, params)
 
     assert out["ok"] is False and out["refused"] == "sync-failed", out
+    assert "rm failed" in _brief(out)["fact"]
     assert _head(root) == old
     assert _index(root) == index
     assert all((root / f"gone{i}.txt").exists() for i in range(3))

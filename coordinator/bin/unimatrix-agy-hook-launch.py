@@ -192,9 +192,10 @@ def _start_locked(req, roster, state, conv) -> "str | None":
     env["AGY_LEG_LOG"] = str(state / f"{conv}.log")
     if not router and isinstance(req.get("agyPid"), int) and req["agyPid"] > 0:
         env["AGY_LEG_PARENT_PID"] = str(req["agyPid"])
+    no_console_kw = detach_kwargs()
     p = subprocess.Popen([roster.console_python(), str(HERE / "unimatrix-agy-leg.py"), ep], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         **detach_kwargs())
+                         **no_console_kw)
     if p.poll() is not None:
         return "dead-leg"
     data = {"pid": p.pid, "conversation": conv, "endpoint": ep, "ls_address": ls,

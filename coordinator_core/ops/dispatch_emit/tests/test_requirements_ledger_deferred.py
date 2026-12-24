@@ -20,14 +20,15 @@ DEFER = {
 }
 
 
-@pytest.fixture
-def run(tmp_path):
+def _bound(tmp_path, **sizing):
+    """A run bound to a sizing: `R1` is its ask (or the PM's words, when `sizing` holds some), then two peer revisions."""
     (tmp_path / ".git").mkdir()
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     doc = {
         "schema": "sizing-object", "intent": "build the op", "estimate": {"tshirt": "S", "provisional": True},
         "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
         "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        **sizing,
     }
     (tmp_path / REL).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN, all_of_pm_ask=False)
@@ -35,6 +36,11 @@ def run(tmp_path):
     rl.revise(tmp_path, RUN, verbatim="log each retry", sender="peer-em")
     rl.revise(tmp_path, RUN, verbatim="count each retry", sender="peer-em")
     return tmp_path, tmp_path / RECORD_DIR_ROOT / RUN
+
+
+@pytest.fixture
+def run(tmp_path):
+    return _bound(tmp_path)
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +80,15 @@ def test_a_deferred_item_with_all_three_fields_passes_and_is_listed_open(run) ->
 def test_the_original_ask_is_never_deferred(run) -> None:
     out = rl.judge(_ledger(run), {"items": [{"id": "R1", **DEFER}, {"id": "R2", **MET}, {"id": "R3", **MET}]})
     assert out["pass"] is False and [f["id"] for f in out["failures"]] == ["R1"]
+
+
+def test_the_pms_own_words_cannot_be_deferred(tmp_path) -> None:
+    run = _bound(tmp_path, pm_verbatims=[{"turn": 1, "text": "build the op as I said"}])
+    pm = [i.id for i in _ledger(run).items if i.anchor.startswith("pm_verbatims")]
+    assert pm
+    verdict = {"items": [{"id": i.id, **(DEFER if i.id in pm else MET)} for i in _ledger(run).items]}
+    out = rl.judge(_ledger(run), verdict)
+    assert out["pass"] is False and [f["id"] for f in out["failures"]] == pm
 
 
 def test_an_all_of_pm_ask_run_defers_no_row(run) -> None:

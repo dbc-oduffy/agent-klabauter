@@ -17,7 +17,7 @@ PATH = "t/test_x.py"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     git("config", "user.email", "a@b.c")

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_index, git_state
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_index import parse_index_identity
 from coordinator_core.git.git_state import (
     index_read_cache_scope,
@@ -22,7 +23,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
         cwd=repo, check=True, capture_output=True, creationflags=_NO_WINDOW,
     )

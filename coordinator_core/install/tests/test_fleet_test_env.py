@@ -285,7 +285,8 @@ def test_large_fake_suite_real_probe_collects_within_budget(tmp_path, fake):
     root = _repo(tmp_path, "big", modules=2000)
     fake["set_walk"](("worktree", "big", str(root)))
     fake["responder"] = lambda argv, cwd, timeout: subprocess.run(
-        argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+        argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     start = time.monotonic()
     (item,) = fte.fleet_test_env_items(tmp_path, sys.executable, install=False)

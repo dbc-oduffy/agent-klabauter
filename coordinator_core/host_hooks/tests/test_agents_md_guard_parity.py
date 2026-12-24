@@ -76,6 +76,8 @@ def repo(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
     for name in (*NAMES, "moved.txt"):
         (tmp_path / name).write_text("a\nb\n", encoding="utf-8")
+    for _guard in ("EDITS", "BASH-WRITE"):  # the shipped default is warn; these rows test the operator's strict level
+        monkeypatch.setenv(f"MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-{_guard}", "strict")
     monkeypatch.chdir(tmp_path)
     _repo_root_probe.reset_repo_root_memo()
     yield tmp_path
@@ -119,7 +121,7 @@ def test_a_read_only_shell_command_is_allowed(repo, name, caller, state):
 
 
 @pytest.mark.parametrize("state", SENTINELS)
-def test_a_dispatched_nested_edit_draws_the_same_class_advisory(repo, state):
+def test_a_dispatched_nested_edit_is_denied_for_both_names(repo, state):
     (repo / "sub").mkdir()
     results = {}
     for name in NAMES:
@@ -128,7 +130,7 @@ def test_a_dispatched_nested_edit_draws_the_same_class_advisory(repo, state):
         payload = _payload(repo, name, "dispatched", "edit")
         payload["tool_input"]["file_path"] = str(repo / "sub" / name)
         results[name] = tool_policy.evaluate(payload)
-    assert results["CLAUDE.md"] and not _denied(results["CLAUDE.md"])
+    assert _denied(results["CLAUDE.md"])
     assert _canon(results["AGENTS.md"]) == _canon(results["CLAUDE.md"])
 
 

@@ -50,6 +50,9 @@ def _import_main():
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    if (sys.argv[1:] if argv is None else argv)[:1] in (["--help"], ["-h"]):
+        print("usage: probe-cwd-example-retrieval-repo-relevance.py [-h]\nprint the example-retrieval-repo relevance line for the cwd; always exits 0")
+        return 0
     try:
         op_main = _import_main()
     except (RuntimeError, ImportError) as exc:

@@ -36,6 +36,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.strategic_emit as strategic_emit_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.classification import OpClass, classify
 from coordinator_core.cartography._guard import PathEscapeError, path_guard
 from coordinator_core.ops.strategic.emit_writer import (
@@ -97,7 +98,7 @@ def _make_env(**overrides: str) -> dict[str, str]:
 
 def _init_bare_git_repo(root: Path) -> None:
     """git init a tmp dir so it passes as a repo (path_guard/EmitContext don't require commits)."""
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
 
 
 def _write_canonical(root: Path, content: dict) -> Path:

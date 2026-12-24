@@ -116,7 +116,7 @@ from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
 from coordinator_core.ops.dispatch_emit import grind_stages as stages
 from coordinator_core.ops.dispatch_emit.semantic_search_prevet import PREVET_SEARCH_RULE
 from coordinator_core.distill.prompt_tier import estimate_tokens, over_tier, split_to_tier
-from coordinator_core.ops.dispatch_emit import pm_adjudication, record_paths
+from coordinator_core.ops.dispatch_emit import agent_sidecar, pm_adjudication, record_paths
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.landing_integrity import REVERIFY_INDETERMINATE
 from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import (
@@ -2337,6 +2337,21 @@ _CLOSE_DEFER_JS = (
 )
 
 
+def _data_js(value: Any, *, sort_keys: bool = False) -> str:
+    """`value` as JSON with no padding: a row costs script bytes per separator, and `grind-row check` parses it back."""
+    return json.dumps(value, sort_keys=sort_keys, separators=(",", ":"))
+
+
+def _share_sidecar_head(script: str) -> str:
+    """`script` with the sidecar clause's fixed text, which ends every agent prompt, declared once as `_SCH` ahead of the manifest."""
+    head = _js_string_literal(agent_sidecar._clause_head() + agent_sidecar.SIDECAR_DIR_MARKER_PREFIX)[1:-1]
+    if script.count(head) < 2:
+        return script
+    body = script.replace(f"+ '{head}", "+ _SCH + '").replace(head, "' + _SCH + '")
+    at = body.index("const QUEUE_GRIND_MANIFEST = ")
+    return f"{body[:at]}const _SCH = '{head}';\n{body[at:]}"
+
+
 def _manifest_const(
     manifest: Manifest,
     not_admitted: Sequence[Mapping[str, str]] = (),
@@ -2353,7 +2368,7 @@ def _manifest_const(
     ]
     return (
         "const QUEUE_GRIND_MANIFEST = "
-        + json.dumps(
+        + _data_js(
             {
                 "entries": entries,
                 "digest": manifest.digest,
@@ -2839,24 +2854,24 @@ def compose_grind_script(
     once_per_run_legs: list[str] = []
     lines.append(_manifest_const(manifest, not_admitted, triaged, triage_error))
     lines.append(
-        "const BATCHES = " + json.dumps(batches_const, sort_keys=True) + ";"
+        "const BATCHES = " + _data_js(batches_const, sort_keys=True) + ";"
     )
     batch_rows = {r for b in batches_const for r in b["rows"]}
     sibling_verify_node = sibling_verify_node_of(routing_table, size_fix_target)
     lines.append(
-        "const CLUSTER_RANKS = " + json.dumps({r: k for r, k in sorted(clusters.items()) if r in batch_rows}) + ";\n"
-        "const CLUSTER_HOLD_RANKS = " + json.dumps(sorted(hold_ranks) if sibling_verify_node else []) + ";\n"
+        "const CLUSTER_RANKS = " + _data_js({r: k for r, k in sorted(clusters.items()) if r in batch_rows}) + ";\n"
+        "const CLUSTER_HOLD_RANKS = " + _data_js(sorted(hold_ranks) if sibling_verify_node else []) + ";\n"
         "const SIBLING_VERIFY_NODE = " + json.dumps(sibling_verify_node) + ";"
     )
     lines.append(
-        "const ROUTING = " + json.dumps(routing_table, sort_keys=True) + ";"
+        "const ROUTING = " + _data_js(routing_table, sort_keys=True) + ";"
     )
     lines.append(f"const TRIAGE_NODE_ID = {_js_string_literal(triage_node_id)};")
     lines.append(f"const PLAN_WEIGHT_FLOOR_RANK = {_PLAN_WEIGHT_FLOOR_RANK};")
     lines.append(f"const MAX_SPLIT_ITEMS = {MAX_SPLIT_ITEMS};")
     lines.append(f"const RETIRE_VERDICTS = {json.dumps(sorted(vocab.RETIRE_VERDICTS))};")
     lines.append(f"const SIZE_FIX_TARGET = {json.dumps(size_fix_target)};")
-    lines.append(f"const SIZE_FIX_ENTRIES = {json.dumps(triage_fix_entries(routing_table, triage_node_id), sort_keys=True)};")
+    lines.append(f"const SIZE_FIX_ENTRIES = {_data_js(triage_fix_entries(routing_table, triage_node_id), sort_keys=True)};")
     lines.append(_MUTEX_HELPERS)
     lines.append(_ROUTING_HELPERS)
 
@@ -2903,15 +2918,15 @@ def compose_grind_script(
         preamble_expr = "PREAMBLE"
     lines.append(f"const APPETITE_NAME = {_js_string_literal(str(appetite))};")
     lines.append(
-        f"const RESOLVED_KNOBS = {json.dumps({k: v for k, v in knobs.items() if k != 'appetite'}, sort_keys=True)};"
+        f"const RESOLVED_KNOBS = {_data_js({k: v for k, v in knobs.items() if k != 'appetite'}, sort_keys=True)};"
     )
     stage_models_field = ""
     if stage_models:
-        lines.append(f"const STAGE_MODELS_USED = {json.dumps(dict(stage_models), sort_keys=True)};")
+        lines.append(f"const STAGE_MODELS_USED = {_data_js(dict(stage_models), sort_keys=True)};")
         stage_models_field = "stage_models: STAGE_MODELS_USED, "
     lines.append(f"const MANIFEST_DIGEST = {_js_string_literal(manifest.digest)};")
-    lines.append("const TRIAGE_DEPTH_BY_KEY = " + json.dumps(triage_depth_by_key, sort_keys=True) + ";")
-    lines.append("const VERIFY_SPEC = " + json.dumps(verify_spec_by_node, sort_keys=True) + ";")
+    lines.append("const TRIAGE_DEPTH_BY_KEY = " + _data_js(triage_depth_by_key, sort_keys=True) + ";")
+    lines.append("const VERIFY_SPEC = " + _data_js(verify_spec_by_node, sort_keys=True) + ";")
     lines.append("const VERIFY_PRE_FIX = " + json.dumps(pre_fix_nodes) + ";")
     lines.append("const SELF_TARGET_REFUSED_PROFILES = " + json.dumps(sorted(SELF_TARGET_REFUSED_PROFILES)) + ";")
     lines.append("const NEVER_SPLIT_PROFILES = " + json.dumps(sorted(NEVER_SPLIT_PROFILES)) + ";")
@@ -3860,4 +3875,4 @@ def compose_grind_script(
             row_total_tokens=ROW_TOTAL_TOKENS * len(manifest.entries),
         ),
     )
-    return "\n\n".join(lines) + "\n"
+    return _share_sidecar_head("\n\n".join(lines) + "\n")

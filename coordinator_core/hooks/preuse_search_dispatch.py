@@ -296,6 +296,12 @@ def _chain(params: dict) -> dict:
     if tool_name == "Read":
         return no_advisory()
 
+    if isinstance(agent_id, str) and agent_id:
+        from coordinator_core.hooks.guard_engine_corpus_only import is_marked
+
+        if is_marked(params):
+            return no_advisory()
+
     search_root = _search_root(params, tool_input)
     check_deadline("index_detect")
     with leg("index_detect"):

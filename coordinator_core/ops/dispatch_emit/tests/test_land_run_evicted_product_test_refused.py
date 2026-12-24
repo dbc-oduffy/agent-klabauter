@@ -8,6 +8,7 @@ from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo as product_repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -38,15 +39,21 @@ def _seed(repo, *rels: str) -> None:
     prod._git(["commit", "-q", "-m", "seed pk"], repo)
 
 
+def _own(repo, rel: str, text: str) -> None:
+    (repo / rel).unlink(missing_ok=True)  # trap: a journaled insert at line 1 cannot replay; journal a whole write
+    journaled_write(repo, prod.RUN, rel, text)
+    prod._author(repo, rel, text)
+
+
 def _withhold(path: str, on: bool, reason: str = "parked") -> dict:
     return {"withhold_paths": [{"path": path, "reason": reason}]} if on else {}
 
 
 def _product_run(repo, product: str, mod: str, *, withhold: bool) -> dict:
     _seed(repo, product, "pk/tests/test_it.py")
-    prod._author(repo, product, NEW)
-    prod._author(repo, "pk/tests/test_it.py", TEST_READS_OLD.format(mod=mod))
-    prod._author(repo, "pk/other.py", "x = 2\n")
+    _own(repo, product, NEW)
+    _own(repo, "pk/tests/test_it.py", TEST_READS_OLD.format(mod=mod))
+    _own(repo, "pk/other.py", "x = 2\n")
     prod._declare(repo, product, "pk/tests/test_it.py", "pk/other.py")
     prod._record_dir(repo)
     return prod._land(repo, inline_review=reviewed(), **_withhold(product, withhold))
@@ -76,8 +83,8 @@ def _helper_run(repo, *, withhold: bool, heads: list | None = None, reason: str 
     _seed(repo, "pk/tests/support.py", "pk/tests/test_it.py")
     if heads is not None:
         heads.append(_head(repo))
-    prod._author(repo, "pk/tests/support.py", NEW)
-    prod._author(repo, "pk/tests/test_it.py", HELPER_TEST)
+    _own(repo, "pk/tests/support.py", NEW)
+    _own(repo, "pk/tests/test_it.py", HELPER_TEST)
     prod._declare(repo, "pk/tests/support.py", "pk/tests/test_it.py")
     prod._record_dir(repo)
     return prod._land(repo, inline_review=reviewed(), **_withhold("pk/tests/support.py", withhold, reason))
@@ -92,7 +99,7 @@ def test_a_landed_test_importing_an_evicted_own_path_is_refused_naming_it(produc
     assert out["paths"] == ["pk/tests/support.py"], out
     assert "pk/tests/support.py" in out["error"] and "pk/tests/test_it.py" in out["error"], out
     assert {e["path"] for e in out["integrity"]} == {"pk/tests/test_it.py"}, out
-    assert _head(product_repo) == heads[0]
+    assert head_before_record_commits(product_repo) == heads[0]
 
 
 def test_the_same_import_lands_when_the_own_path_lands_with_it(product_repo) -> None:

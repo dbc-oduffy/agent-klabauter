@@ -22,7 +22,7 @@ import uuid
 
 import pytest
 
-from coordinator_core.warm import election
+from coordinator_core.warm import client, election
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipes and tokens")
 
@@ -43,8 +43,15 @@ def _with_logon_sid(extra: list[str]) -> list[str]:
     return _BASE_RESTRICTING + extra + [logon_sid]
 
 
-def _open_pipe_as_restricted_token(pipe: str, restricting_sids: list[str], flags: int) -> int:
-    """Return 0 if the pipe opened under the restricted token, else the Win32 error."""
+_ADD_INSTANCE = "add-instance"
+_PYTHON_OPEN = "python-open"
+
+
+def _open_pipe_as_restricted_token(
+    pipe: str, restricting_sids: list[str], flags: int, access: "int | str" = _GENERIC_READ_WRITE
+) -> int:
+    """Return 0 if the pipe opened (or, for `_ADD_INSTANCE`, took another server
+    instance) under the restricted token, else the Win32 error."""
     import ctypes
     from ctypes import wintypes
 
@@ -61,6 +68,8 @@ def _open_pipe_as_restricted_token(pipe: str, restricting_sids: list[str], flags
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
         wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
     ]
+    k32.CreateNamedPipeW.restype = ctypes.c_void_p
+    k32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR] + [wintypes.DWORD] * 6 + [ctypes.c_void_p]
     adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
     adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
     adv.CreateRestrictedToken.argtypes = [
@@ -90,7 +99,18 @@ def _open_pipe_as_restricted_token(pipe: str, restricting_sids: list[str], flags
             result.append(ctypes.get_last_error() or -1)
             return
         try:
-            h = k32.CreateFileW(pipe, _GENERIC_READ_WRITE, 0, None, _OPEN_EXISTING, 0, None)
+            if access == _PYTHON_OPEN:
+                try:
+                    with open(pipe, "r+b") as fh:
+                        fh.write(b"old client\n")
+                    result.append(0)
+                except OSError as exc:
+                    result.append(exc.errno or -1)
+                return
+            if access == _ADD_INSTANCE:
+                h = k32.CreateNamedPipeW(pipe, 3, 0, 255, 4096, 4096, 0, None)
+            else:
+                h = k32.CreateFileW(pipe, access, 0, None, _OPEN_EXISTING, 0, None)
             if h in (None, ctypes.c_void_p(-1).value):
                 result.append(ctypes.get_last_error())
             else:
@@ -129,6 +149,58 @@ def test_restricted_token_opens_the_election_pipe(extra_sids, flags):
         _winapi.CloseHandle(handle)
 
 
+_SHAPES = pytest.mark.parametrize(
+    "extra_sids,flags",
+    [(["S-1-5-12"], 0), (["S-1-5-33"], _WRITE_RESTRICTED)],
+    ids=["restricted-code", "write-restricted"],
+)
+
+
+@_SHAPES
+def test_restricted_token_opens_the_pipe_with_the_clients_access(extra_sids, flags):
+    import _winapi
+
+    name = election.pipe_name(uuid.uuid4().hex)
+    handle = election.elect(name)
+    try:
+        access = client._PIPE_OPEN_ACCESS
+        assert _open_pipe_as_restricted_token(name, _with_logon_sid(extra_sids), flags, access) == 0
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+@_SHAPES
+def test_a_release_3_1_python_client_still_sends_under_a_restricted_token(extra_sids, flags):
+    """Clients and bridges installed before the narrower right use `open(pipe, "r+b")`, which asks
+    for GENERIC_WRITE."""
+    import _winapi
+
+    name = election.pipe_name(uuid.uuid4().hex)
+    handle = election.elect(name)
+    try:
+        assert _open_pipe_as_restricted_token(name, _with_logon_sid(extra_sids), flags, _PYTHON_OPEN) == 0
+        assert _winapi.ReadFile(handle, 64)[0] == b"old client\n"
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+@_SHAPES
+@pytest.mark.parametrize("right,expected", [(None, 5), ("FRFW", 0)], ids=["shipped", "control-3.1"])
+def test_restricted_token_cannot_add_a_pipe_instance(monkeypatch, right, expected, extra_sids, flags):
+    """The control is release 3.1's right: under it a sandboxed process of the
+    owner could answer the engine's callers."""
+    import _winapi
+
+    if right:
+        monkeypatch.setattr(election, "_PIPE_CLIENT_RIGHTS", right)
+    name = election.pipe_name(uuid.uuid4().hex)
+    handle = election.elect(name)
+    try:
+        assert _open_pipe_as_restricted_token(name, _with_logon_sid(extra_sids), flags, _ADD_INSTANCE) == expected
+    finally:
+        _winapi.CloseHandle(handle)
+
+
 def test_restricted_token_is_denied_by_the_base_dacl(monkeypatch):
     import _winapi
 
@@ -136,7 +208,7 @@ def test_restricted_token_is_denied_by_the_base_dacl(monkeypatch):
     monkeypatch.setattr(
         election,
         "_pipe_sddl",
-        lambda sid, logon_sid=None, extra_sids=(): f"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})",
+        lambda sid, logon_sid=None: f"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})",
     )
     name = election.pipe_name(uuid.uuid4().hex)
     handle = election.elect(name)
@@ -148,50 +220,21 @@ def test_restricted_token_is_denied_by_the_base_dacl(monkeypatch):
 
 # Stand-in for an engine owned by another account: the pipe is elected with a
 # foreign owner SID and no logon ACE, so the test process's own user SID is a
-# non-owner caller admitted only through extra_sids (the sandbox-principal ACE).
+# non-owner caller.
 _FOREIGN_OWNER = "S-1-5-21-1-2-3-1001"
 
 
-def _elect_foreign_owned_pipe(monkeypatch, extra_sids):
-    name = election.pipe_name(uuid.uuid4().hex, user_sid=_FOREIGN_OWNER)
+@pytest.mark.parametrize("listed", [True, False], ids=["sandbox-principal", "unlisted"])
+def test_an_account_that_is_not_the_owner_is_refused(monkeypatch, listed):
+    """Being a configured sandbox principal opens no pipe (APM ruling 2026-12-23: PM-only)."""
+    import _winapi
+
+    own = election.current_user_sid()
     monkeypatch.setattr(election, "current_logon_sid", lambda: None)
-    monkeypatch.setattr(election, "sandbox_principal_sids", lambda: tuple(extra_sids))
-    return name, election.elect(name, user_sid=_FOREIGN_OWNER)
-
-
-def test_restricted_token_whose_user_sid_is_in_extra_sids_opens_the_pipe(monkeypatch):
-    import _winapi
-
-    own = election.current_user_sid()
-    name, handle = _elect_foreign_owned_pipe(monkeypatch, [own])
-    try:
-        assert _open_pipe_as_restricted_token(name, _BASE_RESTRICTING + [own], 0) == 0
-    finally:
-        _winapi.CloseHandle(handle)
-
-
-def test_restricted_token_whose_user_sid_is_not_in_extra_sids_is_refused(monkeypatch):
-    import _winapi
-
-    own = election.current_user_sid()
-    name, handle = _elect_foreign_owned_pipe(monkeypatch, ["S-1-5-21-1-2-3-1006"])
+    monkeypatch.setattr(election, "sandbox_principal_sids", lambda: (own,) if listed else ())
+    name = election.pipe_name(uuid.uuid4().hex, user_sid=_FOREIGN_OWNER)
+    handle = election.elect(name, user_sid=_FOREIGN_OWNER)
     try:
         assert _open_pipe_as_restricted_token(name, _BASE_RESTRICTING + [own], 0) == 5
-    finally:
-        _winapi.CloseHandle(handle)
-
-
-def test_restricted_token_without_sandbox_user_in_restricting_set_is_refused_even_when_user_admitted(monkeypatch):
-    """An admitted user SID is not enough: the restricting-SID pass needs an
-    ACE too. The owner's logon ACE cannot serve a sandbox user (a different
-    logon session), so a sandbox token restricted to Everyone/Users/its logon
-    SID only is refused; one whose restricting set carries a SID in the DACL
-    (its user or an admitted group) passes."""
-    import _winapi
-
-    own = election.current_user_sid()
-    name, handle = _elect_foreign_owned_pipe(monkeypatch, [own])
-    try:
-        assert _open_pipe_as_restricted_token(name, _BASE_RESTRICTING, 0) == 5
     finally:
         _winapi.CloseHandle(handle)

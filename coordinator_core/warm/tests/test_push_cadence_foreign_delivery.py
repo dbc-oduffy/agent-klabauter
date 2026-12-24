@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.ceremony.git_native import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import push_cadence
 from pathlib import Path
 
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

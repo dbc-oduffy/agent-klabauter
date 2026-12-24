@@ -159,6 +159,23 @@ def test_untracked_import_walk_skips_a_foreign_module(repo) -> None:
     assert cov._untracked_imports(repo, [mine], tracked, owned, lambda rel: rel == helper) == []
 
 
+def test_untracked_import_walk_asks_for_the_owner_of_existing_files_only_and_once(repo) -> None:
+    """The owner probe reads the run records: asked for every stdlib name under every anchor, one overlay build took over 270s."""
+    helper = "tests/helper_mod.py"
+    _write(repo, helper)
+    seeds = [f"tests/deep/er/test_{i}.py" for i in range(3)]
+    for seed in seeds:
+        _write(repo, seed, "import os\nimport json\nfrom pathlib import Path\nimport helper_mod\n")
+    asked: list = []
+
+    def skip(rel: str) -> bool:
+        asked.append(rel)
+        return True
+
+    assert cov._untracked_imports(repo, seeds, frozenset(), cov._AnyPath(), skip) == []
+    assert asked == [helper]
+
+
 def test_importer_scan_drops_a_foreign_hit(repo, monkeypatch) -> None:
     seeds = (TRACKED_TEST,)
     hits = f"{LIVE_TEST}\0coordinator_core/ops/dispatch_emit/tests/test_other.py\0"
@@ -254,11 +271,9 @@ def test_test_leg_keeps_a_sibling_claimed_test_the_run_itself_touched(repo, monk
 
 def test_mirror_closure_leaves_out_a_parked_package_and_names_it(repo, monkeypatch) -> None:
     _parked(repo, PARKED, [PARKED_MOD, PARKED_INIT])
-    prepared: dict = {}
     monkeypatch.setattr(tlr, "_dirty_closure", lambda root, overlay, **kw: [PARKED_MOD, PARKED_INIT, "coordinator_core/ops/dispatch_emit/own_helper.py"])
-    monkeypatch.setattr(cov, "_prepare", lambda root, mroot, sha, leg, overlay, closure, overrides: prepared.setdefault("overlay", list(overlay)) and Path(root))
     found: dict = {}
     carried: list = []
     tlr._prepare_live(repo, repo, "a" * 40, [MY_SOURCE], None, carried, run_id=ME, foreign_found=found)
-    assert prepared["overlay"] == [MY_SOURCE, "coordinator_core/ops/dispatch_emit/own_helper.py"]
+    assert carried == ["coordinator_core/ops/dispatch_emit/own_helper.py"]
     assert set(found) == {PARKED_MOD, PARKED_INIT}

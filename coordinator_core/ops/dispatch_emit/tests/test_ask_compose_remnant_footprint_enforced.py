@@ -10,6 +10,7 @@ import os
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ledger_recovery as lr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
     RUN,
@@ -110,7 +111,7 @@ def _git_repo(root) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True,
             **no_console_creationflags(),
         )

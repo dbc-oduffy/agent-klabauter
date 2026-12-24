@@ -84,6 +84,7 @@ def _roster_names(router, tmp_path, monkeypatch, entries):
     fake.external_codex_sendable = router.Router.external_codex_sendable.__get__(fake)
     fake._host_session_snapshot = router.Router._host_session_snapshot.__get__(fake)
     fake._session_rows = lambda: entries
+    fake._cycle_rows = lambda: [dict(row) for row in entries]
     fake._minted_rows = router.Router._minted_rows.__get__(fake)
     names, rows = router.Router.roster_rows.__get__(fake)("cli")
     return names, rows

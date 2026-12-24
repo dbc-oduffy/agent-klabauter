@@ -14,6 +14,10 @@ no ceiling — engine runs are never capped by default — and rows past a named
 denies. `targets` names no suite tier and carries no Tier-U decision: verification runs through the
 targeted test runner, so no grant record is ever written here.
 
+A submission whose every named target is declined is denied, listing each declined row and its reason; no
+run token is minted. Like every deny here, the op resolves it at the guard-level point, so at `log` level the
+caller gets a clipped one-line advisory and the call runs unrewritten.
+
 Negative spec: never launches a process — the harness runs the rewritten call. Never writes a Tier-U grant.
 Never denies a Workflow call that does not name the stub. Never runs on main, the default branch or a
 detached HEAD.
@@ -71,7 +75,7 @@ def is_submission(payload: Mapping[str, Any]) -> bool:
 
 
 def _refuse(text: str) -> dict:
-    return deny("PreToolUse", f"{text}\nInstead: Submit shape: Workflow({{name: \"{SUBMIT_NAME}\", {_ARGS_SHAPE}}}).")
+    return deny("PreToolUse", f"{text}\nInstead: Submit shape: `Workflow({{name: \"{SUBMIT_NAME}\", {_ARGS_SHAPE}}})`.")
 
 
 def _check_args(args: Any) -> tuple[Optional[dict], Optional[str]]:
@@ -341,6 +345,20 @@ def _not_run_line(accounts: list) -> str:
         return ""
     named = "; ".join(dict.fromkeys(f"{a.row_id or a.nodeid} ({a.reason})" for a in rest))
     return f"{len(rest)} of {len(accounts)} targets not run: {named}."
+
+
+def _all_declined_text(accounts: list, decisions_rel: str) -> str:
+    """The refusal for a submission whose every named target was declined, else "" (no accounts, or any
+    target admitted, carried or dropped)."""
+    if not accounts or any(a.disposition != "declined" for a in accounts):
+        return ""
+    listed = "\n".join(dict.fromkeys(f"- {a.row_id} ({a.reason})" for a in accounts))
+    # Trap: the guard-level advisory clips this text, so the full list's path goes in the first line.
+    return (
+        f"No target was run: every named target ({len(accounts)}) was declined (all of them: {decisions_rel}).\n"
+        f"{listed}\n"
+        "Instead: fix what each reason names, then submit again. The rows stay in the backlog."
+    )
 
 
 def _write_decisions(
@@ -793,12 +811,6 @@ def _evaluate_body(
         detail = result.get("findings") if isinstance(result, dict) else result
         return _refuse(f"The engine emitted no run: {detail}")
 
-    try:
-        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import mint_run_parent
-
-        mint_run_parent(root, stamp, label="bug-blitz")
-    except (OSError, ValueError):
-        pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
     selection = _read_selection(Path(script))
     depth = int(continuation.get("depth") or 0) + 1 if continuation is not None else 0
     record = _carry_record(
@@ -819,7 +831,18 @@ def _evaluate_body(
         )
     except OSError as exc:
         return _refuse(f"decisions.json not written: {exc}")
+    decisions_rel = (Path(blitz_script_rel(stamp)).parent / DECISIONS_FILE).as_posix()
+    nothing_to_run = _all_declined_text(accounts, decisions_rel)
+    if nothing_to_run:
+        rulings_line = _rulings_line(applied, unmatched, bool(rulings))
+        return deny("PreToolUse", "\n".join(part for part in (nothing_to_run, rulings_line) if part))
 
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import mint_run_parent
+
+        mint_run_parent(root, stamp, label="bug-blitz")
+    except (OSError, ValueError):
+        pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
     fire_args = {
         "run_stamp": stamp,
         "script_path": str(script),

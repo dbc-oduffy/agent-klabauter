@@ -277,7 +277,7 @@ def test_admit_raising_is_a_shortage_not_a_crash(monkeypatch: pytest.MonkeyPatch
         assert sa.holder_for(["res"]) is None
 
 
-SHARE_MB = suite_mutex.SUITE_SHARE_GIB * 1024.0
+SHARE_MB = float(sa.UNKNOWN_RUN_RAM_MB)
 
 
 def _slots(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
@@ -308,7 +308,7 @@ def test_unmeasured_runs_overlap_up_to_the_slot_count(monkeypatch: pytest.Monkey
 def test_second_unmeasured_run_short_on_ram_is_refused_holding_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     _stamp()
     _slots(monkeypatch, 3)
-    _free_ram(monkeypatch, 20000.0)
+    _free_ram(monkeypatch, 8000.0)
     with _unmeasured("a", "r1") as first:
         assert first.admitted
         with _unmeasured("b", "r2") as second:
@@ -324,6 +324,30 @@ def test_lone_unmeasured_run_below_one_share_books_half_the_free_ram(monkeypatch
     with _unmeasured("a", "r1") as got:
         assert got.admitted
         assert capacity_admit.read_booked()[0]["ram_mb"] == 3000.0
+
+
+def test_lone_unmeasured_run_never_books_more_than_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A booking beside it makes the first try fail; half the free RAM would then block every other build."""
+    _stamp()
+    monkeypatch.setattr(sa, "_live_free_ram_mb", lambda: 16000.0)
+    capacity_admit.admit(
+        "build", "build", {"box_id": sa._local_sample().get("box_id"), "ram_avail_mb": 1e15}, None,
+        declared={"ram_mb": 12000.0}, pid=os.getpid(), owner_sid="b",
+    )
+    with _unmeasured("a", "r1") as got:
+        assert got.admitted
+        assert {r["run"]: r["ram_mb"] for r in capacity_admit.read_booked() if r["run"] != "build"}.popitem()[1] == SHARE_MB
+
+
+def test_unmeasured_run_books_the_largest_peak_of_its_own_worktree(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _free_ram(monkeypatch, 64000.0)
+    job_peaks.record("suite:r1:small", {"ram_mb": 900.0})
+    job_peaks.record("suite:r1:other", {"ram_mb": 17000.0})
+    job_peaks.record("suite:r10:other", {"ram_mb": 30000.0})
+    with _unmeasured("a", "r1") as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 17000.0
 
 
 def test_lone_run_fallback_ignores_scoped_bookings_but_not_broad_ones(
@@ -344,7 +368,7 @@ def test_lone_run_fallback_ignores_scoped_bookings_but_not_broad_ones(
             assert not beside_broad.admitted and beside_broad.wait["short"][0]["resource"] == "ram"
 
 
-def test_unreadable_free_ram_admits_only_a_lone_run_at_the_full_share(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unreadable_free_ram_admits_only_a_lone_run_at_the_default_share(monkeypatch: pytest.MonkeyPatch) -> None:
     _stamp()
     _measure()
     _free_ram(monkeypatch, None)

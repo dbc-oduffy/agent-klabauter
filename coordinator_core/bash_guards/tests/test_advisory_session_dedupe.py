@@ -892,7 +892,8 @@ class TestSpawnAdvisoryIsOneLineOncePerSession:
     def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
         return dispatch.evaluate_payload_json(
-            json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path)))
+            json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path))),
+            host_is_windows=True,  # the plumbing advisory is a Windows-only cost
         )
 
     def test_first_fire_is_one_line_second_fire_is_zero_bytes(

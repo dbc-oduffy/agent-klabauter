@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet.memo_reconcile_outbox import _memo_reconcile_outbox
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -25,7 +26,7 @@ def repo(tmp_path: Path) -> Path:
     root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(root), capture_output=True, check=True, **_NO_CONSOLE
         )
 
@@ -52,7 +53,7 @@ def _archive(root: Path, name: str) -> Path:
 
 def _commit(root: Path, relpath: str) -> None:
     for args in (("add", "--", relpath), ("commit", "-m", f"receipt: {relpath}")):
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(root), capture_output=True, check=True, **_NO_CONSOLE
         )
 

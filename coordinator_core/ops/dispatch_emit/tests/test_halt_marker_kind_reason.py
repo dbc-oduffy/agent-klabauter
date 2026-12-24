@@ -58,7 +58,10 @@ def test_unknown_kind_names_the_stage() -> None:
 def test_a_marker_carries_the_resume_command_halt_pauses_reads(repo: Path) -> None:
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
+    rel = "state/sizings/s.yaml"
+    (repo / "state" / "sizings").mkdir(parents=True)
+    (repo / rel).write_text("schema: sizing-object\n", encoding="utf-8")
     rd = record_dir(repo, RUN)
-    halted_run.write_halt_marker(rd, halted="ledger-check", sizing_rel=None, marker_only=True)
+    halted_run.write_halt_marker(rd, halted="usage_limit", sizing_rel=rel, marker_only=True)
     marker = halted_run.read_strict(rd)
     assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)

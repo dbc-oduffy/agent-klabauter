@@ -63,7 +63,7 @@ def test_halt_is_guarded_by_the_row_local_token():
     script = _compose()
     assert emit._ROW_LOCAL_BLOCK_JS_RE in script
     assert (
-        f"({emit._STOP_RULE_JS_RE}.test(_text) && !{emit._ROW_LOCAL_BLOCK_JS_RE}.test(_text))"
+        f"({emit._STOP_RULE_JS_RE}.test(_hd) && !{emit._ROW_LOCAL_BLOCK_JS_RE}.test(_hd))"
         in script
     )
 
@@ -203,9 +203,9 @@ def test_ordinary_ask_retry_names_extra_path_only_for_the_blocked_row():
     script = compose_ask()
     # Reuse the actual prompt and its literal pool from the ordinary ask composer.
     declarations = [line for line in script.splitlines() if line.lstrip().startswith(
-        ("const _PF", "const _agentHead =", "const _rowPrompt =", "const _briefPrecedenceTail =")
+        ("const _PF", "const _BB", "const _SCH", "const _SJ", "const _RX", "const _agentHead =", "const _rowPrompt =", "const _xsRowPrompt =", "const _briefPrecedenceTail =")
     )]
-    builder = "const _agentDefsClause = () => '';\n" + "\n".join(declarations)
+    builder = "const _agentDefsClause = () => ''; const _gate = { arm: 'm_plus' };\n" + "\n".join(declarations)
     rows = _ROW + "_rows.B = _runRow('B', [_rows.A], null, run('B'), {paths:['b.py']});"
     path = "pkg/helper.py"
     out = _go({"A": [_BLOCK % path, "DONE: a"], "B": ["DONE: b"]}, rows,

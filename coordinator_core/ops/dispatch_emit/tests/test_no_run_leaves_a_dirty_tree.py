@@ -331,9 +331,10 @@ def test_a_review_written_file_outside_every_declared_path_is_committed_or_named
             line[3:] for line in _git(["status", "--porcelain", "--untracked-files=all"], repo).splitlines()
             if line and not run_artifacts.is_run_state(line[3:])
         }
-        assert REVIEW_FILE not in tree_dirty, (tree_dirty, reply)
+        assert REVIEW_FILE in tree_dirty, (tree_dirty, reply)  # parked: recorded, the tree keeps its copy
         index = json.loads((repo / RECORD_DIR_ROOT / RUN / "evicted.json").read_text(encoding="utf-8"))
-        assert REVIEW_FILE in index, index
+        blob = repo / RECORD_DIR_ROOT / RUN / "withheld-blobs" / index[REVIEW_FILE]["blob"]
+        assert blob.read_bytes() == (repo / REVIEW_FILE).read_bytes()
 
 
 def test_a_review_write_stays_unclaimed_while_another_run_holds_the_session(repo):
@@ -361,7 +362,7 @@ def test_the_review_edit_oracle_goes_red_when_the_source_cannot_see_the_touch_re
     assert _git(["status", "--porcelain", "--untracked-files=all", "--", REVIEW_FILE], repo).strip()
 
 
-def test_the_composed_halt_call_still_carries_the_plan_and_doc_paths(monkeypatch):
+def test_the_composed_halt_call_still_carries_the_plan_and_doc_paths(monkeypatch, readable_compose):
     from coordinator_core.ops.dispatch_emit import ask_compose
     from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
@@ -444,11 +445,19 @@ def _assert_parked_and_peer_dirty(root: Path, rec: str, run_paths: tuple[str, st
     from coordinator_core.ops.dispatch_emit import halt_tree_evict
 
     dirty = {line[3:] for line in _git(["status", "--porcelain", "-uall"], root).splitlines()}
-    assert not dirty & set(run_paths), dirty
-    index = json.loads((root / rec / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
-    assert set(run_paths) <= set(index), index
+    # Parking records the bytes and leaves the tree's own copy unlanded. Compared by content: a same-size
+    # edit can read clean to ``git status`` when the index stat is fresh.
     for path in run_paths:
-        assert (root / rec / halt_tree_evict.BLOBS_DIR / index[path]["blob"]).is_file()
+        sha = _git(["hash-object", path], root).strip()
+        assert sha not in _git(["ls-tree", "HEAD", "--", path], root), path
+    # A path is parked (``evicted.json``) or already on record as the run's own delta.
+    index = json.loads((root / rec / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
+    delta_file = root / rec / "withheld-own-delta.json"
+    delta = json.loads(delta_file.read_text(encoding="utf-8"))["paths"] if delta_file.is_file() else {}
+    for path in run_paths:
+        entry = index.get(path) or delta[path]
+        assert entry["blob"] == _git(["hash-object", path], root).strip(), path
+    assert not set(_git(["log", "--name-only", "--format="], root).splitlines()) & {run_paths[1]}
     assert {_PEER, unnamed} <= dirty, dirty
     assert (root / _PEER).read_text(encoding="utf-8") == "PEER = 1\n"
 
@@ -479,7 +488,8 @@ def test_a_land_run_halt_parks_the_unfinished_chunks_importable_write(halt_repo)
         "script_path": "run.mjs", "run_id": stage.RUN, HALTED_RECORD_PARAM: stage.LEDGER, "incomplete_chunks": ["C2"],
     })
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert set(out["evicted"]) <= set(run_paths) and out["evicted"], out
     _assert_parked_and_peer_dirty(halt_repo, rec, run_paths, unnamed)
 
 

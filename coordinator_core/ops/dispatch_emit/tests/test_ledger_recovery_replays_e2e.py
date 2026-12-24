@@ -55,7 +55,7 @@ _DISK = {
     "run_dir": "d", "plan_id": "p", "rows": _ROWS, "review_declared_paths": [p for r in _ROWS for p in r["writes"]],
     "test_targets": [], "marker_path": "m", "head_sha": "c" * 40,
 }
-_R5_MET = {"id": "R5", "status": "met", "wired": True}
+_R5_MET = {"id": "R5", "status": "met", "wired": True, "evidence": f"{_TEST_FILE} passes"}
 _R5_OPEN = loop._unmet(
     [f"Fix the 2 failing tests in {_TEST_FILE}", "Prove bare-name or production-entry run from a foreign cwd"],
     "the foreign-cwd recogniser test fails", rid="R5",
@@ -143,7 +143,7 @@ def _tree(repo: Path, *, substrate: bool = False) -> None:
 
 def _drive(monkeypatch, replies: dict, *, items=None, manifest=None, test=None) -> dict:
     return loop._run(
-        loop._script(monkeypatch), items=items or [_R5_OPEN], replies=replies, manifest=manifest or _DISK, test=test,
+        loop._script(monkeypatch, manifest or _DISK), items=items or [_R5_OPEN], replies=replies, manifest=manifest or _DISK, test=test,
     )
 
 

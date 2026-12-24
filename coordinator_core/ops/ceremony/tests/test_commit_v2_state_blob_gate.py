@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import gzip
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.state_commit_policy import STATE_BLOB_MAX_BYTES
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -69,6 +71,38 @@ def test_oversize_state_blob_is_refused(repo) -> None:
     assert "STATE_BLOB_MAX_BYTES" in result["error"]
     assert "paths.scratch_root" in result["error"] and "paths.build_root" in result["error"]
     assert _head(repo) == before
+
+
+def test_refused_text_is_told_the_evidence_home_and_its_gzip_then_lands(repo) -> None:
+    data = b"evidence line\n" * (STATE_BLOB_MAX_BYTES // 10)
+    _write(repo, "state/audits/packet.txt", data)
+    result = _commit(repo, "state/audits/packet.txt")
+    assert result["committed"] is False, result
+    for needle in ("state/run-evidence/<topic>/", "split", "gzip", "throwaway output goes under paths.scratch_root"):
+        assert needle in result["error"]
+
+    rel = "state/run-evidence/topic/packet.txt.gz"
+    packed = gzip.compress(data)
+    assert len(packed) <= STATE_BLOB_MAX_BYTES
+    _write(repo, rel, packed)
+    result = _commit(repo, rel)
+    assert result["committed"] is True, result
+    landed = subprocess.run(
+        ["git", "cat-file", "blob", f"HEAD:{rel}"], cwd=str(repo), check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    assert landed == packed
+    assert gzip.decompress(landed) == data
+
+
+def test_remedy_survives_the_five_diagnostic_cut(repo) -> None:
+    rels = [f"state/warp/w/{i}.bin" for i in range(6)]
+    for rel in rels:
+        _write(repo, rel, b"\x00\x01")
+    result = commit_v2._handler({"paths": rels, "message": "edit\n"}, repo_root=repo / ".git")
+    assert result["committed"] is False, result
+    assert "state/run-evidence/<topic>/" in result["error"]
+    assert "state/warp/w/4.bin: binary" in result["error"]
 
 
 def _seed_oversize(repo: Path, rel: str, data: bytes) -> None:

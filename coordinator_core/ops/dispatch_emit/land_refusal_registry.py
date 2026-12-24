@@ -164,6 +164,8 @@ _CLASSES: dict = {
     "held-landed-overlap": _bug("refusal", _TCI, _q("held-landed-overlap")),
     "peer-claim": _bug("refusal", _TCI, _q("peer-claim")),
     "declared-write-missing": _bug("refusal", _TCI, "3c236b-1", "a declared write absent from disk"),
+    "land-not-landed": _harm("refusal", HEAD_INTEGRITY, _TCI,
+                             "a landing of the run's records alone would report its unlanded product as committed"),
     "receipt-write-failed": _bug("refusal", _TCI, _q("receipt-write-failed")),
     "head-moved": _harm("refusal", HEAD_INTEGRITY, _TCI),
     "branch-mismatch": _harm("refusal", HEAD_INTEGRITY, _TCI),
@@ -181,6 +183,8 @@ _CLASSES: dict = {
     "script-missing": _harm("refusal", MALFORMED_REQUEST, _TCI),
     "manifest-escapes-run-root": _harm("refusal", MALFORMED_REQUEST, _TCI),
     "empty-subject": _harm("refusal", MALFORMED_REQUEST, _TCI),
+    "untrack-spine-unreadable": _harm("refusal", MALFORMED_REQUEST, _TCI,
+                                      "a plan spine that cannot be read cannot say which declared paths an untrack row removes"),
     # -- land_run refusals.
     "verdict-pin-stale": _bug("refusal", _LI, _q("verdict-pin-stale"), note="a reviewer-applied edit that passes reverify invalidates the pin; fixed by this audit (C3)"),
     "blob-drift": _harm("refusal", HEAD_INTEGRITY, _LI),
@@ -215,7 +219,7 @@ _CLASSES: dict = {
     "halted-by-malformed-json": _harm("refusal", MALFORMED_REQUEST,
                                       _e("halted_record_commit", "_commit_halted_record")),
     "land-ref-behind-upstream": _harm("refusal", HEAD_INTEGRITY, _LI,
-                                      "a land ref diverged from its upstream would commit onto a history the publish rejects"),
+                                      "a land ref behind its upstream that cannot fast-forward would commit onto a history the publish rejects"),
     # -- Gates that stop a land from carrying bytes or paths nobody verified or owns.
     "landing-tree-differs-from-measured": _harm("refusal", HEAD_INTEGRITY, _LI,
                                                 "the landing tree is not the tree the verify measured"),

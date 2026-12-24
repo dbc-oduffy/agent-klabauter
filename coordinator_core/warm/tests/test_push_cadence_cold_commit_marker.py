@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.git import commit as gcommit
 from coordinator_core.git.git_state import head_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import push_cadence as pc
 
 pytestmark = [pytest.mark.spawns_process]
@@ -21,7 +22,7 @@ _CADENCE = "coordinator_core.warm.push_cadence"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout
 
@@ -261,7 +262,7 @@ def test_hand_commit_in_a_cold_process_is_marked_due_by_the_warm_head_scan(tmp_p
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env, creationflags=flags)
+        git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env, creationflags=flags)
 
     git("init", "-q")
     git("config", "user.email", "t@t.example")

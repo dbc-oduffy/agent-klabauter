@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.isolated_clone import record_fixture_repo
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, creationflags=NO_WINDOW).stdout.decode()
+    return git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, creationflags=NO_WINDOW).stdout.decode()
 
 
 def _source(tmp_path: Path) -> Path:

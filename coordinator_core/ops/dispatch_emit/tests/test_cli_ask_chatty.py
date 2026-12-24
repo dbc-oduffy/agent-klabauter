@@ -30,13 +30,13 @@ def _emit(repo, capsys, *argv):
     return rc, cap.out, cap.err
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_chatty_ask_carries_wave_args_and_mailbox(repo, capsys):
     rc, out, err = _emit(repo, capsys, "--ask", "x", "--chatty")
     assert rc == 0, err
     reply = json.loads(out)
     script = Path(reply["path"]).read_text(encoding="utf-8")
-    assert '"chatty": true' in script
-    assert '"chattyReview"' in script
+    assert "planBlitz({ ...{chatty: true, chattyReview: {" in script
     mailbox = Path(reply["em_mailbox"])
     assert mailbox.is_file()
     assert mailbox.name == "_em.jsonl" and mailbox.parent.name == "mail"

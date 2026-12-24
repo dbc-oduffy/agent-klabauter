@@ -130,25 +130,17 @@ def classify(envelope: Any, scrub: Any = str, cap: int = INJECTOR_CAP_BYTES) -> 
     return size, "over-cap" if size > cap else "ok"
 
 
-async def _call(handler: Any, payload: Dict[str, Any], repo: Path) -> Any:
-    result = handler(payload, repo)
-    if asyncio.iscoroutine(result):
-        return await result
-    return result
-
-
 def _run_op(op: str, payload: Dict[str, Any], repo: Path) -> Any:
-    from coordinator_core import ipc
-
-    handler = ipc.get_op_handler(op)
-    if handler is None:
-        raise LookupError(op)
+    from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispatch_async
 
     async def guarded() -> Any:
-        return await asyncio.wait_for(_call(handler, payload, repo), CALL_TIMEOUT_SECS)
+        return await asyncio.wait_for(reentrant_dispatch_async(op, payload, repo_root=repo), CALL_TIMEOUT_SECS)
 
     with _env.capture_session():
-        return asyncio.run(guarded())
+        try:
+            return asyncio.run(guarded())
+        except OpUnavailableError as exc:
+            raise LookupError(op) from exc
 
 
 def _worst(rows: List[Dict[str, Any]]) -> Dict[str, Any]:

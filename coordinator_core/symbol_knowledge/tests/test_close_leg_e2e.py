@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import close_background as cb
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.symbol_knowledge import agent_batches, flag, sidecar
 
@@ -31,7 +32,7 @@ LEG = "symbol-knowledge"
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

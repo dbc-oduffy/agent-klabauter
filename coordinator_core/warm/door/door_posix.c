@@ -5217,6 +5217,34 @@ static int door_call_main(int argc, char **argv) {
     char chosen_sock[sizeof(((struct sockaddr_un *)0)->sun_path)];
     door_enter_leg("connect");
     int fd = door_connect_engine(clone_hash, engine_token, chosen_dir, chosen_sock);
+    /* No service directory yet is also "no server": create it so this miss can respawn and record.
+     * `unmade_dir` names one that could not be created; the miss still respawns. */
+    char unmade_dir[PATH_MAX];
+    unmade_dir[0] = '\0';
+    char bases[2][PATH_MAX];
+    if (fd < 0 && chosen_dir[0] == '\0' && runtime_base_candidates(bases, 2) > 0) {
+        char sock_dir[PATH_MAX];
+        char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+        char warm_dir[PATH_MAX];
+        char coordinator_dir[PATH_MAX];
+        struct stat st;
+        if (socket_path_for(bases[0], clone_hash, engine_token, sock_dir, sizeof(sock_dir),
+                            sock_path, sizeof(sock_path)) &&
+            path_parent(sock_dir, warm_dir, sizeof(warm_dir)) &&
+            path_parent(warm_dir, coordinator_dir, sizeof(coordinator_dir)) &&
+            lstat(sock_dir, &st) != 0) {
+            (void)mkdir(coordinator_dir, 0700);
+            (void)mkdir(warm_dir, 0700);
+            (void)mkdir(sock_dir, 0700);
+            g_connect_no_server = 1;
+            if (dir_not_substitutable(warm_dir) && dir_is_private(sock_dir)) {
+                snprintf(chosen_dir, sizeof(chosen_dir), "%s", sock_dir);
+                snprintf(chosen_sock, sizeof(chosen_sock), "%s", sock_path);
+            } else if (lstat(sock_dir, &st) != 0) {
+                snprintf(unmade_dir, sizeof(unmade_dir), "%s", sock_dir);
+            }
+        }
+    }
     if (fd < 0 && g_connect_no_server && chosen_dir[0] != '\0' &&
         door_drain_publish_hold(chosen_dir)) {
         fd = connect_socket(chosen_sock);
@@ -5231,8 +5259,8 @@ static int door_call_main(int argc, char **argv) {
          * BOTH hook and normal mode, before the loud pass / cold
          * fall-through below, and never changes this call's own verdict or
          * exit code. */
-        if (g_connect_no_server && chosen_dir[0] != '\0') {
-            door_maybe_spawn_server(engine_root, chosen_dir);
+        if (g_connect_no_server && (chosen_dir[0] != '\0' || unmade_dir[0] != '\0')) {
+            door_maybe_spawn_server(engine_root, chosen_dir[0] != '\0' ? chosen_dir : unmade_dir);
         } else if (g_door_hook_mode && g_connect_wedged && chosen_dir[0] != '\0') {
             /* Engine present but not answering; a full backlog never restarts. */
             door_restart_engine_async(engine_root);

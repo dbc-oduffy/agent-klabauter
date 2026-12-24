@@ -1209,6 +1209,9 @@ def _compute_on_copy(compute, commit_msg_file: str, paths: "list | None") -> lis
 
 
 def _operator_trailer_args(commit_msg_file: str, git_dir: str) -> list:
+    # A commit outside a coordinator session names no operator.
+    if not _UUID_RE.fullmatch(_resolve_session_id(git_dir) or ""):
+        return []
     try:
         if _has_trailer_line(commit_msg_file, "Operator:"):
             return []

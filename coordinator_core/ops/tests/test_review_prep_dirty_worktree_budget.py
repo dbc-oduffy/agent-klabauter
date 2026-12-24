@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -17,7 +18,7 @@ SESSION = "sess-budget"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T",
          "-c", "commit.gpgsign=false", *args],
         capture_output=True, text=True, check=True, **no_console_creationflags(),

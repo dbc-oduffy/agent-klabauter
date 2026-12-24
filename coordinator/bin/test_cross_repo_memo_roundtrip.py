@@ -43,6 +43,7 @@ import tempfile
 import textwrap
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -74,7 +75,7 @@ def _sibling_content_root_probe() -> str:
         agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -173,20 +174,20 @@ def _make_git_repo(parent_dir: str, name: str, branch: str | None = None) -> str
     repo_dir = os.path.join(parent_dir, name)
     os.makedirs(repo_dir)
     init = ["git", "init"] + (["-b", branch] if branch else []) + [repo_dir]
-    subprocess.run(init, capture_output=True, check=False)
-    subprocess.run(
+    git_setup.run(init, capture_output=True, check=False)
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.email", "test@test.com"],
         capture_output=True, check=False,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.name", "Test"],
         capture_output=True, check=False,
     )
     seed_path = os.path.join(repo_dir, ".seed")
     with open(seed_path, "w", encoding="utf-8") as f:
         f.write("seed\n")
-    subprocess.run(["git", "-C", repo_dir, "add", "-A"], capture_output=True, check=False)
-    subprocess.run(
+    git_setup.run(["git", "-C", repo_dir, "add", "-A"], capture_output=True, check=False)
+    git_setup.run(
         ["git", "-C", repo_dir, "commit", "-m", "seed"],
         capture_output=True, check=False,
     )
@@ -243,8 +244,8 @@ def test_send_delivers_staged_draft() -> None:
         # memo.send builds the delivery on the receiver's fetched upstream tip, so the receiver
         # needs a push remote whose `main` it has fetched.
         origin = os.path.join(tmpdir, "receiver_origin.git")
-        subprocess.run(["git", "init", "--bare", "-b", "main", origin], capture_output=True, check=True)
-        subprocess.run(["git", "-C", receiver_repo, "remote", "add", "origin", origin], capture_output=True, check=True)
+        git_setup.run(["git", "init", "--bare", "-b", "main", origin], capture_output=True, check=True)
+        git_setup.run(["git", "-C", receiver_repo, "remote", "add", "origin", origin], capture_output=True, check=True)
         subprocess.run(["git", "-C", receiver_repo, "push", "-u", "origin", "main"], capture_output=True, check=True)
         env, _ = _fixture_envs(tmpdir, sender_repo, receiver_repo)
         env["COORDINATOR_ENGINE_ROOT"] = agent_klabauter_root
@@ -285,12 +286,11 @@ def test_send_delivers_staged_draft() -> None:
                 f"stdout={send_result.stdout!r} stderr={send_result.stderr!r}"
             )
 
-        if "Receiver-side:" in send_result.stdout or "not materialized" not in send_result.stdout:
-            raise AssertionError(f"{name}: object-only delivery must report 'not materialized', never 'Receiver-side:'. stdout={send_result.stdout!r}")
+        if "Receiver-side:" not in send_result.stdout or "not materialized" in send_result.stdout:
+            raise AssertionError(f"{name}: a delivered memo must report 'Receiver-side:'. stdout={send_result.stdout!r}")
 
-        # The delivery is an object-only commit anchored under refs/coordinator/inbox/<file>/<sha>;
-        # the receiver's HEAD, index and worktree are never written, and the push is owed to the
-        # warm engine's push-pending sweep.
+        # The delivery is a commit anchored under refs/coordinator/inbox/<file>/<sha> and
+        # materialized in the receiver's worktree; the push is owed to the push-pending sweep.
         anchors = subprocess.run(
             ["git", "-C", receiver_repo, "for-each-ref", "--format=%(refname)", "refs/coordinator/inbox/"],
             capture_output=True, text=True, check=False,
@@ -305,8 +305,8 @@ def test_send_delivers_staged_draft() -> None:
         ).stdout.split()
         if f"cross-repo/inbox/{fname}" not in tree:
             raise AssertionError(f"{name}: delivery commit {delivery_sha} does not carry the memo: {tree}")
-        if os.path.exists(os.path.join(receiver_repo, "cross-repo", "inbox", fname)):
-            raise AssertionError(f"{name}: the receiver's worktree must not be written")
+        if not os.path.isfile(os.path.join(receiver_repo, "cross-repo", "inbox", fname)):
+            raise AssertionError(f"{name}: the memo must be materialized in the receiver's worktree")
 
         if os.path.exists(outbox_path):
             raise AssertionError(f"{name}: outbox draft should be gone after send (moved to sent/): {outbox_path}")

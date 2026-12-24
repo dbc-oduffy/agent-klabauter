@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.pickup_brief as pb
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import canonical_body_sha
 from coordinator_core.telemetry import spawn_counter
 from coordinator_core.win_portability import no_console_creationflags
@@ -39,7 +40,7 @@ def _isolated_git_env(anchor: Path) -> dict[str, str]:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

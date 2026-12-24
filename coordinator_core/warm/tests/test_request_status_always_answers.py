@@ -23,6 +23,12 @@ _POOL = 4
 _ANSWER_WAIT_SECS = 3.0
 
 
+@pytest.fixture(autouse=True)
+def _engine_tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A temporary `engine_root` reads as a swapped engine tree, which evicts and `os._exit`s this process."""
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
+
+
 class _VersionState:
     server_sha = "deadbeef"
 

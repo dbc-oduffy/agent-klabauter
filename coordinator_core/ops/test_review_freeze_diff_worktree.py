@@ -12,6 +12,7 @@ Spec backlink: docs/plans/2026-09-27-emitter-dag-terminal-commit-wake-digest.md
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import subprocess
 from pathlib import Path
@@ -32,7 +33,7 @@ DIFFS_SUBDIR = ("state", "review-trail", "diffs")
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

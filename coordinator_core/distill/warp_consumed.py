@@ -5,16 +5,18 @@ A run is terminal when its directory holds ``run-outcome.json`` and no ``halted.
 tracked outcome (``state/run-evidence/<run>/outcome.json``) says landed, closed or abandoned; without
 ``run-outcome.json`` the directory must also hold no parked-work marker. It is consumed when a distillation-log row (DistillLogRow) names the run
 record file or the run directory itself, no PRESERVE row holds it, a DISTILLED/PROMOTE row names
-a committed wiki page, and its record was built from the files a wipe would drop. No git spawn, no writes.
+a committed wiki page, and its record was built from the files a wipe would drop. ``box_exclusion`` judges an
+offered run on the box its record names. No git spawn, no writes.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import Callable, Iterable, Literal
 
 from coordinator_core.distill._common import DistillLogRow, parse_distillation_log
 from coordinator_core.distill.log_store import (
@@ -28,6 +30,8 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_object
 from coordinator_core.git.git_state import _parse_tree_entries, head_blobs, head_sha
 from coordinator_core.git.rollback_check import _blob_at_commit
+from coordinator_core.group_em import box_registry
+from coordinator_core.machine_resolver import registry_get
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES
@@ -165,6 +169,13 @@ def read_by_successor(repo_root: str | Path, runs: set[str], wiped: set[str]) ->
     return out
 
 
+#: Registry key listing the boxes whose runs may be distilled; unset clears none.
+CLEARED_BOXES_KEY = "distill.cleared_boxes"
+NOT_CLEARED = "box-not-cleared"
+NO_BOX_NO_JOURNAL = "no-box-no-local-journal"
+EXCLUSION_REASONS = (NOT_CLEARED, NO_BOX_NO_JOURNAL)
+
+
 def consumed_run_names(log_rows: Iterable[DistillLogRow]) -> set[str]:
     """Run directory names that a log row path equals or sits under (`state/warp/<run>[/...]`)."""
     prefix = home_rel("warp") + "/"
@@ -257,6 +268,62 @@ def record_needed(run_dir: str | Path) -> bool:
         return False
     except OSError:
         return True
+
+
+def read_box(path: Path, field: str) -> tuple[bool, str | None]:
+    """(read succeeded, box named by ``field`` of the JSON record at ``path``). A malformed record or the
+    shared ``local`` id names no box; a failed read is ``(False, None)`` and must not be cached."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return False, None
+    except ValueError:
+        return True, None
+    box = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(box, str) or not box or box_registry.same_box(box, box_registry.LOCAL_BOX_ID):
+        return True, None
+    return True, box
+
+
+def run_boxes(
+    run_dir: str | Path, read: Callable[[Path, str], str | None] | None = None
+) -> tuple[str | None, str | None]:
+    """(the box run.json says made the run, the box halted.json says wrote the halt); ``read`` overrides
+    how one file's box is fetched, so a caller can cache it."""
+    from coordinator_core.ops.dispatch_emit.halted_run import HALT_WRITER_FIELD, HALTED_FILE
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import BOX_FIELD, RUN_FILE
+
+    fetch = read or (lambda path, field: read_box(path, field)[1])
+    home = Path(run_dir)
+    return fetch(home / RUN_FILE, BOX_FIELD), fetch(home / HALTED_FILE, HALT_WRITER_FIELD)
+
+
+def cleared_boxes() -> list[str]:
+    """The cleared box ids; a TOML list arrives newline-joined, so one split reads both forms."""
+    return [box for box in re.split(r"[,\s]+", registry_get(CLEARED_BOXES_KEY) or "") if box]
+
+
+def uncleared_box(boxes: tuple[str | None, str | None], cleared: list[str]) -> str | None:
+    """The first named box that is not cleared, or None."""
+    for box in boxes:
+        if box is not None and not any(box_registry.same_box(box, ok) for ok in cleared):
+            return box
+    return None
+
+
+def box_exclusion(
+    run_dir: str | Path, cleared: list[str], boxes: tuple[str | None, str | None] | None = None
+) -> str | None:
+    """Why this run is left out of distill, or None to offer it. ``boxes`` is ``run_boxes`` when the
+    caller already has it. Only run.json names the maker; an unnamed run needs this box's edit journal."""
+    from coordinator_core.ops.dispatch_emit.own_edit_journal import JOURNAL_FILE
+
+    boxes = run_boxes(run_dir) if boxes is None else boxes
+    if uncleared_box(boxes, cleared) is not None:
+        return NOT_CLEARED
+    if boxes[0] is not None or (Path(run_dir) / JOURNAL_FILE).is_file():
+        return None
+    return NO_BOX_NO_JOURNAL
 
 
 def removal_targets(run_dir: str | Path) -> list[Path]:

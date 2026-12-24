@@ -4,12 +4,14 @@ returns without running git."""
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.warm import engine_converge, push_cadence
+from coordinator_core.testing import git_setup
 
 _REPO_LIB = Path(__file__).resolve().parents[3] / "coordinator" / "lib"
 
@@ -203,7 +205,7 @@ def test_a_pinned_back_source_head_does_not_block_the_fast_forward(tmp_path):
     from coordinator_core.warm import engine_converge
 
     def git(cwd, *args):
-        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     upstream, clone = tmp_path / "upstream", tmp_path / "clone"
     core = upstream / "coordinator_core"

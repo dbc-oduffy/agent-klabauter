@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -34,7 +35,7 @@ _mod = _load_module()
 
 
 def _git(cwd: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,
@@ -98,7 +99,7 @@ def test_cve_recheck_manifest_untouched_in_window_skips(
     (tmp_path / "package.json").write_text("{}\n", encoding="utf-8")
     _git(str(tmp_path), "add", "package.json")
     env_args = ["commit", "-q", "-m", "initial", "--date=2020-01-01T00:00:00"]
-    subprocess.run(
+    git_setup.run(
         ["git", *env_args],
         cwd=str(tmp_path),
         check=True,

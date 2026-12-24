@@ -319,6 +319,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from coordinator_core import machine_local_spawn  # noqa: E402
 from coordinator_core.install.timeouts import (  # noqa: E402
+    HOST_ENROLL_SECS,
     PACKAGE_INSTALL_SECS,
     PLATFORM_UNINSTALL_SECS,
 )
@@ -1003,7 +1004,7 @@ def _pip_too_old_for_editable(python: str) -> str | None:
     try:
         proc = subprocess.run(
             [python, "-m", "pip", "--version"], capture_output=True, text=True, timeout=60,
-            encoding="utf-8", errors="replace",
+            encoding="utf-8", errors="replace", **_NO_CONSOLE,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -3024,7 +3025,7 @@ def register_agent_klabauter_root(
     """
     # Resolved via the
     # canonical, Windows-hardened `resolve_machine_local_cli` (which knows to
-    # prefer a `templates/bin/_machine_local.py` python shim, and to avoid the
+    # prefer the engine's own `_machine_local.py`, and to avoid the
     # extension-less `bin/machine-local` shim on Windows, WinError 193)
     # instead of a naive `shutil.which` + bare subprocess.
     from coordinator_core.install._shared import resolve_machine_local_cli
@@ -4138,7 +4139,8 @@ def apply_runtime_gitignore(repo_root: Path, args: Args) -> None:
     if result.skipped:
         print(f"SKIP [gitignore] {result.skipped}")
         return
-    print(f"OK   [gitignore] appended {len(result.appended)} rule(s), untracked {len(result.untracked)} file(s)")
+    block = f", state/warp block {result.state_warp_block}" if result.state_warp_block else ""
+    print(f"OK   [gitignore] appended {len(result.appended)} rule(s), untracked {len(result.untracked)} file(s){block}")
     if result.untracked:
         print("     [gitignore] the untrack is staged in the index; commit it with your next commit")
 
@@ -5636,7 +5638,19 @@ def migrate_legacy_settings_home_step() -> None:
         print(f"WARN [settings-home] compat link at {base / LEGACY_SETTINGS_DIR_NAME} failed: {res['link_error']}", file=sys.stderr)
 
 
-def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> None:
+def journal_settings_home_step(agent_klabauter_root_resolved: Path, created: Optional[Path]) -> None:
+    """Journal what the fresh-box step created. Trap: call only after the run's journal reset, which drops earlier rows."""
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
+    try:
+        from coordinator_core.install.settings_home_report import journal_fresh_box
+
+        journal_fresh_box(created)
+    except Exception as exc:  # noqa: BLE001 - the journal never fails an install
+        print(f"[ADVISORY] settings home step not journalled: {exc}", file=sys.stderr)
+
+
+def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> Optional[Path]:
     """A box holding neither settings directory gets ~/.agent-coordinator-settings."""
     if str(agent_klabauter_root_resolved) not in sys.path:
         sys.path.insert(0, str(agent_klabauter_root_resolved))
@@ -5646,10 +5660,11 @@ def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) 
         created = ensure_settings_home_on_fresh_box()
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"[ADVISORY] settings home not created: {exc}", file=sys.stderr)
-        return
+        return None
     if created is not None:
         print(f"CREATED [settings-home] {created} (fresh box)")
         _note_change("settings-home", f"created {created} on a box that held neither settings directory")
+    return created
 
 
 def report_unmoved_settings_home(agent_klabauter_root_resolved: Path) -> None:
@@ -6346,7 +6361,7 @@ def install_foreign_hosts(
     return rc
 
 
-DEVICE_ENROLL_TIMEOUT_S = 180
+DEVICE_ENROLL_TIMEOUT_S = HOST_ENROLL_SECS
 
 
 DEVICE_CHECK_TIMEOUT_S = 2
@@ -6681,7 +6696,7 @@ def main(argv: list[str]) -> int:
             _print_change_summary()
         return host_rc or 0
 
-    ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved)
+    fresh_settings_home = ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved)
     migrate_legacy_content_root()
     report_content_root_stale()
 
@@ -6781,6 +6796,7 @@ def main(argv: list[str]) -> int:
         # no signal -- just a slower path nobody is looking at. Pinned by
         # coordinator_core/install/tests/test_door_bare_name_ordering.py.
         _reset_resolution_journal()
+        journal_settings_home_step(agent_klabauter_root_resolved, fresh_settings_home)
         forwarders_failed = install_bin_forwarders(repo_root, engine_py, agent_klabauter_root_resolved, args)
         install_warm_door(repo_root, agent_klabauter_root_resolved, args)
         register_live_plugin_root(repo_root, agent_klabauter_root_resolved, args)

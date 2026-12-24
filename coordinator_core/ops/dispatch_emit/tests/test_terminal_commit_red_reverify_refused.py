@@ -48,7 +48,9 @@ def test_red_reverify_naming_an_unrelated_test_still_commits(repo):
     record = {"status_before": "fail", "status_after": "fail",
               "failing": ["tests/test_other.py::test_y"], "reverted": []}
 
-    out = _fire(repo, "mod.py", inline_review=_review(record))
+    agreeing = {**_review(record), "tests": {"status": "fail", "failing": record["failing"]}}
+
+    out = _fire(repo, "mod.py", inline_review=agreeing)
 
     assert out["committed"] is True, out
     assert out["reverify_check"] == "fail-off-landing"

@@ -127,6 +127,19 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
         "refire": {"resume_run_id": run_id},
         "needs_pm": True,
     }
+    cited = None
+    try:
+        from coordinator_core.session import scratch_citations
+
+        cited = scratch_citations.advisory(
+            f"{PM_FLAGS_DIR}/{path.name}",
+            json.dumps(record, indent=2, ensure_ascii=False),
+            main_worktree_root(Path(root)),
+        )
+    except Exception:  # noqa: BLE001 -- an advisory never costs the flag
+        pass
+    if cited:
+        record["scratch_citations"] = cited
     atomic_write_bytes(path, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
     try:
         from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
@@ -135,7 +148,7 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
             main_worktree_root(Path(root)),
             f"PM flag: run {run_id} row {row} is pending external oracle (owner {entry.get('owner')}); "
             f"requester citation: {entry.get('requester_citation')}. Refire with resume_run_id: {run_id}. "
-            f"Record: {path}",
+            f"Record: {path}" + (f"\n{cited}" if cited else ""),
         )
     except Exception:  # noqa: BLE001 -- the flag file is the record; the notice is best-effort
         pass

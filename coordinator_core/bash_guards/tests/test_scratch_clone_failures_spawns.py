@@ -8,13 +8,14 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards._unborn_scratch_repo import UNPUSHED, scratch_clone_failures
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _real_git(args, cwd) -> tuple[int, str]:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

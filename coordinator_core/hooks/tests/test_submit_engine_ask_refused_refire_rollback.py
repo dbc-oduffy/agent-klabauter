@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.ops.dispatch_emit import halted_run as hr
@@ -79,7 +80,7 @@ def test_a_refused_refire_rolls_the_flip_back_and_stamps_the_line(tmp_path, no_l
 def _git_repo(tmp_path: Path) -> Path:
     rd = _repo(tmp_path)
     for argv in (["init", "-q"], ["config", "user.email", "t@t.example"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
-        subprocess.run(["git", *argv], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *argv], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     return rd
 
 

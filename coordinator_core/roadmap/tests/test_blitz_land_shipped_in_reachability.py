@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.roadmap import blitz_land as bl
 from coordinator_core.roadmap import plan_gate as pg
 from coordinator_core.win_portability import no_console_creationflags
@@ -18,7 +19,7 @@ NO_COMMIT = "substantively-shipped-no-commit:2026-10-01"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

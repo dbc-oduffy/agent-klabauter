@@ -29,6 +29,7 @@ def _live(repo, run_id, tshirt, monkeypatch):  # noqa: F811
     subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     rl.start(repo, run_id)
     rl.bind(repo, run_id, SIZING_REL)
+    monkeypatch.setattr(rl, "_run_never_started", lambda *_a, **_k: False)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
     monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
 

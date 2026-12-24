@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.execute_plan_assemble.tests.test_close_out_goal_refusal import _prime_exit_criterion_block
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import CommitRefused
 from coordinator_core.ops import plan_status_transition as pst
 from coordinator_core.ops import review_stamp
@@ -72,7 +73,7 @@ _SPINE = """## Tasks
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     )
     return done.stdout.strip()
@@ -115,7 +116,10 @@ def _build(root: Path, *, spine: bool = False, goal: bool = True) -> str:
 
 def _job(root: Path, sha: str, legs=LAND_LEGS, *, inputs=None, criterion="default", **extra) -> None:
     if criterion == "default":
-        criterion = {"status": "met", "observation": "o", "completion_summary": "The run landed."}
+        criterion = {
+            "status": "met", "observation": "o", "completion_summary": "The run landed.",
+            "falsifier": {"engine_run": {"status": "pass"}},
+        }
     run_close.write_close_job(
         root, RUN, legs, datetime.now().astimezone() + timedelta(minutes=10),
         plan_rel=PLAN, terminal_sha=sha, criterion=criterion, inputs=inputs, **extra,
@@ -379,6 +383,7 @@ def test_coded_stamp_review_only_row_closes_at_the_newest_commit_touching_its_wr
 def _flip_ctx(root: Path, sha: str, **record) -> cb.JobContext:
     base = {"plan_rel": PLAN, "terminal_sha": sha}
     base.update(record)
+    base["inputs"] = {"engine_run": {"status": "pass"}, **(base.get("inputs") or {})}
     return _ctx(root, record=base, terminal_sha=sha)
 
 

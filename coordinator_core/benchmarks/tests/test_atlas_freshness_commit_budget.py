@@ -25,6 +25,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.cartography import atlas_freshness
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -74,7 +75,7 @@ lines: 1
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NO_WINDOW
     )
 
@@ -205,7 +206,7 @@ def test_commit_scoped_spawn_count_is_unchanged_from_base(commit_scoped_measurem
 def test_interface_shape():
     assert [f for f in atlas_freshness.RepairPlan.__dataclass_fields__] == [
         "page_relpath",
-        "files_delta",
+        "files_count",
     ]
     assert list(atlas_freshness.ActedFact.__dataclass_fields__) == [
         "page",

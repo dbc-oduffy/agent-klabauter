@@ -1,9 +1,12 @@
 """The grok census reader returns summary/usage per session and types absences."""
+from pathlib import Path
 import json
 import subprocess
 import sys
 
 from coordinator_core.agent_pipe import grok_census
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _tree(tmp_path):
@@ -43,7 +46,7 @@ def test_default_home_follows_env(tmp_path, monkeypatch):
 def test_module_entry_prints_json_record(tmp_path):
     out = subprocess.run(
         [sys.executable, "-m", "coordinator_core.agent_pipe.grok_census", "--home", str(_tree(tmp_path))],
-        capture_output=True, text=True, check=True)
+        capture_output=True, text=True, check=True, cwd=_REPO_ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     rec = json.loads(out.stdout.splitlines()[0])
     assert rec["summary"]["data"]["num_messages"] == 3
     assert rec["usage"]["data"]["session"]["totalTokens"] == 7

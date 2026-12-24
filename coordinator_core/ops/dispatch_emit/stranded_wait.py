@@ -4,28 +4,35 @@
 its waiter's record stays `started: false`. The warm idle tick calls `on_idle_tick`; per un-started record:
 
 - every blocker cleared: the record starts and `run_token._resume_stage_waiter` runs its `resume_action`
-  (`refire`, `close_landed` at the landed-marker sha, `notify`), stamped `resumed_by: engine`, `session: null`.
+  (`refire`, `close_landed` at the landed-marker sha, `notify`), stamped `resumed_by: engine`, `session: null`;
+  a spooled refire has started nothing and is stamped `woken_at` instead.
 - a halted owner with a verified cleared dependency: shared recovery admission queues its successor.
 - a dead blocker or a halt undriven past `UNDRIVEN_HALT_AGE_S` with no refire spooled:
   `on_blocker_dead: surface` holds the park (`status: attention`, never `proceeded_without`) and tells the waiter's
   repo EM through one bridge message (the waiter's own session, else a live session of the repo); no PM flag is
-  written. Deleting the engine-owned `<waiter>.hold` marker proceeds without the blocker, `resumed_by: pm`; the
+  written. Deleting the engine-owned `<waiter>.hold` marker proceeds without the blocker, attributed to the PM; the
   blocker turning cleared ends the hold on its own. `proceed` drops a dead blocker with no recovery sizing.
 - a halted owner whose work is landed (`unlanded_ask.landed_work`) is not refired: its blocker is dropped as cleared,
   or a `close_landed` waiter is held for the PM.
+
+A wait judged quiet (no action, no write, nothing deferred) keeps the signatures of every file its judgement opened or
+listed; while they and its record are unchanged and `REVALIDATE_S` has not passed, the idle watch skips the repo.
 
 Stat/json reads only; no git, no spawn, no sleep. Only a `close_landed` resume spawns, and only on that event.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
+import sys
+import threading
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
@@ -55,6 +62,7 @@ ROSTER_FILE = "unlanded-repos.json"
 
 #: First element of the idle-watch key of one repo's wait sweep.
 _GATE_KEY = "stranded-wait"
+_UNLANDED_GATE_KEY = "unlanded-ask"
 
 # invariant: an attention park never expires; `stage_wait.expired` reads this deadline.
 _ATTENTION_DEADLINE_S = 10 * 365 * 24 * 3600.0
@@ -103,15 +111,116 @@ def _cached_records(root: Path, directory: Path) -> list:
     return out
 
 
+#: Seconds a quiet wait's remembered verdict stands when its read set is unchanged: it bounds what no file shows
+#: (a session's pid, a clock).
+REVALIDATE_S = 300.0
+
+_READ_EVENTS = ("open", "os.listdir", "os.scandir")
+_READING = threading.local()
+
+
+class _Reading:
+    """The paths one wait's evaluation opened or listed, the moment time alone could change its answer, and whether
+    the answer must be recomputed next sweep (`volatile`)."""
+
+    __slots__ = ("paths", "due", "volatile")
+
+    def __init__(self) -> None:
+        self.paths: set = set()
+        self.due: Optional[float] = None
+        self.volatile = False
+
+    def merge(self, other: "_Reading") -> None:
+        self.paths |= other.paths
+        self.volatile = self.volatile or other.volatile
+        if other.due is not None:
+            self.due = other.due if self.due is None else min(self.due, other.due)
+
+
+def _audit(event: str, args: tuple) -> None:
+    """Record each open and listing of the evaluating thread into its innermost `_Reading`."""
+    if event not in _READ_EVENTS:
+        return
+    stack = getattr(_READING, "stack", None)
+    if not stack:
+        return
+    target = args[0] if args else None
+    if isinstance(target, (str, bytes, os.PathLike)):
+        name = os.fsdecode(target)
+        if os.path.isabs(name) and not name.endswith((".py", ".pyc")):
+            stack[-1].paths.add(name)
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def _reading() -> Iterator[_Reading]:
+    """Collect the reads made inside the block; on exit they also count for the enclosing block."""
+    stack = _READING.__dict__.setdefault("stack", [])
+    found = _Reading()
+    stack.append(found)
+    try:
+        yield found
+    finally:
+        stack.pop()
+        if stack:
+            stack[-1].merge(found)
+
+
+def _note_volatile() -> None:
+    """The innermost evaluation's answer must be recomputed next sweep (a delivery nobody took, a deferred verdict)."""
+    stack = getattr(_READING, "stack", None)
+    if stack:
+        stack[-1].volatile = True
+
+
+def _note_due(epoch: float) -> None:
+    stack = getattr(_READING, "stack", None)
+    if stack:
+        top = stack[-1]
+        top.due = epoch if top.due is None else min(top.due, epoch)
+
+
 def _verdict(root: Path, blocker: dict, memo: dict, home: Optional[Path]) -> blocker_check.Verdict:
     """`blocker_check`'s verdict of one typed blocker, memoised per sweep; a failing check reads `pending`.
 
-    A `run_landed` blocker on a halted owner reads as that owner's `live` verdict, so the owner is refired."""
+    A `run_landed` blocker on a halted owner reads as that owner's `live` verdict, so the owner is refired. The reads
+    and deadline of the check are kept with the verdict, so every wait sharing it counts them."""
     kind, ref = blocker["kind"], blocker["ref"]
     key = (kind, ref, blocker.get("row"), blocker.get("expect"), blocker.get("mtime_after"))
     held = memo.get(key)
     if held is not None:
+        stack = getattr(_READING, "stack", None)
+        if stack:
+            stack[-1].merge(memo[("reading", key)])
         return held
+    with _reading() as reading:
+        found = _check(root, blocker, home)
+        mtime = found.payload.get("marker_mtime")
+        if isinstance(mtime, (int, float)) and found.state == blocker_check.LIVE:
+            _note_due(float(mtime) + UNDRIVEN_HALT_AGE_S)
+    memo[key] = found
+    memo[("reading", key)] = reading
+    return found
+
+
+def _check(root: Path, blocker: dict, home: Optional[Path]) -> blocker_check.Verdict:
+    """The uncached check behind `_verdict`; a failing check reads `pending` and keeps the wait volatile."""
+    kind, ref = blocker["kind"], blocker["ref"]
+    stack = getattr(_READING, "stack", None)
+    if stack:
+        if blocker.get("repo") is not None or str(ref).startswith(blocker_check.SPOOL_REF_PREFIX):
+            _note_volatile()
+        elif kind == "file_state":
+            stack[-1].paths.add(str(Path(root) / str(ref).replace("\\", "/")))
+        elif kind == "oracle_check" and isinstance(blocker.get("row"), str):
+            try:
+                stack[-1].paths.add(str(pending_oracle.flag_path(root, str(ref), blocker["row"])))
+            except (OSError, ValueError):
+                _note_volatile()
+        elif kind not in ("run_end", "run_landed", "remote_run"):
+            _note_volatile()
     try:
         if kind == "run_end":
             found = blocker_check._run_end(root, ref, home)
@@ -126,7 +235,7 @@ def _verdict(root: Path, blocker: dict, memo: dict, home: Optional[Path]) -> blo
     except Exception:  # noqa: BLE001 -- one blocker's failing check must not strand the other waiters
         _log.warning("stranded-wait check of %s %s failed", kind, ref, exc_info=True)
         found = blocker_check.Verdict(blocker_check.PENDING, {})
-    memo[key] = found
+        _note_volatile()
     return found
 
 
@@ -143,7 +252,7 @@ def _drop_and_start(root: Path, path: Path, record: dict, cleared: set, proceede
     if left:
         stage_wait._write_quiet(path, record)
         return None
-    return stage_wait._start_cleared(root, path, record)
+    return stage_wait._start_cleared(root, path, record, ended={ref for _, ref in cleared | proceeded})
 
 
 def _apply_drop(root: Path, path: Path, cleared: set, proceeded: set) -> Optional[dict]:
@@ -191,6 +300,7 @@ def notify_waiter_owner(root: Path, session_id: Optional[str], entry: dict, now:
             return {"target": target, "sent_at": now}
         if sent is None:
             break
+    _note_volatile()
     return {"target": None, "sent_at": None}
 
 
@@ -264,6 +374,7 @@ def _surface(root: Path, path: Path, blocker: dict, payload: dict, now: float) -
     if record.get("resume_action") != "close_landed":
         landed_under = _own_ask_landed(root, path.stem, record)
         if landed_under is None:
+            _note_volatile()
             return None
         if landed_under:
             return _retire_landed(root, path, landed_under)
@@ -386,11 +497,14 @@ def _attention_tick(
     root: Path, path: Path, record: dict, memo: dict, home: Optional[Path], now: float, actions: list, resumes: list,
 ) -> None:
     """A held park ends when its hold marker (or a legacy PM flag file) is gone: the blocker it names is dropped,
-    recorded under `proceeded_without`, and the record resumes `resumed_by: pm` once none is left. While a hold
+    recorded under `proceeded_without`, and the record is woken with `pm_resolved` once none is left. While a hold
     marker stands, `_hold_tick` watches for the blocker clearing."""
     flag = record.get("hold") or record.get("flag")
     if not isinstance(flag, str) or not flag:
         return
+    stack = getattr(_READING, "stack", None)
+    if stack:
+        stack[-1].paths.add(flag)
     if os.path.exists(flag):
         if record.get("hold"):
             _hold_tick(root, path, record, memo, home, now, actions, resumes)
@@ -426,6 +540,8 @@ def _owner_refire(
     if key not in cache:
         cache[key] = unlanded_ask._sizing_info(root, sizing_rel) or {}
     landed = unlanded_ask.landed_work(root, owner, cache[key].get("plan"))
+    if landed is None:
+        _note_volatile()
     if landed is None or (not landed and not cache[key]):
         return None
     witness = None if landed else stage_wait._holder_witness(root, owner, halt_kind)
@@ -544,6 +660,46 @@ def _tick_record(
             resumes.append((woken, shas[0] if shas else None))
 
 
+#: Quiet waits: path -> (wait file signature, `{read path: signature}`, moment the judgement lapses, moment it was made).
+_WAITS: dict = {}
+
+
+def _wait_unchanged(path: Path, now: float) -> bool:
+    """True when the wait at `path` was judged quiet and neither its file, anything that judgement read, nor its
+    deadline has changed; its reads are then watched for `idle_watch` and nothing is read again."""
+    held = _WAITS.get(path)
+    if held is None:
+        return False
+    file_sig, reads, due, stamped = held
+    if now < stamped or now >= due or _stat_sig(path) != file_sig:
+        return False
+    if any(_stat_sig(read) != sig for read, sig in reads.items()):
+        return False
+    _watch(path, reads, due)
+    return True
+
+
+def _watch(path: Path, reads: dict, due: float) -> None:
+    idle_watch.note_path(path)
+    for read in reads:
+        idle_watch.note_path(read)
+    idle_watch.note_due(due)
+
+
+def _remember_wait(path: Path, reading: _Reading, now: float, file_sig: Optional[tuple], quiet: bool) -> None:
+    """Keep a quiet judgement of the wait at `path` with the signatures of what it read; anything else (an action, a
+    write, a volatile answer, a read touched within `idle_watch.RECENT_MTIME_NS`) is judged again next sweep."""
+    _WAITS.pop(path, None)
+    reads = {read: _stat_sig(read) for read in reading.paths}
+    recent = idle_watch.RECENT_MTIME_NS
+    if not quiet or file_sig is None or any(sig is not None and abs(time.time_ns() - sig[0]) < recent for sig in reads.values()):
+        idle_watch.note_unknown()
+        return
+    due = now + REVALIDATE_S if reading.due is None else min(now + REVALIDATE_S, reading.due)
+    _WAITS[path] = (file_sig, reads, due, now)
+    _watch(path, reads, due)
+
+
 def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     """One pass over `root`'s un-started stage waits; the actions taken (`owner-refire`, `proceed-without-owner`,
     `wake`, `attention`, `pm-resolved`), each with its `waiter` and `owner`. Idempotent: a second pass with
@@ -559,17 +715,24 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     memo: dict = {}
     actions: list[dict] = []
     resumes: list = []
-    for name, record in _cached_records(Path(root), directory):
+    entries = _cached_records(Path(root), directory)
+    unstarted = {directory / name for name, record in entries if not record.get("started")}
+    for gone in [p for p in _WAITS if p.parent == directory and p not in unstarted]:
+        del _WAITS[gone]
+    for name, record in entries:
         if record.get("started"):
             continue
-        # An un-started wait is judged by blockers, holds, run folders and deadlines whose reads are not
-        # watched: a repo holding one is swept every tick.
-        idle_watch.note_unknown()
         path = directory / name
-        if record.get("status") == STATUS_ATTENTION:
-            _attention_tick(root, path, record, memo, home, moment, actions, resumes)
-        else:
-            _tick_record(root, path, record, memo, home, moment, actions, resumes)
+        if _wait_unchanged(path, moment):
+            continue
+        before = (len(actions), len(resumes), _stat_sig(path))
+        with _reading() as reading:
+            if record.get("status") == STATUS_ATTENTION:
+                _attention_tick(root, path, record, memo, home, moment, actions, resumes)
+            else:
+                _tick_record(root, path, record, memo, home, moment, actions, resumes)
+        quiet = before == (len(actions), len(resumes), _stat_sig(path)) and not reading.volatile
+        _remember_wait(path, reading, moment, before[2], quiet and unlanded_ask._landed_window[0] > 0)
     for waiter, sha in resumes:
         try:
             run_token._resume_stage_waiter(root, waiter, sha=sha)
@@ -615,6 +778,50 @@ def _recorded_repos(path: Path) -> set:
     return recorded
 
 
+#: Branch-checkout eligibility verdicts: repo -> (registered roots, `.git` signature, HEAD path, HEAD signature).
+_ELIGIBLE: dict = {}
+
+
+def _stat_sig(path: Path) -> Optional[tuple]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+def _eligible(root: Path, registered: frozenset[Path]) -> bool:
+    """`recovery_roots.eligible`, but a repo already judged eligible on a branch checkout opens no HEAD file
+    again while its registration, `.git` entry and HEAD stat are unchanged and HEAD is older than two seconds.
+    Only an eligible branch-ref verdict is remembered; every other verdict is recomputed."""
+    key = str(root)
+    try:
+        resolved = Path(root).resolve()
+        hit = _ELIGIBLE.get(key)
+        if resolved not in registered or recovery_roots.served_root_excluded(resolved):
+            hit = None
+        git_sig = _stat_sig(resolved / ".git")
+        if hit is not None and hit[0] == registered and hit[1] == git_sig and git_sig is not None:
+            head_sig = _stat_sig(hit[2])
+            if head_sig is not None and head_sig == hit[3] and time.time_ns() - head_sig[0] >= _ROSTER_SETTLE_NS:
+                return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+    _ELIGIBLE.pop(key, None)
+    verdict = recovery_roots.eligible(root, registered)
+    if verdict:
+        try:
+            head = recovery_roots.resolve_git_dir(resolved) / "HEAD"
+            head_sig = _stat_sig(head)
+            with head.open("rb") as stream:
+                ref = stream.readline(1024).rstrip(b"\r\n")
+            if head_sig is not None and ref.startswith(b"ref: refs/heads/"):
+                _ELIGIBLE[key] = (registered, _stat_sig(resolved / ".git"), head, head_sig)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return verdict
+
+
 def _roster(served: list, registered: frozenset[Path]) -> list:
     """Remember eligible served roots and revalidate before sweeping.
     Ineligible remembered roots stay in the on-disk roster without being swept.
@@ -632,7 +839,7 @@ def _roster(served: list, registered: frozenset[Path]) -> list:
         except OSError:
             _log.warning("unlanded-repos roster write failed", exc_info=True)
     return sorted(names | {
-        name for name in recorded - names if recovery_roots.eligible(Path(name), registered)
+        name for name in recorded - names if _eligible(Path(name), registered)
     })
 
 
@@ -641,22 +848,32 @@ def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     acted = False
+    kept = {str(repo) for repo in repos}
+    idle_watch.GATE.retain(
+        lambda key: not (isinstance(key, tuple) and key[:1] == (_UNLANDED_GATE_KEY,)) or key[1] in kept
+    )
+    moment = time.time() if now is None else now
     for repo in repos:
         try:
-            if unlanded_ask.tick(Path(repo), now):
+            if idle_watch.GATE.run(
+                (_UNLANDED_GATE_KEY, str(repo)), lambda repo=repo: bool(unlanded_ask.tick(Path(repo), now)), moment
+            ):
                 acted = True
         except Exception:  # noqa: BLE001 -- one repo's failure must not stop the others
             _log.warning("unlanded-ask tick failed for %s", repo, exc_info=True)
     return acted
 
 
-def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
+def on_idle_tick(
+    repos: Iterable[object], now: Optional[float] = None, after_sweep: Optional[Callable[[], None]] = None
+) -> bool:
     """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
-    any wait was acted on or the tick acted. Never raises."""
+    any wait was acted on or the tick acted. `after_sweep`, when given, is called between the two halves (a CPU
+    booking hook; its failure is logged and ignored). Never raises."""
     registered = recovery_roots.registered_roots()
     served = [
         root for root in map(Path, repos)
-        if recovery_roots.eligible(root, registered) and not automatic_recovery_held(root)
+        if _eligible(root, registered) and not automatic_recovery_held(root)
     ]
     any_acted = False
     from coordinator_core.ops.dispatch_emit import unlanded_ask
@@ -671,6 +888,11 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
                 any_acted = True
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)
+    if after_sweep is not None:
+        try:
+            after_sweep()
+        except Exception:  # noqa: BLE001 -- a booking hook never stops the unlanded pass
+            _log.warning("stranded-wait after-sweep hook failed", exc_info=True)
     try:
         roster = [repo for repo in _roster(served, registered) if not automatic_recovery_held(repo)]
         if _unlanded_pass(roster, now):

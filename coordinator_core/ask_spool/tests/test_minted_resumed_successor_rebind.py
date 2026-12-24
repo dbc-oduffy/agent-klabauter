@@ -156,8 +156,12 @@ def test_n1_a_resume_mint_with_its_halted_marker_consumed_is_fired_once(tmp_path
     sid, path = _resume_mint_entry(tmp_path)
     fired = []
 
-    def fire(root, firing_run):
+    def fire(root, firing_run, **kw):
         fired.append(firing_run)
+        # The host records the fire on the run stage: the run has a runner, so no relaunch is owed.
+        (record_dir(tmp_path, firing_run) / "run-stage.json").write_text(
+            json.dumps({"stage": "staged", "fire_id": "resume-fire"}), encoding="utf-8"
+        )
         return {"fire_id": "resume-fire", "state": "running"}
 
     drain._fire_minted(str(tmp_path), fire, 20.0)

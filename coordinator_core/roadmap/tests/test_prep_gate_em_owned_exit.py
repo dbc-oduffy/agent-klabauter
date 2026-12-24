@@ -8,7 +8,7 @@ from pathlib import Path
 
 _FM = """census: []
 prime_exit_criterion:
-  statement: the merge row C2 lands and validates
+  statement: the merge row C2 lands and `coordinator-invoke plan.prep_gate` passes `python -m pytest tests/test_a.py`
   derived_from: state/sizings/2026-10-15-em-owned-fixture.yaml
 """
 

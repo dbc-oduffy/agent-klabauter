@@ -92,7 +92,7 @@ def test_session_hooks_stay_under_budget_at_30k_files(big_registry, monkeypatch:
     elapsed = time.process_time() - t0
 
     # Non-vacuous: the guard watched the synthetic registry, and the tripwire read every key dir.
-    assert guard._REGISTRY_DIR == os.path.normcase(os.path.normpath(os.path.realpath(big_registry / "machine-local")))
+    assert os.path.normcase(os.path.normpath(os.path.realpath(big_registry / "machine-local"))) in guard._REGISTRY_DIRS
     assert len(before) == _KEY_DIRS and before == after
     print(f"registry session-hook process time at {_TOTAL_FILES} files: {elapsed * 1000:.1f} ms")
     assert elapsed < _BUDGET_SECONDS, (

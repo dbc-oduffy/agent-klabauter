@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.host_hooks import shim
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -27,7 +28,7 @@ def cold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     for args in (("init", "-q", "-b", "main"), ("remote", "add", "origin", "https://github.com/me/thing.git")):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
     (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "untracked.txt").write_text("u", encoding="utf-8")
     return repo

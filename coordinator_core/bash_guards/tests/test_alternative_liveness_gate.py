@@ -361,6 +361,7 @@ RUNG_FLOORS: Dict[str, str] = {
     "block_external_workspace_vcs_write": "BDD",
     "block_home_root_bash_write": "BDD",
     "block_illegal_filename": "ACC",
+    "block_kill_by_port_or_tree": "BDD",
     "block_noncanonical_branch_creation": "ACC",
     "block_perforce_submit": "DCC",
     "block_push_pr_non_owned_remote": "DCC",
@@ -408,10 +409,16 @@ RUNG_FLOORS: Dict[str, str] = {
     "guard_repo_setup_claude_home_refusal": "BCC",
     "guard_self_clone_into_repo": "BCC",
     "guard_subagent_heavy_ue_launch": "CCC",
-    "guard_ue_automation_nullrhi": "BBB",
+    "guard_ue_automation_nullrhi": "BCC",
     "guard_uncapped_pytest_plugin": "BDD",
     "p4_verb_fence": "DCC",
     "rewrite_repo_root_search": "ADD",
+    "block_clone_shaped_cruft": "BCC",
+    "block_doctrine_guard_lowering": "DCC",
+    "block_held_push": "ADD",
+    "block_symlink_escape_bash_write": "BDD",
+    "deny_subagent_engine_fire": "CCC",
+    "refuse_unrecordable_detached_spawn": "BDD",
 }
 
 #: (guard, caller class) pairs allowed to grade below their floor. Empty: no

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import commit_paths
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ _MSG = "m\n\nSession-Id: 11111111-1111-4111-8111-111111111111"
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         input=stdin, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

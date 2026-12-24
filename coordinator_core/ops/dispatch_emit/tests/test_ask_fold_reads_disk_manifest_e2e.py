@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle impo
     stage_reply,
     stage_root,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import needed_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -47,7 +48,7 @@ def _fold(reply, *, tamper=None) -> dict:
     script = _compose()
     start = script.index("  let _stageHalt")
     end = script.index("\n", script.index("'stage staged no rows'"))
-    program = (
+    head = (
         WORKFLOW_FAKE_JS
         + "const cfg = JSON.parse(process.env.CFG);\n"
         "const workflow = makeWorkflow(cfg);\n"
@@ -57,6 +58,8 @@ def _fold(reply, *, tamper=None) -> dict:
         "throw new Error('unstubbed ' + opts.label); };\n"
         "const parallel = (xs) => Promise.all(xs.map((f) => f()));\n"
         "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => '';\n"
+    )
+    middle = (
         "(async () => {\n"
         "let _manifest = null, _stagedManifest = null, _halted = null, _allLanded = false, _gate = { arm: 'm' };\n"
         "let _incompleteChunks = [], _crossRepoRows = [], _sizingRel = null, _planRel = null, _runId = 'run-1', _resumeLedger = false;\n"
@@ -64,7 +67,12 @@ def _fold(reply, *, tamper=None) -> dict:
         + ask_compose._ADMIT_MANIFEST_JS
         + "\n"
         + ask_compose._stage_reply_js()
-        + f"\nawait _adoptStageReply(cfg.reply);\n{script[start:end]}\n"
+    )
+    fragment = script[start:end]
+    program = (
+        head + middle
+        + needed_decls(script, fragment, head + middle) + "\n"
+        + f"\nawait _adoptStageReply(cfg.reply);\n{fragment}\n"
         "console.log(JSON.stringify({ seen: _seen, manifest: _manifest, halted: _halted, workflowCalls }));\n"
         "})().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });\n"
     )

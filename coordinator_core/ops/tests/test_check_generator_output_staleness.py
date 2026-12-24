@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import check_generator_output_staleness as cgos
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.generator_census import Pair
 from coordinator_core.ops.staleness_git import Verdict
 from coordinator_core.win_portability import no_console_creationflags
@@ -35,7 +36,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,
@@ -63,7 +64,7 @@ def _commit_all_at(repo: Path, message: str, iso_date: str) -> None:
     env = os.environ.copy()
     env["GIT_AUTHOR_DATE"] = iso_date
     env["GIT_COMMITTER_DATE"] = iso_date
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(repo),
         env=env,

@@ -1,4 +1,4 @@
-"""hooks.workflow_stall_stop op, the drive-root leg, and the Stop fan-in leg-list parity pin."""
+"""hooks.workflow_stall_stop op and the Stop fan-in leg-list parity pin."""
 
 from __future__ import annotations
 
@@ -40,6 +40,8 @@ def _stale_run(tmp_path, tdir) -> None:
     transcript.write_text("{}\n", encoding="utf-8")
     for f in (journal, transcript):
         os.utime(f, (NOW - 7200, NOW - 7200))
+    (tdir / "scripts").mkdir()
+    (tdir / "scripts" / "x.workflow.mjs").write_text("export default {}\n", encoding="utf-8")
     rec = {
         "run_id": "wf_1", "scriptPath": "scripts/x.workflow.mjs",
         "args": {"repoRoot": str(tdir)}, "fired_at": NOW - 3600,
@@ -117,55 +119,3 @@ def test_stop_dispatch_composes_exactly_these_legs_in_order() -> None:
     )
 
 
-@pytest.fixture
-def drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "drive"
-    root.mkdir()
-    (root / "existing").mkdir()
-    monkeypatch.setenv("COORDINATOR_DRIVE_ROOTS", str(root))
-    monkeypatch.setenv("COORDINATOR_DRIVE_ROOT_BASELINE", str(tmp_path / "base.json"))
-    monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
-    monkeypatch.setattr(sd, "record_fire", lambda *a, **k: "nonce1")
-    return root
-
-
-def _drive_params(tmp_path, **extra):
-    return {"payload": {"cwd": str(tmp_path), "session_id": SID, **extra}}
-
-
-def test_drive_root_first_sight_seeds_silently(tmp_path: Path, drive) -> None:
-    res = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    assert not _blocked(res)
-
-
-def test_drive_root_new_dir_blocks_once(tmp_path: Path, drive) -> None:
-    sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    (drive / "stray").mkdir()
-    res = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    assert res["decision"] == "block"
-    assert "stray" in res["reason"]
-    again = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    assert not _blocked(again)
-
-
-def test_drive_root_override_and_checkout_and_chained_stop_pass(tmp_path: Path, drive, monkeypatch: pytest.MonkeyPatch) -> None:
-    sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    (drive / "placed").mkdir()
-    (drive / "placed" / ".git").mkdir()
-    res = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    assert not _blocked(res)
-    (drive / "stray2").mkdir()
-    chained = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path, stop_hook_active=True))
-    assert not _blocked(chained)
-    monkeypatch.setenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", "1")
-    res = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    assert not _blocked(res)
-
-
-def test_drive_root_override_is_caller_keyed_not_ambient(tmp_path: Path, drive, monkeypatch: pytest.MonkeyPatch) -> None:
-    sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path))
-    (drive / "stray3").mkdir()
-    monkeypatch.setenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", "1")
-    res = sd._guard_drive_root_new_dir_handler(_drive_params(tmp_path, env={"PATH": "x"}))
-    assert res["decision"] == "block"
-    assert "stray3" in res["reason"]

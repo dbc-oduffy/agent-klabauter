@@ -78,8 +78,10 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _resolves_under_machine_root,
     _resolves_under_machine_scratch_root,
     _resolves_under_repo_scratch,
+    _rm_executed_texts,
     _rm_flush_touch,
     _rm_is_rm_segment,
+    _rm_mask_search_patterns,
 )
 from coordinator_core import request_cwd
 
@@ -155,6 +157,8 @@ def check_destructive_rm(
     if not cmd:
         return None
     cmd = _crlf_strip(cmd)
+    # trap: the join below puts a space for a continued line, which hides `$` + newline + quote (`$'...'`).
+    _continued = "\\\n" in cmd
     cmd = _join_backslash_newlines(cmd)
     # Ahead of the heredoc strip: a heredoc can be the script another box runs.
     _remote = None if _unwrapped or _override("COORDINATOR_ALLOW_RM", payload=payload) else remote_deny(cmd)
@@ -300,7 +304,7 @@ def check_destructive_rm(
     # A bare newline separates commands; unsplit, `rm a` + newline + `cd <repo>` reads
     # `cd` and `<repo>` as rm targets and denies the repo root.
     _rm_cmd = _bt_split_unquoted_newlines(cmd)
-    _rm_segments = list(_split_segments(_rm_cmd))
+    _rm_segments = list(_split_segments(_rm_cmd if _continued else _rm_mask_search_patterns(_rm_cmd)))
     #: Segment string -> the flag token that declared recursion, or None when
     #: the segment was parsed and declared none. Only PowerShell-synthesized
     #: segments get an entry; a bash segment is absent and falls through to the
@@ -919,7 +923,7 @@ def check_destructive_rm(
     #: this function's own `payload` parameter, so the recursion below silently
     #: re-scanned with caller context dropped and `_override` fell back to ambient
     #: process env. Forward the parameter explicitly (C14c).
-    for unwrapped_cmd in _shell_c_unwrap_payloads(cmd):
+    for unwrapped_cmd in _shell_c_unwrap_payloads(cmd) + _rm_executed_texts(cmd):
         result = check_destructive_rm(unwrapped_cmd, session_id, payload=payload, _unwrapped=True)
         if result is not None:
             return result

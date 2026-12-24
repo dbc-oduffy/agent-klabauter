@@ -252,9 +252,9 @@ def test_one_deliveries_row_per_addressee_key_and_each_channel_is_used(boxes):
     assert undelivered[CLAUDE_SID]["state"] == "handed-off"
 
     assert router_calls == [("claude-em", out["text"])]
-    assert [(m.to_identity, m.content) for m in routed] == [("codex-em", out["text"])]
+    assert [(m.to_identity, m.content) for m in routed] == [("codex-em", roll_call.localize_ask(out["text"], "codex"))]
     far_inbox = box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])
-    assert [line["text"] for line in far_inbox] == [out["text"]]
+    assert [line["text"] for line in far_inbox] == [roll_call.localize_ask(out["text"], None)]
     assert box_send.read_inbox(DOWN_SID, home=boxes.homes[FAR]) == []
 
 

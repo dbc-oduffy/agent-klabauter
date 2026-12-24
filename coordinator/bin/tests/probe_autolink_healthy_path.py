@@ -16,10 +16,16 @@ from unittest import mock
 BIN = Path(__file__).resolve().parents[1]
 ALIAS = "probebox"
 
-FAKE_READER = '''import sys
-vals = {"unimatrix.far_boxes": "%s", "unimatrix.keys.%s": %r}
-if len(sys.argv) > 2 and sys.argv[1] == "get" and sys.argv[2] in vals:
-    print(vals[sys.argv[2]])
+FAKE_READER = '''vals = {"unimatrix.far_boxes": "%s", "unimatrix.keys.%s": %r}
+EXIT_OK, EXIT_NOT_FOUND = 0, 1
+
+
+def _dead_repo_path(key, val):
+    return False
+
+
+def resolve_one(key, layers=None):
+    return (EXIT_OK, vals[key]) if key in vals else (EXIT_NOT_FOUND, None)
 '''
 
 

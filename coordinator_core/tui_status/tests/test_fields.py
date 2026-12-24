@@ -55,7 +55,7 @@ def test_grok_session_needs_a_published_route(tmp_path: Path, monkeypatch: pytes
     peers(tmp_path, monkeypatch, {})
     home = tmp_path / "grokhome"
     home.mkdir()
-    repo = tmp_path / "DoE-claude"
+    repo = tmp_path / "coordinator-content-repo"
     (repo / ".git").mkdir(parents=True)
     sid = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
     (home / "active_sessions.json").write_text(json.dumps(
@@ -79,7 +79,7 @@ def test_agy_leg_record_needs_a_published_route(tmp_path: Path, monkeypatch: pyt
     peers(tmp_path, monkeypatch, {})
     legs = tmp_path / "unimatrix" / "agy-legs"
     legs.mkdir()
-    repo = tmp_path / "DoE-claude"
+    repo = tmp_path / "coordinator-content-repo"
     (repo / ".git").mkdir(parents=True)
     conv = "11111111-2222-3333-4444-555555555555"
     (legs / f"{conv}.json").write_text(json.dumps(

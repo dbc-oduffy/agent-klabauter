@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import plan_status_transition as pst
+from coordinator_core.testing import git_setup
 from coordinator_core.session import claims
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ _STALE = "stale: no progress 30+ days, unverified; re-opens on pickup"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True,
         **no_console_creationflags(),
     )

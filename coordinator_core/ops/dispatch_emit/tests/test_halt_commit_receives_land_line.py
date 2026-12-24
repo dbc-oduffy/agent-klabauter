@@ -80,10 +80,13 @@ def test_a_halt_whose_rows_are_done_commits_a_non_empty_pathspec(repo, monkeypat
 
     out = halted_record_commit.commit_halted_record(repo, repo, _params())
 
-    assert out["committed"] is True and isinstance(out["sha"], str), out
+    assert out["committed"] is False and out["sha"] is None, out
+    assert out["missing_code_writes"] == sorted(PRODUCT), out
+    sha = out["halt_commit"]["sha"]
+    assert out["halt_commit"]["committed"] is True and isinstance(sha, str), out
     assert len(seen) == 1 and seen[0], seen
     assert seen[0] == [f"state/run-evidence/2026-12/{RUN}/outcome.json"], seen
-    names = _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    names = _git(repo, "show", "--name-only", "--format=", sha).split()
     assert names == seen[0], names
     assert out["withheld"] == {p: "halt-record-only" for p in PRODUCT}, out
 

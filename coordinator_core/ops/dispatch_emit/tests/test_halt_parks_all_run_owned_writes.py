@@ -26,13 +26,14 @@ BAD_PY = "pkg_bad.py"
 def _world(tmp_path: Path) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / NOTE).write_bytes(b"head note\n")
     (root / PEER).write_bytes(b"head peer\n")
-    subprocess.run(["git", "add", NOTE, PEER], cwd=root, check=True)
+    subprocess.run(["git", "add", NOTE, PEER], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"], cwd=root, check=True
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"], cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     common = resolve_git_common_dir(root)
     baseline = {
@@ -71,7 +72,7 @@ def test_importable_py_and_md_are_both_parked_and_the_tree_is_untouched(tmp_path
     index = json.loads((root / REC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
     assert set(index) == {GOOD_PY, NOTE}
     for rel, entry in index.items():
-        assert entry["head"] == entry["blob"]
+        assert entry["head"] == entry["base"] != entry["blob"]
         assert (root / REC / halt_tree_evict.BLOBS_DIR / entry["blob"]).read_bytes() == tree[rel]
     assert f"{REC}/{halt_tree_evict.EVICTED_FILE}" in paths
 
@@ -80,7 +81,8 @@ def _tree_bytes(root: Path) -> dict:
     return {
         p.relative_to(root).as_posix(): p.read_bytes()
         for p in root.rglob("*")
-        if p.is_file() and ".git" not in p.relative_to(root).parts and REC not in p.relative_to(root).as_posix()
+        if p.is_file() and not {".git", ".coordinator-local"} & set(p.relative_to(root).parts)
+        and REC not in p.relative_to(root).as_posix()
     }
 
 
@@ -96,12 +98,21 @@ def test_default_halt_path_leaves_every_uncommitted_path_byte_identical_and_reco
     real_write = Path.write_bytes
 
     def _guarded_write(self: Path, *a, **k):
-        if not str(self).startswith(str(record)):
+        if not str(self).startswith((str(record), str(root / ".coordinator-local"))):
             pytest.fail(f"halt wrote the worktree: {self}")
         return real_write(self, *a, **k)
 
     monkeypatch.setattr(Path, "write_bytes", _guarded_write)
-    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: pytest.fail(f"halt unlinked: {self}"))
+    real_unlink = Path.unlink
+    index_dir = root / ".coordinator-local"
+
+    def _guarded_unlink(self: Path, *a, **k):
+        # Only the repo's own files are guarded: engine markers under the settings home are not.
+        if self.is_relative_to(root) and not self.is_relative_to(index_dir):
+            pytest.fail(f"halt unlinked: {self}")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", _guarded_unlink)
     withheld: dict = {NOTE: "halt-record-only"}
     paths: list = []
     ev = _plan(root, withheld, paths, [GOOD_PY, NOTE])

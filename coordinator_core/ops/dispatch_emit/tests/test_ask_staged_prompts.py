@@ -243,7 +243,7 @@ def _is_body_name(name: str, text: str | bytes) -> bool:
 
 
 # A delivered script names the reader and each staged file under whatever short names `compact_delivered` chose.
-_DELIVERED_READER_DECL = re.compile(r"^const _\w+ ?= ?\(n\) ?=> ?'Read [^\n]+;\n", re.M)
+_DELIVERED_READER_DECL = re.compile(r"^const _[\w$]+ ?= ?\(n\) ?=> ?'Read [^\n]+;\n", re.M)
 _DELIVERED_NAME = re.compile(r"'(p-[0-9a-f]{8,64})'")
 
 

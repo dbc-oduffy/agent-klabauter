@@ -12,6 +12,7 @@ import pytest
 
 from coordinator_core.group_em import session_registry
 from coordinator_core.ops import prune_claude_temp as pct
+from coordinator_core.ops.fleet.pytest_basetemp_sweep import partial_keep
 
 DEAD_RUNS = 50
 DEFAULT_PASSES = 10
@@ -61,10 +62,11 @@ def test_default_prune_drains_dead_pid_run_dirs_and_spares_live_owners(root_fixt
         pct.prune()
 
     left = [d.name for d in dead if d.exists()]
-    assert not left, f"{len(left)} of {DEAD_RUNS} dead-pid run dirs remain after {DEFAULT_PASSES} default prune runs"
+    keep = partial_keep()  # untiered dead runs: the newest stay by retention
+    assert len(left) == keep, f"{len(left)} of {DEAD_RUNS} dead-pid run dirs remain after {DEFAULT_PASSES} default prune runs"
     reap = pdir / ".reap"
     assert not reap.exists() or not any(reap.iterdir())
     assert all(s.exists() for s in survivors)
     totals = _load_census().census([root])["totals"]
-    assert totals["pytest"]["dead_owner"] == 0
+    assert totals["pytest"]["dead_owner"] == keep
     assert totals["pytest"]["entries"] >= len(survivors)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ops import workday_surface_stale_stash_entries as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -18,7 +19,7 @@ pytestmark = [
 
 
 def _git(args, cwd, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

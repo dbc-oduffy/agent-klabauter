@@ -8,12 +8,14 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from coordinator_core.benchmarks.terminal_commit_full_path import INLINE_REVIEW, PLAN_ID
+from coordinator_core.testing import git_setup
 from coordinator_core.completion_receipts import store
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
@@ -22,6 +24,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
+    record_dir,
     RUN_DIR_ROOT,
     StageManifest,
 )
@@ -50,7 +53,7 @@ _SID = "11111111-2222-3333-4444-555555555555"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -160,6 +163,11 @@ def test_ask_run_lands_its_note_with_the_product_and_the_close_job_stamps_the_pl
     _closable_plan(repo, PLAN)
     journaled_write(repo, RUN, "docs/delivery/run1.md", "# delivered\n")
     _write(repo, "docs/reference/x.md", "# ref\n")
+    # Beside the run's journal: a second record folder would hide it.
+    (record_dir(repo, RUN) / "falsifier.json").write_text(json.dumps({
+        "run_id": RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
+    }), encoding="utf-8")
     _request(repo, docs=("docs/delivery/run1.md",))
     out = _call(repo, inline_review=_MINTING_REVIEW)
     assert out["committed"] is True, out
@@ -446,7 +454,8 @@ def test_a_record_dir_run_commits_only_its_cross_box_record_files_with_the_run(
     out = _call(repo)
     assert out["committed"] is True, out
     assert len(seen) <= 2
-    assert _names(repo, out["sha"]) == {"a.py", PLAN, SIZING, f"{rel}/kept.json"}
+    records = ("kept.json", "manifest.json", "pm-intent.md", "requirements.md", rl.RUN_FILE)
+    assert _names(repo, out["sha"]) == {"a.py", PLAN, SIZING, *(f"{rel}/{n}" for n in records)}
 
 
 def test_a_scratch_run_dir_adds_nothing(repo) -> None:
@@ -476,7 +485,7 @@ def _composed_digest(ledger_js: str) -> dict:
         "_reviewIntegration={fixes_applied:0,sidecar_path:'x'}, _reviewReverify=null, _reviewPrep={slices:[1]}, _reviewWave=[], "
         "_deliveryVerdict=null, _deliveryNotRun=null, _waveNotRun=[], _ragDegraded=[], _checkpointFixIds=[], _haltCommit=null, _commitHaltRecord=async () => null, _testResult=null, _halted=null, _splitExit=null, _viaRoadmap=false, _RUN_TOKEN=null, "
         "_sizingRel='s', _planRel=null, _resumeLedger=false, REPO_ROOT='/r', _gate={arm:'xs'}, _runId='r', _heldBy=[], _unansweredBriefs=[], "
-        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _recoveryRecordDoc={{}}, _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsLine=(p) => JSON.stringify(p), _workerRepliesResult=() => ({{}}), _workerEvidence=() => [], _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, _emptyStageResume=false, _fhDeferred=null, _runRagUse=null, _ueUncited=null, log=() => {{}}; let _nextAction=null; const _ledger={ledger_js};\n"
+        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _recoveryRecordDoc={{}}, _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsLine=(p) => JSON.stringify(p), _workerRepliesResult=() => ({{}}), _workerEvidence=() => [], _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, _emptyStageResume=false, _fhDeferred=null, _runRagUse=null, _ueUncited=null, log=() => {{}}, _emFollowups=[], _cancelCheck=async () => {{}}, _cancelled=null, _lateUnplanned=[]; let _nextAction=null; const _ledger={ledger_js};\n"
     )
     body = script[start:ret] + script[ret:stop].replace("return { arm:", "const _out = { arm:", 1)
     prog = f"(async () => {{\n{stubs}{body}\nconsole.log(JSON.stringify(_out));\n}})();"
@@ -496,6 +505,7 @@ def test_the_printed_terminal_commit_params_carry_the_ledger_verdict_top_level(r
     assert params["ledger_verdict"] == {
         "items": [{"id": "R1", "status": "met", "essential": True, "wired": False}],
         "conflicts": [],
+        "em_followups": [],
     }
     assert "ledger_verdict" not in params["inline_review"]
     verdict = {**params["ledger_verdict"], "items": [{**i, "met_by": "a.py"} for i in params["ledger_verdict"]["items"]]}

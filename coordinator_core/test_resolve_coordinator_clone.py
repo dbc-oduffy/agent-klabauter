@@ -582,7 +582,7 @@ def _configured_box(isolated_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setenv("USERPROFILE", str(isolated_home))
     market = _market_cache(isolated_home, "agent-coordinator", "0.1.14")
     _register(isolated_home, "agent-coordinator", "0.1.14", market / "0.1.14")
-    tree = tmp_path / "DoE-claude"
+    tree = tmp_path / "coordinator-content-repo"
     (tree / "coordinator").mkdir(parents=True)
     if marked:
         (tree / ".coordinator-dev-repo").write_text("", encoding="utf-8")

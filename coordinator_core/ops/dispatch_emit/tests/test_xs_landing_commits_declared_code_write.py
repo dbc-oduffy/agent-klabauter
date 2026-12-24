@@ -140,8 +140,10 @@ def _land(root: Path, *, peer_holds_code: bool) -> dict:
 def test_a_peer_held_code_write_is_named_withheld_and_the_item_reads_partial(repo):
     out = _land(repo, peer_holds_code=True)
 
-    assert out["committed"] is True, out
-    landed = set(_git(repo, "show", "--name-only", "--format=", "HEAD").split())
+    # A commit of the tests alone is not the run's product.
+    assert out["committed"] is False and out["refused"] == land_run.NOT_LANDED_REFUSED, out
+    assert out["unlanded_paths"] == [CODE], out
+    landed = set(_git(repo, "show", "--name-only", "--format=", out["halt_commit"]["sha"]).split())
     assert TEST in landed and CODE not in landed
     assert out["stranded"] == {"X1": [CODE]}, out
     assert [h["path"] for h in out["peer_held_left"]] == [CODE], out

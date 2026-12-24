@@ -19,7 +19,7 @@ def dirs(tmp_path, monkeypatch):
 
 
 def _dead_pid_birth():
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     birth = psutil.Process(proc.pid).create_time()
     proc.wait()
     return proc.pid, birth

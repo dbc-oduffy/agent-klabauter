@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.ceremony.commit_v2 import _checkpoint_import_refusal
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -18,9 +19,10 @@ _REDRIVE_PATH = "coordinator_core/ops/cascade_redrive.py"
 
 
 def _git(repo, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
@@ -118,7 +120,7 @@ def test_no_python_staged_is_a_noop(repo):
 
 from coordinator_core.git import checkpoint_hunks  # noqa: E402
 from coordinator_core.ops.ceremony import commit_v2  # noqa: E402
-from coordinator_core.ops.dispatch_emit import peer_hunk_gate, run_hunk_claims, run_write_prints  # noqa: E402
+from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, peer_hunk_gate, run_hunk_claims, run_write_prints  # noqa: E402
 from coordinator_core.ops.dispatch_emit.run_hunk_claims import HunkSplit  # noqa: E402
 from coordinator_core.session import core as session_core  # noqa: E402
 
@@ -170,6 +172,8 @@ def ck_repo(tmp_path, monkeypatch):
     session_core.init("cko-closure", cwd=str(root))
     monkeypatch.setattr(checkpoint_hunks, "checkpoint_run_id", lambda r, m, s: "run1")
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
+    # A run with a manifest baseline: a printed path is judged by its hunks, not by plan-row adoption.
+    monkeypatch.setattr(halted_hunk_attribution, "_baseline", lambda root, run: {})
     monkeypatch.setattr(
         run_hunk_claims, "own_hunks",
         lambda r, run, path, hunks, holders: (
@@ -182,7 +186,8 @@ def ck_repo(tmp_path, monkeypatch):
 def _checkpoint(root, paths):
     run_write_prints.record(root, "run1", (_PRODUCER, _CONSUMER))
     base = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
     message = f"checkpoint(wave 1): 2 rows — R1, R2\n\nCheckpoint-Plan: {_PLAN}\nCheckpoint-Base: {base}\n"
     return commit_v2._handler(
@@ -193,10 +198,12 @@ def _checkpoint(root, paths):
 
 def _landed_since_seed(root):
     seed = subprocess.run(
-        ["git", "-C", str(root), "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
     out = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", f"{seed}..HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), "diff", "--name-only", f"{seed}..HEAD"], capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     return set(out.split()) - {_PLAN}
 

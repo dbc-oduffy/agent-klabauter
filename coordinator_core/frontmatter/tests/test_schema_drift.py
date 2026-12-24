@@ -38,6 +38,7 @@ from coordinator_core.frontmatter.schema_validate import (
     check_schema_drift_advisory,
     check_schema_drift_batch,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.git_scope import reset_foreign_repo_probe_memo
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -53,7 +54,7 @@ _REVENDOR = Path(__file__).resolve().parents[3] / "bin" / "agent-klabauter-reven
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

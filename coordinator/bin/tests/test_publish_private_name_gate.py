@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_publish_quiesces_warm_pair as _q  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -163,8 +164,8 @@ def test_row_payload_drops_what_the_rows_percolate_ignore_keeps_out(tmp_path, tr
     (src / "hooks" / "shipped.py").write_text("x\n", encoding="utf-8")
     (src / ".percolate-ignore").write_text("hooks/tests/test_private.py\n", encoding="utf-8")
     if tracked:
-        subprocess.run(["git", "init", "-q", str(src)], check=True)
-        subprocess.run(["git", "-C", str(src), "add", "-A"], check=True)
+        git_setup.run(["git", "init", "-q", str(src)], check=True)
+        git_setup.run(["git", "-C", str(src), "add", "-A"], check=True)
     target = types.SimpleNamespace(name="row", source_dir=src, dest_dir=tmp_path / "dest", allowlist="")
     rels = [rel for rel, _ in publish_mod._row_payload_files(target, repo_key_literals)]
     assert "hooks/shipped.py" in rels
@@ -203,7 +204,7 @@ def test_row_payload_and_inject_reads_carry_the_path_so_wire_spans_apply(tmp_pat
 def _git(repo, *args):
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         check=True,
         capture_output=True,

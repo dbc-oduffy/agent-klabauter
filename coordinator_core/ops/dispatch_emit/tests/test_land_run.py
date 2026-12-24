@@ -586,7 +586,9 @@ def test_red_is_foreign_runs_refuses_a_mixed_own_and_foreign_failing_set() -> No
     assert land_run._red_is_foreign_runs([], foreign) is False
 
 
-def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool = True, clash: bool = False) -> dict:
+def _upstream_land(
+    repo, monkeypatch, *, local: int, remote: int, tracked: bool = True, clash: bool = False, blocked: bool = False,
+) -> dict:
     """Land a declared write on *repo* after `local` unique commits and `remote` origin commits."""
     from coordinator_core.ops.dispatch_emit import land_stamp_ancestry
     from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as p
@@ -603,6 +605,8 @@ def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool 
             ub.commit(repo, f"local-{n}")
     for n in range(remote):
         ub.origin_advances(repo, origin, repo.parent, f"o{n}")
+    if blocked:  # untracked bytes on an incoming path, so the fast-forward cannot run
+        (repo / "o0").write_text("untracked blocker\n", encoding="utf-8", newline="\n")
     p._author(repo, "src/a.py", "a = 1\n")
     p._declare(repo, "src/a.py")
     p._record_dir(repo)
@@ -637,6 +641,18 @@ def test_land_fast_forwards_a_land_ref_behind_its_upstream_then_commits_on_the_t
     assert out["committed"] is True, out
     assert (product_repo / "o1").is_file()
     assert ub.git(product_repo, "log", "-1", "--format=%s", "HEAD~1") == "o1"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_land_refuses_a_behind_land_ref_whose_fast_forward_fails(product_repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.tests import test_upstream_behind as ub
+
+    out = _upstream_land(product_repo, monkeypatch, local=0, remote=1, blocked=True)
+
+    assert out["refused"] == "land-ref-behind-upstream" and out["committed"] is False, out
+    assert ub.git(product_repo, "rev-parse", "HEAD") == ub.git(product_repo, "rev-parse", "@{u}~1")
+    assert (product_repo / "o0").read_bytes() == b"untracked blocker\n"
 
 
 @pytest.mark.spawns_process

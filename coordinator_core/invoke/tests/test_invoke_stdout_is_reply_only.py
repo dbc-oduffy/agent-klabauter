@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -27,7 +28,7 @@ _FNM_MARKER = "Using Node v0.0.0"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True,
         creationflags=_NO_CONSOLE,
     )

@@ -32,6 +32,7 @@ import pytest
 from pathlib import Path
 
 from coordinator_core import tracker_reconcile as tr
+from coordinator_core.testing import git_setup
 from coordinator_core import tracker_store
 from coordinator_core import tracker_transitions as tt
 
@@ -47,7 +48,7 @@ def _make_git_repo(root):
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args):
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

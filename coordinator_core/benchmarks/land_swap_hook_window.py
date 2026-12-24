@@ -431,7 +431,7 @@ def endpoint_for(engine_root: Path, token: str, sid: Optional[str] = None) -> st
     from coordinator_core.warm import election
 
     if sys.platform == "win32":
-        return election.pipe_name(token, engine_clone=engine_root, user_sid=sid or election.current_user_sid())
+        return election.pipe_name(token, engine_clone=engine_root, user_sid=sid or election.engine_owner_sid(engine_root))
     return str(election.socket_path(token, engine_clone=engine_root))
 
 
@@ -450,7 +450,7 @@ class RealPair:
         if sys.platform == "win32":
             from coordinator_core.warm import election
 
-            self._sid = election.current_user_sid()
+            self._sid = election.engine_owner_sid(engine_root)
 
     @property
     def last_generation(self) -> Optional[str]:
@@ -514,7 +514,7 @@ def wait_until_answering(pair: RealPair, max_secs: float = PAIR_BOOT_MAX_SECS) -
 
 def rewrite_tree(engine_root: Path, copy_secs: float, *, new_stamp: str = "sha:swapped\n") -> int:
     """Replace every source file under `engine_root` (new inode, new mtime: the shape a publish
-    copy leaves, bytecode invalid) and then the stamp, taking at least `copy_secs`. Returns files
+    copy leaves, bytecode invalid), then the source head and the stamp, taking at least `copy_secs`. Returns files
     replaced. Files are replaced, never written through: they may be hard links to the checkout."""
     began = time.monotonic()
     count = 0
@@ -528,6 +528,7 @@ def rewrite_tree(engine_root: Path, copy_secs: float, *, new_stamp: str = "sha:s
     remaining = copy_secs - (time.monotonic() - began)
     if remaining > 0:
         time.sleep(remaining)
+    skew.replace_engine_source_head_bytes(engine_root, new_stamp.encode("utf-8"))
     stamp = package / skew.ENGINE_STAMP_FILENAME
     staged = stamp.with_name(stamp.name + ".swap")
     staged.write_text(new_stamp, encoding="utf-8")
@@ -567,7 +568,8 @@ def production_handover(
     budget = ready_budget_secs if ready_budget_secs is not None else round_mod.NEW_PAIR_READY_BUDGET_SECS
     with breadcrumb.hold_publish_marker(engine_root, holder="land_swap_hook_window"):
         old_stamp = skew.read_engine_stamp_bytes(engine_root)
-        with round_mod.hold_stamp_through_copy(engine_root, old_stamp) as stamp_hold:
+        old_source_head = skew.read_engine_source_head_bytes(engine_root)
+        with round_mod.hold_stamp_through_copy(engine_root, old_stamp, old_source_head) as stamp_hold:
             rewrite_tree(engine_root, copy_secs)
         marks["copy_done"] = time.monotonic()
         answered = round_mod.start_successor_pair_in_hold(
@@ -576,6 +578,8 @@ def production_handover(
             ready_budget_secs=budget,
             old_stamp=old_stamp,
             new_stamp=stamp_hold.new_stamp,
+            old_source_head=old_source_head,
+            new_source_head=stamp_hold.new_source_head,
         )
         marks["successor_returned"] = time.monotonic()
     marks["released"] = time.monotonic()

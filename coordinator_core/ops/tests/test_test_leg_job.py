@@ -111,7 +111,7 @@ def test_live_means_live_state_no_end_and_pid_alive():
 
 
 def test_dead_pid_is_not_live_and_probe_does_not_kill_it():
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         assert job.receipt_is_live(_receipt(pid=proc.pid)) is True
         assert proc.poll() is None
@@ -151,6 +151,7 @@ def test_spawn_detached_breakaway_then_downgrade(tmp_path, monkeypatch):
     # trap: with os.name "nt", pathlib builds a WindowsPath, which a POSIX host refuses.
     monkeypatch.setattr(remote, "_engine_env", dict)
     monkeypatch.setattr(remote, "no_console_creationflags", lambda: {"creationflags": 0x08000000})
+    monkeypatch.setattr(remote, "_engine_env", lambda: {})
     monkeypatch.setattr(remote.subprocess, "Popen", fake_popen)
     assert remote._spawn_detached(["x"], tmp_path) == 7
     assert seen[0] == 0x08000000 | 0x200 | 0x01000000
@@ -163,7 +164,7 @@ def test_durable_outcome_ended_absent_dead_and_live(tmp_path):
     assert job.durable_outcome(plan, tmp_path) == {"state": "not_run", "verdict": None, "job_id": None}
     job.write_receipt(plan, tmp_path, _receipt(state="running", pid=os.getpid()))
     assert job.durable_outcome(plan, tmp_path) is None
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     job.write_receipt(plan, tmp_path, _receipt(state="running", pid=proc.pid))
     assert job.durable_outcome(plan, tmp_path) == {"state": "not_run", "verdict": None, "job_id": "j"}

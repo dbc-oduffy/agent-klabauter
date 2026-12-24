@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.primitives import check_approved_body, stamp_approved_body_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_tasks_mutate import (
     _handler,
     evidence_sidecar_path,
@@ -125,7 +126,7 @@ def test_em_run_row_records_head_and_upstream_sha_others_do_not(tmp_path):
         (["remote", "add", "origin", str(remote)], repo),
         (["push", "-u", "origin", "main"], repo),
     ):
-        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+        git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     _call(repo, plan)
     entry = read_row_evidence(plan, "C12")[0]

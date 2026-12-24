@@ -15,6 +15,7 @@ from typing import Optional
 
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import named_paths
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 
 #: CPU-time (process time, never wall clock) bar for the whole computation; past it the answer is None (the size agent runs).
 BUDGET_SECONDS = 0.4
@@ -120,7 +121,10 @@ def xs_scout_values(repo_root: str, ask: Optional[str]) -> Optional[dict]:
     Never raises and never spawns an agent: any unreadable input, missing test, sensitive surface, broad
     wording, oversized file or widely referenced symbol returns None, so the size agent decides.
     """
-    if not isinstance(ask, str) or not ask.strip() or len(ask) > MAX_ASK_CHARS:
+    if not isinstance(ask, str):
+        return None
+    ask = strip_glued_pointers(ask)
+    if not ask.strip() or len(ask) > MAX_ASK_CHARS:
         return None
     prose = _PATH_TOKEN.sub(" ", ask)
     if _BROAD_ASK.search(prose):

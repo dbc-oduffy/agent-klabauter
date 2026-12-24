@@ -18,11 +18,22 @@ The defect classes (one tag each, all scanned in live Python CODE under
 - `difftool`            `difftool` / `mergetool` (git launches a GUI tool).
 - `editor`              the `EDITOR` / `VISUAL` env key (an editor window).
 - `raw_spawn`           `subprocess.run/Popen/call/check_call/check_output` with neither
-                        explicit `creationflags=` nor a `**` splat of
-                        `no_console_creationflags()`, `no_console_passthrough_kwargs()` or
-                        `leaf_spawn_creationflags()` (or a name bound to one of them).
+                        explicit `creationflags=` nor a `**` splat carrying flags.
 - `dup_startupinfo`     a `startupinfo=` kwarg beside a `**no_console_*()` splat: the helper
                         already carries a `startupinfo`, so the call raises a duplicate keyword.
+
+Shapes that are not a Windows launch:
+
+- A splat carries flags when it is a helper call, a dict with a "creationflags" key, a
+  `dict()`, `|` or conditional built from one, a name bound to or given one earlier in the same
+  function (else the nearest enclosing function or module that binds it), or a same-module
+  function returning one.
+- `raw_spawn` skips a call with `preexec_fn=`, or one a platform test keeps off Windows.
+- A string only compared, matched by `re`, `startswith` or `endswith`, searched for by
+  `replace`, or held in a set is not counted. A bare `explorer`, `pythonw` or `start-process` in a list counts only in
+  launch position; inside a longer string `start-process` needs whitespace after it and no
+  backtick before it.
+- `CREATE_NEW_CONSOLE` used only as a `&` bit mask is not counted.
 
 Pre-existing hits are a FROZEN per-file count baseline (`_BASELINE`). Ratchet: a count may
 fall, never rise; no new file may appear; an entry whose file or hits are gone must be deleted.
@@ -30,16 +41,12 @@ fall, never rise; no new file may appear; an entry whose file or hits are gone m
 negative-spec -- this guard scans CODE, never prose. Docstrings and comments naming `pythonw`
 or `CREATE_NEW_CONSOLE` are how the surrounding negative-specs explain the rule, and flagging
 them would force the explanation to be deleted in order to satisfy the guard. Widen this to
-new spawn shapes; never narrow a category, and never add a baseline entry for a new file --
-route the launch through `win_portability.no_console_creationflags()` instead.
+new spawn shapes; skip only a shape proven not to launch on Windows, each with a defect twin.
+Never add a baseline entry for a new file -- route the launch through
+`win_portability.no_console_creationflags()` instead.
 
-An exception (`_EXCEPTIONS`) is one (path, category, source-line needle, reason) row. It is
-only for a site where suppressing the console breaks the program, or where nothing is launched.
-A background launch is always fixed at the call, never excepted.
-
-Scope excludes test trees (a regression test's job is to name the defect).
-`spawn_policy/windowless.py`-style sites already in the baseline stay baseline entries; a new
-site that qualifies for an exception goes in `_EXCEPTIONS`.
+Scope excludes test trees (a regression test's job is to name the defect) and
+`spawn_policy/windowless.py`-style sites are baseline entries, not exemptions.
 """
 
 from __future__ import annotations
@@ -108,10 +115,10 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return out
 
 
-def _helper_bound_names(tree: ast.AST) -> set[str]:
+def _startupinfo_bound_names(tree: ast.AST) -> set[str]:
     bound: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and _call_name(node.value) in _HELPERS:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and _call_name(node.value) in _STARTUPINFO_HELPERS:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             bound |= {t.id for t in targets if isinstance(t, ast.Name)}
     return bound
@@ -133,23 +140,335 @@ def _subprocess_names(tree: ast.AST) -> tuple[set[str], set[str]]:
     return modules, funcs
 
 
-def _splat_helper(kw: ast.keyword, bound: set[str]) -> str:
-    """The helper a `**value` keyword splats ('' when it is not one of the helpers)."""
+def _splats_startupinfo(kw: ast.keyword, bound: set[str]) -> bool:
     if kw.arg is not None:
-        return ""
-    value = kw.value
-    name = _call_name(value)
-    if name in _HELPERS:
-        return name
-    if isinstance(value, ast.Name) and value.id in bound:
-        return value.id
-    return ""
+        return False
+    if _call_name(kw.value) in _STARTUPINFO_HELPERS:
+        return True
+    return isinstance(kw.value, ast.Name) and kw.value.id in bound
+
+
+def _pos(node: ast.AST) -> tuple[int, int]:
+    return node.lineno, node.col_offset
+
+
+def _is_str(node: object, *values: str) -> bool:
+    return isinstance(node, ast.Constant) and node.value in values
+
+
+def _is_none(node: object) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+_FUNC_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+class _Flags:
+    """Answers whether a `**` splat in one module carries creationflags."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        #: id(node) -> enclosing function (None at module level).
+        self.scope: dict[int, ast.AST | None] = {}
+        self.functions: dict[str, list[ast.AST]] = {}
+        self.binds: dict[int, set[str]] = {}
+        #: (id(scope) or 0, name) -> [(position, bound expression, or True for a key write)]
+        self.events: dict[tuple[int, str], list[tuple[tuple[int, int], object]]] = {}
+        self.returns: dict[int, list[ast.Return]] = {}
+        self.memo: dict[tuple, bool] = {}
+        self._visit(tree, None)
+
+    def _visit(self, node: ast.AST, scope: ast.AST | None) -> None:
+        self.scope[id(node)] = scope
+        self._record(node, scope)
+        if isinstance(node, _FUNC_NODES):
+            self.functions.setdefault(node.name, []).append(node)
+            a = node.args
+            params = [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]
+            self.binds[id(node)] = {p.arg for p in params if p is not None}
+            scope = node
+        for child in ast.iter_child_nodes(node):
+            self._visit(child, scope)
+
+    def _record(self, node: ast.AST, scope: ast.AST | None) -> None:
+        key = id(scope) if scope is not None else 0
+
+        def event(name: str, value: object) -> None:
+            self.events.setdefault((key, name), []).append((_pos(node), value))
+
+        if scope is not None and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            self.binds[key].add(node.id)
+        if isinstance(node, ast.Return) and scope is not None:
+            self.returns.setdefault(key, []).append(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(t, ast.Name):
+                    event(t.id, node.value)
+                elif (
+                    isinstance(t, ast.Subscript)
+                    and isinstance(t.value, ast.Name)
+                    and _is_str(t.slice, "creationflags")
+                ):
+                    event(t.value.id, True)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+        ):
+            name = node.func.value.id
+            if node.func.attr == "setdefault" and node.args and _is_str(node.args[0], "creationflags"):
+                event(name, True)
+            elif node.func.attr == "update":
+                for arg in node.args:
+                    event(name, arg)
+                for kw in node.keywords:
+                    if kw.arg in (None, "creationflags"):
+                        event(name, True if kw.arg else kw.value)
+
+    def carries(
+        self, expr: object, scope: ast.AST | None, pos: tuple[int, int], seen: frozenset = frozenset()
+    ) -> bool:
+        def sub(e: object) -> bool:
+            return self.carries(e, scope, pos, seen)
+
+        if expr is True:
+            return True
+        if isinstance(expr, ast.Dict):
+            return any(
+                _is_str(k, "creationflags") or (k is None and sub(v)) for k, v in zip(expr.keys, expr.values)
+            )
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+            return sub(expr.left) or sub(expr.right)
+        if isinstance(expr, ast.IfExp):
+            return sub(expr.body) or sub(expr.orelse)
+        if isinstance(expr, ast.Name):
+            owner = scope
+            while owner is not None and expr.id not in self.binds[id(owner)]:
+                owner = self.scope[id(owner)]
+            key = (id(owner) if owner is not None else 0, expr.id)
+            memo = (*key, pos)
+            if memo not in self.memo:
+                events = self.events.get(key, [])
+                self.memo[memo] = any(p < pos and self.carries(v, owner, p, seen) for p, v in events)
+            return self.memo[memo]
+        if not isinstance(expr, ast.Call):
+            return False
+        name = _call_name(expr)
+        if name in _HELPERS:
+            return True
+        if not isinstance(expr.func, ast.Name):
+            return False
+        if name == "dict":
+            return any(sub(a) for a in expr.args) or any(
+                k.arg == "creationflags" or (k.arg is None and sub(k.value)) for k in expr.keywords
+            )
+        if name in seen:
+            return False
+        return any(
+            self.carries(r.value, fn, _pos(r), seen | {name})
+            for fn in self.functions.get(name, [])
+            for r in self.returns.get(id(fn), [])
+        )
+
+
+def _platform_test(test: ast.expr) -> tuple[bool, bool]:
+    """(Windows is ruled out when `test` is true, Windows is ruled out when `test` is false)."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        when_true, when_false = _platform_test(test.operand)
+        return when_false, when_true
+    if (isinstance(test, ast.Name) and test.id == "IS_WIN") or (
+        isinstance(test, ast.Attribute) and test.attr == "IS_WIN"
+    ):
+        return False, True
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Attribute)):
+        return False, False
+    left, op, right = test.left, test.ops[0], test.comparators[0]
+    subject = (getattr(left.value, "id", ""), left.attr)
+    if not isinstance(op, (ast.Eq, ast.NotEq)):
+        return False, False
+    if (subject == ("sys", "platform") and _is_str(right, "win32")) or (
+        subject == ("os", "name") and _is_str(right, "nt")
+    ):
+        result = (False, True)
+    elif subject == ("sys", "platform") and _is_str(right, "darwin", "linux"):
+        result = (True, False)
+    else:
+        return False, False
+    return result if isinstance(op, ast.Eq) else (result[1], result[0])
+
+
+def _always_leaves(body: list[ast.stmt]) -> bool:
+    if not body:
+        return False
+    last = body[-1]
+    if isinstance(last, ast.If):
+        return _always_leaves(last.body) and _always_leaves(last.orelse)
+    return isinstance(last, (ast.Return, ast.Raise, ast.Continue))
+
+
+def _non_windows_nodes(tree: ast.AST) -> set[int]:
+    """ids of nodes a platform test keeps from running on Windows."""
+    out: set[int] = set()
+
+    def block(stmts: list, excluded: bool) -> None:
+        for stmt in stmts:
+            if excluded:
+                out.update(id(n) for n in ast.walk(stmt))
+            elif isinstance(stmt, ast.If):
+                when_true, when_false = _platform_test(stmt.test)
+                block(stmt.body, when_true)
+                block(stmt.orelse, when_false)
+                excluded = when_false and _always_leaves(stmt.body)
+            else:
+                for field in ("body", "orelse", "finalbody"):
+                    block(getattr(stmt, field, []), False)
+                for part in [*getattr(stmt, "handlers", []), *getattr(stmt, "cases", [])]:
+                    block(part.body, False)
+
+    block(getattr(tree, "body", []), False)
+    return out
+
+
+_RE_FUNCS = frozenset({"compile", "search", "match", "fullmatch", "findall", "finditer", "split", "sub", "subn"})
+_POSITIONAL_WORDS = frozenset({"explorer", "explorer.exe", "pythonw", "pythonw.exe", "start-process"})
+_LAUNCHERS = frozenset({"cmd", "powershell", "pwsh", "start", "start-process"})
+
+
+def _in_launch_position(elts: list, i: int) -> bool:
+    if i == 0:
+        return elts[0].value.lower() != "start-process"
+    for prev in reversed(elts[:i]):
+        if isinstance(prev, ast.Starred):
+            return True
+        if not (isinstance(prev, ast.Constant) and isinstance(prev.value, str)):
+            # A resolved program path at the head, with only switches after it, may be a shell.
+            return prev is elts[0] and i > 1
+        word = prev.value.lower()
+        if re.split(r"[\\/]", word)[-1].removesuffix(".exe") in _LAUNCHERS:
+            return True
+        if not word.startswith(("-", "/")):
+            return False
+    return False
+
+
+def _non_launch_literals(tree: ast.AST) -> set[int]:
+    """ids of string constants that are compared, matched or listed, never launched."""
+    out: set[int] = set()
+
+    def skip(node: object) -> None:
+        for e in node.elts if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else [node]:
+            out.add(id(e))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for operand in [node.left, *node.comparators]:
+                skip(operand)
+        elif isinstance(node, ast.Set):
+            skip(node)
+        elif isinstance(node, ast.Call):
+            func, name = node.func, _call_name(node)
+            if isinstance(func, ast.Name) and name in ("set", "frozenset"):
+                for arg in node.args:
+                    skip(arg)
+            elif isinstance(func, ast.Attribute) and getattr(func.value, "id", "") == "re" and name in _RE_FUNCS:
+                for pattern in node.args[:1] + [k.value for k in node.keywords if k.arg == "pattern"]:
+                    out.update(id(n) for n in ast.walk(pattern))
+            elif isinstance(func, ast.Attribute) and name in ("startswith", "endswith", "replace"):
+                for arg in node.args[:1] if name == "replace" else node.args:
+                    skip(arg)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            for i, e in enumerate(node.elts):
+                if (
+                    isinstance(e, ast.Constant)
+                    and isinstance(e.value, str)
+                    and e.value.lower() in _POSITIONAL_WORDS
+                    and not _in_launch_position(node.elts, i)
+                ):
+                    out.add(id(e))
+    return out
+
+
+def _mask_only_nodes(tree: ast.AST) -> set[int]:
+    """ids of CREATE_NEW_CONSOLE references used only to test flag bits."""
+    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    reads: dict[str, list[ast.AST]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            reads.setdefault(node.id, []).append(node)
+
+    def top_of_or(node: ast.AST) -> tuple[ast.AST, ast.AST | None]:
+        parent = parents.get(id(node))
+        while isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.BitOr):
+            node, parent = parent, parents.get(id(parent))
+        return node, parent
+
+    def masked(node: ast.AST) -> bool:
+        parent = top_of_or(node)[1]
+        return isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.BitAnd)
+
+    def name_masked(name: ast.AST, seen: frozenset = frozenset()) -> bool:
+        ident = getattr(name, "id", "")
+        uses = reads.get(ident, [])
+        return ident not in seen and bool(uses) and all(use_masked(u, seen | {ident}) for u in uses)
+
+    def use_masked(use: ast.AST, seen: frozenset) -> bool:
+        top, parent = top_of_or(use)
+        if isinstance(parent, (ast.Assign, ast.AnnAssign)) and parent.value is top:
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            return all(name_masked(t, seen) for t in targets)
+        return masked(use)
+
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        ref = node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
+        if ref.lstrip("_") != "CREATE_NEW_CONSOLE":
+            continue
+        top, parent = top_of_or(node)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            ok = name_masked(node)
+        elif isinstance(parent, (ast.Assign, ast.AnnAssign)) and parent.value is top:
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            ok = all(name_masked(t) for t in targets)
+        else:
+            ok = masked(node)
+        if ok:
+            out.add(id(node))
+    return out
+
+
+def _launches_start_process(low: str) -> bool:
+    return low == "start-process" or re.search(r"(?<!`)start-process(?=\s)", low) is not None
+
+
+_LITERAL_WORDS = re.compile(
+    r"pythonw|create_new_console|shellexecute|cmd|start-process|explorer|difftool|mergetool|editor|visual"
+)
+
+
+def _literal_categories(text: str) -> list[str]:
+    low = text.lower()
+    if not _LITERAL_WORDS.search(low):
+        return []
+    found = {
+        "pythonw": re.search(r"pythonw(?!arnings)", low),
+        "create_new_console": "create_new_console" in low,
+        "shellexecute": "shellexecute" in low,
+        "cmd_start": _CMD_START_RE.search(text),
+        "start_process": _launches_start_process(low) and not re.search(r"-windowstyle\s+hidden", low),
+        "explorer": _EXPLORER_RE.match(text),
+        "difftool": low in ("difftool", "mergetool") or re.search(r"\bgit\s+(?:difftool|mergetool)\b", low),
+        "editor": text in ("EDITOR", "VISUAL"),
+    }
+    return [cat for cat, hit in found.items() if hit]
 
 
 def _scan_tree(tree: ast.AST) -> list[tuple[str, int]]:
-    prose = _docstring_nodes(tree)
-    bound = _helper_bound_names(tree)
+    """Each exclusion pass runs only once a node needs it: most modules hold no candidate."""
     mods, funcs = _subprocess_names(tree)
+    prose = lru_cache(None)(lambda: _docstring_nodes(tree) | _non_launch_literals(tree))
+    bound = lru_cache(None)(lambda: _startupinfo_bound_names(tree))
+    flags = lru_cache(None)(lambda: _Flags(tree))
+    non_windows = lru_cache(None)(lambda: _non_windows_nodes(tree))
+    masks = lru_cache(None)(lambda: _mask_only_nodes(tree))
     hits: list[tuple[str, int]] = []
 
     def add(cat: str, node: ast.AST) -> None:
@@ -158,14 +477,16 @@ def _scan_tree(tree: ast.AST) -> list[tuple[str, int]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             if node.attr == "CREATE_NEW_CONSOLE":
-                add("create_new_console", node)
+                if id(node) not in masks():
+                    add("create_new_console", node)
             elif node.attr == "startfile":
                 add("startfile", node)
             elif node.attr.startswith("ShellExecute"):
                 add("shellexecute", node)
         elif isinstance(node, ast.Name):
             if node.id.lstrip("_") == "CREATE_NEW_CONSOLE":
-                add("create_new_console", node)
+                if id(node) not in masks():
+                    add("create_new_console", node)
             elif node.id.startswith("ShellExecute"):
                 add("shellexecute", node)
         elif isinstance(node, ast.ImportFrom):
@@ -185,25 +506,11 @@ def _scan_tree(tree: ast.AST) -> list[tuple[str, int]]:
                     and lowered[i + 2].startswith("start")
                 ):
                     add("cmd_start", node)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
-            text = node.value
-            low = text.lower()
-            if "pythonw" in low:
-                add("pythonw", node)
-            if "create_new_console" in low:
-                add("create_new_console", node)
-            if "shellexecute" in low:
-                add("shellexecute", node)
-            if _CMD_START_RE.search(text):
-                add("cmd_start", node)
-            if "start-process" in low and not re.search(r"-windowstyle\s+hidden", low):
-                add("start_process", node)
-            if _EXPLORER_RE.match(text):
-                add("explorer", node)
-            if low in ("difftool", "mergetool") or re.search(r"\bgit\s+(?:difftool|mergetool)\b", low):
-                add("difftool", node)
-            if text in ("EDITOR", "VISUAL"):
-                add("editor", node)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            cats = _literal_categories(node.value)
+            if cats and id(node) not in prose():
+                for cat in cats:
+                    add(cat, node)
         if isinstance(node, ast.Call):
             func = node.func
             is_spawn = (
@@ -212,13 +519,19 @@ def _scan_tree(tree: ast.AST) -> list[tuple[str, int]]:
                 and isinstance(func.value, ast.Name)
                 and func.value.id in mods
             ) or (isinstance(func, ast.Name) and func.id in funcs)
-            splats = [_splat_helper(k, bound) for k in node.keywords]
             if any(k.arg == "startupinfo" for k in node.keywords) and any(
-                s in _STARTUPINFO_HELPERS or (s in bound) for s in splats if s
+                _splats_startupinfo(k, bound()) for k in node.keywords
             ):
                 add("dup_startupinfo", node)
-            if is_spawn and not any(k.arg == "creationflags" for k in node.keywords) and not any(splats):
-                add("raw_spawn", node)
+            if not is_spawn or any(k.arg == "creationflags" for k in node.keywords) or id(node) in non_windows():
+                continue
+            if any(
+                (k.arg == "preexec_fn" and not _is_none(k.value))
+                or (k.arg is None and flags().carries(k.value, flags().scope[id(node)], _pos(node)))
+                for k in node.keywords
+            ):
+                continue
+            add("raw_spawn", node)
     return sorted(set(hits))
 
 
@@ -251,117 +564,18 @@ def _live_modules() -> list[Path]:
     return sorted(out)
 
 
-# ---------------------------------------------------------------------------
-# Per-site exceptions: (repo-relative path, category, needle in the hit's source line, reason).
-# ---------------------------------------------------------------------------
-_INTERACTIVE = (
-    "Interactive child that shares the operator's console. CREATE_NO_WINDOW would move it to a "
-    "hidden console and its screen would draw to nothing (see `_hide_child_consoles` in "
-    "coordinator_core/__init__.py)."
-)
-_DATA_ONLY = "Names the word as data to match or print; launches nothing."
-
-_EXCEPTIONS: tuple[tuple[str, str, str, str], ...] = (
-    ("coordinator/bin/agy-coordinator.py", "raw_spawn",
-     "return subprocess.run(argv, stdin=sys.stdin", _INTERACTIVE),
-    ("coordinator/bin/grok-coordinator.py", "raw_spawn",
-     "child = subprocess.Popen(argv, **stdio)", _INTERACTIVE),
-    ("coordinator/bin/grok-coordinator.py", "raw_spawn",
-     "return subprocess.call([grok_binary(), *extra]",
-     _INTERACTIVE + " Version and help text go to the operator's console."),
-    ("coordinator/bin/grok-coordinator.py", "pythonw",
-     'exe.name.replace("pythonw", "python")', "Maps away from pythonw; never launches it."),
-    ("coordinator/bin/muse-coordinator.py", "raw_spawn",
-     "return subprocess.call(command)", _INTERACTIVE),
-    ("coordinator/bin/unimatrix-codex-launch.py", "raw_spawn",
-     "return subprocess.call([codex, *args]", _INTERACTIVE),
-    ("coordinator/bin/unimatrix-emergency.py", "raw_spawn",
-     "return subprocess.run(argv).returncode",
-     _INTERACTIVE + " Here it is ssh on this process's stdio."),
-    ("coordinator/bin/vibe-coordinator.py", "raw_spawn",
-     "return subprocess.run(argv, **_redirected_streams())", _INTERACTIVE),
-    ("coordinator_core/install/host_sampler_scheduler.py", "pythonw",
-     'sibling = exe.with_name("pythonw.exe")',
-     "Task Scheduler starts it, so no creation flag can be passed, and python.exe there opens a "
-     "focus-stealing console."),
-    ("coordinator_core/install/engine_floor_decide.py", "pythonw",
-     'if exe.name.lower() == "pythonw.exe":', "Maps away from pythonw; never launches it."),
-    ("coordinator_core/__init__.py", "create_new_console",
-     "own_console = subprocess.CREATE_NEW_CONSOLE",
-     "Mask that detects a caller's flag; never passed to a spawn."),
-    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
-     r'r"\b(?:python(?:3',
-     "A name looked for in the command text a guard reads; nothing is launched."),
-    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
-     'if name != "start-process"',
-     "A name looked for in the command text a guard reads; nothing is launched."),
-    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
-     'if command in {"nohup", "setsid"',
-     "A name looked for in the command text a guard reads; nothing is launched."),
-    ("coordinator_core/hooks/preuse_python_thread_caps.py", "start_process",
-     'if name in ("start-process", "start")',
-     "A name looked for in the command text a guard reads; nothing is launched."),
-    ("coordinator/bin/lib/box_memory_host.py", "pythonw",
-     "_RUNNER_IMAGES = frozenset(", _DATA_ONLY + " Process image names."),
-    ("coordinator_core/group_em/capacity_probe.py", "explorer",
-     '"pwsh.exe", "explorer.exe"', _DATA_ONLY + " Process image names."),
-    ("coordinator_core/group_em/cpu_saturation.py", "explorer",
-     '"svchost.exe", "explorer.exe"', _DATA_ONLY + " Process image names."),
-    ("coordinator_core/install/owned_services.py", "pythonw",
-     "_GENERIC_SCRIPT = re.compile(", _DATA_ONLY + " Pattern for command lines."),
-    ("coordinator_core/install/owned_services.py", "pythonw",
-     "_INTERPRETER = re.compile(", _DATA_ONLY + " Pattern for command lines."),
-    ("coordinator_core/bash_guards/block_kill_by_port_or_tree.py", "start_process",
-     "a pid recorded at spawn", _DATA_ONLY + " Guard message text."),
-    ("coordinator_core/bash_guards/check_test_suite_invocation.py", "start_process",
-     r're.search(r"\bstart-process\b"', _DATA_ONLY + " Guard pattern."),
-    ("coordinator_core/bash_guards/guard_subagent_heavy_ue_launch.py", "start_process",
-     '"call", "start", "start-process", "env"', _DATA_ONLY + " Guard word list."),
-    ("coordinator_core/bash_guards/refuse_unrecordable_detached_spawn.py", "start_process",
-     "COMMAND_WORDS = (", _DATA_ONLY + " Guard word list."),
-    ("coordinator_core/hooks/production_leg_ledger.py", "start_process",
-     'LegRule("guard-runaway-spawn"', _DATA_ONLY + " Rule match text."),
-    ("coordinator_core/host_hooks/cold_chain.py", "start_process",
-     "_DETACH_MARKS = (", _DATA_ONLY + " Guard word list."),
-    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
-     "_DETACH_WORD_RE = re.compile(", _DATA_ONLY + " Pattern."),
-    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
-     "_START_PROCESS_NAMES = frozenset(", _DATA_ONLY + " Word list."),
-    ("coordinator_core/ops/_spawn_ledger.py", "start_process",
-     "(?:nohup|setsid|disown|start-process|saps)", _DATA_ONLY + " Pattern."),
-)
-
-
-def _apply_exceptions(
-    rel: str,
-    text: str,
-    hits: list[tuple[str, int]],
-    exceptions: tuple[tuple[str, str, str, str], ...] = _EXCEPTIONS,
-) -> list[tuple[str, int]]:
-    """Hits of one module minus those a row matches by path, category and needle in the hit's line."""
-    lines = text.splitlines()
-    return [
-        (cat, lineno)
-        for cat, lineno in hits
-        if not any(
-            path == rel and category == cat and needle in lines[lineno - 1]
-            for path, category, needle, _ in exceptions
-        )
-    ]
-
-
-@lru_cache(maxsize=1)
 def _census() -> dict[str, dict[str, int]]:
-    """{relpath: {category: count}} for every live module with at least one unexcepted hit."""
+    """{relpath: {category: count}} for every live module with at least one hit."""
+    return _census_of(_REPO_ROOT)
+
+
+@lru_cache(maxsize=2)
+def _census_of(root: Path) -> dict[str, dict[str, int]]:
     census: dict[str, dict[str, int]] = {}
     for path in _live_modules():
-        hits = _scan_path(path)
-        if not hits:
-            continue
-        rel = path.relative_to(_REPO_ROOT).as_posix()
-        counts = Counter(cat for cat, _ in _apply_exceptions(rel, path.read_text(encoding="utf-8"), hits))
+        counts = Counter(cat for cat, _ in _scan_path(path))
         if counts:
-            census[rel] = dict(counts)
+            census[path.relative_to(root).as_posix()] = dict(counts)
     return census
 
 
@@ -369,119 +583,84 @@ def _census() -> dict[str, dict[str, int]]:
 # Frozen baseline: pre-existing hits at authoring. Ratchet -- shrink, never grow.
 # ---------------------------------------------------------------------------
 _BASELINE: dict[str, dict[str, int]] = {
-    'coordinator/bin/_queue_append_locator.py': {'raw_spawn': 2},
     'coordinator/bin/age-sweep-lessons.py': {'raw_spawn': 2},
-    'coordinator/bin/bug-sweep-probes.py': {'raw_spawn': 1},
-    'coordinator/bin/check-anchor-freshness.py': {'raw_spawn': 1},
-    'coordinator/bin/check-bin-sh-polyglot.py': {'raw_spawn': 3},
-    'coordinator/bin/check-machine-path-leak.py': {'raw_spawn': 1},
-    'coordinator/bin/check-mcp-versions.py': {'raw_spawn': 1},
-    'coordinator/bin/check-no-illegal-paths.py': {'raw_spawn': 1},
-    'coordinator/bin/check-schema-version-bump.py': {'raw_spawn': 1},
-    'coordinator/bin/check-sh-suffix-polyglot.py': {'raw_spawn': 1},
-    'coordinator/bin/classify-engine-root-residue.py': {'raw_spawn': 1},
-    'coordinator/bin/claude-author.py': {'pythonw': 1, 'raw_spawn': 4},
-    'coordinator/bin/coordinator-doc-new.py': {'raw_spawn': 6},
-    'coordinator/bin/coordinator-harvest-deferrals.py': {'raw_spawn': 2},
-    'coordinator/bin/coordinator-prepare-commit-msg.py': {'raw_spawn': 1},
-    'coordinator/bin/coordinator-safe-commit.py': {'raw_spawn': 7},
-    'coordinator/bin/coordinator-subsession.py': {'raw_spawn': 1},
-    'coordinator/bin/cross-repo-memo.py': {'editor': 1, 'raw_spawn': 4},
-    'coordinator/bin/emit-goal-from-artifact.py': {'raw_spawn': 2},
-    'coordinator/bin/fan-out-dispatch.py': {'raw_spawn': 3},
-    'coordinator/bin/frontmatter-parse-check.py': {'raw_spawn': 1},
-    'coordinator/bin/generate-claudemeta-manifest.py': {'raw_spawn': 1},
-    'coordinator/bin/group-em-memory-governor.py': {'pythonw': 2},
-    'coordinator/bin/handoff-loe-summary.py': {'raw_spawn': 1},
-    'coordinator/bin/headless-em-launch.py': {'raw_spawn': 1},
-    'coordinator/bin/host-gpu-probe.py': {'raw_spawn': 2},
-    'coordinator/bin/install-sentinel-write.py': {'raw_spawn': 1},
-    'coordinator/bin/lib/cc_invoke.py': {'raw_spawn': 3},
-    'coordinator/bin/lib/claude_author_control/relay_posix.py': {'raw_spawn': 1},
-    'coordinator/bin/lib/emit-lesson-summaries.py': {'raw_spawn': 2},
-    'coordinator/bin/lib/python_interp.py': {'pythonw': 1},
-    'coordinator/bin/lib/session_detach.py': {'pythonw': 1},
-    'coordinator/bin/merge-gate-and-pr.py': {'raw_spawn': 4},
-    'coordinator/bin/merge-recovery-and-tag-cut.py': {'raw_spawn': 4},
-    'coordinator/bin/percolate-round.py': {'raw_spawn': 1},
-    'coordinator/bin/pre_commit_corpus_artifact_guard.py': {'raw_spawn': 1},
-    'coordinator/bin/refresh-plugin-live-install.py': {'raw_spawn': 15},
-    'coordinator/bin/repomap/generate-repomap.py': {'raw_spawn': 3},
-    'coordinator/bin/scip-rebuild-at-ceremony.py': {'raw_spawn': 2},
+    'coordinator/bin/claude-author.py': {'raw_spawn': 1},
+    'coordinator/bin/cross-repo-memo.py': {'editor': 1, 'raw_spawn': 1},
     'coordinator/bin/spinoff-deliverable-and-commit.py': {'raw_spawn': 2},
-    'coordinator/bin/standup.py': {'raw_spawn': 2},
-    'coordinator/bin/structural-index-refresh.py': {'raw_spawn': 1},
-    'coordinator/bin/survey-consume-gate.py': {'raw_spawn': 1},
-    'coordinator/bin/unimatrix-agy-hook-launch.py': {'raw_spawn': 2},
-    'coordinator/bin/unimatrix-agy-hook-pretool.py': {'raw_spawn': 2},
-    'coordinator/bin/unimatrix-autolink.py': {'raw_spawn': 1},
-    'coordinator/bin/unimatrix-codex-launch.py': {'raw_spawn': 1},
-    'coordinator/bin/unimatrix-install.py': {'pythonw': 1, 'raw_spawn': 2},
-    'coordinator/bin/unimatrix-peer-grok.py': {'raw_spawn': 1},
-    'coordinator/bin/unimatrix-relay.py': {'raw_spawn': 4},
-    'coordinator/bin/unimatrix-roster.py': {'raw_spawn': 1},
-    'coordinator/bin/validate-fast-and-packageability.py': {'raw_spawn': 1},
+    'coordinator/bin/unimatrix-install.py': {'pythonw': 1},
     'coordinator/bin/workday-complete-reconcile.py': {'raw_spawn': 2},
-    'coordinator/bin/workday-complete-step1-validate.py': {'raw_spawn': 1},
-    'coordinator/bin/workday-complete-step9-append-changelog.py': {'raw_spawn': 3},
-    'coordinator/bin/workday-start-day-branch-resolve.py': {'raw_spawn': 2},
-    'coordinator/bin/workweek-complete-close.py': {'raw_spawn': 1},
-    'coordinator/bin/workweek-start-goal-and-priorities.py': {'raw_spawn': 1},
-    'coordinator/lib/coordinator_session.py': {'raw_spawn': 1},
-    'coordinator/lib/disk_budget.py': {'raw_spawn': 1},
-    'coordinator/lib/generate-doctrine-surface-split.py': {'raw_spawn': 1},
+    'coordinator/bin/workday-complete-step9-append-changelog.py': {'raw_spawn': 1},
     'coordinator/lib/install/coordinator_install.py': {'explorer': 1},
     'coordinator/lib/percolate/doc_path_refs.py': {'raw_spawn': 1},
-    'coordinator/lib/percolate/publish_sync.py': {'raw_spawn': 2},
     'coordinator/lib/percolate/resolve_target.py': {'raw_spawn': 1},
     'coordinator/lib/resolve-coordinator-clone.py': {'raw_spawn': 2},
     'coordinator/lib/settings_hook_identity.py': {'raw_spawn': 1},
     'coordinator/scripts/setup-github-auth-1password.py': {'raw_spawn': 1},
     'coordinator/scripts/setup.py': {'raw_spawn': 1},
-    'coordinator/templates/bin/_machine_local.py': {'raw_spawn': 1},
-    'coordinator/templates/bin/claude_machine_local.py': {'raw_spawn': 1},
-    'coordinator/templates/bin/platform-localize.py': {'raw_spawn': 1},
-    'coordinator_core/bash_guards/_alternative_liveness.py': {'pythonw': 1, 'raw_spawn': 6},
-    'coordinator_core/bash_guards/_dialect.py': {'raw_spawn': 1, 'start_process': 1},
-    'coordinator_core/bash_guards/block_drive_root_new_dir_bash_write.py': {'pythonw': 1},
-    'coordinator_core/bash_guards/check_test_suite_invocation.py': {'pythonw': 1},
-    'coordinator_core/bash_guards/guard_subagent_heavy_ue_launch.py': {'pythonw': 1, 'start_process': 3},
-    'coordinator_core/benchmarks/hook_op_resolve_cost.py': {'raw_spawn': 1},
     'coordinator_core/benchmarks/leaf_spawn_migration_verify.py': {'raw_spawn': 1},
     'coordinator_core/benchmarks/process_time.py': {'raw_spawn': 1},
-    'coordinator_core/benchmarks/publish_under_live_engine.py': {'raw_spawn': 6},
-    'coordinator_core/benchmarks/swap_continuous_caller.py': {'raw_spawn': 1},
-    'coordinator_core/git/run.py': {'raw_spawn': 2},
-    'coordinator_core/hooks/project_orientation.py': {'raw_spawn': 1},
-    'coordinator_core/hooks/runtime_tripwire_stop_watcher.py': {'raw_spawn': 1},
-    'coordinator_core/hooks/sessionstart_ensure_http_forwarder.py': {'raw_spawn': 1},
-    'coordinator_core/machine_local_spawn.py': {'raw_spawn': 1},
-    'coordinator_core/ops/agent_pipe.py': {'raw_spawn': 1},
-    'coordinator_core/ops/app_session.py': {'raw_spawn': 1},
-    'coordinator_core/ops/ceremony/close_background.py': {'raw_spawn': 1},
-    'coordinator_core/ops/ceremony/detached_spawn.py': {'raw_spawn': 1},
-    'coordinator_core/ops/check_native_door_interpreter_handoff.py': {'pythonw': 1},
-    'coordinator_core/ops/codex_runner.py': {'raw_spawn': 1},
-    'coordinator_core/ops/detect_guardless_sessions.py': {'explorer': 1},
-    'coordinator_core/ops/dispatch_emit/terminal_commit.py': {'raw_spawn': 1},
-    'coordinator_core/ops/dispatch_emit/tranche_chain.py': {'raw_spawn': 1},
-    'coordinator_core/ops/rag_freshness.py': {'raw_spawn': 1},
+    # Tripwire: names os.startfile to replace it with a function that raises; launches nothing.
+    'coordinator_core/conftest.py': {'startfile': 3},
+    # Task Scheduler starts it, so no creation flag can be passed; python.exe there opens a console.
+    'coordinator_core/install/host_sampler_scheduler.py': {'pythonw': 1},
     'coordinator_core/ops/session_ceremonies.py': {'raw_spawn': 1},
     'coordinator_core/ops/verify_no_powershell_flash.py': {'raw_spawn': 1},
-    'coordinator_core/ops/workflow_fire/fire.py': {'raw_spawn': 1},
-    'coordinator_core/ops/workflow_fire/headless.py': {'raw_spawn': 2},
     'coordinator_core/percolate/publish_lease.py': {'raw_spawn': 1},
-    'coordinator_core/prior_art_recall/benchmark.py': {'raw_spawn': 1},
-    'coordinator_core/pyresolve.py': {'pythonw': 4},
-    'coordinator_core/win_portability.py': {'create_new_console': 2, 'pythonw': 1, 'raw_spawn': 1},
-    'coordinator_core/write_guards/nudge_windows_subprocess_popup.py': {'create_new_console': 2, 'pythonw': 1},
-    'scripts/cloud_setup.py': {'raw_spawn': 5},
-    'scripts/rag_fleet_register.py': {'raw_spawn': 2},
+    'coordinator_core/pyresolve.py': {'pythonw': 3},
+    'scripts/cloud_setup.py': {'raw_spawn': 1},
     'scripts/rag_work_target_index.py': {'raw_spawn': 3},
-    'scripts/setup.py': {'raw_spawn': 18},
-    'scripts/windows_install_acceptance.py': {'raw_spawn': 1},
-    'scripts/windows_install_probe.py': {'raw_spawn': 1},
 }
+
+_INTERACTIVE_LAUNCHERS = frozenset(
+    {
+        "coordinator/bin/agy-coordinator.py",
+        "coordinator/bin/grok-coordinator.py",
+        "coordinator/bin/muse-coordinator.py",
+        "coordinator/bin/vibe-coordinator.py",
+        "coordinator/bin/unimatrix-codex-launch.py",
+        "coordinator/bin/unimatrix-emergency.py",
+    }
+)
+#: Not a launcher: `_invoke_spawn_kw` states zero only when the parent already owns a console.
+_PARENT_CONSOLE_ZERO_FLAG = frozenset({"coordinator/bin/lib/cc_invoke.py"})
+
+
+def _states_zero_creationflags(tree: ast.AST) -> bool:
+    """A literal zero creationflags: on a subprocess call or `dict()`, in a dict display, or written
+    to a `"creationflags"` key by subscript or `setdefault`."""
+    mods, funcs = _subprocess_names(tree)
+
+    def zero(v: ast.AST) -> bool:
+        return isinstance(v, ast.Constant) and type(v.value) is int and v.value == 0
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            if any(_is_str(k, "creationflags") and zero(v) for k, v in zip(node.keys, node.values)):
+                return True
+        elif isinstance(node, ast.Assign):
+            if zero(node.value) and any(
+                isinstance(t, ast.Subscript) and _is_str(t.slice, "creationflags") for t in node.targets
+            ):
+                return True
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if (
+                _call_name(node) == "setdefault"
+                and len(node.args) == 2
+                and _is_str(node.args[0], "creationflags")
+                and zero(node.args[1])
+            ):
+                return True
+            is_spawn = (
+                isinstance(func, ast.Attribute)
+                and func.attr in _SPAWN_FUNCS
+                and isinstance(func.value, ast.Name)
+                and func.value.id in mods
+            ) or (isinstance(func, ast.Name) and func.id in funcs)
+            is_dict = isinstance(func, ast.Name) and func.id == "dict"
+            if (is_spawn or is_dict) and any(k.arg == "creationflags" and zero(k.value) for k in node.keywords):
+                return True
+    return False
 
 
 def test_scan_actually_covers_the_trees_it_claims() -> None:
@@ -495,8 +674,7 @@ def test_scan_actually_covers_the_trees_it_claims() -> None:
             )
 
 
-def test_no_new_gui_side_effect_launch_beyond_the_frozen_baseline() -> None:
-    census = _census()
+def _offenders(census: dict[str, dict[str, int]]) -> list[str]:
     offenders: list[str] = []
     for rel, counts in sorted(census.items()):
         frozen = _BASELINE.get(rel)
@@ -506,12 +684,29 @@ def test_no_new_gui_side_effect_launch_beyond_the_frozen_baseline() -> None:
         for cat, n in sorted(counts.items()):
             if n > frozen.get(cat, 0):
                 offenders.append(f"{rel}: {cat} {n} > baseline {frozen.get(cat, 0)}")
+    return offenders
+
+
+def test_no_new_gui_side_effect_launch_beyond_the_frozen_baseline() -> None:
+    offenders = _offenders(_census())
     assert not offenders, (
         "A launch that raises a visible window, focus steal or AppStarting cursor landed. Route the "
         "spawn through coordinator_core.win_portability.no_console_creationflags() (splat it; never "
         "pythonw -- use console_python(); never CREATE_NEW_CONSOLE; no startupinfo= beside the splat). "
         "Do not add a baseline entry.\n  " + "\n  ".join(offenders)
     )
+
+
+def test_planted_launch_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    planted = tmp_path / "coordinator_core" / "planted.py"
+    planted.parent.mkdir()
+    planted.write_text("import subprocess\nsubprocess.run(['git', 'status'])\n", encoding="utf-8")
+    monkeypatch.setattr(f"{__name__}._REPO_ROOT", tmp_path)
+    assert _offenders(_census()) == ["coordinator_core/planted.py: new file with {'raw_spawn': 1}"]
+
+    rel, counts = next(iter(_BASELINE.items()))
+    cat, n = next(iter(counts.items()))
+    assert _offenders({rel: {**counts, cat: n + 1}}) == [f"{rel}: {cat} {n + 1} > baseline {n}"]
 
 
 def test_baseline_has_no_stale_entry() -> None:
@@ -527,6 +722,29 @@ def test_baseline_has_no_stale_entry() -> None:
             if live.get(cat, 0) == 0:
                 stale.append(f"{rel}: {cat} baseline {n}, live 0 -- delete it")
     assert not stale, "Baseline above the live count; shrink it:\n  " + "\n  ".join(stale)
+
+
+def test_only_interactive_launchers_state_zero_creationflags() -> None:
+    """A zero flag satisfies `raw_spawn`, so a new one must be added here on purpose."""
+    stated = set()
+    for path in _live_modules():
+        source = path.read_text(encoding="utf-8")
+        if "creationflags" in source and _states_zero_creationflags(ast.parse(source)):
+            stated.add(path.relative_to(_REPO_ROOT).as_posix())
+    assert stated == _INTERACTIVE_LAUNCHERS | _PARENT_CONSOLE_ZERO_FLAG
+
+    for source, expected in (
+        ("import subprocess\nsubprocess.run(['x'], creationflags=0)\n", True),
+        ("kw = {'creationflags': 0}\n", True),
+        ("kw = dict(creationflags=0)\n", True),
+        ("kw['creationflags'] = 0\n", True),
+        ("kw.setdefault('creationflags', 0)\n", True),
+        ("kw.get('creationflags', 0)\n", False),
+        ('"""subprocess.run(x, creationflags=0) and {"creationflags": 0}."""\n', False),
+        ("import subprocess\nsubprocess.run(['x'], creationflags=flags)\n", False),
+        ("import other\nother.run(['x'], creationflags=0)\n", False),
+    ):
+        assert _states_zero_creationflags(ast.parse(source)) is expected, source
 
 
 def test_documented_inline_creationflags_carve_out_passes_the_guard() -> None:
@@ -568,6 +786,76 @@ _DEFECTS = {
         "import subprocess\nfrom coordinator_core.win_portability import no_console_creationflags\n"
         "subprocess.run(['x'], startupinfo=si, **no_console_creationflags())\n",
     ),
+    "dup_startupinfo_bound": (
+        "dup_startupinfo",
+        "import subprocess\nkw = no_console_creationflags()\nsubprocess.run(['x'], startupinfo=si, **kw)\n",
+    ),
+    "dict_without_key": ("raw_spawn", "import subprocess\nkw = {'cwd': '.'}\nsubprocess.run(['x'], **kw)\n"),
+    "key_set_in_other_function": (
+        "raw_spawn",
+        "import subprocess\ndef a(kw):\n    kw['creationflags'] = 0\ndef b(kw):\n    subprocess.run(['x'], **kw)\n",
+    ),
+    "key_set_after_call": (
+        "raw_spawn",
+        "import subprocess\nkw = {}\nsubprocess.run(['x'], **kw)\nkw['creationflags'] = 0\n",
+    ),
+    "local_shadows_module_dict": (
+        "raw_spawn",
+        "import subprocess\nkw = {'creationflags': 0}\ndef f():\n    kw = {}\n    subprocess.run(['x'], **kw)\n",
+    ),
+    "closure_without_flags": (
+        "raw_spawn",
+        "import subprocess\nkw = {'creationflags': 0}\ndef f():\n    kw = {}\n    def run(a):\n"
+        "        subprocess.run(a, **kw)\n    return run\n",
+    ),
+    "unrelated_function_splat": (
+        "raw_spawn",
+        "import subprocess\ndef k():\n    return {'cwd': '.'}\nsubprocess.run(['x'], **k())\n",
+    ),
+    "preexec_none": ("raw_spawn", "import subprocess\nsubprocess.Popen(['x'], preexec_fn=None)\n"),
+    "new_session_only": ("raw_spawn", "import subprocess\nsubprocess.Popen(['x'], start_new_session=True)\n"),
+    "windows_branch": (
+        "raw_spawn",
+        "import subprocess, sys\nif sys.platform == 'win32':\n    subprocess.run(['x'])\n",
+    ),
+    "else_of_non_windows_test": (
+        "raw_spawn",
+        "import os, subprocess\nif os.name != 'nt':\n    pass\nelse:\n    subprocess.run(['x'])\n",
+    ),
+    "windows_test_without_return": (
+        "raw_spawn",
+        "import subprocess\ndef f():\n    if IS_WIN:\n        pass\n    subprocess.run(['x'])\n",
+    ),
+    "after_non_darwin_without_raise": (
+        "raw_spawn",
+        "import subprocess, sys\ndef f():\n    if sys.platform != 'darwin':\n        pass\n    subprocess.run(['x'])\n",
+    ),
+    "other_test": ("raw_spawn", "import subprocess\nif verbose:\n    pass\nelse:\n    subprocess.run(['x'])\n"),
+    "powershell_argv": ("start_process", "ARGV = ['powershell', 'Start-Process', 'notepad']\n"),
+    "powershell_switch_argv": ("start_process", "ARGV = ['powershell', '-Command', 'Start-Process', 'notepad']\n"),
+    "cmd_explorer_argv": ("explorer", "ARGV = ['cmd', '/c', 'explorer', path]\n"),
+    "starred_explorer_argv": ("explorer", "ARGV = [*prefix, 'explorer', path]\n"),
+    "resolved_shell_argv": ("start_process", "ARGV = [pwsh, '-Command', 'Start-Process', 'notepad']\n"),
+    "pythonw_replacement": ("pythonw", "exe = sys.executable.replace('python.exe', 'pythonw.exe')\n"),
+    "explorer_argv_head": ("explorer", "ARGV = ('explorer', path)\n"),
+    "pythonw_argv_head": ("pythonw", "ARGV = ['pythonw.exe', 'x.py']\n"),
+    "start_process_fstring": ("start_process", "cmd = f'powershell Start-Process {exe}'\n"),
+    "start_process_bare_string": ("start_process", "program = 'Start-Process'\n"),
+    "pythonw_argument": ("pythonw", "exe = path.with_name('pythonw.exe')\n"),
+    "console_flag_through_name": (
+        "create_new_console",
+        "import subprocess\nf = subprocess.CREATE_NEW_CONSOLE\nsubprocess.run(['x'], creationflags=f)\n",
+    ),
+    "console_mask_also_passed": (
+        "create_new_console",
+        "import subprocess\nf = subprocess.CREATE_NEW_CONSOLE\nif g & f:\n    pass\n"
+        "subprocess.run(['x'], creationflags=f)\n",
+    ),
+    "console_mask_combined_then_passed": (
+        "create_new_console",
+        "import subprocess\nf = subprocess.CREATE_NEW_CONSOLE\nk = f | 0x200\nif g & f:\n    pass\n"
+        "subprocess.run(['x'], creationflags=k)\n",
+    ),
 }
 
 
@@ -595,6 +883,64 @@ _CLEAN = {
         "def f():\n    '''pythonw.exe is forbidden here.'''\n"
     ),
     "non_spawn_run": "import other\nother.run(['x'])\n",
+    "dict_display_splat": "import subprocess\nkw = {'creationflags': 0}\nsubprocess.run(['x'], **kw)\n",
+    "derived_dict_splat": (
+        "import subprocess\na = {**no_console_creationflags()}\nb = dict(a) if x else {}\nc = b | {'cwd': '.'}\n"
+        "subprocess.run(['x'], **c)\n"
+    ),
+    "key_assigned": "import subprocess\ndef f(kw):\n    kw['creationflags'] = 0\n    subprocess.run(['x'], **kw)\n",
+    "key_setdefault": (
+        "import subprocess\ndef f(**kw):\n    kw.setdefault('creationflags', 0)\n    subprocess.run(['x'], **kw)\n"
+    ),
+    "key_update": (
+        "import subprocess\ndef f():\n    kw: dict = {}\n    kw.update(leaf_spawn_creationflags())\n"
+        "    subprocess.run(['x'], **kw)\n"
+    ),
+    "local_function_splat": (
+        "import subprocess\ndef k():\n    if x:\n        kw = dict(no_console_creationflags())\n        return kw\n"
+        "    return {}\nsubprocess.run(['x'], **k())\n"
+    ),
+    "closure_splat": (
+        "import subprocess\ndef f():\n    kw = no_console_passthrough_kwargs()\n"
+        "    def run(a):\n        subprocess.run(a, **kw)\n    return run\n"
+    ),
+    "plain_dict_beside_startupinfo": (
+        "import subprocess\nkw = leaf_spawn_creationflags()\nsubprocess.run(['x'], startupinfo=si, **kw)\n"
+    ),
+    "preexec_fn": "import subprocess\nsubprocess.Popen(['x'], preexec_fn=setup)\n",
+    "else_of_windows_test": "import subprocess\nif IS_WIN:\n    pass\nelse:\n    subprocess.run(['x'])\n",
+    "non_windows_body": "import subprocess, sys\nif sys.platform == 'linux':\n    subprocess.run(['x'])\n",
+    "after_windows_return": (
+        "import subprocess, sys\ndef f():\n    if sys.platform == 'win32':\n        return\n"
+        "    try:\n        subprocess.run(['ps'])\n    except OSError:\n        pass\n"
+    ),
+    "after_non_darwin_raise": (
+        "import subprocess, sys\ndef f():\n    if sys.platform != 'darwin':\n        raise SystemExit()\n"
+        "    subprocess.run(['cc'])\n"
+    ),
+    "compared_words": (
+        "a = low == 'pythonw.exe'\nb = low in ('start-process', 'start', 'explorer')\nc = 'EDITOR' in env\n"
+        "d = {'start', 'start-process', 'difftool'}\ne = frozenset(['pwsh.exe', 'explorer.exe'])\n"
+    ),
+    "matched_words": (
+        "import re\na = re.compile(r'python|pythonw|start-process ')\nb = s.startswith('start-process ')\n"
+        "c = name.replace('pythonw', 'python')\n"
+    ),
+    "listed_words": (
+        "A = ('nohup', 'disown', 'start-process', 'saps')\nB = ('svchost.exe', 'explorer.exe')\n"
+        "C = ('start-process', 'saps')\n"
+    ),
+    "unlaunched_text": (
+        "a = 'nohup|start-process|start&/b'\nb = 'a pid (`Start-Process -PassThru`)'\nc = '-W ignore -X pythonwarnings'\n"
+    ),
+    "console_mask": (
+        "import subprocess\n_CREATE_NEW_CONSOLE = 0x10\nown = subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS\n"
+        "if flags & own or flags & _CREATE_NEW_CONSOLE:\n    pass\n"
+    ),
+    "console_mask_combined": (
+        "import subprocess\nown = subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS\n"
+        "keeps = own | subprocess.CREATE_NEW_PROCESS_GROUP\nif flags & own or flags & keeps:\n    pass\n"
+    ),
 }
 
 
@@ -637,42 +983,6 @@ def test_root_conftest_environment_is_live_when_the_root_conftest_loaded() -> No
         import _winapi
 
         assert getattr(_winapi.CreateProcess, "_console_less_default", False)
-
-
-def test_exception_rows_have_a_reason_and_a_known_category() -> None:
-    for rel, cat, needle, reason in _EXCEPTIONS:
-        assert reason.strip(), f"{rel}: {needle!r} has no reason"
-        assert cat in _CATEGORIES, f"{rel}: unknown category {cat}"
-
-
-@pytest.mark.parametrize("row", _EXCEPTIONS, ids=lambda r: f"{r[0]}:{r[1]}:{r[2]}")
-def test_each_exception_row_matches_exactly_one_live_hit(row: tuple[str, str, str, str]) -> None:
-    """A row that matches nothing is stale; one that matches two hits is too broad."""
-    rel, category, needle, _ = row
-    path = _REPO_ROOT / rel
-    lines = path.read_text(encoding="utf-8").splitlines()
-    matched = [n for cat, n in _scan_path(path) if cat == category and needle in lines[n - 1]]
-    assert len(matched) == 1, f"{rel}: {category} {needle!r} matches lines {matched}"
-
-
-_EXCEPTED_CALL = "import subprocess\nsubprocess.call(command)\n"
-_ONE_ROW = (("pkg/mod.py", "raw_spawn", "subprocess.call(command)", "synthetic"),)
-
-
-def test_an_exception_drops_its_own_line_only_in_its_own_file() -> None:
-    hits = scan_source(_EXCEPTED_CALL)
-    assert _apply_exceptions("pkg/mod.py", _EXCEPTED_CALL, hits, _ONE_ROW) == []
-    assert _apply_exceptions("pkg/other.py", _EXCEPTED_CALL, hits, _ONE_ROW) == hits
-
-
-def test_a_second_launch_in_an_excepted_path_is_still_reported() -> None:
-    text = _EXCEPTED_CALL + "subprocess.run(['git'])\n"
-    assert _apply_exceptions("pkg/mod.py", text, scan_source(text), _ONE_ROW) == [("raw_spawn", 3)]
-
-
-def test_another_category_on_the_excepted_line_is_still_reported() -> None:
-    text = "import subprocess\nsubprocess.call(command); e = 'EDITOR'\n"
-    assert _apply_exceptions("pkg/mod.py", text, scan_source(text), _ONE_ROW) == [("editor", 2)]
 
 
 def test_baseline_categories_are_known() -> None:

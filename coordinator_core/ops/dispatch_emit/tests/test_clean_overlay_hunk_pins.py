@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_add_writes
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -20,7 +21,7 @@ BASE = "".join(f"line{i}\n" for i in range(1, 21))
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
         capture_output=True, **no_console_creationflags(),
     )
@@ -30,7 +31,7 @@ def _git(root: Path, *args: str) -> None:
 def world(tmp_path):
     root = tmp_path / "repo"
     (root / "pkg").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     (root / PATH).write_bytes(BASE.encode())
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")

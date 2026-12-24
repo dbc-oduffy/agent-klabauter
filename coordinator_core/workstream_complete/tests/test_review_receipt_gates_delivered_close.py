@@ -55,6 +55,7 @@ import pytest
 import yaml
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox import provision_report
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -301,16 +302,16 @@ def integrator_git_repo(tmp_path: Path) -> Path:
     ``None`` here and every ``_provision`` call in this section would
     silently no-op. ``no_console_creationflags()`` suppresses the console
     popup a leaf `git.exe` spawn otherwise triggers headless on Windows."""
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=tmp_path,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_creationflags()
     )
     return tmp_path
@@ -1020,8 +1021,8 @@ def test_review_stamp_on_governing_plan_clears_the_gate_with_no_reviewer_receipt
         "---\ntitle: \"a plan\"\nstatus: executing\n---\n\n# a plan\n",
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_creationflags()
     )
     head_sha = subprocess.run(
@@ -1063,8 +1064,8 @@ def test_review_stamp_close_survives_a_later_foreign_commit_to_a_declared_write(
         "---\ntitle: \"a plan\"\nstatus: executing\nscope:\n  - docs/plans/stamped-plan.md\n---\n\n# a plan\n",
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_creationflags()
     )
     head_sha = subprocess.run(
@@ -1085,8 +1086,8 @@ def test_review_stamp_close_survives_a_later_foreign_commit_to_a_declared_write(
         ),
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "unrelated later touch"], cwd=repo, check=True,
         **no_console_creationflags(),
     )

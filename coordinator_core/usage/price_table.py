@@ -4,8 +4,8 @@ Stdlib only, no I/O, no spawn: consumers outside this package (DoE's
 session_spend.py) load it by file path via importlib.util.spec_from_file_location.
 price_table.json beside this file publishes the same table for non-Python
 consumers; test_price_table.py fails when the two disagree, so edit both.
-List prices stand in for subscription-limit weight. A model missing here prices
-as None (unpriced), never as a guess.
+List prices stand in for subscription-limit weight. A model or mode missing
+here prices as None (unpriced), never as a guess.
 """
 
 from __future__ import annotations
@@ -216,6 +216,9 @@ def price_tokens(
     if type(long_writes) is not int or not 0 <= long_writes <= cache_write:
         return None
     if long_writes and ("cache_write_12h_mult" not in p or speed not in (None, "default", "standard")):
+        return None
+    # An unlisted claude mode stays unpriced; fast on a model with no fast rate costs the standard rate.
+    if family.startswith("claude-") and speed not in (None, "standard", "default", "fast", "priority"):
         return None
     hour_writes = 0
     if "cache_write_1h_mult" in p:

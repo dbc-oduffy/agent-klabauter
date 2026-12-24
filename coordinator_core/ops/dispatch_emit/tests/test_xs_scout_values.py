@@ -255,7 +255,8 @@ def test_an_xs_ask_composes_the_minimal_script_with_no_size_agent(repo: Path, mo
     script = _compose(repo, ASK, monkeypatch)
     assert '"tshirt": "XS"' in script
     assert "label:'size'" not in script
-    assert script.count("agent(") == 2, "the XS lane's agent sites are the worker and the one kept reviewer"
+    # executor, reviewer, and the conditional legs: stage read, ledger replan, verdict relay
+    assert script.count("agent(") == 5
 
 
 def test_an_ambiguous_ask_carries_no_default_so_the_size_agent_runs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,6 +318,18 @@ def test_audit_as_a_prose_word_and_a_two_source_module_ask_with_an_audit_path_st
     two = R66_ASK + " Also change `pkg/lonely.py`."
     assert xs_scout_values(str(audit_repo), two) is None
     assert xs_scout_values(str(audit_repo), "In pkg/foo.py refactor `compute_total`.") is None
+
+
+def test_a_path_with_a_glued_prompt_pointer_is_written_as_the_real_file(repo: Path) -> None:
+    (repo / "coordinator_core").mkdir()
+    (repo / "coordinator_core" / "test_machine_resolver.py").write_text("x = 1\n", encoding="utf-8")
+    ask = (
+        "Fix 'python -m pytest coordinator_core/test_machine_resolver.pyRead D:/.../prompts/p-4eb09a10.md "
+        "in full and follow it as the rest of this brief.'."
+    )
+    values = xs_scout_values(str(repo), ask)
+    assert values is not None
+    assert values["writes"] == ["coordinator_core/test_machine_resolver.py"]
 
 
 def test_a_slash_word_without_a_file_extension_is_prose_for_the_broad_wording_check(audit_repo: Path) -> None:

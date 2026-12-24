@@ -37,6 +37,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -49,7 +50,7 @@ _HOOK_BODY = "#!/bin/sh\ntouch \"$(dirname \"$0\")/../../hook-fired.sentinel\"\n
 
 
 def _git(repo, *args, check=True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 

@@ -507,6 +507,7 @@ def test_a_held_expired_dormant_id_reads_as_lost_not_as_waiting(monkeypatch, cap
 
 
 def test_resend_sends_the_resend_op_and_prints_the_reply(monkeypatch, capsys):
+    _anonymous_sender(monkeypatch)
     rc, fake = _run(monkeypatch, {"ok": True, "to": "cx", "held": True, "pending": 1, "oldest_age_s": 0}, ["--resend", "id-1"])
     [req] = fake.reqs
     assert rc == 0 and req["op"] == "resend" and req["id"] == "id-1" and req["from"] and req["as_target"]
@@ -563,7 +564,7 @@ def test_list_without_reachable_field_fails(monkeypatch: pytest.MonkeyPatch, cap
 
 
 def test_send_without_router_says_router_not_running_names_start_and_doctor_never_sendmessage(capsys: pytest.CaptureFixture[str]) -> None:
-    with tempfile.TemporaryDirectory(dir="/tmp" if Path("/tmp").is_dir() else None) as d:  # a short root keeps the unix socket path under its length limit
+    with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as d:  # a short root keeps the unix socket path under its length limit
         rc = us.main(["--to", "x", "hi", "--endpoint-dir", d])
     err = capsys.readouterr().err
     assert rc != 0
@@ -681,6 +682,7 @@ def test_list_labels_a_machine_a_peer_with_machine_a_never_the_local_box(monkeyp
     contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send_box")
     monkeypatch.setattr(contract, "local_box", lambda: "machine-c")
     monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
     resp = {"ok": True, "peers": ["grok-r-12345678-on-machine-a", "local-one"],
             "reachable": ["grok-r-12345678-on-machine-a", "local-one"],
             "agents": [{"name": "grok-r-12345678-on-machine-a", "box": "machine-c", "vendor": "grok", "this_box": True},

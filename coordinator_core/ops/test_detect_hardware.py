@@ -66,9 +66,11 @@ def _isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv("OSTYPE", raising=False)
     monkeypatch.delenv("OS", raising=False)
     monkeypatch.delenv("NUMBER_OF_PROCESSORS", raising=False)
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PATH", "")
     return home
 
@@ -604,3 +606,69 @@ def test_main_cores_undetectable_exits_1_before_writing(tmp_path, monkeypatch):
 
     assert rc == 1
     assert not calls_log.exists()
+
+
+def _two_machine_locals(tmp_path: Path, monkeypatch, home: Path) -> tuple[Path, Path]:
+    """An older copy on PATH and the installed copy in the settings home."""
+    on_path = tmp_path / "oldbin"
+    installed = home / ".agent-coordinator-settings" / "bin"
+    for bin_dir in (on_path, installed):
+        for name in ("machine-local", "machine-local.cmd"):
+            _write_fake_exe(bin_dir, name, "exit 0")
+    monkeypatch.setenv("PATH", str(on_path))
+    return on_path, installed
+
+
+def test_resolve_machine_local_prefers_settings_home_over_path(tmp_path, monkeypatch, _isolated_env):
+    _, installed = _two_machine_locals(tmp_path, monkeypatch, _isolated_env)
+    assert Path(dh._resolve_machine_local()).parent == installed
+
+
+def test_resolve_machine_local_falls_back_to_path(tmp_path, monkeypatch):
+    on_path = tmp_path / "oldbin"
+    for name in ("machine-local", "machine-local.cmd"):
+        _write_fake_exe(on_path, name, "exit 0")
+    monkeypatch.setenv("PATH", str(on_path))
+    assert Path(dh._resolve_machine_local()).parent == on_path
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        set(),
+        {"hardware.ram_gb"},
+        {"hardware.cores", "hardware.ram_gb", "hardware.gpu"},
+    ],
+)
+def test_main_reports_each_failed_write(tmp_path, monkeypatch, capsys, _isolated_env, failing):
+    _, installed = _two_machine_locals(tmp_path, monkeypatch, _isolated_env)
+    _mock_tools(
+        monkeypatch,
+        {
+            ("sysctl", "-n", "hw.ncpu"): "8\n",
+            ("sysctl", "-n", "hw.memsize"): "17179869184\n",
+            ("system_profiler", "SPDisplaysDataType"): "  Chipset Model: Apple M5\n",
+        },
+    )
+    # `_mock_tools` replaces shutil.which module-wide; resolution is settings-home first regardless.
+    monkeypatch.setattr(dh.sys, "platform", "darwin")
+    calls: list[list[str]] = []
+
+    def fake_run_bounded(argv):
+        calls.append(argv)
+        key = argv[-2]
+        if key not in failing:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return None if key == "hardware.cores" else subprocess.CompletedProcess(argv, 1, "", "boom\n")
+
+    monkeypatch.setattr(dh.machine_local_spawn, "run_bounded", fake_run_bounded)
+
+    rc = dh.main([])
+
+    out, err = capsys.readouterr()
+    assert [c[-2] for c in calls] == ["hardware.cores", "hardware.ram_gb", "hardware.gpu"]
+    assert all(Path(c[0]).parent == installed for c in calls)
+    not_written = {line.split("NOT written: ")[1].split("=")[0] for line in err.splitlines() if "NOT written: " in line}
+    assert not_written == failing
+    assert rc == (1 if failing else 0)
+    assert ("hardware audit complete" in out) is not bool(failing)

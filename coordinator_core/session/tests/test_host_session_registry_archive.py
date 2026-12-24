@@ -233,15 +233,17 @@ def test_resuming_an_archived_session_keeps_its_name_box_and_parent(home, monkey
     assert (folder / f"{OLD}.json").exists()
 
 
-def test_an_archived_alias_number_is_not_reissued(home) -> None:
+def test_an_archived_alias_is_not_reissued(home, monkeypatch) -> None:
     folder = _fleet(home)
     registry.unregister(ENDER)
     assert OLD in _archived(home)
-    assert int((folder / ".alias-sequence").read_text().strip()) >= 7
     for path in folder.glob("*.json"):
         path.unlink()
-    issued = registry._allocate_address(folder, str(home))
-    assert int(issued["name"].rsplit("-", 1)[1]) >= 8
+    draws = iter(["7", "zzz"])
+    monkeypatch.setattr(registry, "_draw_codex_suffix", lambda: next(draws))
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "box")
+    issued = registry._allocate_address(folder, str(home / "repo"))
+    assert issued["name"] == "repo-codex-box-zzz"
 
 
 def test_land_run_spawn_parent_reads_the_archived_row(home) -> None:

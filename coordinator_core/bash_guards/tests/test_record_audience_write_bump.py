@@ -1,8 +1,7 @@
 """Level behaviour of the converted write-bump and doctrine-surface guards.
 
-All three guards are advisory-by-ruling (deny_registry.ADVISORY_BY_RULING; 307ea22403 DR-475,
-classified in b17ec35251): at every guard level the would-be deny comes back as one allow-plus-context
-line, never an AlternativeRecord or a deny envelope.
+The outside-repo bump is advisory-by-ruling (deny_registry.ADVISORY_BY_RULING): every guard level gives one
+allow-plus-context line. The foreign-repo bump and the doctrine-surface guard are registered denies.
 """
 
 from __future__ import annotations
@@ -41,34 +40,38 @@ def _outside(monkeypatch, level: str):
     )
 
 
-@pytest.mark.parametrize("build", [_foreign, _outside])
-def test_strict_returns_the_advisory_envelope_not_a_record(monkeypatch, build):
-    result = build(monkeypatch, "strict")
+def test_strict_returns_the_advisory_envelope_not_a_record(monkeypatch):
+    result = _outside(monkeypatch, "strict")
     assert not isinstance(result, AlternativeRecord)
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow"
     assert hso["additionalContext"] == _ADVISORY
 
 
-@pytest.mark.parametrize("build", [_foreign, _outside])
-def test_advisory_offers_no_override_key(monkeypatch, build):
-    hso = build(monkeypatch, "strict")["hookSpecificOutput"]
+def test_advisory_offers_no_override_key(monkeypatch):
+    hso = _outside(monkeypatch, "strict")["hookSpecificOutput"]
     assert set(hso) == {"hookEventName", "additionalContext", "permissionDecision"}
 
 
-@pytest.mark.parametrize("build", [_foreign, _outside])
-def test_off_level_still_returns_the_advisory(monkeypatch, build):
-    result = build(monkeypatch, "off")
+def test_off_level_still_returns_the_advisory(monkeypatch):
+    result = _outside(monkeypatch, "off")
     assert result["hookSpecificOutput"]["additionalContext"] == _ADVISORY
 
 
-@pytest.mark.parametrize("build", [_foreign, _outside])
-def test_warn_level_returns_the_advisory_envelope_not_a_record(monkeypatch, build):
-    result = build(monkeypatch, "warn")
+def test_warn_level_returns_the_advisory_envelope_not_a_record(monkeypatch):
+    result = _outside(monkeypatch, "warn")
     assert isinstance(result, dict)
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow"
     assert "additionalContext" in hso
+
+
+@pytest.mark.parametrize("level", ["strict", "warn", "off"])
+def test_the_foreign_repo_bump_is_a_registered_deny_at_every_level(monkeypatch, level):
+    result = _foreign(monkeypatch, level)
+    assert isinstance(result, AlternativeRecord)
+    assert result.verdict_kind == "deny"
+    assert result.em_text == _MESSAGE
 
 
 def test_class_write_deny_holds_the_floor_at_every_level(monkeypatch):
@@ -78,6 +81,8 @@ def test_class_write_deny_holds_the_floor_at_every_level(monkeypatch):
     monkeypatch.setattr(doctrine, "feature_enabled", lambda name: True)
     monkeypatch.setattr(doctrine, "_is_onboarding_write", lambda *a, **k: False)
     monkeypatch.setattr(doctrine, "sentinel_present", lambda *a, **k: False)
+
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
 
     for level in ("strict", "warn", "off"):
         _set_level(monkeypatch, level)
@@ -109,3 +114,13 @@ def test_gate_off_leaves_a_class_write_quiet(monkeypatch):
     _set_level(monkeypatch, "warn")
     payload = {"tool_name": "Bash", "tool_input": {"command": "echo x > CLAUDE.md"}, "cwd": ""}
     assert doctrine.check(payload, ["CLAUDE.md"]) is None
+
+
+@pytest.fixture(autouse=True)
+def _strict_doctrine_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctrine guards read only their own per-guard level (default warn); these tests assert the deny."""
+    from coordinator_core import machine_profile
+
+    for name in ("EDITS", "BASH-WRITE"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-" + name, "strict")
+    machine_profile.reset_cache()

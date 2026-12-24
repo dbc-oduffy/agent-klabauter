@@ -189,7 +189,11 @@ def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Di
             return _entry("health_unknown_repo", f"{slug} has no record in project-rag's corpus-state.json")
         return _verdict_for(record, rag_home, slug)
     except Exception as exc:  # noqa: BLE001 - a reader failure is an entry, never a failed compose
+        detail = str(exc)
+        if isinstance(exc, OSError) and exc.filename:
+            # The reason is composed into the workflow script; it carries no machine path.
+            detail = f"{exc.strerror}: {Path(exc.filename).name}"
         return _entry(
-            "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {exc}",
+            "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {detail}",
             mid_recount=isinstance(exc, json.JSONDecodeError),
         )

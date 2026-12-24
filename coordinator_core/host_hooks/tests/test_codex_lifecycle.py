@@ -93,12 +93,12 @@ def test_status_refresh_is_detached_with_exact_native_payload_and_never_imported
     assert 'coordinator_core.codex_status.hook' not in sys.modules
 
 
-def test_detach_kwargs_allocate_no_console_so_no_conhost_is_spawned(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_detach_kwargs_give_the_child_a_windowless_console_its_descendants_inherit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(life.os, 'name', 'nt')
-    flags = life._detach_kwargs()['creationflags']
-    assert flags & 0x8 and flags & 0x200 and not flags & 0x08000000
+    flags = life._no_console_detach_kwargs()['creationflags']
+    assert flags & 0x08000000 and flags & 0x200 and not flags & 0x8
     monkeypatch.setattr(life.os, 'name', 'posix')
-    assert life._detach_kwargs() == {'start_new_session': True}
+    assert life._no_console_detach_kwargs() == {'start_new_session': True}
 
 
 def test_status_refresh_forwards_only_consumed_keys_so_a_huge_message_never_fills_the_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,6 +335,9 @@ def test_saturated_refresh_pool_drains_latest_progress_once(monkeypatch: pytest.
 
     workers, observed = [], []
     monkeypatch.setattr(op, '_refresh_slots', threading.BoundedSemaphore(4))
+    taken_progress_slot = threading.BoundedSemaphore(1)
+    taken_progress_slot.acquire()
+    monkeypatch.setattr(op, '_progress_slots', taken_progress_slot)
     monkeypatch.setattr(op, '_active_sessions', set())
     monkeypatch.setattr(op, '_pending_refreshes', [])
     monkeypatch.setattr(op, 'MAX_PENDING_PROGRESS', 2)

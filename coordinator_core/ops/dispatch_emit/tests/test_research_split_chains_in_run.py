@@ -114,7 +114,7 @@ def test_leg_params_reach_the_research_route_and_the_ask_door_is_refused(repo):
     rel = _write_sizing(repo, "--research-class", "corpus", "--research-source", "web")
     rendered = _chain_emit_params_js("SIB", research=True)
     keys = set(re.findall(r"(?:^|[{,]\s*)(\w+):", rendered))
-    assert keys == {"from_sizing", "session_id", "target_root", "chain_parent", "cross_repo_approved"}
+    assert keys == {"from_sizing", "session_id", "target_root", "chain_parent", "cross_repo_approved", "launcher_child"}
     reply = _dispatch_emit({"from_sizing": rel, "session_id": "sess", "target_root": str(repo)}, repo)
     assert reply["path"] and "research" in reply["run_id"]
     with pytest.raises(Exception):

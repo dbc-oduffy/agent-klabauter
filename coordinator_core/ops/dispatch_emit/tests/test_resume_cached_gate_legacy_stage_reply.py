@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.tests.conftest import literal_pool_decls
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_no_fold_cause import _compose
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401
     WORKFLOW_FAKE_JS,
@@ -66,6 +67,8 @@ def _fold(gate: dict, *, recovered: dict | None) -> dict:
         + ask_compose._ADMIT_MANIFEST_JS
         + "\nlet _stagedManifest = null;\n"
         + ask_compose._stage_reply_js()
+        + "\n"
+        + literal_pool_decls(script)
         + "\n"
         + script[rec_start:rec_end]
         + "\n"

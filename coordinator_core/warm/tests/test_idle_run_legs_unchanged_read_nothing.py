@@ -137,7 +137,7 @@ def test_a_record_rewritten_in_place_is_swept_on_the_next_tick(repo, monkeypatch
     assert len(calls) == 2
 
 
-def test_an_unstarted_wait_is_swept_every_tick(repo, monkeypatch):
+def test_an_unstarted_wait_is_swept_again_only_when_its_revalidation_falls_due(repo, monkeypatch):
     path = _wait_dir(repo) / "ask-20261123T084702-cccccc.json"
     path.write_text(json.dumps({"run_id": "ask-20261123T084702-cccccc", "started": False, "blockers": []}), encoding="utf-8")
     old = time.time() - 600
@@ -146,7 +146,9 @@ def test_an_unstarted_wait_is_swept_every_tick(repo, monkeypatch):
     calls = _sweeps(monkeypatch)
     for tick in range(3):
         stranded_wait.on_idle_tick([repo], now=1000.0 + tick)
-    assert len(calls) == 3
+    assert len(calls) == 1
+    stranded_wait.on_idle_tick([repo], now=1000.0 + stranded_wait.REVALIDATE_S + 10)
+    assert len(calls) == 2
 
 
 def test_a_settled_sweep_opens_no_record_file(repo, monkeypatch):

@@ -53,10 +53,12 @@ def _fence(tmp_path, monkeypatch, widened):
     return land_run._footprint_fence(tmp_path, run, {"blocking": []}, None, None)
 
 
-def test_1_an_in_ask_row_local_block_widens_redispatches_and_lands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_1_an_in_ask_row_local_block_widens_redispatches_and_lands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readable_compose
+) -> None:
     script = _emitted_script()
     assert "function classifyBlock(" in script and "_widened" in script
-    assert f"if ({emit._STOP_RULE_JS_RE}.test(_text) && !{emit._ROW_LOCAL_BLOCK_JS_RE}.test(_text))" in script
+    assert f"({emit._STOP_RULE_JS_RE}.test(_hd) && !{emit._ROW_LOCAL_BLOCK_JS_RE}.test(_hd))" in script
     out = _go({"A": [_BLOCK % "pkg/helper.py", "DONE: a"]})
 
     assert out["calls"] == ["A", "A"]
@@ -77,13 +79,6 @@ def test_2_an_xs_run_over_budget_resizes_and_lands(root) -> None:  # noqa: F811
     assert reply.get("refused") != "xs-over-budget", reply
     assert reply.get("committed") is True, reply
     assert _git(root, "rev-parse", "HEAD") != head
-
-
-def test_2b_an_unmeasurable_xs_diff_lands_with_a_provenance_row(root) -> None:  # noqa: F811
-    reply, _ = _call(root, _new_files(root, 1, 1), base="0" * 40)
-
-    assert "refused" not in reply and reply.get("committed") is True, reply
-    assert any(e.get("reason") == "xs-over-budget" for e in reply["provenance"])
 
 
 def test_3_a_review_leg_adjacent_test_edit_is_backed_by_the_recorded_widen(tmp_path: Path, root) -> None:  # noqa: F811

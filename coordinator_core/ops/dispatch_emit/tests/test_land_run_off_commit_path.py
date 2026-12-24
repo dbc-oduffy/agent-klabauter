@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_fanout as fanout_tests
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -106,7 +107,7 @@ def _declare(root: Path, *paths: str) -> None:
 
 def _drive_product(root: Path) -> dict:
     _record(root)
-    _write(root, "a.py", "x = 2\n")
+    journaled_write(root, RUN, "a.py", "x = 2\n")
     _declare(root, "a.py")
     sidecar = root.parent / "review-sidecar.md"
     sidecar.write_text("verdict: PASS\n", encoding="utf-8")

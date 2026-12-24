@@ -104,6 +104,7 @@ def _warm_serve_path(tmp_path: Path) -> None:
     """Serve each op kind once so first-call imports (data_root, tomllib, dispatch_emit) land before a
     measured leg: a warm server has them resident, and a cold import under peer load alone misses the bar."""
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
         patch.setattr(
             server,
             "_pool_dispatch_worker_body",
@@ -123,6 +124,12 @@ def _warm_serve_path(tmp_path: Path) -> None:
         finally:
             ctx._dispatch_pool.shutdown(wait=True, cancel_futures=True)
             telemetry._REQUESTS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _engine_tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`engine_root=tmp_path` reads as a swapped engine tree, which evicts and `os._exit`s this process."""
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
 
 
 @pytest.fixture(scope="module", autouse=True)

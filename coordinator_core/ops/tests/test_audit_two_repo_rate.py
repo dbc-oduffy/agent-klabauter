@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import audit_two_repo_rate as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -24,7 +25,7 @@ def _git(repo: Path, *args: str, when: str | None = None) -> str:
     if when:
         env["GIT_AUTHOR_DATE"] = when
         env["GIT_COMMITTER_DATE"] = when
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

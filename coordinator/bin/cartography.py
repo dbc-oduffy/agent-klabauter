@@ -3,13 +3,8 @@
 coordinator/bin/cartography.py — operator CLI seam for the `cartography.*` op family
 (coordinator_core/ops/cartography_*.py).
 
-Purpose: A8 — the cartography ops (tree, file_index, churn, symbols, edges,
-count_references, stack, chunk_table, and any future addition) had no
-`coordinator/bin/<verb>` operator surface. Every caller had to re-derive the
-real invocation seam — `python3 -m coordinator_core.invoke <op> '<json>'
---repo <path>` — by reading a DR-215 retirement stub (docs/wiki/dr-215.md),
-because the bash-era `coordinator/bin/` convention every other op family gets
-had no cartography member. This is that member: a thin CLI trampoline over
+Purpose: the `coordinator/bin/<verb>` operator surface for the cartography
+ops: a thin CLI trampoline over
 `coordinator_core.invoke`'s command-type dispatch, reusing the shared
 `cc_invoke_bare` transport (coordinator/bin/lib/cc_invoke.py) — the same
 fail-closed timeout/nonzero-exit/empty-stdout ladder every other native
@@ -17,13 +12,9 @@ facade in this tree shares, not a bespoke reimplementation.
 
 Op enumeration is NOT hardcoded: `_cartography_ops()` reads
 `coordinator_core.ops._registry_map.OP_MODULE_MAP` at call time and filters
-for the `cartography.` prefix, so a ninth op (or a tenth, ...) added to that
-map needs zero edits here. This directly answers the brief's stated failure
-mode — a hand-maintained op list (the budget-manifest gate) silently drifted
-to five entries while the real family grew to eight, and a ninth
-(`cartography.op_edges`) was mid-flight the same wave this verb was written.
+for the `cartography.` prefix, so an op added to that map needs no edit here.
 
-Every `cartography.*` op is scope `"none"` (COMPUTE_ONLY, no implicit
+Every `cartography.*` op is scope `"none"` (no implicit
 repo-specific state — see e.g. cartography_file_index.py's classification
 block) and is entirely targeted via its own `target_root` wire param, NOT via
 `--repo`. `--repo` is refused loud (DR-279's shape,
@@ -46,8 +37,8 @@ Usage:
     dispatch. `--list` prints every currently-registered `cartography.*` op
     name (one per line) and exits 0, taking priority over a positional <op>.
 
-    `--params` carries any wire params beyond `target_root` (e.g. `since` for
-    churn, `files` for symbols/edges, `run_id`/`systems`/`chunk_size`/`emit`
+    `--params` carries any wire params beyond `target_root` (e.g.
+    `files` for symbols, `run_id`/`systems`/`chunk_size`/`emit`
     for chunk_table) as a single JSON object string, merged with
     `--target-root` (an explicit `target_root` key inside `--params` is
     overridden by `--target-root` when both are given). This file does not

@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import create_github_remote as cgr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
@@ -69,7 +70,7 @@ class _FakeGh:
 def gh_env(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     bare = tmp_path / "hub.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True,
         **no_console_creationflags(),
     )

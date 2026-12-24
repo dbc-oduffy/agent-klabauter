@@ -12,17 +12,19 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import owner_mark
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import checkout_inventory as inv
 from coordinator_core.ops.fleet.checkout_inventory_contract import KINDS, REUSE_SLOT_RELPATH
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
         cwd=cwd,
         check=True,
         capture_output=True,
         stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
@@ -121,6 +123,7 @@ def test_cpu_and_pids_are_attributed_to_the_checkout_a_process_runs_in(repo: Pat
     proc = subprocess.Popen(
         [sys.executable, "-c", "import time\nend = time.time() + 60\nwhile time.time() < end:\n    sum(range(10000))\n"],
         cwd=duplicate,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         time.sleep(0.5)
@@ -175,7 +178,7 @@ def test_scratch_tree_with_a_dead_owner_and_no_references_is_reclaimable_and_a_l
     for d in (dead, live):
         d.mkdir(parents=True)
         (d / "f.txt").write_text("x", encoding="utf-8")
-    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     finished.wait()
     owner_mark.write_mark(dead, owner_mark.OWNER_PID, finished.pid)
     owner_mark.write_mark(live, owner_mark.OWNER_PID, os.getpid())

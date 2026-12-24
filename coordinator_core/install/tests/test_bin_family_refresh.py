@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import substrate
-from coordinator_core.install._shared import atomic_write_bytes
+from coordinator_core.install._shared import ENGINE_MACHINE_LOCAL_PY, atomic_write_bytes
 from coordinator_core.install.substrate import (
     _CH_FAMILY_FILES,
     _install_bin_resolvers,
@@ -75,6 +75,14 @@ def _write(path: Path, content: str) -> None:
 
 def _isolate_lock_root(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("COORDINATOR_LOCK_ROOT", str(tmp_path / "lock-root"))
+
+
+def _installed_text(name: str, seed: str) -> str:
+    """What an install from templates seeded `seed` must leave at `name`: the
+    engine's own `_machine_local.py`, and the seeded template for the rest."""
+    if name == ENGINE_MACHINE_LOCAL_PY.name:
+        return ENGINE_MACHINE_LOCAL_PY.read_text(encoding="utf-8")
+    return f"ml-source-content::{name}::{seed}\n"
 
 
 def _run_install(tmp_path: Path, monkeypatch, bin_dst: Path, *, seed: str = "v1") -> None:
@@ -119,7 +127,7 @@ class TestRootCauseIsUnRunInstallNotAGatedOrUnreachedRefresh:
         for entry in bin_manifest.install_bin_resolvers_entries():
             dst = bin_dst / entry.name
             assert dst.is_file(), f"{entry.name} not installed on first pass"
-            assert "::v1" in dst.read_text(encoding="utf-8")
+            assert dst.read_text(encoding="utf-8") == _installed_text(entry.name, "v1")
 
     def test_refresh_repairs_a_stale_destination_family_wide(self, tmp_path, monkeypatch):
         _isolate_lock_root(monkeypatch, tmp_path)
@@ -139,7 +147,7 @@ class TestRootCauseIsUnRunInstallNotAGatedOrUnreachedRefresh:
         changed = 0
         for entry in bin_manifest.install_bin_resolvers_entries():
             name = entry.name
-            assert "::v2" in after[name].decode("utf-8"), (
+            assert after[name].decode("utf-8") == _installed_text(name, "v2"), (
                 f"{name} still stale after refresh -- refresh step was not reached"
             )
             if before[name] != after[name]:
@@ -310,8 +318,8 @@ class TestConcurrentInstallLeavesTheFamilyByteCompleteAndConsistent:
             assert dst.is_file(), f"{entry.name} missing after racing installs"
             text = dst.read_text(encoding="utf-8")
             assert text in (
-                f"ml-source-content::{entry.name}::A\n",
-                f"ml-source-content::{entry.name}::B\n",
+                _installed_text(entry.name, "A"),
+                _installed_text(entry.name, "B"),
             ), f"{entry.name} left in a torn/inconsistent state: {text!r}"
         for f, _exec_bit in _CH_FAMILY_FILES:
             dst = bin_dst / f

@@ -44,6 +44,7 @@ import yaml
 # ---------------------------------------------------------------------------
 
 from coordinator_core.ipc import _REGISTRY  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.locked_write import LockTimeout  # noqa: E402
 import coordinator_core.ops.write_identity_file as wif  # noqa: E402
 from coordinator_core.ops.write_identity_file import _handler  # noqa: E402
@@ -72,7 +73,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(root),
             capture_output=True,

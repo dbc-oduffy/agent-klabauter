@@ -41,6 +41,7 @@ import pytest
 # Import guard — MUST precede any test so @register_op fires first.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.workday_stitch_sidecar_summary  # noqa: F401
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.locked_write import LockTimeout
@@ -77,7 +78,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

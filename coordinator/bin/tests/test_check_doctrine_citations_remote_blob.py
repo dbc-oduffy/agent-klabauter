@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _CLI = Path(__file__).resolve().parents[1] / "check-doctrine-citations.py"
 _SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -96,7 +97,7 @@ def _git_repo_with_ignored_dir(tmp_path: Path) -> Path:
     (repo / ".gitignore").write_text("scratch/\n", encoding="utf-8")
     (repo / "scratch" / "ignored.md").write_text("docs/wiki/x.md\n", encoding="utf-8")
     (repo / "docs" / "kept.md").write_text("docs/wiki/x.md\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(repo)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -127,7 +128,7 @@ def test_prune_ignored_outside_a_work_tree_scans_everything(tmp_path: Path):
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
         capture_output=True,
@@ -222,7 +223,7 @@ def test_prune_ignored_still_scans_force_added_file_under_ignored_dir(tmp_path: 
     repo = _git_repo_with_ignored_dir(tmp_path)
     git = ["git", "-C", str(repo)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "add", "-f", "scratch/ignored.md"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "-f", "scratch/ignored.md"], check=True, creationflags=flags)
     module = _load_module()
     names = sorted(os.path.basename(p) for p in module._iter_corpus_files([str(repo)], prune_ignored=True))
     assert "ignored.md" in names

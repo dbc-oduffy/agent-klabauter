@@ -37,7 +37,7 @@ def test_a_reader_holding_run_among_several_starts_top_level_not_under_the_launc
     assert _FREE in hso["permissionDecisionReason"] and "dispatch.minted_run" in hso["permissionDecisionReason"]
 
 
-def test_reader_free_runs_still_ride_the_launcher(repo):  # noqa: F811
+def test_reader_free_runs_are_reported_and_none_is_started(repo):  # noqa: F811
     _mint(repo, True, _READER)
     _mint(repo, True, _FREE)
     _script(repo, _READER, "export const meta = {}\n")
@@ -45,4 +45,8 @@ def test_reader_free_runs_still_ride_the_launcher(repo):  # noqa: F811
     env = hook._minted_start_envelope(repo, [_READER, _FREE], time.monotonic() + 5.0)
     hso = env["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", env
-    assert Path(hso["updatedInput"]["scriptPath"]).name.startswith("defer-")
+    script = Path(hso["updatedInput"]["scriptPath"])
+    assert script.name.startswith("minted-notice-")
+    body = script.read_text(encoding="utf-8")
+    assert "workflow(" not in body and _READER in body and _FREE in body
+    assert "dispatch.minted_run" in hso["permissionDecisionReason"]

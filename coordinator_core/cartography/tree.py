@@ -84,22 +84,3 @@ def list_tracked_files(
             f"git ls-files failed under {root!r} (exit {result.returncode}): {result.stderr.strip()}"
         )
     return sorted(line for line in result.stdout.splitlines() if line)
-
-
-def build_tree(target_root: str | Path, scope: Optional[Sequence[str]] = None) -> dict:
-    root = path_guard(target_root, ".")
-    tracked = list_tracked_files(root, scope=scope)
-
-    files = {}
-    for relpath in tracked:
-        candidate = root / relpath
-        files[relpath] = {
-            "lang": _lang_for(Path(relpath)),
-            "loc": _loc_for(candidate),
-        }
-
-    return {
-        "target_root": str(root),
-        "files": files,
-        "file_count": len(files),
-    }

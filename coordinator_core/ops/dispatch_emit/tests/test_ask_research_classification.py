@@ -42,21 +42,39 @@ def _stub_wrap(text):
 
 @pytest.fixture(scope="module")
 def script() -> str:
-    # Module scope runs outside conftest's function-scoped hoist switch, so resolve any hoisted refs and `_SCn` schema thunks here.
-    return resolve_fragment_refs(resolve_schema_refs(compose_ask_script(
-        repo_root="REPO",
-        prompt="Survey how the sizing gate routes asks and write up the findings",
-        sizing_rel=None,
-        run_id="run-1",
-        session_id=None,
-        wrap_stage=_stub_wrap,
-        plan_blitz_text="stub",
-        **REVIEW_KW,
-    )))
+    # Module scope runs outside conftest's function-scoped literal-text switches: pin them here and resolve any hoisted refs and `_SCn` schema thunks.
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(prompt_fragments, "HOIST_ENABLED", False)
+        mp.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+        mp.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+        return _inline_shared_schemas(resolve_fragment_refs(resolve_schema_refs(compose_ask_script(
+            repo_root="REPO",
+            prompt="Survey how the sizing gate routes asks and write up the findings",
+            sizing_rel=None,
+            run_id="run-1",
+            session_id=None,
+            wrap_stage=_stub_wrap,
+            plan_blitz_text="stub",
+            **REVIEW_KW,
+        ))))
+
+
+def _inline_shared_schemas(script: str) -> str:
+    """The script with each composer-shared `const _SJn = <schema>;` declaration cut and its references spelled out."""
+    decls = dict(re.findall(r"^const (_SJ\d+) = (.*);$", script, flags=re.M))
+    script = re.sub(r"^const _SJ\d+ = .*;\n", "", script, flags=re.M)
+    for name, literal in decls.items():
+        script = re.sub(rf"\b{name}\b", lambda _m, lit=literal: lit, script)
+    return script
 
 
 def _line(script: str, needle: str) -> str:
-    return next(ln for ln in script.splitlines() if needle in ln)
+    """The first script line holding `needle`, with the composer's shared `const _BBn = \\`...\\`;` body blocks spelled out."""
+    line = next(ln for ln in script.splitlines() if needle in ln)
+    decls = dict(re.findall(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;$", script, re.M | re.S))
+    return re.sub(r"\b_BB\d+\b", lambda m: decls.get(m.group(0), m.group(0)), line)
 
 
 def test_size_stage_scout_schema_carries_a_research_property(script):
@@ -123,6 +141,7 @@ def test_research_sizing_gets_a_research_hand_back_with_no_arm_and_no_baton(repo
 @pytest.mark.parametrize("tshirt", ["XS", "S"])
 def test_non_research_sizing_keeps_its_arm(repo, tshirt):
     rel = _assemble(repo, tshirt=tshirt)
+    (repo / "coordinator_core").mkdir(exist_ok=True)
     reply = _handler({"sizing_path": rel, "writes": ["coordinator_core/x.py"]}, repo_root=repo / ".git")
     assert reply["halt"] is None and reply["arm"] is not None
 

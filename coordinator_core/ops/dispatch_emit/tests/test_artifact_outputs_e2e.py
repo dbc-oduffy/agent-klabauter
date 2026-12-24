@@ -125,8 +125,9 @@ def test_artifact_only_row_lands_complete_with_the_file_on_the_fake_desktop(repo
     assert "A1" not in json.dumps(out.get("stranded") or {}), out
     product_dirty = {p for p in _dirty(repo) if not p.startswith(("state/", "scratch/", ".coordinator-local/"))}
     assert product_dirty <= {prod.SCRIPT}
-    committed = prod._git(["show", "--name-only", "--format=", "HEAD"], repo).split()
-    assert not [p for p in committed if p.startswith("reports/") or p.endswith(".html")]
+    committed = prod._git(["show", "--name-only", "--format=", out["sha"]], repo).split()
+    in_head = prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split()
+    assert not [p for p in in_head if p.startswith("reports/") or p.endswith(".html")]
     assert SIZING in committed
 
 

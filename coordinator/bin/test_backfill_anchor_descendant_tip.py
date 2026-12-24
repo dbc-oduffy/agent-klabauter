@@ -7,6 +7,7 @@ import sys
 import time
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: this file spawns real processes because the behaviour under
 # test IS the spawn. _BASELINE is shrink-only pre-existing residue and is explicitly
@@ -47,7 +48,7 @@ def _load_module():
 
 
 def _git(repo_dir, *args):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(repo_dir), *args],
         capture_output=True,
         text=True,

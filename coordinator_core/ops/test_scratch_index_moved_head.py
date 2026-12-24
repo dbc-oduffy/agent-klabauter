@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import propagate_body as pb
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.dispatch_emit import merge_commit
 from coordinator_core.ops.dispatch_emit.tests.test_merge_commit import _build as _build_merge
@@ -26,7 +27,7 @@ _PEER_FILE = "peer.txt"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "commit.gpgsign=false", "-c", "user.email=t@example.invalid",
          "-c", "user.name=t", *args],
         cwd=str(repo), capture_output=True, text=True, check=True,
@@ -81,10 +82,20 @@ def test_commit_scoped_private_index_refuses_when_head_moves_after_base_capture(
     land = _once(repo, landed)
     real = git_native._git_state_head_sha
 
+    armed: list = []
+    real_commit = git_native._commit_scoped_unfolded
+
+    def arm(*a, **k):
+        armed.append(True)
+        return real_commit(*a, **k)
+
     def seam(root, *a, **k):
         sha = real(root, *a, **k)
-        land()
+        if armed:
+            land()
         return sha
+
+    monkeypatch.setattr(git_native, "_commit_scoped_unfolded", arm)
 
     monkeypatch.setattr(git_native, "_git_state_head_sha", seam)
 

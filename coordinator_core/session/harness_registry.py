@@ -755,6 +755,15 @@ def _ready_codex_targets(names: dict[str, str], peers_file: Path, host: str) -> 
         return set()
 
 
+def _face_holder_alive(core, record: RegistryRecord) -> bool:
+    """Whether the process a router face names is the one alive now."""
+    epochs = [record.start_epoch]
+    if sys.platform == "darwin":
+        # trap: the router stamps a face's procStart as local lstart, the harness stamps UTC.
+        epochs.append(time.mktime((*time.gmtime(record.start_epoch)[:8], -1)))
+    return any(core.stable_pid_alive(record.pid, stored_start_epoch=str(int(epoch))) for epoch in epochs)
+
+
 def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
     """Join local router faces to live engine Codex identities."""
     from coordinator_core.session import core, host_session_registry
@@ -776,7 +785,7 @@ def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
                 or binding["box"].casefold() != host or face["box"].casefold() != host
                 or native.name != record.name or not record.messaging_socket_path
                 or any(face.get(key) for key in ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid"))
-                or not core.stable_pid_alive(record.pid, stored_start_epoch=str(int(record.start_epoch)))):
+                or not _face_holder_alive(core, record)):
             continue
         endpoints.setdefault(target, set()).add(record.messaging_socket_path)
 

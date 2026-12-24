@@ -35,13 +35,20 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .build import build_attribution, source_sha256, write_sidecar
+from .build import (
+    build_attribution,
+    default_python_bin,
+    source_sha256,
+    write_python_sidecar,
+    write_sidecar,
+)
 
 _HERE = Path(__file__).resolve().parent
 _SOURCES = (_HERE / "door_posix.c", _HERE / "door_core.c")
@@ -58,6 +65,13 @@ _PROVENANCE_SUFFIX = ".provenance.json"
 
 def _shell_safe_define(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def image_bakes_interpreter(image: bytes, python_bin: Path | str) -> bool:
+    """True when the door `image` holds `python_bin`'s absolute path as a whole
+    NUL-delimited C string, so a path that is only the tail of a longer one does
+    not match."""
+    return b"\0" + os.fsencode(os.path.abspath(python_bin)) + b"\0" in image
 
 
 def _find_compiler(requested: str | None) -> str:
@@ -164,7 +178,9 @@ def build(
     output: Path | None = None,
     engine_stamp: str | None = None,
 ) -> Path:
-    """Compiles the POSIX `door` binary and writes its engine-root sidecar.
+    """Compiles the POSIX `door` binary and writes its engine-root and
+    interpreter sidecars. `python_bin` (default: `default_python_bin()`) is
+    both baked into the image and recorded in `door.python.txt`.
 
     `engine_root` is written to the sidecar -- the ONLY engine-root source,
     re-read at every invocation of the binary -- and feeds the engine-stamp
@@ -180,11 +196,13 @@ def build(
             "The door must be built against a published engine, never a live working tree."
         )
 
-    python_bin = Path(python_bin) if python_bin is not None else Path(sys.executable)
+    python_bin = Path(python_bin) if python_bin is not None else default_python_bin()
     output = Path(output) if output is not None else _HERE / "door"
     compiler_path = _find_compiler(compiler)
 
-    resolved_python = str(python_bin.resolve())
+    # abspath, never resolve(): following a venv's python symlink bakes the base
+    # interpreter, losing the venv's packages.
+    resolved_python = os.path.abspath(python_bin)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     # `-std=c11` selects STRICT ISO C on glibc, which hides every POSIX
@@ -226,6 +244,7 @@ def build(
     sys.stderr.write(proc.stderr)
 
     write_sidecar(output, engine_root)
+    write_python_sidecar(output, Path(resolved_python))
     image_sha256 = hashlib.sha256(output.read_bytes()).hexdigest()
     write_provenance(
         output, compiler_path, engine_root,
@@ -250,7 +269,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--python", type=Path, default=None,
-        help="Python interpreter to bake as the fallback runtime (default: this interpreter).",
+        help=(
+            "Python interpreter to bake as the fallback runtime (default: the configured "
+            "coordinator.python, else this interpreter)."
+        ),
     )
     parser.add_argument(
         "--compiler", default=None,

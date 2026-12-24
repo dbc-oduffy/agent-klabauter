@@ -14,6 +14,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import cli, plan_blitz_args
 from coordinator_core.ops.dispatch_emit.tests.test_op_sizing_emit import REL, _mjs, _put, repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_consts
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -52,7 +53,7 @@ def _arrange(repo, route) -> None:
 
 
 @pytest.fixture
-def resolvable(monkeypatch: pytest.MonkeyPatch) -> None:
+def resolvable(monkeypatch: pytest.MonkeyPatch, readable_bodies) -> None:
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: "/x/provision-sidecar")
     monkeypatch.setattr(plan_blitz_args, "_default_spine_check_cli", lambda *a: "/x/plan-spine-check")
     monkeypatch.setattr(plan_blitz_args, "_default_arming_check_cli", lambda *a: "/x/can-report-red")
@@ -62,7 +63,7 @@ def _blitz_call(capsys) -> str:
     out = capsys.readouterr().out
     reply = json.loads(out[out.index("{") : out.rindex("}") + 1])
     text = open(reply["path"], encoding="utf-8").read()
-    return text.split("await planBlitz(", 1)[1].split("\n", 1)[0]
+    return unshare_consts(text, text.split("await planBlitz(", 1)[1].split("\n", 1)[0])
 
 
 @pytest.mark.parametrize("route", _ROUTE_PARAMS)
@@ -100,7 +101,7 @@ def test_planblitz_baton_falls_back_to_sizing_tshirt_and_route(repo, capsys: pyt
     call = _blitz_call(capsys)
     assert "sized: true, sizingObject: _sizingRel" in call
     assert 'tshirt: _gate.tshirt ?? "M"' in call
-    assert 'route: _gate.baton?.route ?? _gate.route ?? "plan"' in call
+    assert 'route: _gate.baton?.route ?? _gate.route ?? "plan"' in call.replace("'", '"')
 
 
 def test_default_resolve_carries_parallel_review_chatty_does_not(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

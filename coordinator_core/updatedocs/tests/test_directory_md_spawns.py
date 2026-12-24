@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.updatedocs.directory_md import compute_directory_md_drift
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -22,8 +23,9 @@ def _write(tmp_path, name, text):
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
-        ["git", "-C", str(root), *args], check=True, capture_output=True
+    git_setup.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

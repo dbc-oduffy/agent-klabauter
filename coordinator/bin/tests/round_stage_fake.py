@@ -11,12 +11,13 @@ from __future__ import annotations
 import subprocess
 import tempfile
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(dest: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(dest), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         check=True,
         capture_output=True,
@@ -39,7 +40,7 @@ def seed_repo(dest: Path) -> None:
         if b"\r\n" in data:
             path.write_bytes(data.replace(b"\r\n", b"\n"))
     if not (dest / ".git" / "HEAD").exists():
-        subprocess.run(["git", "init", "-q", str(dest)], check=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "init", "-q", str(dest)], check=True, creationflags=_NO_WINDOW)
         _git(dest, "add", "-A")
         _git(dest, "commit", "-q", "--allow-empty", "-m", "seed")
 

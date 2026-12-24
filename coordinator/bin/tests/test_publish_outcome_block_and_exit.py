@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -38,7 +39,7 @@ def _init_git_repo(root: Path) -> None:
         return
 
     def _git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=str(root), capture_output=True, check=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", *args], cwd=str(root), capture_output=True, check=True, creationflags=_NO_WINDOW)
 
     _git("init", "-b", "main")
     _git("config", "user.email", "outcome-block-test@agent-klabauter.test")
@@ -87,6 +88,7 @@ def _wire(monkeypatch, tmp_path, row_names, declined):
     monkeypatch.setattr(publish, "_resolve_publish_sync_module_path", lambda setup_dir: tmp_path / "publish_sync.py")
     monkeypatch.setattr(publish, "_import_publish_sync", lambda setup_dir: object())
     monkeypatch.setattr(publish, "check_publish_sync_contract", lambda *a, **k: None)
+    monkeypatch.setattr(publish, "dispatch_end_of_run_private_name_gate", lambda *a, **k: True)
     monkeypatch.setattr(publish, "dispatch_end_of_run_identity_check", lambda *a, **k: True)
     monkeypatch.setattr(publish, "dispatch_end_of_run_install_doc_payload_check", lambda *a, **k: True)
     monkeypatch.setattr(publish, "dispatch_end_of_run_unscanned_published_check", lambda *a, **k: True)

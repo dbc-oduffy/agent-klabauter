@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import json
 import subprocess
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import declared_hold_release as dhr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_hold_release as hhr
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,11 +21,12 @@ BASE = "def f():\n    return 1\n\ndef g():\n    return 2\n"
 KEPT_ONE = "def f():\n    return 1\n\ndef g():\n    return 2\n\ndef held():\n    return 'holder'\n"
 KEPT_TWO = KEPT_ONE.replace("return 1", "return 10")
 PATH = "pkg/mod.py"
-RUN = "ask-20261027T131023-078f35"
+_STAMP = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+RUN = f"ask-{_STAMP}-078f35"
 
 
 def _git(root: Path, *args: str, stdin: str = "") -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, input=stdin,
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -64,7 +67,7 @@ def _released(rec: Path) -> list:
 
 def test_absent_hunks_release_the_hold_and_record_it(tmp_path):
     rec = _holder(tmp_path, KEPT_ONE)
-    assert dhr.release_absent(tmp_path, [PATH], own_run_id="ask-20261027T200000-aaaaaa") == {RUN: [PATH]}
+    assert dhr.release_absent(tmp_path, [PATH], own_run_id=f"ask-{_STAMP}-aaaaaa") == {RUN: [PATH]}
     record = _released(rec)
     assert len(record) == 1 and record[0]["reason"] == dhr.RELEASE_REASON
     assert record[0]["paths"] == [{"chunk": "C1", "path": PATH, "blob": record[0]["paths"][0]["blob"]}]

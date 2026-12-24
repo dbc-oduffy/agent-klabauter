@@ -17,6 +17,15 @@ from coordinator_core.ops.dispatch_emit.wake_digest import (
     RUNTIME_VARS,
 )
 
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    """These tests read the composed script by its source spelling, so the identifier rename and the minify stay off."""
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _GUARD = "(_manifest && !_manifest.error)"
 _PUSH = "  if (!_manifest.error) { for (const g of (_manifest.gated ?? [])) { _incompleteChunks.push(g.id); } }"
@@ -46,10 +55,10 @@ def test_next_action_is_none_without_a_clean_manifest(monkeypatch):
     assert na.startswith("  _nextAction = _closeable ? { kind: (")
     assert f"? null : '{WAKE_DIGEST_COMMIT_OP}'), params: " in na.split("\n", 1)[0]
     assert f"const _closeable = !!((!_halted && {_GUARD[1:-1]}" in _script(monkeypatch)
-    # Semantics: no clean manifest -> kind none, unless the halt itself names a repin_register
-    # next_action (6478788038); the fallback is not pinned to a literal tail.
+    # Semantics: no clean manifest -> kind none, unless the halt itself names a repin_register or
+    # owner_route next_action (6478788038); the fallback is not pinned to a literal tail.
     head = na.split("\n", 1)[0]
-    assert "_halted?.next_action?.kind === 'repin_register' ? _halted.next_action : { kind: 'none', op: null, params: null }" in head
+    assert "['repin_register', 'owner_route'].includes(_halted?.next_action?.kind) ? _halted.next_action : { kind: 'none', op: null, params: null }" in head
     assert na.rstrip().endswith("get terminal_commit_cli() { return _terminalCommitCli(this.next_action.params); }, };")
 
 

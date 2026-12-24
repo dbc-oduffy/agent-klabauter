@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _test_run_admission as adm
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import check_test_suite_invocation as guard
 from coordinator_core.session import core as session_core
 from coordinator_core.session import grant as grant_module
@@ -40,7 +41,7 @@ _COMMANDS = {
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", *args], cwd=cwd, check=True, **no_console_passthrough_kwargs())
 
 
 @pytest.fixture

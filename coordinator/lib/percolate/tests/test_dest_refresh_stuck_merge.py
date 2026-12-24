@@ -19,6 +19,7 @@ from percolate.dest_refresh import (  # noqa: E402
 )
 from percolate.interrupted_op import PEER_MERGE_MARKER  # noqa: E402
 from percolate.round_derived import EXPECTED_MANIFEST_REL, manifest_bytes  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -29,7 +30,7 @@ CONTRACT = "coordinator_core/contract/a.md"
 
 
 def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,

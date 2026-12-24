@@ -65,6 +65,7 @@ import pytest
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 from coordinator_core.review_trail import backfill
+from coordinator_core.testing import git_setup
 from coordinator_core.review_trail import reviewed_set as rs
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -90,7 +91,7 @@ _RATCHET_PATH = (
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + args, cwd=str(cwd), capture_output=True, encoding="utf-8", check=True,
         **no_console_creationflags(),
     )

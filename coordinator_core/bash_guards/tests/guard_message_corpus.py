@@ -88,11 +88,13 @@ from __future__ import annotations
 import importlib
 import json as _json
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import os
 import shlex
 import shutil
 import subprocess
 import tempfile
+import types
 import unittest.mock
 import uuid
 from dataclasses import dataclass, field
@@ -483,7 +485,7 @@ def _stale_temp_index_setup(make_stale: bool) -> Callable[[Path, pytest.MonkeyPa
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
             if index is not None:
                 env["GIT_INDEX_FILE"] = str(index)
-            subprocess.run(
+            git_setup.run(
                 ["git", "-c", "commit.gpgsign=false", *args], cwd=str(repo), env=env,
                 check=True, capture_output=True, **no_console_creationflags(),
             )
@@ -511,7 +513,7 @@ def _stale_temp_index_setup(make_stale: bool) -> Callable[[Path, pytest.MonkeyPa
 def _build_advisory_only_repo(scratch_dir: Path) -> Path:
     repo = scratch_dir / "advisory-only-repo"
     repo.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -540,7 +542,7 @@ def _git_repo_advisory_setup(cmd_template: str) -> Callable[[Path, pytest.Monkey
 def _bump_confinement_anchor_repo(scratch_dir: Path) -> Path:
     anchor = scratch_dir / "anchor"
     anchor.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(anchor), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -572,7 +574,7 @@ def _bump_foreign_repo_write_fire_setup(
     anchor = _bump_confinement_anchor_repo(scratch_dir)
     foreign = scratch_dir / "foreign"
     foreign.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(foreign), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -863,8 +865,7 @@ def _drive_root_new_dir_bash_write_setup(
     home.mkdir(parents=True, exist_ok=True)
     mp.setenv("HOME", str(home))
     mp.setenv("USERPROFILE", str(home))
-    # The guard denies only a subagent payload (non-empty agent_id).
-    return {_CMD_OVERRIDE_KEY: "echo x > ~/stray-dir/x.txt", "agent_id": _EXECUTOR_IDENTITY["agent_id"]}
+    return {_CMD_OVERRIDE_KEY: "echo x > ~/stray-dir/x.txt"}
 
 
 def _noncanonical_branch_creation_hazard_setup(
@@ -987,7 +988,56 @@ def _symlink_escape_bash_write_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) 
     }
 
 
+def _codex_win32_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-codex-exec-windows-sandbox` speaks only on win32 and without its override."""
+    from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    mp.delenv(guard.OVERRIDE_KEY, raising=False)
+    return {}
+
+
+def _msys_win32_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-msys-ps-wait` speaks only on win32."""
+    from coordinator_core.bash_guards import guard_msys_ps_wait as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    return {}
+
+
+def _clone_into_work_tree_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Make the row's cwd a work tree; withhold the registry scratch-root exemption."""
+    from coordinator_core.bash_guards import guard_self_clone_into_repo as guard
+
+    (scratch_dir / ".git").mkdir()
+    mp.setattr(guard, "_scratch_root", lambda: None)
+    return {}
+
+
+def _repo_cwd_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    repo = scratch_dir / "repo"
+    (repo / ".git").mkdir(parents=True)
+    return {_CWD_OVERRIDE_KEY: str(repo)}
+
+
 CONFINEMENT_ROWS: List[CorpusRow] = [
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-fire",
+        "grep -rn needle .",
+        True,
+        _DENY,
+        False,
+        setup=_repo_cwd_setup,
+    ),
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-control",
+        "git grep needle -- sub",
+        False,
+        _DENY,
+        False,
+    ),
     CorpusRow(
         "block-clone-shaped-cruft",
         "block-clone-shaped-cruft-fire",
@@ -1906,6 +1956,73 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         _DENY,
         False,
     ),
+    CorpusRow(
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-fire",
+        "doctrine-guard-break-glass",
+        True,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-control",
+        "machine-local get coordinator.guard_level.guard-doctrine-surface-edits",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-fire",
+        "git clone https://example.invalid/r.git shape-probe",
+        True,
+        _DENY,
+        False,
+        setup=_clone_into_work_tree_fire_setup,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-control",
+        "git status",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-fire",
+        "until ! ps -ef | grep -q runner; do sleep 5; done",
+        True,
+        _DENY,
+        False,
+        setup=_msys_win32_fire_setup,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-control",
+        "ps -ef",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-fire",
+        "codex exec shape-probe",
+        True,
+        _DENY,
+        False,
+        setup=_codex_win32_fire_setup,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-control",
+        "codex --version",
+        False,
+        _DENY,
+        False,
+    ),
 ]
 
 #: Sanity invariant this module itself relies on -- every one of
@@ -1970,7 +2087,7 @@ def _validate_commit_frontmatter_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
     root = scratch_dir
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -2939,7 +3056,7 @@ def _wg_cutover_phase_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[st
 
 
 def _wg_sizing_schema_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
     target = scratch_dir / "state" / "sizings" / "s.yaml"
     target.parent.mkdir(parents=True)
     # Every OTHER required field present (an otherwise-valid document) so
@@ -2971,7 +3088,7 @@ def _wg_sizing_schema_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[st
 
 
 def _wg_process_time_figure_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
     target = scratch_dir / "docs" / "research" / "note.md"
     target.parent.mkdir(parents=True)
     return {
@@ -3280,7 +3397,7 @@ def _wg_check_claude_md_size_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> 
 
 
 def _wg_concrete_path_citations_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
     target = scratch_dir / "coordinator" / "skills" / "doc.md"
     target.parent.mkdir(parents=True)
     offending = "the repo lives at " + "X:" + r"\some-checkout"
@@ -3296,6 +3413,7 @@ def _wg_doctrine_surface_edits_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -
 
     target = scratch_dir / "CLAUDE.md"
     target.write_text("old rule\n", encoding="utf-8")
+    (scratch_dir / ".git").mkdir(exist_ok=True)
     mp.setattr(guard_mod, "_git_root", lambda: str(scratch_dir))
     mp.setattr(guard_mod, "_content_root", lambda: None)
     mp.setattr(guard_mod, "gem_admitted", lambda *a, **k: False)
@@ -4853,7 +4971,7 @@ def _fire_postuse_advisory_dispatch_control() -> Optional[Dict[str, Any]]:
 # manifest lookup itself is left real, only the example-game-repo legs are forced
 # absent so this row exercises the UNINITIALIZED banner path regardless of
 def _git_scratch_repo(scratch: str) -> None:
-    subprocess.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
 
 
 def _fire_flag_em_poll_in_flight_with(transcript_tools: List[str], run_in_flight: bool) -> Optional[Dict[str, Any]]:
@@ -5034,8 +5152,8 @@ def _fire_guard_terminal_review_with(commit_path: str) -> Optional[Dict[str, Any
     with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gtr-", dir=_neutral_scratch_parent()) as scratch:
         _git_scratch_repo(scratch)
         (Path(scratch) / commit_path).write_text("x = 1\n", encoding="utf-8")
-        subprocess.run(["git", "-C", scratch, "add", commit_path], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "-C", scratch, "add", commit_path], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "-C", scratch, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
              "-m", "work", "-m", "Session-Id: sess-gtr"],
             check=True,
@@ -5107,7 +5225,7 @@ def _fire_guard_agent_route_admission_control() -> Optional[Dict[str, Any]]:
 
 def _fire_guard_brief_prescribed_method_with(prompt: str) -> Optional[Dict[str, Any]]:
     table = dict(_ROUTE_TABLE_UE)
-    table["brief_lint"] = {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"}
+    table["brief_lint"] = {"prescribed_method_patterns": [r"\bue_\w+_job\.py\b"], "level": "warn"}
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
         payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt, "subagent_type": "Explore"}, "cwd": scratch}
@@ -6667,8 +6785,8 @@ def _fire_stop_dispatch() -> Optional[Dict[str, Any]]:
 
 def _fire_stop_dispatch_control() -> Optional[Dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="guard-message-corpus-sd-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-        subprocess.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "-C", scratch, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
             check=True,
             **no_console_passthrough_kwargs(),
@@ -6849,6 +6967,171 @@ def _fire_session_start_watch_presence_control() -> Optional[Dict[str, Any]]:
             return _to_envelope_or_none(
                 _run_maybe_async(_hook_session_start_watch_presence._handler(payload))
             )
+
+
+def _hooks_scratch() -> "tempfile.TemporaryDirectory":
+    return tempfile.TemporaryDirectory(prefix="guard-message-corpus-gc-", dir=_neutral_scratch_parent())
+
+
+def _fire_guard_engine_corpus_only(marked: bool, command: str = "example-retrieval-repo search x") -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_engine_corpus_only as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "apply_guard_level", lambda name, envelope, **kw: envelope)
+        mp.setattr(hook, "repo_opts_out", lambda root: not marked)
+        mp.setattr(hook, "spawn_prompt", lambda payload: "marked")
+        mp.setattr(hook, "marked_commit", lambda prompt: "abc1234")
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "agent_id": "a1", "cwd": "/nonexistent"}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_guard_family_stage_prompt(preamble: bool) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_family_stage_prompt_preamble as hook
+    from coordinator_core.ops.workflow_fire.worker_preamble import PREAMBLE
+
+    with _hooks_scratch() as scratch:
+        (Path(scratch) / "p.txt").write_text((PREAMBLE if preamble else "") + "brief", encoding="utf-8")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "grok --prompt-file p.txt"}, "cwd": scratch, "env": {}}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_guard_grep_tool_scope(target: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_grep_tool_scope as hook
+
+    with _hooks_scratch() as scratch:
+        os.makedirs(os.path.join(scratch, ".git"))
+        os.makedirs(os.path.join(scratch, "pkg"))
+        payload = {"tool_name": "Grep", "tool_input": {"path": os.path.join(scratch, target)}, "cwd": scratch}
+        return _to_envelope_or_none(hook.evaluate(payload))
+
+
+def _fire_nudge_em_agent_dispatch(role: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import nudge_em_agent_dispatch as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "claim_once", lambda session_id, key: True)
+        mp.setattr(hook, "_pm_requested_direct_agents", lambda params, repo_root: False)
+        mp.setattr(hook, "_engine_free", lambda params, repo_root: False)
+        payload = {"tool_name": "Agent", "session_id": "sess-gc", "tool_input": {"subagent_type": role, "prompt": "look"}}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_postuse_declaration_gate(file_name: str) -> Optional[Dict[str, Any]]:
+    """The plugin's gate and lint scripts are stand-ins; the wrapping text is the module's own."""
+    from types import SimpleNamespace
+
+    from coordinator_core.hooks import postuse_declaration_gate as hook
+
+    with _hooks_scratch() as scratch:
+        root = Path(scratch)
+        (root / "hooks").mkdir()
+        (root / "hooks" / "hooks.json").write_text("{}", encoding="utf-8")
+        (root / "a.py").write_text("def f(): pass", encoding="utf-8")
+        gate = SimpleNamespace(
+            _repo_root=lambda d: root,
+            _is_scannable=lambda rel: True,
+            _relative=lambda r, a: a.name,
+            scan=lambda r, paths, ref: ([{"path": "a.py"}], []),
+            _render=lambda f: "a.py:1 f",
+            run_ty=lambda paths, timeout: SimpleNamespace(ran=False, returncode=None, output=""),
+        )
+        lint = SimpleNamespace(
+            findings=lambda hooks_json: [{"event": "Stop", "matcher": "", "script": "x.py", "status": "unlisted"}]
+        )
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(hook, "_load_script", lambda plugin_root, name, mod: lint if name == "hook_door_lint.py" else gate)
+            payload = {"tool_input": {"file_path": str(root / file_name)}, "cwd": scratch}
+            return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_path_fault(path_value: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import postusefailure_path_fault_advisory as hook
+
+    payload = {"tool_name": "Bash", "error": "git: command not found", "env": {"PATH": path_value}}
+    return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_path_fault_delivery_reason() -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import postusefailure_path_fault_advisory as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            hook,
+            "diagnose_delivery",
+            lambda payload, **kw: {"reason": "session_gone", "evidence": "grok session 1234abcd pid 1 is gone"},
+        )
+        return _to_envelope_or_none(hook._handler({"tool_name": "SendMessage"}))
+
+
+def _fire_preuse_monitor(command: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import preuse_monitor_dispatch as hook
+
+    return _to_envelope_or_none(hook._handler({"tool_name": "Monitor", "tool_input": {"command": command}}))
+
+
+def _fire_preuse_workflow(name: str, answer: Any) -> Optional[Dict[str, Any]]:
+    """`answer` stands in for the submit op; an exception instance is raised."""
+    from coordinator_core.hooks import preuse_workflow_dispatch as hook
+
+    def _submit_stub(payload):
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "_load_handler", lambda module: _submit_stub if "submit" in module else (lambda payload: {}))
+        return _to_envelope_or_none(hook._handler({"tool_name": "Workflow", "tool_input": {"name": name}}))
+
+
+def _fire_group_em_autoenter(exit_code: int, is_home: bool = True) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import session_start_group_em_autoenter as hook
+
+    entered = {"standing": {"claimed": True}, "roster": [{"candidate": True}], "roster_considered": 3}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook.gem_home, "is_home", lambda cwd: is_home)
+        mp.setattr(hook, "_spawn_autolink", lambda: None)
+        mp.setattr(
+            hook,
+            "_enter",
+            lambda cwd, sid: (exit_code, {} if exit_code else entered, "no proof in transcript" if exit_code else ""),
+        )
+        mp.setattr(hook, "_box_blocks", lambda cwd, sid, ent: [])
+        payload = {"source": "startup", "session_id": "sess-gc", "cwd": "/nonexistent"}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_session_start_thread_caps() -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import session_start_thread_caps as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "thread_cap", lambda: 4)
+        return _to_envelope_or_none(hook._handler({"env": {}}))
+
+
+def _fire_unreal_training_notice(declared: bool) -> Optional[Dict[str, Any]]:
+    from coordinator_core import ue_project_detection
+    from coordinator_core.hooks import subagent_start_unreal_training_notice as hook
+
+    with _hooks_scratch() as scratch, pytest.MonkeyPatch.context() as mp:
+        (Path(scratch) / "coordinator.local.md").write_text("", encoding="utf-8")
+        mp.setattr(ue_project_detection, "declared_ue", lambda root: declared)
+        mp.setattr(hook, "addon_path", lambda filename: "")
+        return _to_envelope_or_none(hook._handler({"cwd": scratch}))
+
+
+def _fire_ue_research_first(ue_repo: bool) -> Optional[Dict[str, Any]]:
+    """The plugin lib is a stand-in; only the line this module appends is its own text."""
+    from types import SimpleNamespace
+
+    from coordinator_core.hooks import ue_research_first as hook
+
+    lib = SimpleNamespace(NAG_TEXT="UE repo: research first.", is_ue_project=lambda root: ue_repo)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "_plugin_enabled", lambda home: True)
+        mp.setattr(hook, "_lib_path", lambda home: Path("lib"))
+        mp.setattr(hook, "_load_lib", lambda path: lib)
+        payload = {"hook_event_name": "SessionStart", "cwd": "/nonexistent", "env": {"HOME": "/nonexistent"}}
+        return _to_envelope_or_none(hook._handler(payload))
 
 
 HOOK_ROWS: List[HookRow] = [
@@ -7489,6 +7772,35 @@ HOOK_ROWS: List[HookRow] = [
     HookRow(
         "strip_worktree_isolation", "control-no-isolation", False, _fire_strip_worktree_isolation_control
     ),
+    HookRow("guard_engine_corpus_only", "fire-repo-opts-out", True, lambda: _fire_guard_engine_corpus_only(False)),
+    HookRow("guard_engine_corpus_only", "fire-marked-worker", True, lambda: _fire_guard_engine_corpus_only(True)),
+    HookRow("guard_engine_corpus_only", "control-unrelated-command", False, lambda: _fire_guard_engine_corpus_only(True, "git status")),
+    HookRow("guard_family_stage_prompt_preamble", "fire-no-preamble", True, lambda: _fire_guard_family_stage_prompt(False)),
+    HookRow("guard_family_stage_prompt_preamble", "control-preamble", False, lambda: _fire_guard_family_stage_prompt(True)),
+    HookRow("guard_grep_tool_scope", "fire-repo-root", True, lambda: _fire_guard_grep_tool_scope(".")),
+    HookRow("guard_grep_tool_scope", "control-subpath", False, lambda: _fire_guard_grep_tool_scope("pkg")),
+    HookRow("nudge_em_agent_dispatch", "fire-executor", True, lambda: _fire_nudge_em_agent_dispatch("executor")),
+    HookRow("nudge_em_agent_dispatch", "control-exempt-role", False, lambda: _fire_nudge_em_agent_dispatch("Explore")),
+    HookRow("postuse_declaration_gate", "fire-undeclared-return", True, lambda: _fire_postuse_declaration_gate("a.py")),
+    HookRow("postuse_declaration_gate", "fire-unlisted-hook", True, lambda: _fire_postuse_declaration_gate("hooks/hooks.json")),
+    HookRow("postuse_declaration_gate", "control-non-python", False, lambda: _fire_postuse_declaration_gate("a.md")),
+    HookRow("postusefailure_path_fault_advisory", "fire-placeholder-path", True, lambda: _fire_path_fault("<dir>")),
+    HookRow("postusefailure_path_fault_advisory", "fire-delivery-reason", True, _fire_path_fault_delivery_reason),
+    HookRow("postusefailure_path_fault_advisory", "control-real-path", False, lambda: _fire_path_fault("/usr/bin")),
+    HookRow("preuse_monitor_dispatch", "fire-threshold-watch", True, lambda: _fire_preuse_monitor("tail -f x.log | grep -q FAILED")),
+    HookRow("preuse_monitor_dispatch", "fire-timer-only", True, lambda: _fire_preuse_monitor("sleep 60")),
+    HookRow("preuse_monitor_dispatch", "control-stream", False, lambda: _fire_preuse_monitor("tail -f x.log")),
+    HookRow("preuse_workflow_dispatch", "fire-submit-raises", True, lambda: _fire_preuse_workflow("engine-ask", RuntimeError("boom"))),
+    HookRow("preuse_workflow_dispatch", "fire-no-run", True, lambda: _fire_preuse_workflow("bug-blitz", {"systemMessage": "bad args"})),
+    HookRow("preuse_workflow_dispatch", "control-non-stub", False, lambda: _fire_preuse_workflow("other", None)),
+    HookRow("session_start_group_em_autoenter", "fire-entered", True, lambda: _fire_group_em_autoenter(0)),
+    HookRow("session_start_group_em_autoenter", "fire-not-entered", True, lambda: _fire_group_em_autoenter(8)),
+    HookRow("session_start_group_em_autoenter", "control-not-home", False, lambda: _fire_group_em_autoenter(0, False)),
+    HookRow("session_start_thread_caps", "fire-always", True, _fire_session_start_thread_caps),
+    HookRow("subagent_start_unreal_training_notice", "fire-ue-repo", True, lambda: _fire_unreal_training_notice(True)),
+    HookRow("subagent_start_unreal_training_notice", "control-not-ue", False, lambda: _fire_unreal_training_notice(False)),
+    HookRow("ue_research_first", "fire-ue-repo", True, lambda: _fire_ue_research_first(True)),
+    HookRow("ue_research_first", "control-not-ue", False, lambda: _fire_ue_research_first(False)),
 ]
 
 
@@ -7910,7 +8222,10 @@ def test_every_hooks_row_guard_has_a_non_firing_control_row():
         on this corpus's own real-repo-anchored run, so its own
         CONCATENATE-ALL aggregate has no reachable silent cell here
         either -- same shape as `cater_subagent_start`'s own fan-in
-        exception above."""
+        exception above.
+
+    `session_start_thread_caps` is the same: `_handler` has one return,
+    `context_only(...)`."""
     non_firing = {row.guard for row in HOOK_ROWS if not row.expected_speaker}
     expected = {row.guard for row in HOOK_ROWS} - {
         "nudge_unrouted_sizing",
@@ -7920,6 +8235,7 @@ def test_every_hooks_row_guard_has_a_non_firing_control_row():
         "project_orientation",
         "session_start_announce_job_mode",
         "sessionstart_dispatch",
+        "session_start_thread_caps",
     }
     assert non_firing == expected
 

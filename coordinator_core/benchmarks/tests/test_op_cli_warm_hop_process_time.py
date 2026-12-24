@@ -199,7 +199,8 @@ def test_default_resolution_cmd_forwarder_process_time() -> None:
     docstring's DR-315 finding), so this number is not expected to move,
     and a REGRESSION beyond generous headroom (not an improvement) is what
     this test actually guards."""
-    _require_windows_or_darwin()
+    if not IS_WINDOWS:
+        pytest.skip("a .cmd file runs only on Windows")
     if not _CMD_FORWARDER.is_file():
         pytest.skip(f"{_CMD_FORWARDER} not found")
 
@@ -223,7 +224,8 @@ def test_installed_forwarder_process_time() -> None:
     if not exe.is_file():
         pytest.skip(f"{exe} not installed")
 
-    result = batched_process_time_ms([str(exe), "list"], k=K_INVOCATIONS, cwd=str(_REPO_ROOT))
+    env = {**os.environ, "COORDINATOR_WARM": "1"}  # the suite turns warm dispatch off
+    result = batched_process_time_ms([str(exe), "list"], k=K_INVOCATIONS, cwd=str(_REPO_ROOT), env=env)
     assert result["procs_per_call"] <= 2.0, result
     assert result["process_time_ms"] <= 200.0, result
 
@@ -271,6 +273,7 @@ def test_stamped_engine_root_python_direct_reaches_near_zero_spawns() -> None:
 
     env = dict(os.environ)
     env["COORDINATOR_ENGINE_ROOT"] = str(klabauter_root)
+    env["COORDINATOR_WARM"] = "1"  # the suite turns warm dispatch off
 
     result = batched_process_time_ms(
         [sys.executable, str(_PY_CLI), "list"],
@@ -298,9 +301,9 @@ def test_stub_root_warm_down_fails_fast(tmp_path: Path) -> None:
 
     stub_root = tmp_path / "stub-engine"
     (stub_root / "coordinator_core").mkdir(parents=True)
-    (stub_root / "coordinator_core" / "_engine_stamp").write_text(
-        f"c4-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
-    )
+    identity = f"c4-test-{os.getpid()}-{time.time_ns()}\n"
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (stub_root / "coordinator_core" / name).write_text(identity, encoding="utf-8")
 
     original_clone = engine_root_mod.current_engine_clone
     original_spawn = client_mod.spawn_detached
@@ -328,7 +331,7 @@ def test_stub_root_warm_down_fails_fast(tmp_path: Path) -> None:
     reason="a blocked readline() on a daemon thread burns no CPU, so the READ_DEADLINE_SECS "
     "wait it manufactures is observable only on wall clock, never process time"
 )
-def test_warm_wedged_additive_cost_accept_against_brightline() -> None:
+def test_warm_wedged_additive_cost_accept_against_brightline(monkeypatch: pytest.MonkeyPatch) -> None:
     """AC9: warm server up but not answering. `_open_pipe` monkeypatched to
     a fake pipe whose `readline()` blocks past `READ_DEADLINE_SECS` --
     `warm/tests/test_client_fallback.py`'s own sanctioned no-real-pipe
@@ -349,6 +352,7 @@ def test_warm_wedged_additive_cost_accept_against_brightline() -> None:
     import coordinator_core.warm.engine_root as engine_root_mod
     from coordinator_core.warm import client as client_mod
 
+    monkeypatch.setenv("COORDINATOR_WARM", "1")  # the suite turns warm dispatch off
     klabauter_root = _require_klabauter()
 
     original_clone = engine_root_mod.current_engine_clone

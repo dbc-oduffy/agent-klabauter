@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.hooks import commit_resolution as cr
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,12 +17,13 @@ def _git(repo, *args, env=None) -> None:
     full_env = dict(os.environ)
     full_env.pop("GIT_INDEX_FILE", None)
     full_env.update(env or {})
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo,
         check=True,
         capture_output=True,
         env=full_env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

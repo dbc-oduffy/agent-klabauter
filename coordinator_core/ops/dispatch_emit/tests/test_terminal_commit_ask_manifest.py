@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import write_baseline
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -24,7 +25,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import (
 )
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 _REVIEWED = reviewed()
@@ -50,7 +51,7 @@ def repo(tmp_path):
     return root
 
 
-def _stage(repo: Path, marker_path: str | None = None) -> str:
+def _stage(repo: Path, marker_path: str | None = None, baseline: dict | None = None) -> str:
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=("a.py",)),))
@@ -60,6 +61,7 @@ def _stage(repo: Path, marker_path: str | None = None) -> str:
         rows=(),
         review_declared_paths=(),
         marker_path=marker_path or f"{RUN_DIR_ROOT}/run1/commit-request.txt",
+        write_baseline=baseline or {},
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
     return f"{RUN_DIR_ROOT}/run1/manifest.json"
@@ -74,13 +76,14 @@ def _call(repo: Path, script_text: str) -> dict:
 
 
 def test_manifest_sourced_request_commits_done_chunk_paths(repo):
+    baseline = write_baseline.capture(repo, ["a.py"])
     (repo / "a.py").write_text("a\n", encoding="utf-8")
-    manifest = _stage(repo)
+    manifest = _stage(repo, baseline=baseline)
     out = _call(repo, f"// emitted\n{ASK_MANIFEST_MARKER}{manifest}\n")
     assert out["committed"] is True
     assert out["chunks_committed"] == ["C1"]
     shown = subprocess.run(
-        ["git", "show", "--stat", "--format=%s", "HEAD"], cwd=str(repo),
+        ["git", "show", "--stat", "--format=%s", out["sha"]], cwd=str(repo),
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
     assert "a.py" in shown

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import claim_index, claims, core, scope, touch_record
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -21,8 +22,8 @@ def _make_repo(tmp_path):
     ):
         subprocess.run(args, cwd=tmp_path, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs()
     )
     return tmp_path

@@ -3,6 +3,8 @@
 `seen` is claimed only from a row a receiver's own drain appended to `<settings home>/unimatrix/seen.jsonl`;
 a router, relay, bridge or Codex event is at most `handed` or `queued`. Stdlib-only; imports no adapter.
 """
+
+from __future__ import annotations
 import json
 import os
 import time

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import hashlib
 import json
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.codex_runner import codex_spawn_env as cse
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture(autouse=True)
@@ -262,9 +264,9 @@ def test_git_checkout_with_no_manifest_pins_from_tracked_blobs(tmp_path, monkeyp
     (doe / ".coordinator" / "expected-manifest.json").unlink()
     (doe / ".coordinator").rmdir()
     git = ["git", "-C", str(doe.parent), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*git, "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*git, "commit", "-q", "-m", "x"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     child = {"MACHINE_LOCAL_REPOS_CONTENT_ROOT": str(doe.parent)}
     first = _launch(tmp_path, dict(child))
     assert first.status == "projected" and first.manifest_hash == first.generation == ""

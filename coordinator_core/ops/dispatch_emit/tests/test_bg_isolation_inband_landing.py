@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM, persisted_path
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
@@ -66,7 +67,7 @@ def _stage_normal(root: Path, with_file: tuple[str, ...]) -> str:
     (root / "reports").mkdir()
     chunks = []
     for cid, path in PRODUCT.items():
-        (root / path).write_text(f"{cid} = 1\n", encoding="utf-8")
+        journaled_write(root, "run1", path, f"{cid} = 1\n")
         if cid in with_file:
             (root / "reports" / f"{cid}.md").write_text(f"DONE: {cid}\n", encoding="utf-8")
         chunks.append(ChunkCommit(id=cid, title=cid, paths=(path,), report=f"reports/{cid}.md"))
@@ -139,7 +140,7 @@ def _stage_halted(root: Path) -> dict:
     )
     (root / "run.mjs").write_text(render_marker(CommitRequest(chunks=chunks)) + "\n", encoding="utf-8")
     for cid in ("C1", "C2"):
-        (root / PRODUCT[cid]).write_text(f"{cid} = 1\n", encoding="utf-8")
+        journaled_write(root, RUN, PRODUCT[cid], f"{cid} = 1\n")
     _write_record(root, RUN)
     return {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: LEDGER, **PASSING, **_inband("C1")}
 
@@ -168,7 +169,7 @@ def test_terminal_commit_halt_persists_the_inband_reply_with_the_record(repo) ->
 
     out = _call(repo, LEDGER, **extra)
 
-    assert out["committed"] is True, out
+    assert out["halt_commit"]["committed"] is True, out
     assert (repo / persisted_path(f"{RECORD_DIR_ROOT}/{RUN}")).is_file()
 
 
@@ -177,7 +178,7 @@ def test_land_run_halt_land_persists_the_inband_reply(repo) -> None:
 
     out = land_run_halt.land(repo, repo / ".git", params)
 
-    assert out.get("committed") is True, out
+    assert out.get("nothing_to_commit") is True and out.get("refused") is None, out
     assert (repo / persisted_path(f"{RECORD_DIR_ROOT}/{RUN}")).is_file()
 
 
@@ -186,5 +187,5 @@ def test_commit_halted_record_persists_the_inband_reply(repo) -> None:
 
     out = halted_record_commit.commit_halted_record(repo, repo / ".git", params)
 
-    assert out.get("committed") is True, out
+    assert out["halt_commit"]["committed"] is True, out
     assert (repo / persisted_path(f"{RECORD_DIR_ROOT}/{RUN}")).is_file()

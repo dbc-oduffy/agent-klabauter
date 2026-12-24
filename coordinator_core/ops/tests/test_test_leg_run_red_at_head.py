@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -19,8 +20,8 @@ RED = "tests/test_importer.py::test_uses_value"
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                         capture_output=True, text=True, check=True)
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
 
 
@@ -57,14 +58,15 @@ def _main(argv: list[str], out: Path) -> dict:
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_settle_without_head_sha_measures_a_base_green_red_at_committed_head(landing, tmp_path):
+def test_settle_keeps_a_red_blocking_when_no_base_can_be_measured(landing, tmp_path):
     root, base = landing
     _commit(root, "VALUE = 2\n", "foreign break")
 
     data = _main(["--base-sha", base, "--", "tests/test_importer.py"], tmp_path / "o.json")
 
     assert data["failing"] == [RED]
-    assert data["pre_existing"] == [RED]
+    assert data["pre_existing"] == []
+    assert data["unverified_at_base"] == [RED]
 
 
 def test_current_head_is_none_when_head_is_the_base_and_the_head_when_it_moved(landing):
@@ -74,7 +76,7 @@ def test_current_head_is_none_when_head_is_the_base_and_the_head_when_it_moved(l
     assert tlr._current_head(base, str(root)) == moved
 
 
-def test_touched_leg_settles_a_red_also_red_at_a_head_apart_from_the_candidate(landing, tmp_path):
+def test_touched_leg_does_not_excuse_a_red_with_an_unmeasured_base(landing, tmp_path):
     root, base = landing
     post = _commit(root, "VALUE = 2\n", "candidate")
     _git(root, "checkout", "-q", "-b", "peer", base)
@@ -83,9 +85,9 @@ def test_touched_leg_settles_a_red_also_red_at_a_head_apart_from_the_candidate(l
     data = _main(["--base-sha", base, "--head-sha", post, "--touched", "pkg/mod.py", "--", "tests/test_unrelated.py"],
                  tmp_path / "o.json")
 
-    assert data["new_red"] == []
-    assert RED in data["pre_existing"]
-    assert data["status_after"] == "pass"
+    assert data["new_red"] == [RED]
+    assert RED not in data["pre_existing"]
+    assert data["status_after"] == "fail"
 
 
 def test_touched_leg_keeps_blocking_when_head_carries_the_candidate(landing, tmp_path):

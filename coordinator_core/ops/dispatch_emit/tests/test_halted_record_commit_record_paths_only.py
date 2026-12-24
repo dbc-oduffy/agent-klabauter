@@ -37,7 +37,7 @@ def _claim(monkeypatch, paths) -> None:
 
 def _ignored(root: Path, rel: str) -> bool:
     """True when git check-ignore reports `rel` ignored (exit 0); exit 1 is the truthful 'not ignored'."""
-    return subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=str(root)).returncode == 0
+    return subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=str(root), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
 
 
 def test_a_halted_run_with_claimed_own_product_paths_and_a_foreign_hunk_commits_record_paths_only(repo, monkeypatch):

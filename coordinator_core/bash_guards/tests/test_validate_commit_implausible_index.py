@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.bash_guards import _dc_commit
 from coordinator_core.bash_guards import dispatch_checks as dc
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.session_hub_path import hub_for_common
 
@@ -17,7 +19,7 @@ _GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run([*_GIT, *args], cwd=repo, check=True, capture_output=True,
+    git_setup.run([*_GIT, *args], cwd=repo, check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -76,6 +78,9 @@ def test_empty_index_read_fails_open_with_one_line(tmp_path, monkeypatch):
         return real_run_git(args, cwd, timeout, extra_env)
 
     monkeypatch.setattr(dc._dc_git_probe, "_run_git", empty_index)
+    # The in-process index readers answer ahead of the spawned probe this test fakes.
+    monkeypatch.setattr(_dc_commit, "_staged_rows_rename_free", lambda cwd: None)
+    monkeypatch.setattr(_dc_commit, "_tree_facts", lambda cwd: None)
     out = _text(
         dc.check_validate_commit('git commit -q -m "m" -- a.py b.py', cwd=str(repo))
     )

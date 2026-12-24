@@ -67,7 +67,8 @@ def _options_object(buf: str, mask: bytearray, open_idx: int, close_idx: int) ->
         if mask[k]:
             continue
         ch = buf[k]
-        if ch == "{" and depth == 1:
+        # `__agentTier({...})` wraps the options to resolve model and tier at run time.
+        if ch == "{" and (depth == 1 or (depth == 2 and buf[:k].endswith("__agentTier("))):
             last = k
         if ch in _OPEN:
             depth += 1
@@ -95,9 +96,11 @@ def agent_graph(script_text: str) -> list[dict]:
     buf = _strip_comments(script_text)
     mask = _string_mask(buf)
     chunk_spans = _call_sites(buf, mask, "inChunks") + _call_sites(buf, mask, "fanOut")
+    wrappers = _call_sites(buf, mask, "__agentTier")
     graph = []
     for open_idx, close_idx in _call_sites(buf, mask, "agent"):
-        options = _options_object(buf, mask, open_idx, close_idx)
+        wrapped = [(lo, hi) for lo, hi in wrappers if open_idx < lo and hi < close_idx]
+        options = _options_object(buf, mask, *(wrapped[-1] if wrapped else (open_idx, close_idx)))
         agent_type = _AGENT_TYPE_RE.search(options)
         model = _MODEL_RE.search(options)
         graph.append(
@@ -111,10 +114,18 @@ def agent_graph(script_text: str) -> list[dict]:
     return graph
 
 
+_STRING_OR_KEY = re.compile(r'''("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_$][\w$]*)(?=\s*:)''')
+
+
+def json_literal(js: str) -> str:
+    """`js` object literal with the bare keys the emitter writes quoted again, so `json` can read it."""
+    return _STRING_OR_KEY.sub(lambda m: m.group(1) or f'{m.group(2)}"{m.group(3)}"', js)
+
+
 def subjects(script_text: str) -> list[str]:
     """Subject keys from the script's top-level `const subjects = [...]` literal, in order."""
     match = re.search(r"^const subjects\s*=\s*", script_text, re.MULTILINE)
     if match is None:
         return []
-    value, _ = json.JSONDecoder().raw_decode(script_text, match.end())
+    value, _ = json.JSONDecoder().raw_decode(json_literal(script_text[match.end():]))
     return [item["subject"] if isinstance(item, dict) else item for item in value]

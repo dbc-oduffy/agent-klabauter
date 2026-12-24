@@ -240,6 +240,8 @@ class CommitOutcome(NamedTuple):
     #: Landed paths whose worktree held an ended run's superseded draft: the draft was kept under
     #: that run's record dir and the worktree now holds the landed blob.
     superseded_draft_reclaimed: Tuple[str, ...] = ()
+    #: Paths this commit carries from `derived_pages`, beyond the ones the caller named.
+    derived: Tuple[str, ...] = ()
 
 
 def sync_report(outcome: object) -> Dict[str, object]:
@@ -1525,8 +1527,31 @@ def commit_paths(
     written_content: Optional[Mapping[str, Tuple[bytes, int]]] = None,
     validate_tree: Optional[Callable[[str], None]] = None,
     sign: bool = True,
+    derived_pages: Optional[
+        Callable[[str, Sequence[str], Sequence[str]], Mapping[str, bytes]]
+    ] = None,
 ) -> CommitOutcome:
-    """Commit exactly `paths` (+ remove `deleted_paths`). Zero git spawns.
+    """Commit exactly `paths` (+ remove `deleted_paths`).
+
+    No git spawn, except `blob_fallback` (when supplied and a path's check-in form needs git),
+    commit signing (when `commit.gpgsign` is set), the `git update-index --index-info` publish
+    on a v4 or split index, and the `git reset` repair when the index publish fails after the
+    ref moved. `derived_pages` adds none here: it is
+    called between the parent capture and the compare-and-swap, so it must only hand back a
+    result the caller computed beforehand (commit_v2's atlas recount runs its one
+    `git ls-tree` before this call).
+
+    `derived_pages(parent_sha, added, removed)` returns `{path: bytes}` to commit beside the
+    caller's paths, or `{}` when its result was not computed against `parent_sha`, the parent
+    this call compare-and-swaps on. `added` are paths HEAD lacks, `removed` paths leaving HEAD.
+    A page whose index entry is unmerged, absent, or differs from the parent's in mode or blob
+    is dropped and its entry left alone; a page whose worktree cannot be synced is not reported
+    in `sync_refused`. A page staged after that check, seen under `index.lock`, is still
+    committed (the tree is built by then) but keeps the peer's index entry and worktree. Those pages take the `supplied_blobs`
+    route (index, tree, worktree sync), are outside the nothing-to-commit and rollback
+    refusals, are listed in `CommitOutcome.derived`, and are never added when finishing a
+    merge or on an unborn branch. A path the parent lacks, or one the caller names, is
+    dropped; a callable that raises adds nothing.
 
     `written_content` ({path: (bytes, mtime_ns)}): bytes the caller just wrote. A path whose
     worktree stat still shows that length and mtime_ns commits those bytes without a re-read;
@@ -2254,6 +2279,35 @@ def commit_paths(
                     + " (`declared_reverts` in-process). Nothing was written."
                 )
 
+    # After every refusal above: derived pages must not make an empty commit look like a delta,
+    # and a count returning to an old value recreates an old blob.
+    derived: Dict[str, Tuple[int, str]] = {}
+    derived_parent: Dict[str, Tuple[int, str]] = {}
+    if derived_pages is not None and old_head is not None and merge_view is None:
+        derived = _derived_page_entries(
+            repo, gitdir, old_head, derived_pages, assembled, spine, _ABSENT
+        )
+    if derived:
+        unmerged: set = set()
+        page_staged = locate_selective(repo, set(derived), with_flags=True, unmerged_out=unmerged)
+        if page_staged is None:
+            page_staged = parse_index_identity(
+                repo, wanted=set(derived), with_flags=True, unmerged_out=unmerged
+            )
+        # An index entry that is not the parent's holds a peer's staged or conflicted page.
+        for p in list(derived):
+            head_dir, _, head_name = p.rpartition("/")
+            entry = page_staged.get(p)
+            parent_entry = spine[head_dir][head_name]
+            if p in unmerged or entry is None or (entry.mode, entry.sha) != parent_entry:
+                del derived[p]
+            else:
+                staged[p] = entry
+                derived_parent[p] = parent_entry
+        assembled.update(derived)
+        index_updates.update(derived)
+        supplied.update({p: sha for p, (_mode, sha) in derived.items()})
+
     # Snapshot before `_rewrite_head_spine` splices the new entries into `spine`: the pre-commit
     # HEAD entry is what a convergence write must find still sitting in the worktree.
     sync_plan: Dict[str, Tuple[Optional[Tuple[int, str]], Optional[Tuple[int, str]]]] = {}
@@ -2353,7 +2407,9 @@ def commit_paths(
     # The index lock is taken BEFORE the ref moves and held across it: an index left at its
     # pre-commit bytes under a moved HEAD reads as staged deletions of every added path, and
     # only the lock holder can write it. A busy lock is therefore a pre-ref refusal.
-    prepared = _prepare_index_splice(repo, index_updates, merge_view, worktree_fingerprint)
+    prepared = _prepare_index_splice(
+        repo, index_updates, merge_view, worktree_fingerprint, derived_parent
+    )
     if dispatch_fence.current_dispatch_fenced():
         prepared.abort()
         raise CommitRefused(
@@ -2379,6 +2435,11 @@ def commit_paths(
         raise
     if not moved:
         prepared.abort()
+        if dispatch_abandon.is_abandoned():
+            raise CommitRefused(
+                "dispatch timed out at the ref update -- nothing committed; "
+                "the commit object is unreferenced. Safe to retry."
+            )
         raise CommitRefused(
             f"compare-and-swap failed -- {ref} moved since {old_head} was "
             "captured. Refusing to retry silently: a retry needs the tree "
@@ -2394,6 +2455,12 @@ def commit_paths(
         publish_error = exc
     finally:
         index_scope_drop()
+
+    # A page a peer staged after the check above: committed, but its index entry and worktree
+    # stay the peer's.
+    for p in getattr(prepared, "kept", ()):
+        sync_plan.pop(p, None)
+        supplied.pop(p, None)
 
     if merge_view is not None:
         # The ref move concluded the merge; a splice failure below must not leave MERGE_HEAD
@@ -2423,21 +2490,35 @@ def commit_paths(
             synced = synced._replace(
                 head_equal=tuple(fast_equal) + superseded_reclaimed + synced.head_equal
             )
+            # The sync compares LF-folded worktree bytes, so it refuses an untouched page whose
+            # blob itself holds CRLF.
+            overwritten = _write_untouched(
+                root, resolve_git_common_dir(repo),
+                {p: sync_plan[p] for p in synced.refused if p in derived},
+            )
+            synced = synced._replace(
+                head_equal=synced.head_equal + overwritten,
+                refused=tuple(p for p in synced.refused if p not in overwritten),
+            )
             already = tuple(
                 p for p in synced.refused
                 if _landed_hunks_already_in_worktree(repo, p, *sync_plan[p])
             )
             # Only a head_equal path's index entry may be stat-refreshed: a rebased path's
             # worktree differs from the landed blob the index holds, and its bytes are never staged.
-            if synced.head_equal:
+            # A derived page keeps its zeroed stat, which git settles by hashing: refreshing it
+            # rewrites the whole index a second time.
+            refreshable = [p for p in synced.head_equal if p not in derived]
+            if refreshable:
                 try:
-                    refresh_stat_in_process(repo, list(synced.head_equal))
+                    refresh_stat_in_process(repo, refreshable)
                 except (OSError, index_write.IndexWriteError, IndexParseError):
                     pass
         finally:
             call_io_scope._SCOPE.reset(token)
         rebased = synced.rebased + already
-        sync_refused = tuple(p for p in synced.refused if p not in already)
+        # `sync_refused` speaks only of paths the caller named.
+        sync_refused = tuple(p for p in synced.refused if p not in already and p not in derived)
         head_equal = set(synced.head_equal)
         refused_set = set(sync_refused)
         converged = tuple(p for p in supplied if p in head_equal)
@@ -2458,6 +2539,7 @@ def commit_paths(
         no_delta=tuple(no_delta),
         sign_warning=sign_warning,
         merge_parent=merge_view.merge_head if merge_view is not None else None,
+        derived=tuple(sorted(derived)),
     )
     # Mark only, never push; the `sys.modules` gate keeps a cold commit off the cadence import graph.
     # Before the publish branch: a landed commit with a stale index is still a landed commit.
@@ -2467,7 +2549,15 @@ def commit_paths(
     else:
         mark_cold_commit(root, commit_sha)
     if publish_error is not None:
-        stale = tuple(sorted(index_updates))
+        # A derived page is never reset: a peer may have staged it, and a reset would drop that.
+        stale = tuple(sorted(p for p in index_updates if p not in derived))
+        if derived:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "index publish failed on %s; derived pages left stale: %s",
+                commit_sha, ", ".join(sorted(derived)),
+            )
         if _reset_index_paths(repo, stale):
             return outcome
         raise index_write.IndexStaleAfterCommit(
@@ -2479,6 +2569,95 @@ def commit_paths(
         ) from publish_error
 
     return outcome
+
+
+def _derived_page_entries(
+    repo: Union[str, Path],
+    gitdir: Path,
+    parent_sha: str,
+    derive: Callable[[str, Sequence[str], Sequence[str]], Mapping[str, bytes]],
+    assembled: Mapping[str, object],
+    spine: Dict[str, Dict[str, Tuple[int, str]]],
+    absent: object,
+) -> Dict[str, Tuple[int, str]]:
+    """Tree entries for `derive`'s pages, with their directories merged into `spine`; {} on any
+    failure, so a derivation never refuses a commit."""
+    added: List[str] = []
+    removed: List[str] = []
+    for p, val in assembled.items():
+        head_dir, _, head_name = p.rpartition("/")
+        in_head = head_name in spine.get(head_dir, {})
+        if val is absent:
+            if in_head:
+                removed.append(p)
+        elif not in_head:
+            added.append(p)
+    try:
+        pages = {
+            p: data for p, data in derive(parent_sha, added, removed).items() if p not in assembled
+        }
+        if not pages:
+            return {}
+        parent = read_commit(repo, parent_sha)
+        page_spine = read_tree_spine(repo, list(pages), root_tree_sha=parent.tree) if parent else None
+        if page_spine is None:
+            return {}
+        entries: Dict[str, Tuple[int, str]] = {}
+        for p, data in pages.items():
+            head_dir, _, head_name = p.rpartition("/")
+            head_entry = page_spine.get(head_dir, {}).get(head_name)
+            if head_entry is not None:
+                entries[p] = (head_entry[0], write_object(gitdir, b"blob", data))
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("derived pages dropped on %s", parent_sha, exc_info=True)
+        return {}
+    # The caller's spine covers only the caller's paths; a page directory missing from it
+    # would be dropped from the rewritten tree.
+    for directory, names in page_spine.items():
+        spine.setdefault(directory, names)
+    return entries
+
+
+def _write_untouched(
+    root: Path,
+    common_dir: Path,
+    plan: Mapping[str, Tuple[Optional[Tuple[int, str]], Optional[Tuple[int, str]]]],
+) -> Tuple[str, ...]:
+    """Write the landed blob over each path whose worktree bytes are exactly the parent blob;
+    return the paths written. Temp sibling then `os.replace`, the bytes re-read just before."""
+    done: List[str] = []
+    for p, (parent, landed) in plan.items():
+        if parent is None or landed is None:
+            continue
+        target = root / p
+        tmp: Optional[Path] = None
+        try:
+            before, after = read_object(common_dir, parent[1]), read_object(common_dir, landed[1])
+            if before is None or after is None:
+                continue
+            if target.is_symlink() or target.read_bytes() != before[1]:
+                continue
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.sync.tmp")
+            tmp.write_bytes(after[1])
+            if os.name != "nt":
+                perm = target.stat().st_mode & 0o777
+                os.chmod(tmp, (perm | 0o111) if landed[0] == 0o100755 else (perm & ~0o111))
+            if target.is_symlink() or target.read_bytes() != before[1]:
+                continue
+            os.replace(tmp, target)
+            tmp = None
+            done.append(p)
+        except Exception:  # noqa: BLE001 -- the commit has landed; an unwritten page stays refused
+            continue
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    return tuple(done)
 
 
 def _fingerprint_confirmed(
@@ -2571,6 +2750,7 @@ def _prepare_index_splice(
     index_updates: Mapping[str, object],
     merge_view: Optional[object],
     trusted_stats: Optional[Mapping[str, Tuple[int, int]]] = None,
+    only_if: Optional[Mapping[str, Tuple[int, str]]] = None,
 ) -> "index_write.PreparedSplice":
     """Take `index.lock` and build the spliced index, retrying a peer-held lock on
     `_SPLICE_LOCK_BACKOFF_SECS`; past the schedule, `CommitRefused` -- nothing committed,
@@ -2580,7 +2760,7 @@ def _prepare_index_splice(
             return index_write.prepare_splice(
                 repo, index_updates, stat_fallback=True,
                 collapse_unmerged=merge_view.unmerged if merge_view is not None else (),
-                trusted_stats=trusted_stats,
+                trusted_stats=trusted_stats, only_if=only_if,
             )
         except index_write.IndexWriteLockBusy as exc:
             if pause is None:
@@ -2589,7 +2769,7 @@ def _prepare_index_splice(
                 ) from exc
             time.sleep(pause)
         except index_write.UnsupportedIndexShape:
-            return index_write.GitIndexInfoPublish(repo, index_updates)
+            return index_write.GitIndexInfoPublish(repo, index_updates, only_if)
         except index_write.IndexWriteError as exc:
             raise CommitRefused(
                 f"the index splice could not be built: {exc}; nothing committed."

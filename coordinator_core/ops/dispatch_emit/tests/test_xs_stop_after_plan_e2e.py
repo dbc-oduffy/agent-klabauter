@@ -73,7 +73,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
-    monkeypatch.setattr(hook, "_EMIT_ANSWER_PATH_S", 120.0)
     monkeypatch.setattr(hook, "_is_first_turn", lambda _payload: True)
     monkeypatch.setattr(fire_op, "_workflow_fire", lambda params, cwd: {"fire_id": "f1", "run_id": params.get("run_id")})
     (tmp_path / STAGEABLE_REL).parent.mkdir(parents=True, exist_ok=True)

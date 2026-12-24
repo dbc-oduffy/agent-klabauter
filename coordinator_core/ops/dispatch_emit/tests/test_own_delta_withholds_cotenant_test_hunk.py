@@ -110,7 +110,11 @@ def test_an_unread_own_write_source_keeps_the_seed_path_at_worktree_bytes(repo, 
 
 
 def test_an_empty_own_write_set_keeps_the_seed_path_at_worktree_bytes(repo, monkeypatch):
-    (repo / RECORD_DIR_ROOT / RUN / "manifest.json").write_text(json.dumps({"review_declared_paths": []}), encoding="utf-8")
+    record = repo / RECORD_DIR_ROOT / RUN
+    for entry in record.iterdir():
+        if entry.is_file():
+            entry.unlink()
+    (record / "manifest.json").write_text(json.dumps({"review_declared_paths": []}), encoding="utf-8")
     monkeypatch.setattr(cov, "_printed_writes", lambda *_a, **_k: [])
 
     _paths, overrides = cov.own_delta(repo, RUN, [TEST_B])

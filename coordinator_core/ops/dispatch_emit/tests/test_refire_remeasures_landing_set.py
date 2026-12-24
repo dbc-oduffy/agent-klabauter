@@ -9,6 +9,7 @@ refused as blob-drift. Case N: foreign drift refuses on both gates.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -144,13 +145,15 @@ def _review_agent_writes(root: Path, rel: str, text: str, at: float) -> None:
     (hub / SELF / "dispatched-agents.txt").write_text(
         f"{_AGENT}\thost\tcoordinator:code-reviewer\t9999999999\n", encoding="utf-8"
     )
-    with (agent_dir / touch_record.RECORD_FILENAME).open("ab") as fh:
+    record = agent_dir / touch_record.RECORD_FILENAME
+    with record.open("ab") as fh:
         fh.write(
             touch_record.encode_line(
                 session_id=SELF, agent_id=_AGENT, verb=touch_record.VERB_TOUCH, path=rel, timestamp=at,
                 content_hash=touch_record.compute_content_hash(root / rel), kind=touch_record.KIND_WRITE,
             )
         )
+    os.utime(record, (at, at))  # the reader skips a sink whose file is older than the run's start
 
 
 def _stage_case_b(root: Path) -> float:
@@ -208,7 +211,9 @@ def test_case_b_land_after_revise_alone_still_refuses_and_says_a_review_must_run
     assert out["committed"] is False and out["refused"] == "blob-drift", out
     assert "a land before that review repeats this refusal" in out["error"], out
     assert "the refire's review re-reads the current bytes" not in out["error"], out
-    assert _git(drift_repo, "rev-parse", "HEAD") == head
+    # A refused land may commit the run's own records, never the unreviewed product bytes.
+    landed = _git(drift_repo, "diff", "--name-only", head.strip(), "HEAD").split()
+    assert all(p.startswith("state/") for p in landed), landed
 
 
 def test_case_n_foreign_write_after_the_refire_review_still_refuses_blob_drift(drift_repo):  # noqa: F811

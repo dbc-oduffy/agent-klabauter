@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from coordinator_core.bug_blitz.contract import FailingTest, reap_record_rel
+from coordinator_core.testing import git_setup
 from coordinator_core.bug_blitz.mint import mint_tf_rows
 from coordinator_core.grind_triage.checkpoint import PROGRESS_FILE, emit_checkpoints
 from coordinator_core.grind_triage.contract import CHECKPOINT_PERCENTS, default_budget
@@ -45,7 +46,7 @@ _GONE_SURFACE = "pkg/gone_at_head.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout

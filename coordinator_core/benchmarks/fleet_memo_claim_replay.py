@@ -167,7 +167,13 @@ def _invoke_claim(box: dict, session_id: str) -> tuple[float, dict]:
 
 def _register_gone_binding(box: dict, session_id: str) -> None:
     """A well-formed host binding for ``session_id`` whose pid has exited, in box A's settings home."""
-    child = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=_NO_CONSOLE)
+    child = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=_NO_CONSOLE,
+    )
     child.wait()
     folder = Path(box["home"]) / "host-sessions" / "codex"
     folder.mkdir(parents=True, exist_ok=True)
@@ -327,4 +333,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

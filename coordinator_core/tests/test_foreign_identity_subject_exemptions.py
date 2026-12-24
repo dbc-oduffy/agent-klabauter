@@ -138,7 +138,7 @@ _DECLARATION_RE = re.compile(
     r"#\s*foreign-identity:\s*(SUBJECT|NOT-REACHABLE|OUT-OF-CLASS)\s*[—-]\s*(\S.*)$"
 )
 _KNOWN_VERDICTS = ("SUBJECT", "NOT-REACHABLE", "OUT-OF-CLASS")
-_EXPECTED_DECLARATION_COUNT = 28
+_EXPECTED_DECLARATION_COUNT = 27
 
 
 def _all_declaration_lines() -> list[tuple[str, int, str]]:

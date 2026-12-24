@@ -31,6 +31,13 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
+@pytest.fixture(autouse=True)
+def handed(monkeypatch) -> list:
+    seen: list = []
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: seen.append((run_id, params)) or True)
+    return seen
+
+
 def _payload(root, second_writes="d1"):
     asks = [
         {"ask": "job 0", "source": "relayed", "label": "j0", "writes": ["d0"]},
@@ -53,13 +60,28 @@ def _no_launcher(root):
     return not list((root / "scratch").glob("**/*.launcher.workflow.mjs"))
 
 
-def test_a_clean_fan_is_allowed_and_the_hook_emits_no_child(repo, monkeypatch):
+def test_a_clean_fan_is_allowed_and_the_hook_emits_no_child(repo, monkeypatch, handed):
+    from coordinator_core.hooks.tests import test_submit_engine_ask_minted_parent_reuse as reuse
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    for name in ("objects", "refs"):
+        (repo / ".git" / name).mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: reuse._BLITZ)
+
     def no_emit(*a, **k):
         raise AssertionError("the hook emitted a fan child")
 
     monkeypatch.setattr(mod, "_default_emit", no_emit)
     env = mod.evaluate(_payload(repo))
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert len(handed) == 2, handed
+    reuse.assert_complete_hand_offs(repo, handed, SID, ["d0", "d1"])
+    monkeypatch.undo()
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: reuse._BLITZ)
+    reuse.assert_child_writes_script(repo, *handed[0])
 
 
 def test_b1_a_live_run_on_a_ready_sizing_refuses_the_fan_before_the_launcher(repo, monkeypatch):
@@ -93,7 +115,27 @@ def test_b2_an_absolute_write_in_a_distant_checkout_asks_for_approval_not_unreac
     assert _no_launcher(repo)
 
 
-def test_a_refused_child_emit_is_named_by_the_launcher_after_the_hook_answered(repo):
+def test_a_refused_child_mint_is_named_and_its_sibling_is_still_handed_off(repo, monkeypatch, handed):
+    real = mod._mint_run
+    calls: list = []
+
+    def mint(params, root):
+        calls.append(params)
+        if len(calls) == 1:
+            raise ValueError("boom mint")
+        return real(params, root)
+
+    monkeypatch.setattr(mod, "_mint_run", mint)
+    env = mod.evaluate(_payload(repo))
+    text = env["hookSpecificOutput"]["additionalContext"]
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert "was refused and not minted" in text and "boom mint" in text
+    assert len(handed) == 1 and handed[0][0] in text
+
+
+def test_a_refused_child_emit_is_named_by_the_launcher_on_the_inline_route(repo, monkeypatch):
+    monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: False)
+    monkeypatch.setattr(mod, "_default_emit", lambda params, root: {})
     env = mod.evaluate(_payload(repo))
     text = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
     assert "status: 'emit_refused'" in text

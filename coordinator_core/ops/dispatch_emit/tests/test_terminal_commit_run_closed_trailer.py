@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_commit, terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -37,7 +38,10 @@ def _repo(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _close(root: Path, extra_params: dict, **req_kwargs) -> dict:
-    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    if "run_id" in extra_params:
+        journaled_write(root, extra_params["run_id"], "a.py", "x = 1\n")
+    else:
+        (root / "a.py").write_text("x = 1\n", encoding="utf-8")
     req = CommitRequest(
         chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),),
         deliverable_id="dlv-plan111",

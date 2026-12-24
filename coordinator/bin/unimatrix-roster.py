@@ -162,7 +162,7 @@ def spawn(cmd, stderr=None):
     """Start a child that can be tree-killed later: its own process group off Windows."""
     if sys.platform == "win32":
         return subprocess.Popen(cmd, stderr=stderr, creationflags=no_window())
-    return subprocess.Popen(cmd, stderr=stderr, start_new_session=True)
+    return subprocess.Popen(cmd, stderr=stderr, start_new_session=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 TASKKILL_ARGV_BUDGET = 8000

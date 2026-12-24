@@ -71,7 +71,7 @@ def _run(routing, *, fix=(), verify=(), verdict="bug"):
         if kind == "refute-close":
             return {"confirmed": [{"row": "r0", "new_path": "archive/r0.md"}]}
         if kind == "commit":
-            return {"committed": True, "sha": "0" * 40}
+            return {"committed": True, "sha": "0" * 40, "rows": [{"row_id": "r0", "sha": "0" * 40, "outcome": "closed"}]}
         if kind == "ledger-sweep":
             return {"outcome": "recorded", "swept": True}
         return {}

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import commit as commit_mod
 from coordinator_core.git import index_write
 from coordinator_core.git.commit import commit_paths
@@ -24,7 +25,7 @@ def _git(root: Path, *args: str) -> str:
         os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
     )
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=root, env=env, capture_output=True, creationflags=_NO_WINDOW, check=True
     )
     return done.stdout.decode().strip()

@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import land_run_halt
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
     PASSING,
@@ -62,8 +63,8 @@ def test_a_re_halt_never_lands_a_run_owned_product_the_first_halt_recorded(repo)
     (repo / record / "halted.json").write_text(json.dumps({"halted": "ledger-check", "again": True}), encoding="utf-8")
     out = _land(repo)
 
-    assert out["committed"] is True, out
-    names = set(_landed(repo, out, "--name-only"))
+    sha = records_only_halt(out, OWN)
+    names = set(_landed(repo, {"sha": sha}, "--name-only"))
     assert names and all(n.startswith(record + "/") or n.startswith("state/") for n in names), names
     assert OWN not in names, names
     assert OWN in out["withheld"], out

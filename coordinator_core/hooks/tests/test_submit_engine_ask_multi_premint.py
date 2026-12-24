@@ -21,6 +21,7 @@ _PARENT = re.compile(r"ask-parent-\d{8}T\d{6}-[0-9a-f]{6}")
 def _inline_emit_budget(monkeypatch):
     """These tests pin what the inline per-child emits write, not the hook's time budget: a fan-out of 15 emits does not fit the door deadline (the overrun spools)."""
     monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
+    monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: False)
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
 
 

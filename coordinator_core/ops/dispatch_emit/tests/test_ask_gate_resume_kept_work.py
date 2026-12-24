@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops import requirement_register as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_readiness_verdict as readiness
 from coordinator_core.ops.dispatch_emit import ask_gate, halted_run, kept_work, resume_snapshot
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -172,7 +173,7 @@ def test_kept_json_adds_no_spawn(repo, monkeypatch):  # noqa: F811
     from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, check=True, **no_console_creationflags())
     record = _row_resume(repo)
     with _count_spawns_attributed(monkeypatch) as without:
         gate(repo, REL, run_id=NEW_RUN)

@@ -2,12 +2,15 @@
 
 A stage names a family or names none; none means claude. A non-claude family
 dispatches to the family-stage-runner agent, whose brief fields are built here.
-Pure: no subprocess, no git. No default family exists on any agent or tier.
+No subprocess, no git. No default family exists on any agent or tier.
 """
 from __future__ import annotations
 
+import os
 import sys
 from typing import Optional, Sequence
+
+from coordinator_core.codex_runner import sandbox_preflight
 
 FAMILIES = ("claude", "codex", "grok", "agy", "mistral", "muse")
 STAGES = ("size", "plan", "review", "write", "scout", "research", "other")
@@ -36,18 +39,21 @@ def resolve(value: Optional[str]) -> str:
     return value
 
 
-WIN32_CODEX_WRITE_REASON = "codex workspace-write sandbox hangs on win32 (S0)"
-
-
-def resolve_for_stage(value: Optional[str], stage: str) -> tuple[str, Optional[str]]:
+def resolve_for_stage(value: Optional[str], stage: str, root: Optional[str] = None) -> tuple[str, Optional[str]]:
     """Return `(family, reason)` for a stage's `family` value; `reason` is None unless the family was rerouted.
 
-    On win32 a `write` stage naming codex is routed to `FALLBACK` with `WIN32_CODEX_WRITE_REASON`, never
-    selecting codex and never silently; read-only stages keep codex. Raises ValueError as `resolve` does.
+    On win32 a `write` stage naming codex keeps codex only when `root` is in the proven-roots record; otherwise it
+    is routed to `FALLBACK` with a reason naming the root and the prove command. Reads that record only; spawns
+    nothing. Read-only stages keep codex. Raises ValueError as `resolve` does.
     """
     family = resolve(value)
     if family == "codex" and stage == "write" and sys.platform == "win32":
-        return FALLBACK, WIN32_CODEX_WRITE_REASON
+        if root is None or not sandbox_preflight.root_proven(root, root):
+            named = os.path.abspath(root) if root is not None else "<no root given>"
+            return FALLBACK, (
+                f"codex write on win32 needs a proven sandbox root and {named} is not proven; fallback to "
+                f"{FALLBACK}; prove it with `{sandbox_preflight.PROVE_COMMAND} {named}`"
+            )
     return family, None
 
 

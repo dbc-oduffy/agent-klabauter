@@ -35,7 +35,7 @@ def consult(tmp_path, monkeypatch):
         stdout.write(json.dumps({"is_error": False, "structured_output": {
             "verdict": VERDICT, "rationale": "multi\nline rationale"}}).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

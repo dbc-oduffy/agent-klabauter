@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from coordinator_core.group_em import watch
+from coordinator_core.group_em import low_disk, watch
 
 pytestmark = pytest.mark.complete
 
@@ -33,7 +33,7 @@ def _poll(read_rows, alive) -> list[str]:
         watch.read_pass, "classify_peer", return_value={"state": "PRODUCING", "reason": "x", "candidate": False}
     ), mock.patch.object(watch, "_inbox_counts", return_value=(0, 0, None)), mock.patch.object(
         watch, "_goal_board_drift", return_value=None
-    ), mock.patch.object(watch, "_low_disk_tick"), mock.patch.object(
+    ), mock.patch.object(watch, "_low_disk_tick", autospec=True), mock.patch.object(
         watch, "_session_ended", return_value=False
     ), mock.patch.object(
         watch, "_rehome_dead_session", wraps=lambda *a, **k: (False, None)
@@ -88,6 +88,10 @@ def test_outside_a_tick_the_lookup_is_the_single_row_read() -> None:
     ), mock.patch.object(watch.session_registry, "pid_alive", return_value=False):
         assert watch._pid_proven_dead("gone-0") is True
     find.assert_called_once_with("gone-0")
+
+
+def test_the_real_low_disk_send_is_inert_in_an_ordinary_test_module() -> None:
+    assert low_disk.fan_out(None, source="test").ident is None
 
 
 def test_a_failed_registry_read_is_doubt_not_death() -> None:

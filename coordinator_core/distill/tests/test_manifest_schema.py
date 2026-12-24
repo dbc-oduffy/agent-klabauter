@@ -307,8 +307,10 @@ def test_admission_constants_price_a_batch_and_synthesis_against_the_run_budget(
     assert s.VALID_ADMISSION_REASONS == {"below_admission", "not_log_cited", "already_captured"}
     assert not hasattr(s, "DISTILL_MAX_DISPATCHES") and not hasattr(s, "DISTILL_MAX_TOKENS")
     assert not hasattr(s, "ADMISSION_MAX_SCAN_BATCHES")
-    # a scan batch: byte budget + guide budget + the 12_000-byte relay, bytes/4
-    assert s.SCAN_BATCH_TOKENS == (SCAN_BATCH_BYTE_BUDGET + s.GUIDE_BYTE_BUDGET + 12_000) // 4
+    # a scan batch: one agent over byte budget + guide budget, bytes/4
+    assert s.SCAN_BATCH_AGENTS == 1
+    assert s.SCAN_BATCH_TOKENS == (SCAN_BATCH_BYTE_BUDGET + s.GUIDE_BYTE_BUDGET) // 4
+    assert not [n for n in dir(s) if n.startswith("LOAD_RELAY")]
     assert not [n for n in dir(s) if n.startswith("SYNTHESIS_PER_FILE")]
     # measured by run wf_5a4c799e-a90 (DoE 676f68b457): synth 93_713 over 26 topics; the judgment-corpus
     # writer is off the default path (DoE 016d51a57e), so the default slice carries no fixed synth term
@@ -319,15 +321,15 @@ def test_admission_constants_price_a_batch_and_synthesis_against_the_run_budget(
     assert not hasattr(s, "SYNTHESIS_PER_TOPIC_AGENTS") and not hasattr(s, "SYNTHESIS_PER_TOPIC_MINUTES")
     cap = run_budget.load("distill")
     fixed = run_budget.UnitCost(
-        s.LOAD_RELAY_AGENTS + s.SYNTHESIS_FIXED_AGENTS,
-        s.LOAD_RELAY_TOKENS + s.SYNTHESIS_FIXED_TOKENS,
-        s.LOAD_RELAY_MINUTES + s.SYNTHESIS_FIXED_MINUTES,
+        s.SYNTHESIS_FIXED_AGENTS,
+        s.SYNTHESIS_FIXED_TOKENS,
+        s.SYNTHESIS_FIXED_MINUTES,
     )
     one = run_budget.UnitCost(s.SCAN_BATCH_AGENTS, s.SCAN_BATCH_TOKENS, s.SCAN_BATCH_MINUTES)
     topic = run_budget.UnitCost(0, s.SYNTHESIS_PER_TOPIC_TOKENS, 0)
-    # the fixed relay, one slug shard and a full synth call fit every cap
+    # the fixed term, one scan agent and a full synth call fit every cap
     assert fixed.tokens <= cap.tokens
-    assert fixed.agents + 1 + 1 <= cap.agents
+    assert fixed.agents + one.agents + 1 <= cap.agents
     assert fixed.minutes + s.SYNTHESIS_PER_CALL_MINUTES <= cap.minutes
     by_tokens = (cap.tokens - fixed.tokens) // topic.tokens
     assert by_tokens >= s.SYNTHESIS_TOPICS_PER_AGENT

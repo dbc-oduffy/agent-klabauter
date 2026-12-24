@@ -165,8 +165,9 @@ def test_cwd_at_repo_root_absolute_machine_scratch_operand_allowed(repo, machine
     assert not _denied(_run(f"{RM} -rf {target.as_posix()}", repo))
 
 
-def test_cwd_at_repo_root_machine_scratch_root_itself_and_escape_denied(repo, machine_scratch) -> None:
+def test_cwd_at_repo_root_machine_scratch_root_itself_and_escape_denied(repo, machine_scratch, tmp_path) -> None:
     (machine_scratch / "proj").mkdir(exist_ok=True)
+    (tmp_path / "outside" / ".git").mkdir(parents=True)
     assert _denied(_run(f"{RM} -rf {machine_scratch.as_posix()}", repo))
     assert _denied(_run(f"{RM} -rf {machine_scratch.as_posix()}/proj/../../outside", repo))
 
@@ -244,6 +245,9 @@ def test_python_c_wrapper_scratch_delete_allowed(repo, machine_scratch) -> None:
 
 
 def test_python_c_wrapper_scratch_root_escape_and_mixed_denied(repo, machine_scratch, tmp_path) -> None:
+    # Repos, so the OS-temp exemption does not admit the targets outside the scratch root.
+    (tmp_path / "outside" / ".git").mkdir(parents=True)
+    (tmp_path / "elsewhere" / ".git").mkdir(parents=True)
     root = machine_scratch.as_posix()
     inside = f"{root}/proj/x"
     outside = (tmp_path / "elsewhere" / "x").as_posix()
@@ -276,6 +280,14 @@ def test_python_c_wrapper_scratch_link_escape_denied(machine_scratch, tmp_path) 
     except (OSError, NotImplementedError):
         pytest.skip("cannot create a directory link here")
     assert _any_deny(_run_no_cwd(_wrap(f"import os; os.system('{RM} -rf {link.as_posix()}/victim')")))
+
+
+def test_temp_exemption_stops_at_machine_scratch_root(repo, machine_scratch, tmp_path) -> None:
+    for run in (_run_no_cwd, lambda c: _run(c, repo)):
+        assert _any_deny(run(f"{RM} -rf {machine_scratch.as_posix()}"))
+        assert not _any_deny(run(f"{RM} -rf {machine_scratch.as_posix()}/proj/x"))
+    assert _denied(_run(f"{RM} -rf {tmp_path.as_posix()}", repo))
+    assert not _denied(_run(f"{RM} -rf {(tmp_path / 'plain').as_posix()}", repo))
 
 
 def test_msys_drive_operand_maps_to_native_drive_path() -> None:

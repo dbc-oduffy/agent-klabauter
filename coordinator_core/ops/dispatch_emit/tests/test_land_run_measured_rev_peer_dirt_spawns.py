@@ -12,6 +12,7 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git as _git_out, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_measured_tree_gate import _VERDICT, _record, _stage
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_met_over_footprint_breach_incident import C3_PATH, C4_PATH, LANE, LANE_TEST
@@ -132,6 +133,7 @@ def test_land_inner_commits_the_measured_own_blob_and_leaves_peer_hunks_in_the_w
     head_text = _git_out(halted, "show", f"HEAD:{C3_PATH}")
     own_text = head_text + "own = 1\n"
     peer_text = own_text + "peer = 1\n"
+    journaled_write(halted, RUN2, C3_PATH, own_text)
     (halted / C3_PATH).write_text(peer_text, encoding="utf-8", newline="\n")
     _record(halted, [C3_PATH, C4_PATH, LANE, LANE_TEST])
     own_blob = _blob(halted, own_text)
@@ -145,16 +147,16 @@ def test_land_inner_commits_the_measured_own_blob_and_leaves_peer_hunks_in_the_w
     assert C3_PATH in _git_out(halted, "status", "--porcelain", "--", C3_PATH)
 
 
-def test_land_inner_without_own_blobs_still_commits_the_whole_worktree_blob(halted) -> None:  # noqa: F811
+def test_land_inner_without_own_blobs_still_commits_the_whole_worktree_blob_of_the_run(halted) -> None:  # noqa: F811
     resume, token = _stage(halted)
-    peer_text = _git_out(halted, "show", f"HEAD:{C3_PATH}") + "peer = 1\n"
-    (halted / C3_PATH).write_text(peer_text, encoding="utf-8", newline="\n")
+    run_text = _git_out(halted, "show", f"HEAD:{C3_PATH}") + "extra = 1\n"
+    journaled_write(halted, RUN2, C3_PATH, run_text)
     _record(halted, [C3_PATH, C4_PATH, LANE, LANE_TEST])
 
     out = _terminal_with(halted, token, resume, _VERDICT)
 
     assert out["committed"] is True, out
-    assert _git_out(halted, "rev-parse", f"{out['sha']}:{C3_PATH}").strip() == _blob(halted, peer_text)
+    assert _git_out(halted, "rev-parse", f"{out['sha']}:{C3_PATH}").strip() == _blob(halted, run_text)
 
 
 def test_land_inner_still_refuses_unmeasured_paths_that_are_not_peer_dirt(halted, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811

@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -55,7 +56,7 @@ def _invoke_setup_error_op(tmp_path: Path) -> subprocess.CompletedProcess:
 
     caller = tmp_path / "caller"
     caller.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", str(caller)],  # popup-safe-env-suppressed
         capture_output=True,
         check=True,

@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -36,7 +37,7 @@ _SIZING = "state/sizings/2026-10-22-liveness-closeout.yaml"
 @pytest.fixture
 def repo(tmp_path):
     # the matcher's `git grep --untracked` needs a real repository
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

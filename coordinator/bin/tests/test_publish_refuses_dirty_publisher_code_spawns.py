@@ -1,4 +1,5 @@
-"""publish._main runs from a commit clone, never refusing, when publisher code differs from the published sha."""
+"""publish._main runs the publisher from the round's commit in the checkout, never refusing over
+uncommitted publisher code and never running it."""
 from __future__ import annotations
 
 import importlib.util
@@ -9,11 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import run_scratch
+
 from ._git_template import copy_repo, template_repo
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 _PUBLISH = Path(__file__).resolve().parents[1] / "publish.py"
+_LOADER = "coordinator/bin/lib/pinned_source.py"
 _FILES = (
     "coordinator/bin/publish.py",
     "coordinator/bin/lib/helper.py",
@@ -32,16 +36,21 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 
 @pytest.fixture()
-def pub():
+def pub(monkeypatch):
+    monkeypatch.delitem(sys.modules, "pinned_source", raising=False)
     spec = importlib.util.spec_from_file_location("publish_dirty_code_under_test", _PUBLISH)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
+    yield module
+    loaded = sys.modules.pop("pinned_source", None)
+    if loaded is not None:
+        loaded.deactivate()
 
 
 def _build(root: Path, *, stub: bool) -> None:
@@ -54,6 +63,7 @@ def _build(root: Path, *, stub: bool) -> None:
     _git(root, "commit", "-qm", "init")
     if stub:
         (root / "coordinator/bin/publish.py").write_text(_STUB)
+        (root / _LOADER).write_bytes((_PUBLISH.parents[2] / _LOADER).read_bytes())
         _git(root, "add", ".")
         _git(root, "commit", "-qm", "stub")
 
@@ -65,12 +75,7 @@ def base_template(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def stub_template(tmp_path_factory):
-    return template_repo(tmp_path_factory, "publish-dirty:stub", lambda p: _build(p, stub=True))
-
-
-@pytest.fixture(scope="session")
-def base_sha(base_template):
-    return _git(base_template, "rev-parse", "HEAD")
+    return template_repo(tmp_path_factory, "publish-dirty:stub-pinned", lambda p: _build(p, stub=True))
 
 
 @pytest.fixture(scope="session")
@@ -90,15 +95,12 @@ def stub_repo(tmp_path, stub_template):
 
 @pytest.fixture()
 def isolated_runtime(tmp_path, monkeypatch):
-    """Clone cache under tmp_path; the in-process entry run's sys.path/sys.modules edits are undone."""
-    cache = tmp_path / "tmp"
-    cache.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(cache))
-    saved_path, saved_modules = list(sys.path), dict(sys.modules)
-    yield cache
-    sys.path[:] = saved_path
-    sys.modules.clear()
-    sys.modules.update(saved_modules)
+    """The pinned run's scratch under tmp_path."""
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch))
+    return scratch
 
 
 def _prep(pub, repo, monkeypatch):
@@ -107,136 +109,73 @@ def _prep(pub, repo, monkeypatch):
     monkeypatch.setattr(pub, "_bootstrap_engine", lambda: pytest.fail("reached bootstrap"))
 
 
-def test_clean_tree_has_no_dirty_paths(pub, repo, base_sha):
-    assert pub._dirty_publisher_paths(repo, base_sha) == []
+class _Reached(Exception):
+    pass
 
 
-@pytest.mark.parametrize("rel", _FILES)
-def test_dirty_publisher_file_is_named(pub, repo, base_sha, rel):
-    (repo / rel).write_text("x = 2\n")
-    assert pub._dirty_publisher_paths(repo, base_sha) == [rel]
+def _stop() -> None:
+    raise _Reached
 
 
-def test_path_absent_at_sha_is_handled(pub, repo, base_sha):
-    (repo / "coordinator/bin/lib/new.py").write_text("y = 1\n")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "add")
-    assert pub._dirty_publisher_paths(repo, base_sha) == ["coordinator/bin/lib/new.py"]
+def _ran_from(err: str) -> Path:
+    return Path(next(line for line in err.splitlines() if line.startswith("ran-from="))[len("ran-from="):])
 
 
-def test_untracked_publisher_file_is_named(pub, repo):
-    (repo / "coordinator/bin/lib/fresh.py").write_text("z = 1\n")
-    assert pub._dirty_publisher_paths(repo, "HEAD") == ["coordinator/bin/lib/fresh.py"]
-
-
-def test_non_publisher_dirt_is_ignored(pub, repo):
-    (repo / "README.md").write_text("hi\n")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "doc")
-    (repo / "README.md").write_text("changed\n")
-    assert pub._dirty_publisher_paths(repo, "HEAD") == []
-
-
-def test_dirty_publisher_delegates_to_a_commit_clone_without_refusing(
-    pub, stub_repo, stub_sha, isolated_runtime, monkeypatch, capsys
+@pytest.mark.parametrize("dirty", [True, False])
+def test_the_publisher_runs_pinned_from_the_checkout_whether_dirty_or_clean(
+    pub, stub_repo, stub_sha, isolated_runtime, monkeypatch, capsys, dirty
 ):
-    repo, sha = stub_repo, stub_sha
-    (repo / "coordinator/bin/publish.py").write_text("raise RuntimeError('dirty executed')\n")
-    _prep(pub, repo, monkeypatch)
+    if dirty:
+        (stub_repo / "coordinator/bin/publish.py").write_text("raise RuntimeError('dirty executed')\n")
+    _prep(pub, stub_repo, monkeypatch)
     assert pub._main(["--dry-run"]) == 7
     err = capsys.readouterr().err
-    assert "publisher code differs" not in err
     assert "dirty executed" not in err
-    ran = next(line for line in err.splitlines() if line.startswith("ran-from="))
-    ran_path = Path(ran[len("ran-from="):])
-    assert ran_path.is_relative_to(isolated_runtime)
-    assert ran_path.parents[2].name == sha and ran_path.parents[3].name == "agent-klabauter-commit-clone"
+    assert f"running from checkout pinned at {stub_sha}" in err
+    assert _ran_from(err) == stub_repo / "coordinator" / "bin" / "publish.py"
     assert "argv=--dry-run" in err
-    assert (repo / "coordinator/bin/publish.py").read_text() == "raise RuntimeError('dirty executed')\n"
+    assert not list(isolated_runtime.rglob(stub_sha))
 
 
-def test_dirty_publisher_against_explicit_commit_delegates_with_the_commit_argv(
+def test_an_explicit_commit_is_pinned_with_its_argv(
     pub, stub_repo, stub_sha, isolated_runtime, monkeypatch, capsys
 ):
-    repo, sha = stub_repo, stub_sha
-    (repo / "coordinator_core/percolate/engine.py").write_text("x = 3\n")
-    _prep(pub, repo, monkeypatch)
-    assert pub._main(["--commit", sha]) == 7
+    _prep(pub, stub_repo, monkeypatch)
+    assert pub._main(["--commit", stub_sha]) == 7
     err = capsys.readouterr().err
-    assert f"argv=--commit|{sha}" in err
+    assert f"argv=--commit|{stub_sha}" in err
     assert "refused" not in err
 
 
-def test_failed_materialise_refuses_and_runs_no_live_publisher_code(pub, stub_repo, monkeypatch, capsys):
-    repo = stub_repo
-    (repo / "coordinator/bin/publish.py").write_text("raise RuntimeError('dirty executed')\n")
-    _prep(pub, repo, monkeypatch)
-    cc = pub._commit_clone_module()
-
-    def _boom(*_a, **_k):
-        raise cc.CommitCloneError("injected; Retry: python commit_clone.py materialise")
-
-    monkeypatch.setattr(cc, "materialise_commit_clone", _boom)
-    monkeypatch.setattr(cc, "run_entry_from_clone", lambda *a, **k: pytest.fail("ran a clone"))
-    assert pub._main(["--dry-run"]) == 1
-    err = capsys.readouterr().err
-    assert "publish: refused" in err and "Retry:" in err
-    assert "dirty executed" not in err
-
-
-def test_a_commit_clone_is_not_delegated_again(pub, stub_repo, stub_sha, isolated_runtime, monkeypatch):
-    clone = pub._commit_clone_module().materialise_commit_clone(stub_repo, stub_sha, isolated_runtime / "c")
-    (clone / "coordinator/bin/lib/helper.py").write_text("x = 2\n")
-
-    class _Reached(Exception):
-        pass
-
-    def _stop():
-        raise _Reached
-
-    monkeypatch.setattr(pub, "_REPO_ROOT", clone)
-    monkeypatch.setattr(pub, "_BOOTSTRAP_DONE", False)
-    monkeypatch.setattr(pub, "_bootstrap_engine", _stop)
-    with pytest.raises(_Reached):
-        pub._main([])
-
-
-def test_source_repo_is_the_live_repo_from_a_clone_and_the_root_otherwise(
-    pub, repo, base_sha, isolated_runtime, monkeypatch
+def test_an_unresolvable_explicit_commit_defers_to_the_target_source_check(
+    pub, stub_repo, isolated_runtime, monkeypatch, capsys
 ):
-    monkeypatch.setattr(pub, "_REPO_ROOT", repo)
-    assert pub._source_repo() == repo
-    clone = pub._commit_clone_module().materialise_commit_clone(repo, base_sha, isolated_runtime / "c")
-    monkeypatch.setattr(pub, "_REPO_ROOT", clone)
-    assert pub._source_repo() == repo
-
-
-def test_unresolvable_explicit_commit_defers_to_the_target_source_check(pub, repo, monkeypatch):
     # A ref agent-klabauter lacks may name a commit of the target's source repo, so the entry gate must not
     # refuse it; `_resolve_target_source_ref` refuses once rows load (pinned in
     # test_percolate_round_named_source_commit.py).
-    class _Reached(Exception):
-        pass
-
-    def _stop():
-        raise _Reached
-
-    monkeypatch.setattr(pub, "_REPO_ROOT", repo)
-    monkeypatch.setattr(pub, "_BOOTSTRAP_DONE", False)
-    monkeypatch.setattr(pub, "_bootstrap_engine", _stop)
-    with pytest.raises(_Reached):
-        pub._main(["--commit", "no-such-ref"])
+    _prep(pub, stub_repo, monkeypatch)
+    assert pub._main(["--commit", "no-such-ref"]) == 7
+    assert "argv=--commit|no-such-ref" in capsys.readouterr().err
 
 
-def test_main_passes_the_gate_on_clean_tree(pub, repo, monkeypatch):
-    class _Reached(Exception):
-        pass
+def test_a_loader_failure_refuses_and_runs_no_working_tree_code(pub, repo, monkeypatch, capsys):
+    (repo / "coordinator/bin/publish.py").write_text("raise RuntimeError('dirty executed')\n")
+    _prep(pub, repo, monkeypatch)
+    assert pub._main(["--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "publish: refused -- pinned source failed" in err
+    assert "dirty executed" not in err
 
-    def _stop():
-        raise _Reached
 
-    monkeypatch.setattr(pub, "_REPO_ROOT", repo)
+def test_a_pinned_process_is_not_pinned_again(pub, stub_repo, stub_sha, isolated_runtime, monkeypatch):
+    monkeypatch.setattr(pub, "_REPO_ROOT", stub_repo)
+    pub._load_pinned_source(stub_repo, stub_sha).activate(stub_repo, stub_sha)
     monkeypatch.setattr(pub, "_BOOTSTRAP_DONE", False)
     monkeypatch.setattr(pub, "_bootstrap_engine", _stop)
     with pytest.raises(_Reached):
         pub._main([])
+
+
+def test_the_source_repo_is_the_checkout(pub, repo, monkeypatch):
+    monkeypatch.setattr(pub, "_REPO_ROOT", repo)
+    assert pub._source_repo() == repo

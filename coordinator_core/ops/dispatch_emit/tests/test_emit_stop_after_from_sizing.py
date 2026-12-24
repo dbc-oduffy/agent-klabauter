@@ -119,12 +119,12 @@ def test_chain_parent_without_record_dir_refuses(repo) -> None:
         _chained(repo, chain_parent="ask-20261104T170113-aaaaaa")
 
 
-def test_staged_target_run_refuses_inherited_stop_after(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_staged_target_run_takes_no_inherited_stop_after_and_refuses_its_own(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     import types
     from datetime import datetime as real_datetime
 
     from coordinator_core.ops.dispatch_emit import op
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import STOP_AFTER_FILE, record_dir
 
     class _FixedNow:
         @staticmethod
@@ -138,8 +138,10 @@ def test_staged_target_run_refuses_inherited_stop_after(repo, monkeypatch: pytes
     d = record_dir(repo, "warp-2026-10-21-slice-20261104T170159-9a73a4")
     d.mkdir(parents=True)
     (d / "manifest.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="stop_after"):
-        _chained(repo, chain_parent=parent)
+    with pytest.raises(ValueError, match="already staged"):
+        _chained(repo, chain_parent=parent, stop_after="plan")
+    _chained(repo, chain_parent=parent)
+    assert not (d / STOP_AFTER_FILE).is_file()
 
 
 def test_resuming_a_parked_chained_run_does_not_repark_but_a_fresh_successor_does(repo) -> None:
@@ -152,6 +154,8 @@ def test_resuming_a_parked_chained_run_does_not_repark_but_a_fresh_successor_doe
     assert _inherited_stop_after(repo, "warp-2026-11-04-slice-20261104T171000-bbbbbb", None, parked) is None
     fresh = _marked_parent(repo, "ask-20261104T170113-26e46c")
     assert _inherited_stop_after(repo, "warp-2026-11-04-slice-20261104T171000-cccccc", fresh) == STOP_AFTER_PLAN
+    assert _inherited_stop_after(repo, "warp-2026-11-04-slice-20261104T171000-dddddd", None, fresh) is None
+    halted_run._write(record_dir(repo, fresh), {"halted": "dependents_unstarted", "status": halted_run.STATUS_HALTED})
     assert _inherited_stop_after(repo, "warp-2026-11-04-slice-20261104T171000-dddddd", None, fresh) == STOP_AFTER_PLAN
 
 

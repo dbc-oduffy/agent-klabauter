@@ -27,11 +27,10 @@ def _notice(text):
     return {"systemMessage":text} if text else {}
 
 
-def _detach_kwargs() -> dict:
-    # DETACHED_PROCESS alone: no console is ever allocated, so no conhost is spawned (one process
-    # fewer than CREATE_NO_WINDOW). Never OR CREATE_NO_WINDOW in; Win32 then ignores it.
+def _no_console_detach_kwargs() -> dict:
+    # The child starts further processes, so it needs a windowless console they can inherit.
     if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | getattr(subprocess, "DETACHED_PROCESS", 0x8)}  # popup-intentional-last-resort
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
     return {"start_new_session": True}
 
 
@@ -83,7 +82,7 @@ def refresh_status_detached(payload: dict, event: str) -> bool:
     env = dict(os.environ)
     env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
-        kwargs = _detach_kwargs()
+        kwargs = _no_console_detach_kwargs()
         proc = subprocess.Popen(
             [sys.executable, "-m", "coordinator_core.codex_status.hook", "--event", event],
             cwd=root, env=env, stdin=subprocess.PIPE, text=True, encoding="utf-8", stdout=subprocess.DEVNULL,

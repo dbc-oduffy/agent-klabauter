@@ -714,11 +714,15 @@ def cmd_abandon(handoff_path: str, reason: str) -> int:
         )
         return 1
 
-    from coordinator_core.archive_stamp import cs_close_handoff
+    from coordinator_core.archive_stamp import SHIP_RC_RETAINED, cs_close_handoff
 
     rc = cs_close_handoff(str(contained), reason)
+    if rc == SHIP_RC_RETAINED:
+        return 0  # closed and deliberately left in place, the same as a retained chain
     if rc != 0:
         return rc
+    if not contained.is_file():
+        return 0  # the close door already archived it
 
     return cmd_chain(str(contained), [])
 

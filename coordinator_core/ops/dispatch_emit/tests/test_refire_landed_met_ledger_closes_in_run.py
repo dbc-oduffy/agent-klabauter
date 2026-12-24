@@ -303,6 +303,8 @@ def test_default_sizing_refire_delivers_discharge_and_consistent_result(tmp_path
                {"id": rid, "source_text": "deliver a", "anchor": "ask", "surface": "internal",
                 "status": "open", "claimed_by": [plan_rel]} for rid in ("R1", "R2")]}}
     _write(root, SIZING_REL, yaml.safe_dump(doc, sort_keys=False))
+    # The landing re-runs a.py's scoped test; with none to select the met rows are refused as untested.
+    _write(root, "test_a.py", "def test_a():\n    import a  # noqa: F401\n")
     git(root, "add", ".")
     git(root, "commit", "-qm", "seed")
     prior = "warp-2026-10-16-slice-20261116T000000-aaaaaa"
@@ -339,14 +341,14 @@ def test_default_sizing_refire_delivers_discharge_and_consistent_result(tmp_path
                 reply = "PARTIAL: C1 — waiting for run verification"
             elif label == "verify":
                 reply = {"items": [{"id": "R1", "status": "not_met", "essential": True,
-                                    "remaining": ["a.py still needs the remnant fix"]}, verdict["items"][1]]}
+                                    "remaining": ["a.py still needs the remnant fix"]}, verdict["items"][1]], "late_rows": []}
             elif label.startswith("ledger-fix:"):
                 reply = {"status": "BLOCKED", "paths": [], "reason": "requires the remnant pass"}
             elif label == "remnant-complete":
                 _write(root, "a.py", "a = 2\n")
                 reply = {"status": "DONE", "paths": ["a.py"], "reason": "delivered"}
             elif label == "remnant-reverify":
-                reply = {**verdict, "delivery": {"verdict": "PASS", "reason": "delivered"}}
+                reply = {**verdict, "delivery": {"verdict": "PASS", "reason": "delivered"}, "late_rows": []}
             elif request.get("type") == "coordinator:review-prep":
                 reply = {"slice_files": ["a.py"], "foreign_claims": [], "product_files": 1}
             elif request.get("type") == "coordinator:code-reviewer":

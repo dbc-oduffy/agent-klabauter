@@ -82,6 +82,18 @@ _BG_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _BG_ID = re.compile(r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,12})\b")
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _worker_marker(environ) -> str:
     """Why this env is a worker's, or '' when it is not."""
     if str(environ.get("COORDINATOR_AGENT_WORKER", "")).lower() in ("1", "true", "yes"):
@@ -455,7 +467,7 @@ def _grok_launch_args(extra, environ, platform) -> list[str]:
 # Fixed card. It does not name a task. The sealed prompt file is never the write target.
 GROK_XS_CARD = (
     "Headless Grok EM. The EM token is already set; do not probe it. "
-    "A confident XS edit is at most 2 files and 30 lines, then coordinator-safe-commit. "
+    "A confident XS edit is at most 3 files and 150 changed lines, tests included, then coordinator-safe-commit. "
     "Do not open the stop-rule file, the sizing skill, or the EM wiki, and do not leave the workspace, before that edit. "
     "A code change in this workspace is done in this session, including one larger than an XS edit. Do not start a workflow for it. "
     "Finish that code change in one pass. "
@@ -465,7 +477,12 @@ GROK_XS_CARD = (
 
 def _write_grok_prompt(text: str) -> str:
     """Write `text` to a new temp file and return its path. The caller keeps the source file."""
-    fd, name = tempfile.mkstemp(prefix="grok-em-prompt-", suffix=".txt")
+    import cc_invoke  # noqa: PLC0415
+
+    cc_invoke.ensure_engine_on_path(__file__)
+    from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+
+    fd, name = tempfile.mkstemp(prefix="grok-em-prompt-", suffix=".txt", dir=managed_tempdir())
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
     return name
@@ -540,9 +557,9 @@ def _ensure_catalogue_on_path() -> None:
 
     if cc_invoke.ensure_engine_on_path(__file__):
         return
-    root = _engine_root_for_catalogue()
-    if root is not None and str(root) not in _sys.path:
-        _sys.path.insert(0, str(root))
+    catalogue_root = _engine_root_for_catalogue()
+    if catalogue_root is not None and str(catalogue_root) not in _sys.path:
+        _sys.path.insert(0, str(catalogue_root))
 
 
 def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[str]:
@@ -777,14 +794,43 @@ def _register_launch(admission, child) -> None:
     spawn_admission.register_spawn(admission, child)
 
 
-def _run_admitted(admission, cmd, env, *, capture=False, cwd=None):
+def _no_console_kwargs(*, passthrough: bool = False) -> dict:
+    """No-window spawn kwargs; works from a copy of this file that has no engine to import.
+
+    `passthrough` keeps an uncaptured child's output reaching this process.
+    """
+    try:
+        _ensure_catalogue_on_path()
+        from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
+    except ImportError:
+        kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        if passthrough:
+            kwargs.update(stdout=sys.stdout, stderr=sys.stderr)
+        return kwargs
+    return no_console_passthrough_kwargs() if passthrough else no_console_creationflags()
+
+
+def _forward_piped(data: Optional[bytes], stream) -> None:
+    """Write bytes a child piped, for a stream that had no descriptor to hand it."""
+    if not data:
+        return
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        stream.flush()
+        buffer.write(data)
+        buffer.flush()
+    else:
+        stream.write(data.decode("utf-8", "replace"))
+
+
+def _run_admitted(admission, cmd, env, *, capture=False, cwd=None) -> subprocess.CompletedProcess:
     """`subprocess.run` that holds the admitted peak for the child's lifetime and frees it on exit."""
     from _unimatrix import spawn_admission
 
     run_kw = {"cwd": cwd} if cwd else {}
     if capture:
         run_kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with subprocess.Popen(cmd, env=env, **run_kw) as child:
+    with subprocess.Popen(cmd, env=env, **run_kw, **_no_console_kwargs(passthrough=not capture)) as child:
         _register_launch(admission, child)
         try:
             out, err = child.communicate()
@@ -794,6 +840,10 @@ def _run_admitted(admission, cmd, env, *, capture=False, cwd=None):
             raise
         finally:
             spawn_admission.release_spawn(admission, child)
+    if not capture:
+        _forward_piped(out, sys.stdout)
+        _forward_piped(err, sys.stderr)
+        out = err = None
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
@@ -806,8 +856,7 @@ def _spawn_muse_events(cmd, env) -> int:
         return 1
 
     def start():
-        return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, **_no_console_kwargs())
 
     with (start_muse_granted_child(env, start) if _MUSE_CARD_SESSION_ENV in env else start()) as child:
         _register_launch(admission, child)
@@ -846,7 +895,7 @@ def _diagnostic_install(environ, *, host_submit=False):
         host = generation / "codex-code-mode-host"
         info = host.lstat()
         if (info.st_uid != os.getuid() or info.st_mode & 0o022
-                or not stat.S_ISREG(info.st_mode) or not os.access(host, os.X_OK)):
+                or not stat.S_ISREG(info.st_mode) or (os.name != "nt" and not os.access(host, os.X_OK))):
             raise PermissionError(f"unsafe or non-executable Code Mode host: {host}")
     directory = Path((generation / "socket-directory").read_text())
     if not directory.is_absolute():
@@ -877,8 +926,7 @@ def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None) -> i
         from coordinator_core.warm.restricted_endpoint import diagnostic_spawn
         child_context = diagnostic_spawn(install[1], cmd, env)
     else:
-        child_context = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
-                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        child_context = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, **_no_console_kwargs())
     with child_context as child:
         _register_launch(admission, child)
         try:
@@ -1242,7 +1290,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             base.update({k: v for k, v in environ.items() if k.upper() == "PATH"})
         child["PATH"] = _with_settings_bin(base)
     if prepare_only:
-        check = [sys.executable, str(Path(__file__).resolve()), "--exit-check", "--session-id", sid]
+        check = [_python(), str(Path(__file__).resolve()), "--exit-check", "--session-id", sid]
         print(json.dumps({"argv": cmd, "session_id": sid, "environment": child, "exit_check": check,
                           **({"seed_argv": seed} if seed else {})}))
         return 0

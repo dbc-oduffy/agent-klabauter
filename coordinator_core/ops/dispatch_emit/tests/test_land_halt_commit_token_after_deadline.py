@@ -1,17 +1,15 @@
 """After a product landing a land-deadline ended, the run's halt-commit with the run's token is admitted
 by `land_run_halt.land` (never `refused: run-token`). Driven through the default `land_run._handler`
 twice: the product landing parked by the reverify step's deadline (the witness shape), then the
-halted-mode landing carrying the same token. The clock is the `land_deadline._now` seam shifted by an
-offset the stand-ins advance, so nothing sleeps."""
+halted-mode landing carrying the same token. `_arm(overrun=True)` lets the overlay
+child outlive the reverify step on a fake clock, so nothing sleeps."""
 
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
-from coordinator_core.ops.ceremony import detached_spawn
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import land_deadline, land_run, run_token
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
@@ -30,30 +28,10 @@ from coordinator_core.ops.dispatch_emit.tests.test_reverify_measures_landing_tre
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-#: Seconds the stand-in scan and overlay child spend, so the reverify step's deadline ends the first send.
-SCAN_SECS = land_deadline.LAND_BUDGET_SECS - 1.0
-OVERLAY_SECS = 2.0
-
 
 def _deadline_halted_landing(root, monkeypatch, tmp_path) -> tuple:
     """`(first reply, run token)` of a product landing the land deadline ended before any commit."""
-    state = {"offset": 0.0}
-    real_now = time.monotonic
-    monkeypatch.setattr(land_deadline, "_now", lambda: real_now() + state["offset"])
-
-    def scan(*args, **kwargs):
-        state["offset"] += SCAN_SECS
-        return (), set()
-
-    monkeypatch.setattr(land_run, "_superseded", scan)
-    real_spawn = detached_spawn.spawn_detached
-
-    def slow_spawn(*args, **kwargs):
-        state["offset"] += OVERLAY_SECS
-        return real_spawn(*args, **kwargs)
-
-    monkeypatch.setattr(detached_spawn, "spawn_detached", slow_spawn)
-    _arm(root, monkeypatch, tmp_path)
+    _arm(root, monkeypatch, tmp_path, overrun=True)
     _track_fixture(root)
     resume, token = _stage(root)
     measured = mr.measured_rev(RUN2, LANDING, repo_root=root)

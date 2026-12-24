@@ -197,7 +197,7 @@ def resolve_receiver_root(root: object) -> Path:
     """Map a receiver root under the retired settings home to the same path under the current home.
 
     Changes `root` only when it lies under `<base>/.coordinator-claude-settings`
-    and the current home (`COORDINATOR_SETTINGS_HOME`, else
+    and the current home (`COORDINATOR_SETTINGS_HOME`, else `.agent-coordinator-settings` when present, i.e.
     `<base>/<settings_home_basename()>`) exists; otherwise returns it unchanged.
     """
     from coordinator_core._settings_home import settings_home_basename

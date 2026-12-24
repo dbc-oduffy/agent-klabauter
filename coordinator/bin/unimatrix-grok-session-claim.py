@@ -19,4 +19,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: unimatrix-grok-session-claim.py [-h]\nGrok SessionStart hook: reads the hook payload on stdin")
+        raise SystemExit(0)
     raise SystemExit(main())

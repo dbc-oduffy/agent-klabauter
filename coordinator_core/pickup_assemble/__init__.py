@@ -658,12 +658,8 @@ def _parse_commit(content: bytes) -> dict[str, Any]:
     subject_lines = text.split("\n\n", 1)
     subject = subject_lines[1].split("\n", 1)[0] if len(subject_lines) == 2 else ""
     # A CRLF-authored commit message leaves the subject ending in a CR.
-    # Consumers that render through `_dispatch_log` never saw it, because
-    # `_git_log_oneline`'s `.splitlines()` strips it; consumers reading
-    # `commit["subject"]` straight off this dict (`compute_deliverable_evidence`,
-    # and any shared-walk caller) did. Normalising here is what makes those two
-    # routes agree on the same commit, rather than leaving the difference to be
-    # rediscovered per caller.
+    # Consumers read `commit["subject"]` straight off this dict
+    # (`compute_deliverable_evidence`, and any shared-walk caller).
     subject = subject.rstrip("\r")
     return {"tree": tree, "parents": parents, "committer_epoch": committer_epoch, "subject": subject}
 
@@ -846,9 +842,7 @@ def _walk_commits(common_dir: Path, start_sha: str):
     pushed once its child is popped, so a parent with a later committer
     timestamp than its already-popped child (clock skew, rebase, import)
     can become the new heap max and pop next, a local increase in the
-    emitted sequence. `--since` filtering (`_walk_commits_since`) does not
-    rely on strict non-increasing order — it tolerates local increases via
-    a slop budget instead of a hard `break`. See also the same-caveat note
+    emitted sequence. See also the same-caveat note
     on `_latest_commit_touching_path` and `_in_process_pickaxe` below,
     whose "most recent" semantics assume this order approximately holds."""
     seen: set[str] = set()
@@ -947,88 +941,6 @@ def _commit_deletes_path(common_dir: Path, sha: str, commit: dict[str, Any], pat
         if parent_blob is not None:
             return True
     return False
-
-
-_SINCE_SLOP = 5  # git revision.c SLOP — keep walking past the date bound this
-                 # many commits, because committer dates are not monotonic
-                 # along parent edges (clock skew, rebase, import).
-
-
-def _walk_commits_since(common_dir: Path, head_sha: str, since_epoch: Optional[int]):
-    """Bounds `_walk_commits` to the `--since` window with a slop budget.
-
-    Committer dates are not monotonic along parent edges (clock skew,
-    rebase, import), so a plain `break` on the first out-of-window commit
-    can silently truncate results: a skewed-newer ancestor may only be
-    reachable by descending through an out-of-window commit first. An
-    out-of-window commit is therefore never yielded, but its parents are
-    still pushed onto the walk; each in-window commit resets the slop
-    budget, and the walk gives up only once the budget is exhausted.
-    `since_epoch=None` disables the bound and yields every commit.
-    """
-    slop = _SINCE_SLOP
-    for sha, commit in _walk_commits(common_dir, head_sha):
-        ts = commit["committer_epoch"] or 0
-        if since_epoch is not None and ts < since_epoch:
-            slop -= 1
-            if slop == 0:
-                break
-            continue  # do NOT emit, but DO let the walk push this commit's
-                      # parents -- a skewed newer ancestor is only reachable
-                      # through it
-        else:
-            slop = _SINCE_SLOP  # an in-window commit resets the budget
-        yield sha, commit
-
-
-def _in_process_log_oneline(dirs: _GitDirs, argv: list[str]) -> list[tuple[str, str]]:
-    since_epoch: Optional[int] = None
-    path_filter: Optional[str] = None
-    i = 0
-    n = len(argv)
-    while i < n:
-        token = argv[i]
-        if token == "--":
-            if i + 1 < n:
-                path_filter = argv[i + 1]
-            i += 2
-            continue
-        if token.startswith("--since="):
-            since_epoch = _parse_since_date(token[len("--since=") :])
-            i += 1
-            continue
-        i += 1
-
-    head_sha = _resolve_revision(dirs, "HEAD")
-    if head_sha is None:
-        return []
-    results: list[tuple[str, str]] = []
-    for sha, commit in _walk_commits_since(dirs.common_dir, head_sha, since_epoch):
-        if path_filter is not None and not _commit_touches_path(dirs.common_dir, sha, commit, path_filter):
-            continue
-        results.append((sha, commit["subject"]))
-    return results
-
-
-def _parse_since_date(date_str: str) -> Optional[int]:
-    """A date-only `--since` value (`YYYY-MM-DD`) is inherently UTC-shaped —
-    there is no wall-clock/timezone component to localize. Never call naive
-    `.timestamp()` on it: Python treats a naive `datetime` as LOCAL time, so
-    every previous caller silently got its epoch offset by the host's UTC
-    offset, and CPython on Windows additionally raises `OSError: [Errno 22]`
-    converting a local-time date on or near 1970-01-01 (the exact fallback
-    `_artifact_since_date` returns for a dateless basename) because the
-    underlying CRT `mktime` rejects negative/near-zero results. Attaching
-    `tzinfo=timezone.utc` before `.timestamp()` fixes both: no local-offset
-    skew, and no epoch-adjacent CRT failure."""
-    try:
-        return int(
-            datetime.strptime(date_str.strip(), "%Y-%m-%d")
-            .replace(tzinfo=timezone.utc)
-            .timestamp()
-        )
-    except ValueError:
-        return None
 
 
 def _latest_commit_touching_path(dirs: _GitDirs, path: str) -> Optional[str]:
@@ -1184,10 +1096,6 @@ def _blob_bytes_at_commit_path(common_dir: Path, commit_sha: str, path: str) -> 
 
 
 def _dispatch_log(dirs: _GitDirs, rest: list[str]) -> Optional[str]:
-    if rest[:1] == ["--oneline"]:
-        pairs = _in_process_log_oneline(dirs, rest[1:])
-        return "".join(f"{sha} {subject}\n" for sha, subject in pairs)
-
     if rest[:2] == ["-1", "--format=%ct"]:
         remainder = rest[2:]
         if remainder[:1] == ["--"]:
@@ -1281,7 +1189,7 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     permissions error, a `timeout=30` firing on a residual spawn, or an
     unresolved revision degrades to a uniform non-zero
     `CompletedProcess`-shaped fallback for every caller (`_current_branch`,
-    `_branch_age_days`, `_git_log_oneline`, the SHA-premise branch of
+    `_branch_age_days`, the SHA-premise branch of
     `compute_premise_checks`, `_commit_recency_signal`, `resolve_repo_root`)
     rather than propagating an uncaught exception through `brief()`/
     `main()`. Never raises."""
@@ -2289,19 +2197,6 @@ def _extract_cited_path(text: str) -> Optional[str]:
     full multi-path extraction is a future enhancement, not a defect."""
     match = _CITED_PATH_RE.search(text)
     return match.group(0) if match else None
-
-
-def _git_log_oneline(repo_root: Path, args: list[str]) -> list[tuple[str, str]]:
-    result = _run_git(["log", "--oneline", *args], repo_root)
-    if result.returncode != 0:
-        return []
-    pairs: list[tuple[str, str]] = []
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        sha, _, subject = line.partition(" ")
-        pairs.append((sha, subject))
-    return pairs
 
 
 def compute_gate_notes(fm: dict[str, Any]) -> dict[str, Any]:
@@ -3989,8 +3884,9 @@ def _resume_pending_unification(root: Path) -> bool:
     from coordinator_core.baton_assemble import _resolve_held_handoff_for_session
     from coordinator_core.lifecycle_constants import HANDOFF_TERMINAL_DEPLOYMENT
 
+    # The held claims as recorded: following continued_into would swap each stamped parent for its successor.
     primary, additional, _degraded = _resolve_held_handoff_for_session(
-        root, allow_standalone=True
+        root, allow_standalone=True, follow_continued=False
     )
     held_paths = [p for p in ([primary] + list(additional)) if p]
     if not held_paths:

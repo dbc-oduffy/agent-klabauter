@@ -3,8 +3,6 @@ requirements.md and sizing register carry it; an unknown id refuses and the CLI 
 
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 
 import yaml
@@ -35,19 +33,25 @@ def _revise(root: Path, params: dict) -> dict:
     return handler(params, repo_root=root)
 
 
-def _mint_deferred(root: Path) -> tuple[dict, dict]:
-    env = mod.evaluate(real._payload(root, {"ask": "add the widget", "source": "relayed"}))
-    updated = real._assert_rewrite(env, deferred=True)
-    script = Path(updated["scriptPath"])
-    literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
-    params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
+def _mint_deferred(root: Path) -> tuple[str, dict]:
+    """The state the hook leaves when it hands an emit off: the run is minted, its emit has not run."""
+    params: dict = {}
+
+    def held(emit_params: dict, _root: Path) -> dict:
+        params.update(emit_params)
+        raise RuntimeError("emit held for the test")
+
+    mod.evaluate(real._payload(root, {"ask": "add the widget", "source": "relayed"}), emit=held)
     params.pop("_relay_expect", None)
-    return updated, params
+    assert params, "the hook never reached its emit"
+    run_id = run_token.new_ask_run_id()
+    run_token.mint(root, run_id, f"scratch/warp/{run_id}.workflow.mjs", marker=True)
+    params["preminted_run_id"] = run_id
+    return run_id, params
 
 
 def test_revise_before_a_deferred_emit_reaches_requirements_and_the_sizing_register(repo) -> None:
-    _, params = _mint_deferred(repo)
-    run_id = params["preminted_run_id"]
+    run_id, params = _mint_deferred(repo)
     assert run_token.minted_at(repo, run_id) is not None
     assert not (repo / RUN_DIR_ROOT / run_id / rl.RUN_FILE).exists()
     reply = _revise(repo, {"run_id": run_id, "verbatim": EARLY})

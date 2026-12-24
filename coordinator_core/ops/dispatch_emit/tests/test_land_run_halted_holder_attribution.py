@@ -31,7 +31,7 @@ B1 = "x = 1  # halted holder's hunk\n"
 B2 = "x = 2\n"
 HALT_AT = "2026-10-24T01:00:00Z"
 START_AT = "2026-10-24T02:00:00Z"
-STATUS_READ = 1  # the one shared dirty-tree read a halted holder declaring a candidate path costs; attribution itself spawns nothing
+STATUS_READ = 0  # the dirty-tree read a halted holder costs is in-process; attribution itself spawns nothing
 
 
 def _sha(text: str) -> str:
@@ -148,11 +148,12 @@ def test_halted_holder_with_hunks_in_the_path_is_recorded_as_provenance_and_the_
     live_out, live_n, _ = _count_landing(
         monkeypatch, _fresh(tmp_path / "live"), b_landing=_sha(B1), holder="cccccc", b_holder=B0, live=True
     )
-    assert live_out.get("refused") is None, live_out
-    assert live_out.get("committed") is True, live_out
+    # A live peer's path is excluded; it is the run's only product, so the landing reports not landed.
+    assert live_out.get("refused") == "land-not-landed", live_out
+    assert live_out.get("committed") is not True and live_out.get("unlanded_paths") == [PATH], live_out
     assert "cccccc" in str(_prov(live_out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), live_out
     assert n == none_n + STATUS_READ
-    assert n <= live_n + STATUS_READ
+    assert live_n == 0  # nothing of the run's own lands, so not even the post-commit test grep runs
 
 
 def test_halted_declarer_with_no_write_baseline_and_no_kept_work_does_not_hold_the_path(repo, monkeypatch):

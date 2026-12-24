@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.pickup_assemble.apply as pa_apply
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.ops.deliverable_cascade import _drop_source_successors
 from coordinator_core.tests.git_seed import seeded_repo
@@ -34,7 +35,7 @@ _SHIPPED = (
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=15,
+    git_setup.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=15,
                    stdin=subprocess.DEVNULL, **no_console_creationflags())
 
 

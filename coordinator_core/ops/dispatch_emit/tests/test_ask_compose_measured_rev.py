@@ -4,18 +4,36 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
 from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_ENV, MEASURED_REV_OP
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _compose
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
 
 _CHARTER_CLAUSE = "candidate commit, so it is evidence about this run"
 _REFUSED_CLAUSE = "when the measured-rev op refused, that gate measured HEAD, not the change"
+#: Matches the launcher by its file name only: the directory ahead of it is a host path.
+_MEASURED_COMMAND = re.compile(
+    rf"First run `[^`]*?coordinator-invoke(\.exe)?\"? {re.escape(MEASURED_REV_OP)} "
+)
+
+
+@pytest.fixture(autouse=True)
+def _one_literal_per_use_site(monkeypatch):
+    """Compose without hoisting or sharing: either one folds repeated text into a constant, and the counts below
+    would then count definitions instead of legs."""
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    for share in ("_share_body_blocks", "_share_arrow_clones"):
+        monkeypatch.setattr(ask_compose, share, lambda script: script)
+    literal_script_text(monkeypatch)
 
 
 def test_measured_rev_instruction_precedes_the_scoped_test_instruction():
     script = _compose(**_JUDGE_KW)
     # Each verify agent starts with no context, so every leg that runs scoped tests (the review
     # wave's and the remnant re-verify's) carries its own measured-rev instruction.
-    measured = [m.start() for m in re.finditer(re.escape(f"`coordinator-invoke {MEASURED_REV_OP}`"), script)]
+    measured = [m.start() for m in _MEASURED_COMMAND.finditer(script)]
     scoped = [m.start() for m in re.finditer(re.escape("Run the scoped test targets: ["), script)]
     assert len(measured) == len(scoped) >= 1
     previous_scoped = -1
@@ -31,9 +49,11 @@ def test_measured_rev_instruction_precedes_the_scoped_test_instruction():
 
 def test_the_instruction_passes_the_run_id_and_the_manifest_writes():
     script = _compose(**_JUDGE_KW)
-    i = script.index(f"coordinator-invoke {MEASURED_REV_OP}")
-    window = script[i : i + 400]
-    assert "_runId" in window and "_manifest.review_declared_paths" in window
+    commands = [m.start() for m in _MEASURED_COMMAND.finditer(script)]
+    assert commands
+    for i in commands:
+        window = script[i : i + 400]
+        assert "_runId" in window and "_manifest.review_declared_paths" in window
 
 
 def test_the_ledger_charter_carries_the_measured_gate_clause():

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -33,6 +34,7 @@ from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 from coordinator_core.ops.dispatch_emit import landing_retest
+from coordinator_core.ops.dispatch_emit.halt_remedy_class import PACK_READ_STALL_HALT_KIND
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests
 from coordinator_core.ops.dispatch_emit import red_attribution
 from coordinator_core.ops.dispatch_emit import retest_head_baseline
@@ -1030,23 +1032,28 @@ CO_TENANT_OWNER_KEY = "co_tenant_owner"
 
 
 def _co_tenant_owners(root: Path, run_id: str, ids: Sequence[str]) -> dict[str, Optional[str]]:
-    """``{id: live co-tenant run id or None}``: per distinct test file of ``ids`` the live run holding that file
-    uncommitted (``co_tenant_owner.owner_of``), else the first run ``peer_hunk_runs`` names, else None.
+    """``{id: co-tenant run id or None}``: per distinct test file of ``ids`` the live run holding that file
+    uncommitted (``co_tenant_owner.owner_of``), else None when ``run_id`` owns the file whole, else the first
+    run ``peer_hunk_runs`` names that is live or whose recorded hunks are still in the file, else None.
     An unreadable run record reads None."""
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, hunk_provenance
 
     by_file: dict[str, Optional[str]] = {}
-    for test_id in ids:
-        rel = test_id.split("::")[0]
-        if rel in by_file:
-            continue
-        try:
-            owner = co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id")
-            if owner is None:
-                owner = next(iter(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id)), None)
-        except (OSError, ValueError):
-            owner = None
-        by_file[rel] = owner
+    # one scope for every file, unless the caller already holds one: a nested scope would shadow it
+    with nullcontext() if call_io_scope.scope_open() else call_io_scope.call_io_scope():
+        for test_id in ids:
+            rel = test_id.split("::")[0]
+            if rel in by_file:
+                continue
+            try:
+                owner = co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id")
+                if owner is None and not hunk_provenance.owned_whole(root, run_id, rel):
+                    named = co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id)
+                    owner = next((r for r in named if hunk_provenance._still_holds_hunks(root, r, rel)), None)
+            except (OSError, ValueError):
+                owner = None
+            by_file[rel] = owner
     return {i: by_file[i.split("::")[0]] for i in ids}
 
 
@@ -1280,18 +1287,26 @@ def _finalise_from_log(path: Path, record: dict, root: Path, run_id: str, params
         covered, covered_source = _covered_set(root, run_id, params, covering_dirty_paths, [t.split("::")[0] for t in tests])
     except RuntimeError:
         return None
+    try:
+        started = datetime.fromisoformat(str(record.get("at"))).timestamp()
+    except ValueError:
+        started = None
     out = {
         "run_id": run_id, "head": head_sha(root), "tests": tests,
-        "covered": landing_retest.landing_fingerprint(root, covered), "covered_source": covered_source,
+        "covered": _covered_at(root, covered, started if status == "fail" else None),
+        "covered_source": covered_source,
         "status": status, "at": datetime.now(timezone.utc).isoformat(), "log": str(log),
         "finalised_by": "poll",
     }
+    if started is not None:
+        out["measured_at"] = str(record["at"])
     if reason:
         out["reason"] = reason
     if status == "error" and (ran == 0 or ran is not None and reason.endswith("(test_infra_failure)")):
         from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
         out[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = cov.ZERO_RUN_TEST_INFRA
+    _stamp_pack_stall(out, log)
     if status == "fail":
         out[landing_retest.FAILED_TESTS_PARAM] = ids
         out.update(_classify_reds(root, run_id, params, log, ids))
@@ -1480,15 +1495,36 @@ def _stamp_path_fault(record: dict, log: Path, log_used: bool, codes: list) -> N
         record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = landing_targeted_tests.ZERO_RUN_ENGINE_PATH_FAULT
 
 
+def _stamp_pack_stall(record: dict, log: Path) -> None:
+    """Retype a record whose ``log`` completed no test and raised a pack read deadline as
+    ``pack-read-stall``; only an untyped, ``test_infra_failure`` or collection cause is replaced."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    if record.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY) not in (
+        None, cov.ZERO_RUN_TEST_INFRA, landing_targeted_tests.ZERO_RUN_COLLECTION,
+    ):
+        return
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    if not cov.completed_a_test(text) and cov.zero_run_cause(text) == PACK_READ_STALL_HALT_KIND:
+        record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = PACK_READ_STALL_HALT_KIND
+
+
 def _stamp_session_facts(record: dict, log: Path, log_used: bool, codes: list, cwd: Optional[Path] = None) -> None:
     """Stamp the launched ``argv``; type an INFRA_EXITS pass; and, when a pytest session of ``log`` finished
     (exit 1) having completed no test and reported only setup errors, ``zero_run_cause`` ``test_infra_failure``
-    plus the first setup error's text as ``first_setup_error`` (and as ``reason`` when the record has none)."""
+    plus the first setup error's text as ``first_setup_error`` (and as ``reason`` when the record has none).
+    A pack read deadline types the pass ``pack-read-stall`` instead."""
     record["argv"] = list(_LAUNCHED_ARGV)
     if cwd is not None:
         _stamp_infra_exits(record, codes, cwd)
     _stamp_path_fault(record, log, log_used, codes)
-    if not (log_used and 1 in codes) or record.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY):
+    if not log_used:
+        return
+    if 1 not in codes or record.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY):
+        _stamp_pack_stall(record, log)
         return
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
@@ -1497,15 +1533,18 @@ def _stamp_session_facts(record: dict, log: Path, log_used: bool, codes: list, c
     except OSError:
         return
     infra = cov.infra_setup_error(text)
-    if infra:
+    if not infra:
+        _stamp_pack_stall(record, log)
+    else:
         record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = cov.ZERO_RUN_TEST_INFRA
+        _stamp_pack_stall(record, log)
         record["first_setup_error"] = infra
-        record.setdefault("reason", f"ran zero tests ({cov.ZERO_RUN_TEST_INFRA}): {infra}")
+        record.setdefault("reason", f"ran zero tests ({record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY]}): {infra}")
 
 
 def _is_zero_test_infra(pass_result: "tuple[str, str, list, bool]", log: Path, cwd: Path) -> bool:
-    """True when ``pass_result`` would be recorded with ``zero_run_cause`` ``test_infra_failure`` (the record's own
-    typing, so the retry and the record never disagree)."""
+    """True when ``pass_result`` would be recorded with ``zero_run_cause`` ``test_infra_failure`` or
+    ``pack-read-stall`` (the record's own typing, so the retry and the record never disagree)."""
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     status, _reason, codes, log_used = pass_result
@@ -1514,7 +1553,7 @@ def _is_zero_test_infra(pass_result: "tuple[str, str, list, bool]", log: Path, c
     if cause:
         probe[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = cause
     _stamp_session_facts(probe, log, log_used, codes, cwd)
-    return probe.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY) == cov.ZERO_RUN_TEST_INFRA
+    return probe.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY) in (cov.ZERO_RUN_TEST_INFRA, PACK_READ_STALL_HALT_KIND)
 
 
 def _is_deterministic_usage_error(root: Path, log: Path) -> bool:
@@ -1747,25 +1786,6 @@ def _landing_paths(root: Path, run_id: str, params: dict) -> tuple[list[str], st
         return list(run_write_set(root, run_id, "")), "run_write_set"
     except (ValueError, OSError):
         return [], "run_write_set"
-
-
-def _measure(run, root: Path, ids: Sequence[str], log: Path, deadline: float) -> Optional[tuple[set[str], set[str]]]:
-    """``(present, failed)``: of ``ids``, the ones ``--collect-only`` finds under ``root`` and the ones
-    red there. An id absent under ``root`` is in neither. None (unmeasured) when a collection or run is
-    broken or ran fewer tests than it named. Called by ``reverify_delivery._base_export_measure``."""
-    files = list(dict.fromkeys(f for f in (i.split("::")[0] for i in ids) if (root / f).is_file()))
-    if not files:
-        return set(), set()
-    collected = _collect_ids(run, root, files, log.with_suffix(".collect.log"), deadline)
-    if isinstance(collected, str) or collected[1]:
-        return None
-    present = [i for i in dict.fromkeys(ids) if i in collected[0]]
-    if not present:
-        return set(), set()
-    status, _, codes, used = _run_pass(run, root, present, log, deadline)
-    if status not in ("pass", "fail") or not used or (_ran_total(log) or 0) < len(present):
-        return None
-    return set(present), (set(_failed_node_ids(log, root)) & set(present)) if 1 in codes else set()
 
 
 def _names_own_path(log: Path, nodes: Sequence[str], write_set: Sequence[str]) -> set[str]:
@@ -2090,10 +2110,28 @@ def main(
     return code
 
 
+def _covered_at(root: Path, paths: Sequence[str], started: Optional[float]) -> dict[str, str]:
+    """``landing_fingerprint`` of ``paths``, except that a file written after ``started`` (epoch seconds) gets a
+    value no content hashes to: the run did not measure it, so the record must not read as fresh."""
+    out = landing_retest.landing_fingerprint(root, paths)
+    if started is None:
+        return out
+    for key in out:
+        if key.startswith(("state/", ".coordinator-local/", "docs/plans/")):
+            continue
+        try:
+            if (root / key).stat().st_mtime > started:
+                out[key] = "written-during-retest"
+        except OSError:
+            continue
+    return out
+
+
 def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note, run, dirty, head_sha) -> int:
     """The detached child's work: run ``tests`` in the working tree and write the terminal record. The
     ``--isolated-export`` flag is accepted and ignored."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
     status, reason, codes, log_used = _run_pass_retrying(
         run, root, tests, log_path, time.monotonic() + RETEST_CHILD_TIMEOUT_SECS, _row_marker(params),
     )
@@ -2112,10 +2150,11 @@ def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note
         "run_id": run_id,
         "head": head_sha(root),
         "tests": tests,
-        "covered": landing_retest.landing_fingerprint(root, covered_paths),
+        "covered": _covered_at(root, covered_paths, started if status == "fail" else None),
         "covered_source": covered_source,
         "status": status,
         "at": datetime.now(timezone.utc).isoformat(),
+        "measured_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
     }
     if reason:
         record["reason"] = reason

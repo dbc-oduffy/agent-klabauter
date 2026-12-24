@@ -33,6 +33,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.git import git_state
 from coordinator_core.ops.ceremony import git_native
@@ -95,7 +96,7 @@ def test_unspliceable_receiver_index_costs_no_spawn_and_is_left_byte_identical(
         )
 
     assert result["exit_code"] == 0, result
-    assert len(spawns) == _budget()["green_path"], [s.origin for s in spawns]
+    assert len(spawns) == _budget()["receiver_index_unspliceable"], [s.origin for s in spawns]
     assert (receiver_repo / ".git" / "index").read_bytes() == index_before
 
 
@@ -132,7 +133,7 @@ def test_unreadable_base_tree_refusal_costs_no_spawn(tmp_path: Path, monkeypatch
     ]
     assert inbox_files == []
 
-    assert len(spawns) == _budget()["green_path"], [s.origin for s in spawns]
+    assert len(spawns) == _budget()["head_spine_unreadable_refused"], [s.origin for s in spawns]
 
 
 def test_receiver_signing_enabled_spawn_count_matches_budget_and_reaches_write_signed_commit_object(
@@ -140,7 +141,7 @@ def test_receiver_signing_enabled_spawn_count_matches_budget_and_reaches_write_s
 ) -> None:
     sender_repo = _make_sender_git_repo(tmp_path)
     receiver_repo = _make_receiver_git_repo(tmp_path)
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "true"],
         cwd=str(receiver_repo), check=True, capture_output=True,
         **no_console_creationflags(),

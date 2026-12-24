@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_wave_barrier import _script
 from coordinator_core.testing.git_write import write_seen_by_git
 from pathlib import Path
@@ -15,6 +16,13 @@ CARRY = "(_sizingRel && !_sizingCarried ? [_sizingRel] : [])"
 PATHS_LINE = "const paths = [...new Set([..._carried, ...done].flatMap((i) => _landed[i].paths).concat(_carryPaths))];"
 LANDED_LINE = "if (_carryPaths.length && !_carryPaths.some((p) => _withheld.has(p))) { _sizingCarried = true; }"
 PLAIN_PATHS = "const paths = [...new Set([..._carried, ...done].flatMap((i) => _landed[i].paths))];"
+
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Composed scripts stay formatted text, as the tests below read their anchors out of it."""
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
 
 
 def _checkpoint(**kw) -> str:
@@ -54,7 +62,7 @@ def test_checkpoint_route_lands_untracked_sizing_with_the_rows(tmp_path: Path, s
     from coordinator_core.ops.ceremony import commit_v2
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout

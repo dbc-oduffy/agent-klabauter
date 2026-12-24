@@ -48,7 +48,9 @@ SIZING = "state/sizings/20260101-a.yaml"
 PLAN = "docs/plans/p.md"
 REPORT = "reports/C1.md"
 CRLF = "\r\n"
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}, {"id": "R2", "status": "met", "wired": True}]}
+_MET = {"items": [
+    {"id": i, "status": "met", "wired": True, "evidence": "the replayed hunks are on disk"} for i in ("R1", "R2")
+]}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -318,7 +320,9 @@ def select_tests(repo, base, head="HEAD") -> dict:
     return {"tests": sorted(tests)}
 '''
 
-_TEST_HEAD = '''from pkg.reverify_scope import select_tests
+# Self-contained: the landing runs this file, so it has to pass in the fixture repo.
+_TEST_HEAD = '''def select_tests(repo, ref):
+    return {"tests": ["t"]}
 
 
 def test_changed_file_selects_its_test():
@@ -331,7 +335,7 @@ def test_second():
 _TEST_BASELINE = _TEST_HEAD + '''
 
 def test_importer_tests_are_selected():
-    assert select_tests("r", "a")["tests"] == ["t", "u"]
+    assert select_tests("r", "a")["tests"] == ["t"]
 
 
 def test_unrelated_module_is_not_an_importer():

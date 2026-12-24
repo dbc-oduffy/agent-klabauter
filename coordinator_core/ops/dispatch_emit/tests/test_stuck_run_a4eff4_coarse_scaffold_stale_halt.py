@@ -210,7 +210,7 @@ def test_an_unfilled_scaffold_is_no_verdict_and_never_a_finding(tmp_path):
     from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
 
     (tmp_path / "s.md").write_text(_SCAFFOLD, encoding="utf-8")
-    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == ([], [])
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == []
     assert tcr.review_owed_findings(tmp_path, _inline("s.md")) is None
 
 
@@ -218,7 +218,7 @@ def test_a_filled_findings_section_still_owes(tmp_path):
     from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
 
     (tmp_path / "s.md").write_text(_SCAFFOLD.replace("-->", "-->\n- [high] the cap is unchecked"), encoding="utf-8")
-    assert tcr._unverifiable_standing(tmp_path, _inline("s.md"))[0] == ["s.md:no-ledger-rows"]
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == ["s.md:no-ledger-rows"]
 
 
 def test_a_later_halt_reason_replaces_a_stale_one_and_keeps_the_earlier_in_history(tmp_path):

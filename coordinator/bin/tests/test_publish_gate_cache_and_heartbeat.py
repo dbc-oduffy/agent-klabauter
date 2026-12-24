@@ -6,6 +6,7 @@ import io
 import sys
 import types
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -162,8 +163,8 @@ def _live_gate_run(tmp_path, monkeypatch, changed, hits, as_kwarg=False):
     src.mkdir(exist_ok=True)
     for name in ("a.py", "b.py"):
         (src / name).write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(src), "add", "-A"], check=True)
+    git_setup.run(["git", "-C", str(src), "init", "-q"], check=True)
+    git_setup.run(["git", "-C", str(src), "add", "-A"], check=True)
     target, state = _stamped_target(tmp_path, monkeypatch)
     target.source_dir, target.allowlist = src, ""
     scanned: "list[list[str]]" = []
@@ -219,11 +220,11 @@ def test_the_gate_file_list_comes_from_the_index_not_a_walk(tmp_path):
 
     src = tmp_path / "src"
     src.mkdir()
-    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    git_setup.run(["git", "init", "-q", str(src)], check=True)
     (src / "a.py").write_text("x = 1\n", encoding="utf-8")
     (src / "scratch").mkdir()
     (src / "scratch" / "big.py").write_text("y = 2\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(src), "add", "a.py"], check=True)
+    git_setup.run(["git", "-C", str(src), "add", "a.py"], check=True)
     rkl = types.SimpleNamespace(list_files=lambda _d: (_ for _ in ()).throw(AssertionError("walked")))
     files = publish._row_payload_files(types.SimpleNamespace(source_dir=src, allowlist=""), rkl)
     assert [rel for rel, _ in files] == ["a.py"]

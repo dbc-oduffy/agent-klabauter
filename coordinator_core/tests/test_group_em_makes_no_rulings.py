@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import group_em_autofire as gea
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import _major_finding_answer as mfa
 from coordinator_core.ops import plan_signoff as signoff
 from coordinator_core.win_portability import no_console_creationflags
@@ -58,7 +59,7 @@ PLAN_REL = "docs/plans/p.md"
 @pytest.fixture
 def plan_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # The signoff write takes its lock under the git common dir, so the root must be a repo.
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True, **no_console_creationflags())
     (tmp_path / "docs/plans").mkdir(parents=True)
     (tmp_path / PLAN_REL).write_text(PLAN, encoding="utf-8")
     monkeypatch.setattr(signoff, "main_worktree_root", lambda r: r)

@@ -6,6 +6,7 @@ import types
 import pytest
 
 from coordinator_core import cli_entry
+from coordinator_core.testing import git_setup
 from coordinator_core.session.declared_writes import (
     active_declarations,
     collecting,
@@ -315,10 +316,10 @@ def test_bounded_batch_of_ceiling_minus_five_files_leaves_every_touch_event(monk
     from coordinator_core.win_portability import no_console_passthrough_kwargs
 
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", *args], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     monkeypatch.setenv("CLAUDE_SESSION_ID", "sid-declared-bound")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)

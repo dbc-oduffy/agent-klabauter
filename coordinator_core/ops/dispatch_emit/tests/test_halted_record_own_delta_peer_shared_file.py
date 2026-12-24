@@ -6,9 +6,11 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, own_edit_journal
+from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, halted_record_commit, own_edit_journal
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.tests.test_halted_record_withhold_own_delta import (  # noqa: F401
+    RECORD,
+    RUN,
     SHARED,
     _blob,
     _halted_run,
@@ -37,6 +39,13 @@ def _peer_claims(root, monkeypatch, old: str, new: str) -> None:
     monkeypatch.setattr(halt_pauses, "paused_runs", lambda root: {})
 
 
+def _record_declared(root) -> None:
+    """Record SHARED as one of the run's declared writes, as the halt commit does."""
+    halted_record_commit._record_withheld_own_delta(
+        root, RECORD, {SHARED: "halt-record-only"}, [], RUN, declared=[SHARED],
+    )
+
+
 def _halted_with_base(root, tree: bytes) -> None:
     _halted_run(root, pre=_text({}), tree=tree)
     _record_base_at_head(root)
@@ -46,7 +55,7 @@ def test_a_claimed_peer_hunk_in_the_same_file_is_subtracted_by_the_base_diff(rep
     _halted_with_base(repo, _text({2: "OWN", 8: "PEERTEXT"}))
     _peer_claims(repo, monkeypatch, "line8", "PEERTEXT")
 
-    _record_directly(repo)
+    _record_declared(repo)
 
     doc = _recorded(repo)
     assert "unlandable" not in doc

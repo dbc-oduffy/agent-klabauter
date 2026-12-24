@@ -5,6 +5,8 @@ deliveries.jsonl (relay and mirror legs), codex-outcomes.jsonl (router Codex edg
 files. Remote outcomes supersede local router acceptance; `seen` comes only from a
 receiver-written receipt (a seen.jsonl row or a Muse in-model custody file).
 """
+
+from __future__ import annotations
 import json
 import os
 import time

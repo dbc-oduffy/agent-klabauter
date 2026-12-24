@@ -11,6 +11,7 @@ from pathlib import Path
 import coordinator_core.ops.review_freeze_diff as review_freeze_diff
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops.review_freeze_diff import FreezeGitError, _freeze_diff_worktree, freeze_diff
+from coordinator_core.testing import git_setup
 import pytest
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -19,7 +20,7 @@ _WINDOWS_CMDLINE_CAP = 32767
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _repo_with_paths(tmp_path: Path, count: int) -> tuple[Path, str, list[str]]:
@@ -36,7 +37,7 @@ def _repo_with_paths(tmp_path: Path, count: int) -> tuple[Path, str, list[str]]:
         (repo / p).write_text("v1\n", encoding="utf-8", newline="\n")
     _git(["add", "-A"], repo)
     _git(["commit", "-qm", "base"], repo)
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     for p in paths:
         (repo / p).write_text("v2\n", encoding="utf-8", newline="\n")
     return repo, base, paths

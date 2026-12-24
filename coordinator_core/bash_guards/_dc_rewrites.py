@@ -298,28 +298,51 @@ def check_grep_via_bash_rewrite(
 def _heredoc_target_outside_any_session_repo(
     target: str, payload: Optional[Dict[str, Any]]
 ) -> bool:
-    """True when ``target`` has no enclosing git repo, or its enclosing repo
-    is the user's home directory (a dotfiles-style repo no session commits
-    to). Pure filesystem walk, no git spawn; fails open (False) on any error
-    so the advisory still fires."""
+    """True when ``target`` is not known to be a path this session's commit could
+    take: it holds an unresolved variable or substitution, has no enclosing git
+    repo, sits in the home-directory repo or outside the cwd's repo, or is under
+    a repo scratch directory. Pure filesystem walk, no git spawn; fails open
+    (False) on any error so the advisory still fires."""
     try:
         t = os.path.expanduser(target)
-        if not t or any(c in t for c in "$`*?"):
+        if "$" in t or "`" in t:
+            return True
+        if not t or any(c in t for c in "*?"):
             return False
         cwd = (payload or {}).get("cwd") if isinstance(payload, dict) else None
         base = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
         path = os.path.realpath(t if os.path.isabs(t) else os.path.join(base, t))
-        home = os.path.realpath(os.path.expanduser("~"))
-        cur = os.path.dirname(path)
-        while True:
-            if os.path.exists(os.path.join(cur, ".git")):
-                return cur == home
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                return True
-            cur = parent
+        repo = _enclosing_git_root(os.path.dirname(path))
+        if repo is None or repo == os.path.realpath(os.path.expanduser("~")):
+            return True
+        session = _enclosing_git_root(os.path.realpath(base)) if cwd else None
+        if session is not None and not _paths_match_prefix(session, path):
+            return True
+        return _heredoc_write_target_is_scratch(path)
     except Exception:  # noqa: BLE001 -- fail open: keep the advisory
         return False
+
+
+def _enclosing_git_root(directory: str) -> Optional[str]:
+    """The nearest ancestor of ``directory`` (itself included) holding ``.git``, else None."""
+    cur = directory
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _heredoc_cd_prefix(intro: str) -> str:
+    """The directory the plain ``cd DIR`` segments of ``intro`` move to, relative to the cwd
+    unless one is absolute; "" when there are none."""
+    prefix = ""
+    for tokens, _ in _bt_segments_from_tokens_with_pipe_flag(_bt_tokenize_full_command(intro) or []):
+        if len(tokens) == 2 and tokens[0] == "cd":
+            prefix = os.path.join(prefix, os.path.expanduser(tokens[1]))
+    return prefix
 
 
 def check_cat_heredoc_write_advise(
@@ -364,7 +387,8 @@ def check_cat_heredoc_write_advise(
     if redir_idx + 1 >= len(seg_tokens):
         return None
     target = seg_tokens[redir_idx + 1]
-    if _heredoc_target_outside_any_session_repo(target, payload):
+    placed = os.path.join(_heredoc_cd_prefix(intro), os.path.expanduser(target))
+    if _heredoc_target_outside_any_session_repo(placed, payload):
         return None
     _cat_note = operator_override_note(
         "COORDINATOR_ALLOW_CAT_HEREDOC", payload=payload, git_root=git_root
@@ -427,30 +451,36 @@ _HEREDOC_SCRATCH_ROOT_MARKERS = ("/appdata/local/temp/claude/",)
 
 def _heredoc_write_target_is_scratch(abs_path: str) -> bool:
     """True if `abs_path` (already absolute, forward-slash-normalized by the
-    caller) resolves under a scratch/temp root: the coordinator scratchpad
-    shape, or the live ``$TEMP``/``$TMP``/``%TEMP%``/``%TMP%`` env var's own
-    directory. Env vars are read fresh per call (never cached at module
-    scope) for the same reason `_override` reads fresh -- a test that
-    monkeypatches ``os.environ`` must see it take effect on the very next
-    call, not a stale import-time snapshot.
+    caller) resolves under a scratch/temp root: a ``scratch``/``scratchpad``
+    directory inside its repo, a root-level ``scratch_*`` entry or
+    ``scratch-hold/``, the repo's ``.coordinator-local`` (except the tracked
+    ``memo-outbox``), the coordinator scratchpad shape, or the live
+    ``$TEMP``/``$TMP``/``%TEMP%``/``%TMP%`` env var's own directory. Env
+    vars are read fresh per call, never cached at module scope.
 
-    Deliberately does NOT treat a bare ``/tmp`` literal as scratch on its
-    own: this function's sole production caller
-    (`check_heredoc_repo_write_advise`) only reaches it AFTER confirming
-    `candidate` already resolves inside `git_root` via `_paths_match_prefix`
-    -- so a bare-/tmp check here was never distinguishing "scratch write
-    outside the repo" from "the repo checkout itself lives under /tmp"
-    (a real pytest `tmp_path` fixture, or a real cloud-container checkout),
-    and always misfired in the latter case, permanently silencing a real
-    in-repo write advisory. TF-20260923-bb-081."""
+    Neither a bare ``/tmp`` literal nor a ``$TEMP``/``$TMP`` directory that
+    holds the whole repo is scratch on its own: a repo checkout can itself
+    live there, and its writes must still be advised."""
     norm = abs_path.replace("\\", "/").lower()
     if any(marker in norm for marker in _HEREDOC_SCRATCH_ROOT_MARKERS):
         return True
+    repo = _enclosing_git_root(os.path.dirname(abs_path))
+    if repo is not None:
+        parts = os.path.relpath(abs_path, repo).replace("\\", "/").split("/")
+        dirs = parts[:-1]
+        if "scratch" in dirs or "scratchpad" in dirs:
+            return True
+        if parts[0].startswith("scratch_") or dirs[:1] == ["scratch-hold"]:
+            return True
+        if dirs[:1] == [".coordinator-local"] and dirs[1:2] != ["memo-outbox"]:
+            return True
     for env_var in ("TEMP", "TMP"):
         val = os.environ.get(env_var)
         if not val:
             continue
         val_norm = os.path.normcase(os.path.normpath(val))
+        if repo is not None and _paths_match_prefix(val_norm, repo):
+            continue
         if _paths_match_prefix(val_norm, abs_path):
             return True
     return False
@@ -591,6 +621,7 @@ def check_heredoc_repo_write_advise(
     if not bodies:
         return None
     git_root_abs = os.path.normpath(git_root)
+    cd_prefix = _heredoc_cd_prefix(cmd.partition("<<")[0])
     for body_lines in bodies:
         body = "\n".join(body_lines)
         for m in _HEREDOC_WRITE_TARGET_RE.finditer(body):
@@ -605,8 +636,8 @@ def check_heredoc_repo_write_advise(
                 q_idx = m.start("q2")
             if not path:
                 continue
-            if "{" in path or "%" in path:
-                continue  # likely an interpolation placeholder, not a literal
+            if any(c in path for c in "{%$`"):
+                continue  # a placeholder or unresolved shell expansion, not a literal
             # Reject an f-string/raw/byte-prefixed quote -- the character(s)
             # immediately before the opening quote, if they look like a
             # Python string-prefix letter run, mean `path` is a template,
@@ -619,7 +650,9 @@ def check_heredoc_repo_write_advise(
             if os.path.isabs(target) or re.match(r"^[A-Za-z]:/", target):
                 candidate = os.path.normpath(target)
             else:
-                candidate = os.path.normpath(os.path.join(git_root_abs, target))
+                if "$" in cd_prefix or "`" in cd_prefix:
+                    continue  # the directory is unknown
+                candidate = os.path.normpath(os.path.join(git_root_abs, cd_prefix, target))
             if not _paths_match_prefix(git_root_abs, candidate):
                 continue  # outside git_root -- stay silent
             rel = os.path.relpath(candidate, git_root_abs).replace("\\", "/")

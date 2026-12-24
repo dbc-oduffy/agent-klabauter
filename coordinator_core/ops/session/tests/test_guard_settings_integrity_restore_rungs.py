@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.session import guard_settings_integrity as _gsi
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.session.guard_settings_integrity import (
     evaluate_settings_integrity,
 )
@@ -175,7 +176,7 @@ def test_snapshot_beats_known_good_backup(tmp_path, monkeypatch):
 
 
 def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

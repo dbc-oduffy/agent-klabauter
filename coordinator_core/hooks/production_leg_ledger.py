@@ -104,6 +104,24 @@ class RecordedDivergence:
 
 RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
     RecordedDivergence(
+        leg="guard-runaway-spawn",
+        event="PreToolUse",
+        tool_regex="Bash",
+        marker="OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 ",
+        native_marker=None,
+        reason="The production-only leg adds missing thread caps to a python launch; it gates the engine's own spawns, so no op hosts it.",
+        rewrites=((r"^(?:(?:OMP|MKL|OPENBLAS|NUMEXPR)_NUM_THREADS=4 |VECLIB_MAXIMUM_THREADS=4 )+", ""),),
+    ),
+    RecordedDivergence(
+        leg="guard-runaway-spawn",
+        event="PreToolUse",
+        tool_regex="PowerShell",
+        marker="$env:OMP_NUM_THREADS='4'; ",
+        native_marker=None,
+        reason="The production-only leg adds missing thread caps to a python launch; it gates the engine's own spawns, so no op hosts it.",
+        rewrites=((r"\$env:(?:(?:OMP|MKL|OPENBLAS|NUMEXPR)_NUM_THREADS|VECLIB_MAXIMUM_THREADS)='4'; ", ""),),
+    ),
+    RecordedDivergence(
         leg="guard-home-root-write",
         event="PreToolUse",
         tool_regex="Write|Edit|MultiEdit|NotebookEdit",

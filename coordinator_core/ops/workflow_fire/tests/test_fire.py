@@ -36,6 +36,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.testing import git_setup
 
 
 class _FakeCompletedProcess:
@@ -80,18 +81,18 @@ def repo(tmp_path, monkeypatch):
     # placement depends on `sessions_dir()` -> `git --git-common-dir`
     # resolving correctly, which a hand-built `.git` directory would not
     # exercise faithfully.
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(repo_dir)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     _cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"],
         check=True,
         creationflags=_cnw,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.name", "test"],
         check=True,
         creationflags=_cnw,
@@ -991,7 +992,7 @@ def _patch_content_root(monkeypatch, root):
 
 
 def test_native_plugin_dir_resolves_the_private_authoring_tree(tmp_path, monkeypatch):
-    root = tmp_path / "DoE-claude"
+    root = tmp_path / "coordinator-content-repo"
     (root / "coordinator").mkdir(parents=True)
     _patch_content_root(monkeypatch, root)
     assert fire._native_plugin_dir() == str(root / "coordinator")

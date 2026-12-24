@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Refuse a session close that leaves residue this session owns or wrote in the tree.
 
 Default invocation: ``close-residue-check.py`` from the repo (cwd), session id from
@@ -167,7 +168,7 @@ def engine_census(repo: Path, session_id: str, peer_claimed: set[str] | frozense
         snap = close_residue.snapshot(repo, session_id)
         return close_residue.owned_uncommitted_payload(repo, snap, peer_claimed=peer_claimed)
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
-        return {"verdict": "unreadable", "reason": f"census unavailable: {type(exc).__name__}: {exc}"}
+        return {"verdict": "unreadable", "reason": f"census unavailable: {type(exc).__name__}"}
 
 
 def start_floor(repo: Path, session_id: str) -> float | None:

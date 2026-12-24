@@ -29,7 +29,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 from time import monotonic as _monotonic
-from typing import Any
+from typing import Any, TextIO
 
 HERE = Path(__file__).resolve().parent
 # Codex handler timeouts are 10s (PreToolUse) and 3s (other events) in unimatrix-install.py; answer below them.
@@ -441,7 +441,7 @@ def respond(message: dict, engine_root: str | None) -> dict | None:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
-def serve(stdin, stdout, engine_root: str | None) -> None:
+def serve(stdin: TextIO, stdout: TextIO, engine_root: str | None) -> None:
     for line in stdin:
         line = line.strip()
         if not line:
@@ -495,4 +495,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: unimatrix-codex-hook-mcp.py [-h] [--engine-root PATH]\nCodex hook MCP server over stdio")
+        sys.exit(0)
     sys.exit(main())

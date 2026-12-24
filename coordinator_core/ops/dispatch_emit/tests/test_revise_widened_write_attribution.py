@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import in_run_widen, land_run, run_write_prints
+from coordinator_core.ops.dispatch_emit import in_run_widen, land_run, own_edit_journal, run_write_prints
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_subject_rows_declared_writes_land import (  # noqa: F401
     CODE_THREE,
     RUN,
@@ -31,15 +31,22 @@ def _widen(root: Path, rel: str = CODE_THREE) -> Path:
     return run_dir
 
 
+def _own_write(root: Path, text: str, rel: str = CODE_THREE) -> None:
+    """The run's own write of `rel`: the bytes, the own-edit journal entry and the write print."""
+    old = (root / rel).read_text(encoding="utf-8")
+    _write(root, rel, text)
+    own_edit_journal.append(record_dir(root, RUN), rel, "write", old, text, run_id=RUN)
+    run_write_prints.record(root, RUN, [rel])
+
+
 def test_a_widened_write_with_attributed_bytes_lands_with_the_commit(repo, monkeypatch):
     _widen(repo)
-    _write(repo, CODE_THREE, "c = 100\n")
-    run_write_prints.record(repo, RUN, [CODE_THREE])
+    _own_write(repo, "c = 100\n")
 
     out = _land(repo, checkpoint=False, held="", monkeypatch=monkeypatch)
 
     assert out["committed"] is True, out
-    assert CODE_THREE in _git(repo, "show", "--name-only", "--format=", "HEAD").split(), out
+    assert CODE_THREE in _git(repo, "show", "--name-only", "--format=", out["sha"]).split(), out
     assert not _dirty(repo, CODE_THREE), out
 
 
@@ -59,7 +66,7 @@ def test_a_widened_write_with_no_attributed_bytes_is_an_advisory_naming_the_path
     assert _dirty(repo, CODE_THREE)
 
 
-def test_a_widened_write_overwritten_after_its_print_is_unattributed(repo, monkeypatch):
+def test_a_widened_write_printed_but_not_journaled_is_never_landed(repo, monkeypatch):
     _widen(repo)
     _write(repo, CODE_THREE, "c = 100\n")
     run_write_prints.record(repo, RUN, [CODE_THREE])
@@ -67,7 +74,10 @@ def test_a_widened_write_overwritten_after_its_print_is_unattributed(repo, monke
 
     out = _land(repo, checkpoint=False, held="", monkeypatch=monkeypatch)
 
-    assert (out.get("declared_write_unattributed") or {}).get("paths") == [CODE_THREE], out
+    assert out["committed"] is True, out
+    assert CODE_THREE not in _git(repo, "show", "--name-only", "--format=", "HEAD").split(), out
+    assert CODE_THREE in (out.get("withheld") or {}), out
+    assert _dirty(repo, CODE_THREE)
 
 
 def test_the_declared_write_advisory_never_denies_a_land():

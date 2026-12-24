@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import runtime_ignore_apply as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.install.runtime_ignore_apply import HEADER, apply_runtime_ignore
 from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_READERS
 from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
@@ -20,7 +21,7 @@ BLOCK = "\n".join(mod._state_warp_block_lines())
 
 
 def _git(root: Path, *args: str, check: bool = True) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=check, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

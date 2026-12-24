@@ -46,6 +46,9 @@ _BACKTICKED = re.compile(r"`([^`]+)`")
 _PYTEST = re.compile(r"\b(?:python3?\s+-m\s+)?pytest\b|\bpython3?\s+-m\s+pytest\b", re.IGNORECASE)
 _TEST_PATH = re.compile(r"(?<![\w.\-])(?:[\w.\-]+/)*(?:tests?/[\w.\-/]*|test_[\w.\-]+\.py)")
 
+# A backticked span still holding a `<placeholder>` is the template, not a wiring name.
+_PLACEHOLDER_SPAN = re.compile(r"`[^`]*<[^<>`]+>[^`]*`")
+
 _TEMPLATE = (
     "name the entry point and the check, e.g. "
     "'`coordinator-invoke <op>` <does X>; `python -m pytest <test file>` passes'"
@@ -99,6 +102,7 @@ def wiring_clause_refusal(statement: object) -> Optional[str]:
     exit-criterion refusals so remediable-wording consumers keep parsing it.
     """
     text = " ".join(str(statement or "").split())
+    text = _PLACEHOLDER_SPAN.sub("", text)
     missing = []
     if not _entry_point(text):
         missing.append("wiring path (`coordinator-invoke <op>`, an op name, a CLI path or a backticked command)")

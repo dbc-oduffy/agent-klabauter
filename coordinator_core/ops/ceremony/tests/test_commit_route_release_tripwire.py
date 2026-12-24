@@ -591,7 +591,7 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "release",
         "confirmed": True,
     },
-    "ops/ceremony/close_background.py::_close_commit": {
+    "ops/ceremony/close_background.py::_land_close_commit": {
         "reason": "ineligible: lands only the paths the close legs wrote, none of which the session claims; the landing's own claims are released once by close_background._release_landed_claims",
         "confirmed": True,
     },
@@ -1008,6 +1008,126 @@ ALLOWLIST: dict[str, dict[str, object]] = {
     },
     "ops/fleet/_receiver_materialize.py::materialize_memo": {
         "reason": "ineligible: commits a delivered memo into the receiver repo, never the sending session's own worktree -- no session claims exist there to release",
+        "confirmed": True,
+    },
+    "benchmarks/backfill_run_records_batch.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/catalog_entry_landing_replay.py::_init_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/comment_lint_budget.py::_commit": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/commit_v2_dirty_tree_scaling.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/drain_fire_land_replay.py::_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/emit_worker_e2e.py::_build_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/ended_run_hunk_owner_replay.py::_seed_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/fleet_memo_claim_replay.py::_build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/halted_record_commit_full_path.py::build_pair_split_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/halted_record_commit_full_path.py::peer_moves_head": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/joint_land_reply_budget.py::build_cycle": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/land_gate_stall_probe.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/land_integrity_leg_profile.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/land_run_halt_path_profile.py::_own_dirt": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/land_run_halt_path_profile.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/landing_pack_count_bound.py::_build_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/landing_pack_count_bound.py::measure": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/landing_test_gate_reuse.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/measured_rev_dirty_tree_budget.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/percolate_publish_git_native_cost.py::build_fixture": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/percolate_publish_git_native_cost.py::change_source": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/percolate_publish_git_native_cost.py::land_staging": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/publish_cross_process_reuse_probe.py::build_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/staged_not_landed_halt_replay.py::_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "benchmarks/submit_bug_blitz_door_outcomes.py::_build_repo": {
+        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
+        "confirmed": True,
+    },
+    "ops/baton_bulk_set.py::_run_locked": {
+        "reason": "ineligible: the op takes no session id, so there is none to release claims with",
+        "confirmed": True,
+    },
+    "ops/fleet/_memo_anchor.py::write_pin": {
+        "reason": "ineligible: CAS-creates a pin ref at an already-landed commit; no commit is built and no worktree path lands",
+        "confirmed": True,
+    },
+    "ops/fleet/_upstream_delivery.py::_land": {
+        "reason": "ineligible: authors one new memo file in the receiver repo; no session holds a claim on it",
+        "confirmed": True,
+    },
+    "ops/fleet/_upstream_delivery.py::_land_on_head_branch": {
+        "reason": "ineligible: authors one new memo file in the receiver repo; no session holds a claim on it",
+        "confirmed": True,
+    },
+    "ops/research_promote_out.py::promote_landed": {
+        "reason": "release",
         "confirmed": True,
     },
 }

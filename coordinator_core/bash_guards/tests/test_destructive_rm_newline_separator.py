@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
@@ -27,7 +28,7 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     # The guard resolves its repo from the process cwd and records touch claims under it.
     here, other = tmp_path / "here", tmp_path / "other"
     for root in (here, other):
-        subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
     (here / "scratch.txt").write_text("x\n", encoding="utf-8")
     monkeypatch.chdir(here)
     return here, other

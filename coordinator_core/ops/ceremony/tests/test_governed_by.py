@@ -11,12 +11,14 @@ import pytest
 from coordinator_core.commenting import authorship
 from coordinator_core.ops.ceremony import governed_by
 from coordinator_core.ops.ceremony.commit_message import compose_message
+from coordinator_core.testing import git_setup
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 
@@ -158,6 +160,7 @@ def test_provenance_findings_over_a_real_log(repo: Path) -> None:
     log = subprocess.run(
         ["git", "-C", str(repo), "log", "-p", "-U0", "--no-renames", "--format=\x1e%H\x1f%B\x1f", f"{base}..HEAD"],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     rows = governed_by.provenance_findings(repo, log)
     assert [(r["commit"], r["reason"], r["paths"]) for r in rows] == [(bare, "missing", ["b.py"])]

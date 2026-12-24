@@ -178,6 +178,9 @@ def test_windows_launch_hands_redirected_streams_to_the_child(monkeypatch):
     assert launch.main(["-m", "x"]) == 0
     (kw,) = calls
     assert kw["stdout"] is out and "stdin" not in kw and "stderr" not in kw
+    assert kw["creationflags"] == 0
+    assert launch.main(["--remote", "ws://x", "-m", "x"]) == 0
+    assert calls[-1]["creationflags"] == 0
 
 
 @pytest.mark.parametrize("observed", ["gpt-6.2-astra", "gpt-6-luna", None])

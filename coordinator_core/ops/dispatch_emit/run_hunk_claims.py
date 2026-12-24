@@ -234,8 +234,8 @@ def anchored_opcodes(
     A changed middle within `MAX_MATCHED_MIDDLE` is matched whole. A longer one is split at patience
     anchors (lines unique to both sides, kept in order) and each segment is matched alone: linear in
     the file. A segment still past the bound, or past `line_budget` (total lines handed to `difflib`
-    across the call; None is unlimited), is one coarse span (`replace`, or `insert`/`delete` when a
-    side is empty) and sets `coarse`. Trap: a coarse span is not a match; callers read it as unknown.
+    across the call, identical segments free; None is unlimited), is one coarse span (`replace`, or
+    `insert`/`delete` when a side is empty) and sets `coarse`. Trap: a coarse span is not a match; callers read it as unknown.
     """
     import difflib
 
@@ -262,7 +262,8 @@ def anchored_opcodes(
             emit("equal", head + ia, head + ia + 1, head + ja, head + ja + 1)
         s_old, s_new = mid_old[ia + 1:ib], mid_new[ja + 1:jb]
         o0, n0 = head + ia + 1, head + ja + 1
-        if not s_old and not s_new:
+        if s_old == s_new:
+            emit("equal", o0, o0 + len(s_old), n0, n0 + len(s_new))
             continue
         size = len(s_old) + len(s_new)
         over = max(len(s_old), len(s_new)) > MAX_MATCHED_MIDDLE

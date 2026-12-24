@@ -4,6 +4,7 @@ Spec backlink: docs/plans/2026-06-22-new-project-bootstrap-skill.md § C3
 """
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 import stat
@@ -169,7 +170,7 @@ def test_python_package_fast_test_cmd_is_the_only_entry_point(tmp_path):
     assert detected is not None and detected.fast == 'pytest -m "not slow and not integration"'
     proc = subprocess.run([sys.executable, "-m", "pytest", "-m", "not slow and not integration",
                            "--strict-markers", "-q"], cwd=target,
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

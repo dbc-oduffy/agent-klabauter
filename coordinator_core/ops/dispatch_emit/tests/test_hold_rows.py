@@ -58,7 +58,7 @@ def _emit(plan, tmp_path, **kw):
 
 
 def _registered(script: str) -> set:
-    return set(re.findall(r"_rows\['(\w+)'\] = _runRow\(", script))
+    return set(re.findall(r"_rows\['(\w+)'\]\s*=\s*_runRow\(", script))
 
 
 def test_held_row_and_its_transitive_dependents_are_absent_from_the_waves(plan, tmp_path: Path) -> None:

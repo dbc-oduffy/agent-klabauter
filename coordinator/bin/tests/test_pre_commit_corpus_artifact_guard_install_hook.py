@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 GUARD = Path(__file__).resolve().parents[1] / "pre_commit_corpus_artifact_guard.py"
 ENGINE_ROOT = GUARD.parents[2]
@@ -32,7 +33,7 @@ def _env() -> dict:
 
 
 def _run(args, cwd, **kw):
-    return subprocess.run(
+    return git_setup.run(
         args, cwd=cwd, env=_env(), capture_output=True, text=True, timeout=60, creationflags=_FLAGS, **kw
     )
 

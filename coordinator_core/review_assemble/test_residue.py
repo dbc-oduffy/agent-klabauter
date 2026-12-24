@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.contract.decision_object.envelope import ENVELOPE_KEYS
+from coordinator_core.testing import git_setup
 from coordinator_core.resolve_coordinator_clone import ResolveCoordinatorCloneError
 from coordinator_core.review_assemble import residue as residue_mod
 from coordinator_core.review_assemble.residue import (
@@ -22,7 +23,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

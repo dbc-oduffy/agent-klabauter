@@ -264,9 +264,12 @@ def test_a_closure_with_one_path_differing_from_head_still_takes_the_landing_pat
     (repo / path).write_text(text + "# drifted\n", encoding="utf-8", newline="\n")
     _git(repo, "add", "--", path)
     _git(repo, "commit", "-q", "-m", "drift")
-    legs = _legs(monkeypatch, [])
+    # the run's own image is its live tree bytes: put them back so they differ from HEAD
+    (repo / path).write_text(text, encoding="utf-8", newline="\n")
+    legs = _legs(monkeypatch, [("inconclusive", (), "export busy")])
     reply = _land(repo, C)
     assert not reply.get("already_delivered") and reply.get("refused") != closure_mode.REFUSED_ALREADY_DELIVERED, reply
+    assert reply["refused"] == closure_mode.REFUSED_INCONCLUSIVE and len(legs.calls) == 1, reply
     assert (repo / "state/warp" / C / "halted.json").is_file()
     marker = json.loads((repo / "state/warp" / C / "halted.json").read_text(encoding="utf-8"))
     assert marker.get("status") != "landed", "a drifted path never closes the run landed"

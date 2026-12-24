@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -27,7 +28,7 @@ _PEER_FILE = "pkg/peer_owned.py"
 _PARTIAL_FILE = "pkg/partial_row.py"
 _PARTIAL_REPORT = "reports/C3.md"
 _UNDONE = "Not done: one optional test could not be built"
-_SIBLING = "warp-2026-10-24-sibling-halted-aaaaaa-20261024T000000-bbbbbb"
+_SIBLING = f"warp-sibling-halted-aaaaaa-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-bbbbbb"
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +66,8 @@ def test_a_claim_on_a_file_a_halted_sibling_withholds_commits_and_names_the_owne
     prod._write(repo, _PEER_FILE, "P = 1\n")
     prod._ask_script(repo, _LANDING)
     _note(repo, _LANDING, _PEER_FILE)
+    prod._write(repo, f"state/warp/{_SIBLING}/halted.json", json.dumps(
+        {"status": "halted", "run_artifacts": {"withheld": {_PEER_FILE: "content-withheld"}}}))
     halted_withheld_index.add_run(repo, _SIBLING, [_PEER_FILE])
     real = shipped_claims.shipped_gate
     spawned: list = []
@@ -87,7 +90,8 @@ def test_a_claim_on_a_file_a_halted_sibling_withholds_commits_and_names_the_owne
 
     assert out["committed"] is True, out
     assert out["shipped_claims"]["peer_owned"] == [{"path": _PEER_FILE, "owner": _SIBLING}]
-    assert _PEER_FILE not in prod._tree(repo) and _LANDING in prod._tree(repo)
+    assert _LANDING in prod._tree(repo, out["sha"])
+    assert _PEER_FILE not in prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split()
     assert spawned == []
 
 
@@ -119,7 +123,8 @@ def test_a_declared_file_the_landing_withholds_records_unbacked_with_source_and_
 
     out = prod._land(repo, withhold_paths=[{"path": _LANDING, "reason": "peer owns this"}])
 
-    assert out["refused"] is None, out
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert out["unlanded_paths"] == [_LANDING], out
     detail = _recorded(out, SHIPPED_CLAIM_REFUSED)["detail"]
     assert "What shipped" in detail and "peer owns this" in detail, detail
     assert "peer_owned" not in out["shipped_claims"]

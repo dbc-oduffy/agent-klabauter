@@ -11,8 +11,18 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The composed script is asserted as formatted text, so the overflow minifier and the runner cap are lifted."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -65,8 +75,6 @@ def _run(
         stubs += "const _hostGateOwner = () => false;\n"
     if "_gateHeldRetry" in block:
         stubs += "const _gateHeldRetry = async (call) => call();\n"
-    if "_hostGateOwner" in block:
-        stubs += "const _hostGateOwner = () => false;\n"
     if "_chainParamsQ" in block:
         stubs += "const _chainParamsQ = () => '{}';\n"
     prog = (
@@ -200,7 +208,7 @@ def _gate_reply(tmp_path, route: str, tshirt: str, **params) -> dict:
 
     from coordinator_core.ops.dispatch_emit import ask_gate
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     rel = "state/sizings/x.yaml"

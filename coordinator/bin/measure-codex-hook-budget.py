@@ -25,9 +25,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+INSTALL_CLASS = False  # read-only measurement; see door_install.declared_install_class
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+
+import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
+from cc_invoke import ensure_engine_on_path  # noqa: E402
+
+ensure_engine_on_path(__file__)
 
 THREAD_CAP_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -39,6 +44,18 @@ HOOK_BUDGET_S = 3
 SCRATCH_KEY = "paths.scratch_root"
 CHILD_TIMEOUT_S = 120
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
 
 
 class ScratchRootUnset(Exception):
@@ -171,7 +188,7 @@ def measure_cold(parent: Path, tag: str) -> dict:
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--child-cold", str(parent), tag],
+            [_python(), str(Path(__file__).resolve()), "--child-cold", str(parent), tag],
             capture_output=True, text=True, timeout=CHILD_TIMEOUT_S, creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
@@ -261,7 +278,9 @@ def main(argv: list[str] | None = None) -> int:
 
     emit(installed_entries())
     with contextlib.ExitStack() as stack:
-        parent = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codex-hook-budget-", ignore_cleanup_errors=True)))
+        from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+
+        parent = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codex-hook-budget-", dir=managed_tempdir(), ignore_cleanup_errors=True)))
         stack.enter_context(fixture_settings_home(parent))
         for index in range(args.runs):
             emit(measure_cold(parent / f"cold{index}", f"cold{index:02d}"))

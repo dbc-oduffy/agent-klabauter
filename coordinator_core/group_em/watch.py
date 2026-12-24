@@ -218,14 +218,11 @@ import contextlib
 import contextvars
 import dataclasses
 import functools
-import getpass
 import io
 import json
 import os
 import re
-import shutil
 import sys
-import tempfile
 import time
 import threading
 import traceback
@@ -233,12 +230,13 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, TextIO
 
 from coordinator_core.group_em import box_load
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.group_em import box_registry
 from coordinator_core.group_em import remote_identity
 from coordinator_core.group_em import remote_roster
 from coordinator_core.group_em import idle_report
+from coordinator_core.group_em import low_disk
 from coordinator_core.group_em import obligations
-from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core import memo_corpus
 from coordinator_core.group_em import read_pass
 from coordinator_core.group_em import repo_root_arg
@@ -354,74 +352,16 @@ def _goal_board_drift(
     return {"flags": current}
 
 
-_LOW_DISK_FREE_BYTES = 100 * 1024**3
-_LOW_DISK_ENTRY_CAP = 1000
-_LOW_DISK_WINDOW_SECONDS = 3600.0
-#: Machine-local registry keys overriding the defaults above (bytes / entries).
-LOW_DISK_FREE_BYTES_KEY = "group_em.low_disk_free_bytes"
-LOW_DISK_ENTRY_CAP_KEY = "group_em.low_disk_entry_cap"
-
-
-def _low_disk_setting(key: str, default: int) -> int:
-    """The positive-int registry value for `key`, else `default` (absent, unparseable or non-positive)."""
-    from coordinator_core import machine_resolver
-
+def _low_disk_tick(now_epoch: float, emit: Callable[[str], None], caller_session_id: str) -> None:
+    """Emit a claimed low-disk line here and send it to every other live session. Never raises."""
     try:
-        value = int(machine_resolver.merged_flat_registry().get(key))
-    except (TypeError, ValueError):
-        return default
-    return value if value > 0 else default
-
-
-def _low_disk_stamp_path() -> str:
-    from coordinator_core._settings_home import settings_home
-
-    return os.path.join(str(settings_home()), "group-em", "low-disk.stamp")
-
-
-def _pytest_root_entry_count(root: str) -> tuple[int, bool]:
-    """`(entries, capped)` for `root`'s top level; stops at the cap. Never descends: a tree walk here saturated C:."""
-    cap = _low_disk_setting(LOW_DISK_ENTRY_CAP_KEY, _LOW_DISK_ENTRY_CAP)
-    count = 0
-    try:
-        with os.scandir(root) as it:
-            for _ in it:
-                count += 1
-                if count >= cap:
-                    return count, True
-    except FileNotFoundError:
-        return 0, False
-    return count, False
-
-
-def _low_disk_tick(now_epoch: float, emit: Callable[[str], None]) -> None:
-    """Emit one `LOW-DISK` line when the pytest temp root's drive is under the free-bytes setting (default 100 GiB), at most once per window.
-
-    The window stamp lives under the settings home, so it holds across watch restarts. Cost per
-    un-rate-limited tick: one `disk_usage` plus a capped top-level scandir only when low. Never
-    raises: any probe failure, including an unresolvable settings home, yields no line.
-    """
-    try:
-        stamp = _low_disk_stamp_path()
-        try:
-            with open(stamp, "r", encoding="utf-8") as fh:
-                last = float(fh.read().strip())
-            if 0 <= now_epoch - last < _LOW_DISK_WINDOW_SECONDS:
-                return
-        except (OSError, ValueError):
-            pass
-        tmp_root = tempfile.gettempdir()
-        free = shutil.disk_usage(tmp_root).free
-        if free >= _low_disk_setting(LOW_DISK_FREE_BYTES_KEY, _LOW_DISK_FREE_BYTES):
+        alert = low_disk.check(now_epoch)
+        if alert is None:
             return
-        entries, capped = _pytest_root_entry_count(
-            os.path.join(tmp_root, f"pytest-of-{getpass.getuser()}")
-        )
-        atomic_write_bytes(stamp, repr(now_epoch).encode("utf-8"))
-        emit(
-            f"LOW-DISK free={free / 1024**3:.0f}GB drive={tmp_root} "
-            f"pytest-entries={'>=' if capped else ''}{entries}"
-        )
+        try:
+            emit(alert.line)
+        finally:
+            low_disk.fan_out(alert, source="group-em-watch", exclude=frozenset({caller_session_id}))
     except Exception:
         return
 
@@ -1831,7 +1771,7 @@ def poll_once(
     if board_note is not None:
         peer_notes[_GOAL_BOARD_NOTE_KEY] = board_note
 
-    _low_disk_tick(now_epoch, emit)
+    _low_disk_tick(now_epoch, emit, caller_session_id)
 
     return cur_parked, declinations, peer_notes, cur_inbox_open
 
@@ -3377,9 +3317,9 @@ def remote_box_rows(directory=None) -> list:
     session_id/run None. ``reachable`` is False when its heartbeat record cannot be read. Never raises,
     and never feeds `_current_agents`: an unreachable box must not report peers gone.
     """
-    import platform
     from pathlib import Path
 
+    from coordinator_core import host_facts
     from coordinator_core.group_em import box_heartbeat
 
     rows: list = []
@@ -3389,7 +3329,7 @@ def remote_box_rows(directory=None) -> list:
     except Exception:
         return rows
     home = _resolved(_settings_home_path())
-    host = platform.node().split(".")[0].lower()
+    host = host_facts.node().split(".")[0].lower()
     for box in boxes:
         box_id = box.get("box_id")
         if box_id in (box_registry.LOCAL_BOX_ID, local):

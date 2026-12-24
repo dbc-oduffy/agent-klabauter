@@ -212,10 +212,10 @@ def test_ancestor_evidence_with_changed_covered_path_refuses_naming_it(
 
 def test_non_ancestor_evidence_refuses(tmp_path, capsys):
     plan = _plan(tmp_path, _CONSUMING_PART)
-    _run_git(["checkout", "-q", "-b", "side", "HEAD~1"], tmp_path)
-    _commit_file(tmp_path, "side.txt", "side")
-    side_sha = _head_sha(tmp_path)
-    _run_git(["checkout", "-q", "-"], tmp_path)
+    # A sibling commit HEAD never reaches, made without moving the dirty worktree.
+    side_sha = _run_git(
+        ["commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "side"], tmp_path
+    ).stdout.strip()
     text = plan.read_text(encoding="utf-8")
     plan.write_text(text.replace(_head_sha(tmp_path), side_sha), encoding="utf-8")
     assert _stamp(plan) != 0

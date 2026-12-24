@@ -51,7 +51,10 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.authz import classification
+
 import coordinator_core.ipc as ipc
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.queue_append  # noqa: F401 -- registers queue.append
 import coordinator_core.ops.queue_promote  # noqa: F401 -- registers queue.promote
 from coordinator_core.ipc import dispatch_message, _REGISTRY, _SCOPE_TOUCH_PATHS_KEY
@@ -68,12 +71,12 @@ def _run(coro):
 
 
 def _make_repo(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -399,6 +402,11 @@ def test_declaration_list_past_the_old_cap_is_recorded_whole(tmp_path, monkeypat
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     caplog.set_level(logging.INFO, logger="coordinator_core.ipc")
+    # An unclassified op draws the warm client's own warning, unrelated to the list's length.
+    monkeypatch.setattr(
+        classification, "OP_CLASSIFICATION",
+        {**classification.OP_CLASSIFICATION, "test.declare": classification.OpClass.MUTATING},
+    )
 
     with _RegistryScope({"test.declare": _handler_declaring(paths)}):
         d = _dispatch("test.declare", {}, origin_worktree=repo)

@@ -1,8 +1,8 @@
 """review.prep on a coarse shared file holding a halted sibling's uncommitted hunk beside the run's own.
 
 Drives ``rp._handler`` with the HEAD-to-tree diff past ``rhc.MAX_MATCHED_MIDDLE`` (own hunk at the top, the
-sibling's at the bottom): a halted sibling that recorded its blob lets the run freeze only its own hunk; with no
-recorded blob the coarse refusal stands.
+sibling's at the bottom): a halted sibling that recorded its blob lets the run freeze only its own hunk. A sibling
+that only declared the file proves no write, so the hunk stays with the run and the reviewer sees it.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
 from coordinator_core.ops.dispatch_emit import run_token
@@ -37,7 +38,7 @@ class _Found(dict):
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -136,11 +137,12 @@ def test_a_halted_siblings_recorded_blob_lets_review_prep_freeze_only_the_own_hu
     assert (repo / SHARED).read_bytes() == before
 
 
-def test_without_a_recorded_sibling_blob_the_coarse_refusal_stands(repo: Path) -> None:
+def test_a_hunk_no_run_recorded_stays_with_the_declaring_run_and_reaches_the_reviewer(repo: Path) -> None:
     before = _stage(repo, sibling_recorded=False)
 
     reply = _prep(repo)
 
-    assert not reply.get("slices"), reply
-    assert f"no own delta frozen for {SHARED}" in (reply.get("error") or ""), reply
+    assert not reply.get("error"), reply
+    diff = Path(reply["slices"][0]["diff_path"]).read_text(encoding="utf-8")
+    assert OWN_LINE in diff and SIB_LINE in diff
     assert (repo / SHARED).read_bytes() == before

@@ -12,8 +12,9 @@ import os
 from pathlib import Path
 from typing import Optional
 
-BUDGET_FILES = 2
-BUDGET_LINES = 30
+#: The EM's by-hand budget. The engine's own XS diff limit is `ops.dispatch_emit.xs_diff_budget`'s.
+BUDGET_FILES = 3
+BUDGET_LINES = 150
 #: PM ruling: an EM code edit is never limited; every CONSECUTIVE_LIMITth one without an engine
 #: submission carries a reminder.
 CONSECUTIVE_LIMIT = 10
@@ -28,8 +29,12 @@ _EDITS_FILENAME = "code-edits.json"
 
 
 def lane_path(repo_root, sid: str) -> Path:
+    """Raises RuntimeError for a blank sid (it would name a file in the hub root) or an
+    unresolvable hub."""
     from coordinator_core.session import core as _core
 
+    if not sid or not sid.strip():
+        raise RuntimeError("no session id: no lane record")
     hub = _core._sessions_dir_resolve(str(repo_root))
     if not hub:
         raise RuntimeError(f"session hub unresolvable for {repo_root!s}")
@@ -69,7 +74,9 @@ def _corrupt_record() -> dict:
 
 
 def _create_exclusive(repo_root, sid: str, rec: dict) -> bool:
-    """Create the record only if none exists. Atomic: a racing opener loses."""
+    """Create the record only if none exists. Atomic: a racing opener loses. False for a blank sid."""
+    if not sid or not sid.strip():
+        return False
     path = lane_path(repo_root, sid)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")

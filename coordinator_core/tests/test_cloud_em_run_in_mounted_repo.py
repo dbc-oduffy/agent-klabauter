@@ -108,7 +108,7 @@ def test_write_into_a_third_registered_repo_is_still_flagged(fleet) -> None:
     assert not _denied(out), out
     hso = out["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow"
-    assert hso["additionalContext"].startswith("Advisory: BLOCKED")
+    assert hso["additionalContext"].startswith("Advisory: ") and "BLOCKED" not in hso["additionalContext"]
     assert "outside this run's repo (A)" in hso["additionalContext"]
 
 

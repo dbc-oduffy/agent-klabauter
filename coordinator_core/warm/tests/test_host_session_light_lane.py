@@ -94,13 +94,14 @@ def test_allocation_does_not_reread_unchanged_alias_rows(tmp_path: Path, monkeyp
     reads.clear()
     third = host_session_registry._allocate_address(tmp_path, str(tmp_path / "repo"))
     assert "a.json" not in reads
-    seq = [int(a["name"].rsplit("-", 1)[1]) for a in (first, second, third)]
-    assert seq == [seq[0], seq[0] + 1, seq[0] + 2]
+    assert all(host_session_registry.valid_codex_address(a["name"]) for a in (second, third))
 
 
-def test_allocation_still_sees_a_row_written_after_the_cache_filled(tmp_path: Path) -> None:
+def test_allocation_still_sees_a_row_written_after_the_cache_filled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host_session_registry._allocate_address(tmp_path, str(tmp_path / "repo"))
     box = host_session_registry._allocate_address(tmp_path, str(tmp_path / "repo"))["box"]
-    slug = host_session_registry._slug(box, 12, "box")
-    (tmp_path / "late.json").write_text(json.dumps({"name": f"repo-codex-{slug}-500"}), encoding="utf-8")
+    taken = f"repo-codex-{host_session_registry._slug(box, 12, 'box')}-500"
+    (tmp_path / "late.json").write_text(json.dumps({"name": taken}), encoding="utf-8")
+    draws = iter(["500", "501"])
+    monkeypatch.setattr(host_session_registry, "_draw_codex_suffix", lambda: next(draws))
     assert host_session_registry._allocate_address(tmp_path, str(tmp_path / "repo"))["name"].endswith("-501")

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import deny_registry, machine_profile
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import (
     block_approval_sentinel_creation,
     block_subagent_destructive_action as sub_guard,
@@ -47,7 +48,7 @@ def _resolvable_home(_clean_bump_env, monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -170,7 +171,8 @@ def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path
 def test_em_write_to_a_live_run_owned_path_is_advised_not_denied(repo, fired) -> None:
     assert deny_registry.guard_deny_class("block-em-post-fire-product-write") is None
     result = dispatch.evaluate_payload_json(json.dumps(_payload("echo x > owned.py", repo)))
-    assert result is None
+    assert not _denies(result)
+    assert "workflow.revise" in json.dumps(result)
 
 
 def test_neither_leg_routes_the_delete_to_the_other(repo) -> None:
@@ -221,9 +223,17 @@ def test_xargs_remote_delete_is_guide_only(repo) -> None:
     assert not _denies(resolved)
 
 
-@pytest.mark.parametrize("cmd", ["python -m pytest $FILES", "pytest $F -q", "python -m pytest $(cat list.txt)"])
-def test_variable_held_pytest_path_list_still_blocks(repo, cmd) -> None:
+@pytest.mark.parametrize("cmd", ["python -m pytest $FILES", "pytest $F -q"])
+def test_variable_held_pytest_path_list_is_allowed_with_an_opaque_advisory(repo, cmd) -> None:
     assert deny_registry.guard_deny_class("check-test-suite-invocation") == "box-degrading"
+    record = check_test_suite_invocation.check(_payload(cmd, repo))
+    resolved = machine_profile.apply_guard_level("check-test-suite-invocation", envelope_of(record))
+    assert not _denies(resolved)
+    assert "cannot be counted by this guard" in json.dumps(resolved)
+
+
+def test_command_substituted_pytest_path_list_still_blocks(repo) -> None:
+    cmd = "python -m pytest $(cat list.txt)"
     record = check_test_suite_invocation.check(_payload(cmd, repo))
     resolved = machine_profile.apply_guard_level("check-test-suite-invocation", envelope_of(record))
     assert _denies(resolved)

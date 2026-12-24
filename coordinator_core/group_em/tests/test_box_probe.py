@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import platform
 import subprocess
 
 import pytest
@@ -27,6 +28,11 @@ def test_probe_shape_and_zero_spawn(no_spawn) -> None:
     assert cap["os"] and cap["python"]
     assert isinstance(cap["cpu_count"], int) and cap["cpu_count"] > 0
     assert isinstance(cap["ram_mb"], int) and cap["ram_mb"] > 0
+
+
+def test_probe_os_and_arch_equal_the_platform_values() -> None:
+    cap = box_probe.probe()
+    assert (cap["os"], cap["arch"]) == (platform.system(), platform.machine())
 
 
 def test_probe_reports_tool_presence(no_spawn, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

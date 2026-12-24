@@ -35,6 +35,7 @@ import pytest
 import yaml
 
 import coordinator_core.ipc as ipc_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.backfill_deliverable_spine as backfill_mod
 import coordinator_core.ops.cascade_backstop_sweep  # noqa: F401 — fires @register_op side effect
 import coordinator_core.ops.cascade_retract  # noqa: F401 — fires @register_op side effect
@@ -70,7 +71,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -99,6 +100,8 @@ def _init_repo(repo: Path) -> None:
         (tpl / "README.md").write_text("init\n", encoding="utf-8")
         _git(tpl, "add", "README.md")
         _git(tpl, "commit", "-m", "init")
+        (tpl / ".git" / "info").mkdir(exist_ok=True)
+        (tpl / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
         _REPO_TEMPLATE[:] = [tpl]
     shutil.copytree(_REPO_TEMPLATE[0], repo, dirs_exist_ok=True)
 
@@ -558,7 +561,7 @@ def test_ac10_vendored_sizing_schema_version_is_pinned() -> None:
         Path(__file__).parent.parent.parent / "frontmatter" / "schemas" / "sizing-object.schema.json"
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    pinned = "1.51.0"
+    pinned = "1.61.0"
     assert schema["x-schema-version"] == pinned, (
         f"sizing-object.schema.json's x-schema-version moved off the pinned "
         f"{pinned!r} — check the vendored x-bump-note chain (1.24.0 "
@@ -609,7 +612,9 @@ _VENDORED_SCHEMA_VERSION_PINS = (
     # Re-pinned 1.47.0 -> 1.48.0: optional top-level `provenance` (additive; agent-klabauter-first, DoE copy pending).
     # Re-pinned 1.48.0 -> 1.49.0: shipped-sizing row clause admits an anchored open/partial row (nested-field-additive; agent-klabauter-first).
     # Re-pinned 1.49.0 -> 1.51.0: 1.50.0 (nested-field-additive) and 1.51.0 `research` route value (343c6ca3f5; enum-value-additive, agent-klabauter-first).
-    ("sizing-object.schema.json", "1.51.0", "agent-klabauter-first; DoE copy pending (1.45.0 at 8807597379)"),
+    # Re-pinned 1.51.0 -> 1.61.0: 1.52.0-1.59.0 and 1.61.0 are recorded in the x-bump-note chain; 1.60.0 is the
+    # optional `research.question_requirements` (cc530fcf32f). All additive, agent-klabauter-first.
+    ("sizing-object.schema.json", "1.61.0", "agent-klabauter-first; DoE copy pending (1.45.0 at 8807597379)"),
     # Re-pinned 1.3.0 -> 1.4.0 on DoE widening `applies_to` to
     # `state/roadmap/**/OVERVIEW.md` (MINOR, on the peer-set-entry 1.0.0 -> 1.1.0
     # precedent), vendored byte-for-byte here at c3bbedf36 with the drift watch

@@ -54,7 +54,8 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, declared: bool) -
         "foreign_at_baseline": {SHARED: dirt_blob}, "rows": [{"id": "C1", "writes": writes}]}))
     _put(root, f"state/warp/{PEER}/manifest.json", json.dumps({
         "review_declared_paths": ["unrelated.py"], "rows": [{"id": "C1", "writes": ["unrelated.py"]}]}))
-    own_edit_journal.append(root / "state" / "warp" / PEER, SHARED, "edit", "F = 6\n", "F = 6\nPEER = 1\n")
+    # the peer journals an edit that replays on nothing: its line in the tree has no provable owner
+    own_edit_journal.append(root / "state" / "warp" / PEER, SHARED, "edit", "nowhere\n", "gone\n")
     monkeypatch.setattr(sibling_claims, "_unlanded_run_ids", lambda *a, **k: [PEER])
     return root
 

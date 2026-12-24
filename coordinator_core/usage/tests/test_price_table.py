@@ -57,6 +57,66 @@ def test_cache_multipliers(pt):
     ) == pytest.approx(5.0)
 
 
+# model, input, output, cache read, 5m write, 1h write, fast multiplier (None: no fast rate listed, standard rate)
+_CLAUDE_COMPONENT_RATES = [
+    ("claude-opus-5-6", 4, 20, 0.2, 5, 8, 2),
+    ("claude-opus-5-5", 4, 20, 0.2, 5, 8, 2),
+    ("claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4, None),
+    ("claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4, None),
+    ("claude-fable-5-2", 8, 40, 0.2, 10, 16, 2),
+    ("claude-fable-5-1", 10, 50, 0.25, 12.5, 20, None),
+    ("claude-fable-5", 10, 50, 1.0, 12.5, 20, None),
+    ("claude-haiku-5-5", 0.1, 0.5, 0.01, 0.125, 0.2, None),
+]
+
+
+@pytest.mark.parametrize("model,inp,out,read,w5,w1h,fast", _CLAUDE_COMPONENT_RATES)
+def test_claude_rates_by_component(pt, model, inp, out, read, w5, w1h, fast):
+    n = 10_000  # below the Haiku tier threshold
+
+    def cost(usage, speed=None):
+        return pt.estimate_usd(model, usage, speed)
+
+    hour = {"cache_creation_input_tokens": n, "cache_creation": {"ephemeral_1h_input_tokens": n}}
+    mixed = {"cache_creation_input_tokens": n, "cache_creation": {"ephemeral_1h_input_tokens": 4_000}}
+    assert cost({"input_tokens": n}) == pytest.approx(n * inp / 1e6)
+    assert cost({"output_tokens": n}) == pytest.approx(n * out / 1e6)
+    assert cost({"cache_read_input_tokens": n}) == pytest.approx(n * read / 1e6)
+    assert cost({"cache_creation_input_tokens": n}) == pytest.approx(n * w5 / 1e6)
+    assert cost(hour) == pytest.approx(n * w1h / 1e6)
+    assert cost(mixed) == pytest.approx((6_000 * w5 + 4_000 * w1h) / 1e6)
+    for speed in ("standard", "default"):
+        assert cost({"input_tokens": n}, speed) == pytest.approx(n * inp / 1e6)
+    for speed in ("fast", "priority"):
+        if fast is None:
+            assert cost({"input_tokens": n}, speed) == pytest.approx(n * inp / 1e6)
+        else:
+            assert cost({"input_tokens": n, "output_tokens": n}, speed) == pytest.approx(n * (inp + out) * fast / 1e6)
+    for speed in ("batch", "flex", "ultrafast", "unknown"):
+        assert cost({"input_tokens": n}, speed) is None
+    assert pt.RATE_PROVENANCE[model]["verified_at"] == "2026-12-22"
+
+
+def test_haiku_tier_prices_1h_writes(pt):
+    u = {"cache_creation_input_tokens": 200_000, "cache_creation": {"ephemeral_1h_input_tokens": 200_000}}
+    assert pt.estimate_usd("claude-haiku-5-5", u) == pytest.approx(200_000 * 1.0 / 1e6)
+
+
+def test_non_claude_models_ignore_the_1h_detail(pt):
+    u = {"cache_creation_input_tokens": 1_000_000, "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}
+    assert pt.estimate_usd("gemini-3.8-flash", u) == pytest.approx(0.75)
+
+
+def test_claude_suffixes_resolve_and_other_versions_stay_unpriced(pt):
+    for key, *_ in _CLAUDE_COMPONENT_RATES:
+        for suffix in ("", "-20261201", "[1m]", "-20261201[1m]"):
+            assert pt.model_family(key + suffix) == key
+    for other in ("claude-fable-5-3", "claude-opus-5-7", "claude-opus-5-5-mini", "claude-opus-5-55",
+                  "claude-opus-5-5[1m]-20261201", "claude-sonnet-5-6-fast"):
+        assert pt.model_family(other) is None
+        assert pt.estimate_usd(other, {"input_tokens": 5}) is None
+
+
 def test_haiku_base_and_tier(pt):
     base = {"input_tokens": 100_000, "output_tokens": 1_000_000}
     assert pt.estimate_usd("claude-haiku-5-5", base, None) == pytest.approx(0.01 + 0.5)
@@ -115,6 +175,13 @@ def test_json_matches_python_table(pt):
         assert m["cache_read"] == approx(p["input"] * p.get("cache_read_mult", pt.CACHE_READ_MULT))
         assert m["cache_creation"] == approx(p["input"] * p.get("cache_write_mult", pt.CACHE_WRITE_MULT))
         assert m.get("fast_multiplier") == p.get("fast_multiplier")
+        if key.startswith("claude-"):
+            assert m["cache_creation_1h"] == approx(p["input"] * p["cache_write_1h_mult"])
+            assert m["provenance"] == pt.RATE_PROVENANCE[key]
+            if "tier_prompt_tokens" in p:
+                assert m["long_prompt_tier"]["cache_creation_1h"] == approx(p["tier_input"] * p["cache_write_1h_mult"])
+        else:
+            assert "cache_creation_1h" not in m
         tier = m.get("long_prompt_tier")
         if "tier_prompt_tokens" in p:
             assert tier["prompt_tokens_over"] == p["tier_prompt_tokens"]

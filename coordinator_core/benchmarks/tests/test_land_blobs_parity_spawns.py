@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import land_blobs_parity as parity
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -24,7 +25,7 @@ ORIGIN_ENV = "COORDINATOR_INVOCATION_ORIGIN"
 
 
 def _git(args, cwd: Path, stdin: bytes = None) -> str:
-    return subprocess.run(["git", *args], cwd=str(cwd), input=stdin, capture_output=True, check=True,
+    return git_setup.run(["git", *args], cwd=str(cwd), input=stdin, capture_output=True, check=True,
                           **no_console_creationflags()).stdout.decode().strip()
 
 

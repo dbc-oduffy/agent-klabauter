@@ -26,6 +26,7 @@ def test_existing_bridge_refreshes_far_pid_without_changing_local_identity(tmp_p
     path.write_text(json.dumps(local))
     monkeypatch.setattr(roster, "sessions_dir", lambda: str(tmp_path))
     monkeypatch.setattr(roster, "live_sessions", lambda: [])
+    monkeypatch.setattr(roster, "remote_ip", lambda remote: "")  # the real box may resolve this alias
     monkeypatch.setattr(roster, "mirror", lambda *a: pytest.fail("restarted live bridge"))
     bridge = SimpleNamespace(pid=31337, poll=lambda: None)
     bridges = {sock: bridge}

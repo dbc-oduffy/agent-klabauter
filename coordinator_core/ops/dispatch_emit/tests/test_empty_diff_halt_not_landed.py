@@ -17,10 +17,11 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_met_by_resume_ski
     _guard,
     _script,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import needed_decls
 from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_bodies")]
 
 _node = pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
 
@@ -56,6 +57,7 @@ def _replay(*, notes: str, rows: list, prep: dict, close_reply: dict | None = No
         "reason: _chunkReason, calls: _agentCalls }));\n"
         "})();\n"
     )
+    harness = needed_decls(script, harness) + "\n" + harness
     out = subprocess.run(
         ["node", "-"], input=harness, capture_output=True, text=True, timeout=20, check=True, **no_console_creationflags()
     )

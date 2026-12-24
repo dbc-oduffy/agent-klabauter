@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import os
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import subprocess
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     args_list = list(args)
     if args_list[:2] == ["commit", "-m"] and "Session-Id:" not in args_list[2]:
         args_list[2] = f"{args_list[2]}\n\nSession-Id: {_SID}"
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args_list],
         capture_output=True, text=True, env=_GIT_ENV, timeout=30,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

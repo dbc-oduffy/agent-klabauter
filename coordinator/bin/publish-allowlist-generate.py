@@ -47,7 +47,7 @@ only, hard-erroring (never merely warning) if either is missing:
 Both sit under an already-admitted directory (`frontmatter`, `contract`)
 precisely because AC9 requires directory-granular emission for the seven
 sibling-visible names — a future edit that narrows either directory entry to
-individual files could silently drop these two with a green agent-klabauter suite and
+individual files could silently drop these two with a green mirror suite and
 a broken box; this assertion is what turns that drop into a hard failure
 here instead.
 
@@ -64,8 +64,9 @@ Usage:
         --verify-bin-deny                    exit 0 if every bin-row CLI whose
                                               coordinator_core import closure
                                               reaches an engine-row-denied
-                                              package is covered by the bin
-                                              row's authored `deny`; exit 1
+                                              package or a withheld
+                                              coordinator/lib module is covered
+                                              by the bin row's `deny`; exit 1
                                               naming the offenders. Off by
                                               default — see `derive_bin_deny`'s
                                               docstring for why this walk is
@@ -109,7 +110,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PORTABLE_PATH = _REPO_ROOT / "setup" / "publish-targets.portable"
@@ -188,6 +189,8 @@ _CONTRACT_ROOTS: List[Tuple[str, str]] = [
 #: to remove.
 _BIN_ROW_NAME = "agent-klabauter-coordinator-bin"
 _BIN_SOURCE_SUBDIR = "coordinator/bin"
+_LIB_ROW_NAME = "agent-klabauter-coordinator-lib"
+_LIB_SOURCE_SUBDIR = "coordinator/lib"
 
 
 class GeneratorError(Exception):
@@ -303,7 +306,18 @@ def _parse_cached(path: Path):
     return _PARSE_CACHE[path]
 
 
-def _core_module_imports(path: Path, package: str = "") -> "set":
+def _with_parents(refs: "set", expand: "frozenset") -> "set":
+    """`refs` plus every parent package of a ref whose top level is in
+    `expand`: importing a submodule runs each parent `__init__.py`."""
+    out = set(refs)
+    for ref in refs:
+        parts = ref.split(".")
+        if parts[0] in expand:
+            out.update(".".join(parts[:i]) for i in range(1, len(parts)))
+    return out
+
+
+def _core_module_imports(path: Path, package: str = "", expand: "frozenset" = frozenset()) -> "set":
     """Every `coordinator_core` dotted remainder `path` imports. Deliberately
     NOT guard-aware: an import this walk skips is an edge the derivation cannot
     see, and for a deny rule the safe direction is to over-collect edges (a
@@ -321,7 +335,11 @@ def _core_module_imports(path: Path, package: str = "") -> "set":
     is nonzero for exactly `from . import x` / `from .mod import y`, and
     `coordinator_core` uses these throughout (`bash_guards`, `spawn_policy`,
     `message_register`, `ops`, and others). Dropping them was itself an
-    under-collection this function's own docstring forbids."""
+    under-collection this function's own docstring forbids.
+
+    For a package whose top level is in `expand`, each name of a
+    `from <package> import <name>` is also recorded as `<package>.<name>`, so
+    the caller can tell which file of that package the import needs."""
     tree = _parse_cached(path)
     if tree is None:
         return set()
@@ -329,6 +347,15 @@ def _core_module_imports(path: Path, package: str = "") -> "set":
 
     refs = set()
     pkg_parts = package.split(".") if package else []
+
+    def from_module(mod: str, names) -> None:
+        refs.add(mod)
+        if mod.split(".", 1)[0] not in expand:
+            return
+        file = _module_file_and_package(mod)[0]
+        if file is not None and file.name == "__init__.py":
+            refs.update(f"{mod}.{alias.name}" for alias in names)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             if node.level:
@@ -340,7 +367,7 @@ def _core_module_imports(path: Path, package: str = "") -> "set":
                     continue
                 base = pkg_parts[: len(pkg_parts) - node.level + 1]
                 if node.module:
-                    refs.add(".".join(base + node.module.split(".")))
+                    from_module(".".join(base + node.module.split(".")), node.names)
                 elif base:
                     # `from . import x[, y, ...]` -- module is None, level 1
                     # (or higher): each imported name IS a submodule/attribute
@@ -354,7 +381,7 @@ def _core_module_imports(path: Path, package: str = "") -> "set":
                 for alias in node.names:
                     refs.add(alias.name)
             elif node.module.startswith("coordinator_core."):
-                refs.add(node.module[len("coordinator_core.") :])
+                from_module(node.module[len("coordinator_core.") :], node.names)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.startswith("coordinator_core."):
@@ -379,8 +406,9 @@ def _module_file_and_package(mod: str) -> Tuple[object, str]:
     return None, ""
 
 
-def _make_closure(known: "set"):
-    """Build a `closure(mod) -> set` reachable-package-name function that is
+def _make_closure(known: "set", expand: "frozenset" = frozenset()) -> "Callable[[str], set]":
+    """Build a `closure(mod) -> set` reachable-package-name function (full
+    dotted names for packages in `expand`, top-level names otherwise) that is
     safe against import cycles in `coordinator_core` (P2,
     coordinatorcode-reviewer.a8adfc8a37d0c78b6). 59 real cycles exist in the
     current tree (`ops.fleet._common` <-> `ops.queue_append`, `ipc` <->
@@ -417,7 +445,11 @@ def _make_closure(known: "set"):
         path, package = _module_file_and_package(mod)
         if path is None:
             return set()
-        return _core_module_imports(path, package)
+        return _with_parents(_core_module_imports(path, package, expand), expand)
+
+    def name_of(ref: str) -> str:
+        top = ref.split(".", 1)[0]
+        return ref if top in expand else top
 
     def target_of(ref: str):
         if ref in known:
@@ -458,12 +490,11 @@ def _make_closure(known: "set"):
 
         reached: "set" = set()
         for member in component:
-            reached.add(member.split(".", 1)[0])
+            reached.add(name_of(member))
             for ref in refs_of(member):
+                reached.add(name_of(ref))
                 target = target_of(ref)
-                if target is None:
-                    reached.add(ref.split(".", 1)[0])
-                elif target not in component:
+                if target is not None and target not in component:
                     reached |= scc_reached[mod_scc[target]]
         scc_reached[scc_id] = reached
 
@@ -475,12 +506,93 @@ def _make_closure(known: "set"):
     return closure
 
 
+def _import_names(path: Path, rel: str) -> "set":
+    """Every absolute dotted name `rel` imports, `from a import b` giving both
+    `a` and `a.b`; a relative import is resolved against `rel`'s directory."""
+    tree = _parse_cached(path)
+    if tree is None:
+        return set()
+    import ast
+
+    names: "set" = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = Path(rel).parts
+                base = ".".join([*parts[: len(parts) - node.level], *([base] if base else [])])
+            names.add(base)
+            names.update(f"{base}.{alias.name}" for alias in node.names)
+    return names
+
+
+def _helper_modules() -> Dict[str, str]:
+    """`{importable name: tracked file}` for `coordinator/lib` (dotted under
+    `coordinator.lib` or bare via `sys.path`) and `coordinator/bin/lib`."""
+    helpers: Dict[str, str] = {}
+    for source, prefix in ((f"{_BIN_SOURCE_SUBDIR}/lib", "lib"), (_LIB_SOURCE_SUBDIR, "coordinator.lib")):
+        for rel in _git_ls_files(source):
+            if not rel.endswith(".py"):
+                continue
+            parts = list(Path(rel).relative_to(source).with_suffix("").parts)
+            if parts[-1] == "__init__":
+                parts.pop()
+            if not parts:
+                continue
+            name = ".".join(parts)
+            helpers.setdefault(name, rel)
+            helpers[f"{prefix}.{name}"] = rel
+    return helpers
+
+
+def _withheld_lib_files(helpers: Dict[str, str]) -> "set":
+    """The `coordinator/lib` files its mirror row does not publish: top-level
+    name absent from field 7, or the path under a `!` exclusion."""
+    lib_files = {rel for rel in helpers.values() if rel.startswith(_LIB_SOURCE_SUBDIR + "/")}
+    if not lib_files:
+        return set()
+    _, line = _existing_row_line(_read_source(_PORTABLE_PATH), _LIB_ROW_NAME)
+    entries = [e for e in line.rstrip("\n").split("|")[_ALLOWLIST_FIELD].split(",") if e]
+    excluded = tuple(e[1:] for e in _existing_exclusions(line))
+    withheld = set()
+    for rel in lib_files:
+        inner = rel[len(_LIB_SOURCE_SUBDIR) + 1 :]
+        if inner.split("/")[0] not in entries or any(
+            inner == e or inner.startswith(e + "/") for e in excluded
+        ):
+            withheld.add(rel)
+    return withheld
+
+
+def _helper_closure(rel: str, helpers: Dict[str, str], edges: Dict[str, "set"]) -> "set":
+    """`rel` plus every helper module file it reaches by import. `edges` caches
+    each file's direct helper imports across calls."""
+    seen = {rel}
+    todo = [rel]
+    while todo:
+        current = todo.pop()
+        if current not in edges:
+            names = _import_names(_REPO_ROOT / current, current)
+            edges[current] = {helpers[name] for name in names if name in helpers}
+        new = edges[current] - seen
+        seen |= new
+        todo.extend(new)
+    return seen
+
+
 def derive_bin_deny(rows: Dict) -> List[str]:
     """Derive the MECHANICAL half of the bin row's `deny` list.
 
     Returns the sorted names: the tracked `.py`/`.cmd`/
     `.ps1` members of every top-level bin CLI whose `coordinator_core` import
-    closure reaches a package the engine row denies.
+    closure reaches a package the engine row denies. A file on that package's
+    `admit` list is published and does not count; any other module of the
+    package, or an import that names no admitted file, does.
+
+    A CLI also counts when it reaches, directly or through helper modules, a
+    `coordinator/lib` file its mirror row withholds.
 
     This is the walk `setup/publish-allowlist-declarations.yaml` records as
     having been run once by hand on 2026-08-20 and frozen ever since. Frozen was
@@ -519,6 +631,14 @@ def derive_bin_deny(rows: Dict) -> List[str]:
         (entry["name"] if isinstance(entry, dict) else entry).removesuffix(".py")
         for entry in (rows["agent-klabauter"].get("deny") or [])
     }
+    admits = _row_admits(rows, "agent-klabauter")
+    expand = frozenset(admits)
+    admitted_modules = {
+        ".".join([package, *Path(f).with_suffix("").parts]).removesuffix(".__init__")
+        for package, files in admits.items()
+        for f in files
+        if f.endswith(".py")
+    }
 
     core_files = _git_ls_files("coordinator_core")
     bin_files = _git_ls_files(_BIN_SOURCE_SUBDIR)
@@ -541,14 +661,28 @@ def derive_bin_deny(rows: Dict) -> List[str]:
     )
     tracked_names = {Path(p).parts[2] for p in bin_files if len(Path(p).parts) == 3}
 
-    closure = _make_closure(known)
+    closure = _make_closure(known, expand)
+
+    helpers = _helper_modules()
+    withheld_lib = _withheld_lib_files(helpers)
+
+    edges: Dict[str, "set"] = {}
+    file_reached: Dict[str, "set"] = {}
+
+    def reached_by(file: str) -> "set":
+        if file not in file_reached:
+            refs = _with_parents(_core_module_imports(_REPO_ROOT / file, "", expand), expand)
+            file_reached[file] = set().union(*(closure(ref) for ref in refs))
+        return file_reached[file]
 
     derived: "set" = set()
     for rel in top_level:
-        reached: "set" = set()
-        for ref in _core_module_imports(_REPO_ROOT / rel):
-            reached |= closure(ref)
-        if reached & denied_packages:
+        files = _helper_closure(rel, helpers, edges)
+        reached = set().union(*(reached_by(file) for file in files))
+        if withheld_lib.intersection(files) or any(
+            name.split(".", 1)[0] in denied_packages and name not in admitted_modules
+            for name in reached
+        ):
             stem = Path(rel).parts[2][:-3]
             derived |= {
                 n
@@ -594,8 +728,9 @@ def _assert_bin_deny_covers_derived(rows: Dict) -> List[str]:
     missing = sorted(set(derived) - authored)
     if missing:
         raise GeneratorError(
-            f"'{_BIN_ROW_NAME}': {len(missing)} name(s) whose coordinator_core "
-            f"import closure reaches an engine-row-denied package are NOT in this "
+            f"'{_BIN_ROW_NAME}': {len(missing)} name(s) whose "
+            f"import closure reaches an engine-row-denied package or a withheld "
+            f"coordinator/lib module are NOT in this "
             f"row's 'deny' — publishing them ships a CLI that raises ImportError "
             f"on a fresh clone the instant it runs: {missing}"
         )
@@ -730,23 +865,6 @@ def regenerate_portable(repo_root: Path, pending: Tuple[str, ...] = ()) -> str:
     return "".join(lines)
 
 
-def _fill_commit_clone() -> None:
-    """Run from a commit clone (a publish round), this tree holds only the publisher seed, while
-    the derivation reads module files and contract roots from disk: write the rest from the commit."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("_allowlist_commit_clone", _REPO_ROOT / "coordinator" / "bin" / "lib" / "commit_clone.py")
-    if spec is None or spec.loader is None:
-        return
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except OSError:
-        return
-    if module.is_commit_clone(_REPO_ROOT):
-        module.fill_tree(_REPO_ROOT, ("coordinator_core", "coordinator/bin", "coordinator/lib"))
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -792,7 +910,6 @@ def main(argv=None) -> int:
         _PORTABLE_PATH = _REPO_ROOT / "setup" / "publish-targets.portable"
         _DECLARATIONS_PATH = _REPO_ROOT / "setup" / "publish-allowlist-declarations.yaml"
     _SOURCE_REF = args.ref
-    _fill_commit_clone()
     pending = tuple(p.replace("\\", "/") for p in args.pending)
 
     if args.verify_bin_deny:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
@@ -29,7 +30,7 @@ TEST_SRC = "from claude_author_control import relay_windows\n\n\ndef test_x():\n
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

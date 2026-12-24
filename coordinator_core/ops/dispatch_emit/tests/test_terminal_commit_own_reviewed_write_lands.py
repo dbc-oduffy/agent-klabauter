@@ -1,5 +1,5 @@
 """A path whose working-tree bytes are only the run's own executor write lands at the run's final
-commit; a foreign rewrite after that write still refuses blob-drift.
+commit; a foreign rewrite after that write still refuses no-record-of-a-run-write.
 
 The executor's Write/Edit reaches no session touch ledger, so the session's newest event for the path
 is its own READ of the pre-run bytes, and that hash is the commit's expectation. The run's record dir
@@ -33,6 +33,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_refuses_blob_
     _sha,
 )
 from coordinator_core.session import touch_record
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -96,6 +97,7 @@ def _stage_terminal(root: Path, text: str, *, crlf: bool) -> None:
     _git(["add", "a.py"], root)
     _git(["commit", "-q", "-m", "base"], root)
     _read_event(root, SID, "a.py", _BASE, 1000.0)
+    journaled_write(root, "run-1", "a.py", _OWN)
     (root / "a.py").write_bytes(_bytes(text, crlf))
     _record_blobs(root / RECORD_DIR_ROOT / "run-1", root, "a.py", _OWN)
 
@@ -109,6 +111,7 @@ def _stage_land(root: Path, text: str, *, crlf: bool) -> None:
     _read_event(root, SELF, "src/a.py", _BASE)
     _declare(root, "src/a.py")
     _record_dir(root)
+    journaled_write(root, RUN, "src/a.py", _OWN)
     (root / "src/a.py").write_bytes(_bytes(text, crlf))
     _record_blobs(root / RECORD_DIR_ROOT / RUN, root, "src/a.py", _OWN)
 
@@ -126,9 +129,9 @@ def test_terminal_commit_still_refuses_a_foreign_rewrite(tc_repo, monkeypatch, c
     _stage_terminal(tc_repo, _FOREIGN, crlf=crlf)
     head = _git_out(["rev-parse", "HEAD"], tc_repo)
     out, _ = _fire(tc_repo, monkeypatch)
-    assert out["refused"] == "blob-drift"
-    assert [d["path"] for d in out["blob_drift"]] == ["a.py"]
-    assert _git_out(["rev-parse", "HEAD"], tc_repo) == head
+    assert out["refused"] == "no-record-of-a-run-write"
+    assert out["unlanded_paths"] == ["a.py"]
+    assert head_before_record_commits(tc_repo) == head.strip()
 
 
 @pytest.mark.parametrize("crlf", [False, True], ids=["lf", "crlf"])
@@ -145,6 +148,6 @@ def test_land_run_still_refuses_a_foreign_rewrite(repo, crlf):
     _stage_land(repo, _FOREIGN, crlf=crlf)
     head = _git_out(["rev-parse", "HEAD"], repo)
     out = _land(repo)
-    assert out["committed"] is False and out["refused"] == "blob-drift", out
-    assert [d["path"] for d in out["blob_drift"]] == ["src/a.py"]
-    assert _git_out(["rev-parse", "HEAD"], repo) == head
+    assert out["committed"] is False and out["refused"] == "no-record-of-a-run-write", out
+    assert out["unlanded_paths"] == ["src/a.py"]
+    assert head_before_record_commits(repo) == head.strip()

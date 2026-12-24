@@ -254,12 +254,15 @@ def test_script_file_import_only_allows_and_call_denies(monkeypatch: pytest.Monk
     _denies(monkeypatch, f"python3 {calls_arg}")
 
 
-# Public commit.py functions that are not commit acts: a pure formatter and
-# byte-counter telemetry. Any new public function stays out of this set until
-# someone classifies it, so it fails the ratchet below until it is either
-# added to _GIT_COMMIT_ENTRY_POINTS or deliberately named here.
+# Public commit.py functions that are not commit acts: a pure formatter,
+# byte-counter telemetry and the push-due marker. Any new public function stays
+# out of this set until someone classifies it, so it fails the ratchet below
+# until it is either added to _GIT_COMMIT_ENTRY_POINTS or deliberately named here.
 _NON_COMMIT_PUBLIC = frozenset(
-    {"sync_report", "bind_byte_counter", "reset_byte_counter", "bytes_read_total"}
+    {
+        "sync_report", "bind_byte_counter", "reset_byte_counter", "bytes_read_total",
+        "write_due_marker", "mark_cold_commit",
+    }
 )
 
 

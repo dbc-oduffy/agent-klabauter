@@ -16,6 +16,7 @@ from __future__ import annotations
 import subprocess
 
 import coordinator_core.ops  # noqa: F401 -- populates _REGISTRY for the eagerly-wired ops
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.queue_cluster  # noqa: F401 -- registration is a later chunk's job;
 # this module is not yet in _EAGER_OP_MODULES, so import it directly to fire its @register_op.
 
@@ -114,12 +115,12 @@ _SEED_FN = {
 
 
 def _init_repo(root) -> None:
-    subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True,
         **no_console_creationflags(),
     )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -33,7 +34,7 @@ publish = _load_publish_module()
 
 
 def _git_out(*args: str, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout.strip()
 
@@ -188,3 +189,46 @@ def test_streaming_runner_returns_a_completed_process_for_a_progressing_run(monk
 
     assert proc.returncode == 0
     assert "Receiving objects" in proc.stderr
+
+
+_SILENT_WRITER_FAKE = (
+    "import os\n"
+    "root = sys.argv[-1]\n"
+    "os.makedirs(root, exist_ok=True)\n"
+    "for i in range(10):\n"
+    "    with open(os.path.join(root, 'f%d' % i), 'w') as f:\n"
+    "        f.write('x' * (i + 1))\n"
+    "    time.sleep(0.4)\n"
+)
+
+
+def test_a_silent_run_that_keeps_writing_under_growth_root_is_not_killed(monkeypatch, tmp_path):
+    _use_fake_git(monkeypatch, _fake_git(tmp_path, _SILENT_WRITER_FAKE), stall_s=1)
+    dest = tmp_path / "dest"
+
+    started = time.monotonic()
+    proc = publish._run_git_streaming("clone", "x", str(dest), stall_s=1, label="clone klab", growth_root=dest)
+
+    assert proc.returncode == 0
+    assert time.monotonic() - started > 1 * 2
+    assert len(list(dest.iterdir())) == 10
+
+
+def test_a_silent_run_that_writes_nothing_is_killed_within_one_window_with_growth_root(monkeypatch, tmp_path):
+    _use_fake_git(monkeypatch, _fake_git(tmp_path, _SILENT_FAKE), stall_s=1)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "old").write_text("unchanged", encoding="utf-8")
+
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        publish._run_git_streaming("clone", "x", stall_s=1, label="clone klab", growth_root=dest)
+    assert 1 <= time.monotonic() - started < 1 + 2
+
+
+def test_growth_total_counts_files_and_sizes_and_ignores_a_missing_root(tmp_path):
+    assert publish._tree_growth_total(tmp_path / "absent") == (0, 0)
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "a").write_bytes(b"123")
+    (tmp_path / "b").write_bytes(b"45")
+    assert publish._tree_growth_total(tmp_path) == (2, 5)

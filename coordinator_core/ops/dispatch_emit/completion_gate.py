@@ -76,6 +76,45 @@ def _observation_blockers(observations: Sequence) -> list:
     return out
 
 
+def engine_run_summary(engine: Optional[dict]) -> Optional[dict]:
+    """The landing reply's view of an `apply_engine_verdict` result: status, reason, exit code and
+    output tail; None when no falsifier applied (no criterion, or `not_applicable`)."""
+    if not isinstance(engine, dict) or engine.get("status") == "not_applicable":
+        return None
+    out = {k: engine.get(k) for k in ("status", "reason", "exit_code")}
+    out["output_tail"] = str(engine.get("output") or "")[-800:]
+    if engine.get("next"):
+        out["next"] = engine["next"]
+    return out
+
+
+def engine_run_blocker(engine: object) -> Optional[str]:
+    """The blocker text when *engine* is not an `apply_engine_verdict` result, else None."""
+    if isinstance(engine, dict) and _text(engine.get("status")):
+        return None
+    return "falsifier not run by the engine"
+
+
+def recorded_engine_run(record: object) -> Optional[dict]:
+    """A close-job record's engine result: its criterion's `falsifier.engine_run`, else `inputs.engine_run`."""
+    record = record if isinstance(record, dict) else {}
+    criterion, inputs = record.get("criterion"), record.get("inputs")
+    falsifier = criterion.get("falsifier") if isinstance(criterion, dict) else None
+    for found in (
+        falsifier.get("engine_run") if isinstance(falsifier, dict) else None,
+        inputs.get("engine_run") if isinstance(inputs, dict) else None,
+    ):
+        if engine_run_blocker(found) is None:
+            return found
+    return None
+
+
+def engine_run_owed(record: object) -> bool:
+    """True when a close-job record has no engine result, or one a later run may change (`fail`, `indeterminate`)."""
+    engine = recorded_engine_run(record)
+    return engine is None or engine["status"] in ("fail", "indeterminate")
+
+
 def completion_blockers(
     *, inline_review: Optional[dict], halt_marker: Optional[dict], observations: Sequence = ()
 ) -> list:
@@ -106,6 +145,9 @@ def completion_blockers(
     falsifier = falsifier if isinstance(falsifier, dict) else {}
     if not _text(falsifier.get("output")):
         blockers.append("no captured falsifier output")
+    unrun = engine_run_blocker(falsifier.get("engine_run"))
+    if unrun:
+        blockers.append(unrun)
 
     blockers.extend(_coverage_blockers(criterion))
     blockers.extend(_ruling_blockers(review, halt_marker))

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 
 from coordinator_core import citation_graph as cg
+from coordinator_core.testing import git_setup
 
 import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -34,7 +35,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 def _git(root, *args):
     import subprocess
 
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

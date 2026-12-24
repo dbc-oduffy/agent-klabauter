@@ -5,6 +5,8 @@ argv: <target-script> [args...]. Runs the target with this interpreter, stdin an
 through, and exits with its status. A missing target writes one stderr line and exits 0, so a
 hooks.toml row left pointing at a script a later install removed never turns a Vibe session red.
 """
+
+from __future__ import annotations
 import runpy
 import sys
 from pathlib import Path

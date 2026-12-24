@@ -22,7 +22,7 @@ class _Router:
     def endpoint_path(self, seed, d=None) -> str:
         return "ctl"
 
-    def request_line(self, ctl, req):
+    def request_line(self, ctl, req, timeout=None):
         self.reqs.append(req)
         return self.listing if req.get("op") == "list" else self.send_reply
 

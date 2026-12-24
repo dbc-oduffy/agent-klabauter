@@ -51,7 +51,7 @@ _SID = "11111111-2222-3333-4444-555555555555"
 _REVIEWED = reviewed()
 _HALT = {"halted": "ledger-check", "plan": PLAN, "items": [{"id": "R1"}]}
 _MET = {"items": [{
-    "id": "R1", "status": "met", "wired": True,
+    "id": "R1", "status": "met", "met_by": "a.py", "wired": True,
     "command": "python -m consumer --run", "observed": "consumer reached the output",
 }]}
 _DISCHARGE = "verified V1 by hand"
@@ -85,6 +85,15 @@ def _record(root, run: str) -> None:
         owed=(OwedRow(id="V1", reason="em-performed", detail="by hand"),),
     )
     (rec / "manifest.json").write_text(json.dumps(manifest.to_json()) + "\n", encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _wired_commands_pass(monkeypatch):
+    """The verdict's `wired` command is a placeholder; `apply_verdict` would demote it unrerunnable."""
+    monkeypatch.setattr(
+        rl, "_rerun_wired_commands",
+        lambda repo_root, items: {i["command"]: {"passed": True, "reason": "", "output": ""} for i in items if i.get("command")},
+    )
 
 
 @pytest.fixture

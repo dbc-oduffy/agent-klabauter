@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, shared_decls
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -53,7 +53,7 @@ def _block(script: str) -> str:
 
 def _hoisted(script: str) -> str:
     head = script[: script.index("if (_manifest.fanout) log(")]
-    return "\n".join(re.findall(r"^const (?:_PF|_BB)\w+ = .*;$", head, flags=re.M))
+    return "\n".join([shared_decls(script, stubbed=("_agentHead", "_agentRead")), *re.findall(r"^const (?:_BB\w*|_SCH\w+) = .*;$", head, flags=re.M)])
 
 
 def _row(rid: str, **over) -> dict:
@@ -78,6 +78,10 @@ const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead
 const _briefPrecedenceTail = '';
 const _rowSidecar = () => '';
 const _runBase = 'a'.repeat(40);
+const _gate = {};
+let _execLaunched = 0;
+const _execRetryNull = (_id, run) => run();
+const _placeLeg = (_leg, _cwd, run) => run('');
 const _rowPlan = {};
 const _widenOf = {};
 const _verdictReports = [];

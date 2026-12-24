@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import Any, Optional
 
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
+from coordinator_core._settings_home import settings_home
 from coordinator_core.ipc import register_op
 from coordinator_core.warm.caller_context import resolve_caller_context
 
@@ -32,11 +33,6 @@ def bad_path_elements(path_value: str) -> list[str]:
     return bad
 
 
-def _settings_home() -> Path:
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
-
-
 def record_websearch_failure(payload: dict) -> None:
     """Append one `failure` row to the machine-local WebSearch spend ledger; never raises."""
     try:
@@ -52,7 +48,7 @@ def record_websearch_failure(payload: dict) -> None:
             "cwd": payload.get("cwd"),
         }
         line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
-        path = _settings_home().joinpath(*_WEBSEARCH_LEDGER_REL)
+        path = settings_home().joinpath(*_WEBSEARCH_LEDGER_REL)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o644)
         try:

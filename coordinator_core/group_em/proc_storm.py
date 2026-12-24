@@ -21,6 +21,11 @@ _TICKS_PER_S = 1e7
 # SYSTEM_PROCESS_INFORMATION (x64): next 0; create 32, user 40, kernel 48; image 56; pid 80, ppid 88.
 _SPI = struct.Struct("<I28xqqqHHxxxxQ8xQQ")
 _STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+_SC_MANAGER_ENUMERATE_SERVICE = 0x4
+_SC_ENUM_PROCESS_INFO = 0
+_SERVICE_WIN32 = 0x30
+_SERVICE_STATE_ALL = 0x3
+_ERROR_MORE_DATA = 234
 _GIT_VALUE_OPTIONS = ("-c", "-C", "--git-dir", "--work-tree", "--namespace")
 _GIT_SUBCOMMAND = re.compile(r"^[a-z][a-z0-9-]*$")
 _SCRIPT_SUFFIXES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".cmd", ".bat")
@@ -45,7 +50,7 @@ _EXITED = "(exited)"
 def _parse_table(buf, base: int, names: dict) -> list:
     """Rows `(pid, ppid, create_s, cpu_s, image)` from a SystemProcessInformation buffer at `base`.
 
-    `names` caches the decoded image name by `(pid, create ticks)` across polls.
+    `names` caches `(cpu ticks, row)` by `(pid, create ticks)` across polls.
     """
     view = memoryview(buf).cast("B")
     size = len(view)
@@ -53,15 +58,20 @@ def _parse_table(buf, base: int, names: dict) -> list:
     off = 0
     while off + _SPI.size <= size:
         nxt, create, user, kernel, name_len, _max, name_ptr, pid, ppid = _SPI.unpack_from(view, off)
-        image = names.get((pid, create))
-        if image is None:
+        key = (pid, create)
+        ticks = user + kernel
+        held = names.get(key)
+        if held is None:
             image = ""
             start = name_ptr - base
             if name_ptr and name_len and 0 <= start and start + name_len <= size:
                 image = bytes(view[start : start + name_len]).decode("utf-16-le", "replace")
-            names[(pid, create)] = image
-        create_s = (create - _FILETIME_EPOCH_OFFSET) / _TICKS_PER_S if create else 0.0
-        rows.append((pid, ppid, create_s, (user + kernel) / _TICKS_PER_S, image))
+            create_s = (create - _FILETIME_EPOCH_OFFSET) / _TICKS_PER_S if create else 0.0
+            held = names[key] = (ticks, (pid, ppid, create_s, ticks / _TICKS_PER_S, image))
+        elif held[0] != ticks or held[1][1] != ppid:
+            _pid, _ppid, create_s, _cpu, image = held[1]
+            held = names[key] = (ticks, (pid, ppid, create_s, ticks / _TICKS_PER_S, image))
+        rows.append(held[1])
         if nxt == 0:
             break
         off += nxt
@@ -134,8 +144,50 @@ def _windows_readers() -> dict:
             size = max(needed.value, size * 2)
         return None
 
+    def service_pids() -> dict:
+        class _ServiceStatus(ctypes.Structure):
+            _fields_ = [
+                ("name", ctypes.c_wchar_p), ("display", ctypes.c_wchar_p), ("type", wintypes.DWORD),
+                ("state", wintypes.DWORD), ("controls", wintypes.DWORD), ("win32_exit", wintypes.DWORD),
+                ("service_exit", wintypes.DWORD), ("checkpoint", wintypes.DWORD), ("wait_hint", wintypes.DWORD),
+                ("pid", wintypes.DWORD), ("flags", wintypes.DWORD)]
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.OpenSCManagerW.restype = ctypes.c_void_p
+        advapi32.OpenSCManagerW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, wintypes.DWORD]
+        advapi32.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+        advapi32.EnumServicesStatusExW.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_wchar_p]
+        manager = advapi32.OpenSCManagerW(None, None, _SC_MANAGER_ENUMERATE_SERVICE)
+        if not manager:
+            raise OSError("OpenSCManagerW failed")
+        try:
+            buf = ctypes.create_string_buffer(1 << 18)
+            needed, count, resume = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+            found: dict = {}
+            while True:
+                done = advapi32.EnumServicesStatusExW(
+                    manager, _SC_ENUM_PROCESS_INFO, _SERVICE_WIN32, _SERVICE_STATE_ALL, buf, len(buf),
+                    ctypes.byref(needed), ctypes.byref(count), ctypes.byref(resume), None)
+                if not done and (ctypes.get_last_error() != _ERROR_MORE_DATA or not count.value):
+                    raise OSError("EnumServicesStatusExW failed")
+                for entry in (_ServiceStatus * count.value).from_buffer(buf):
+                    found[entry.name] = entry.pid
+                if done:
+                    break
+        finally:
+            advapi32.CloseServiceHandle(manager)
+        hosted: dict = {}
+        for pid in found.values():
+            if pid:
+                hosted[pid] = hosted.get(pid, 0) + 1
+        return {name: (pid, hosted.get(pid, 0)) for name, pid in found.items()}
+
     return {
         "table": table,
+        "service_pids": service_pids,
         "open": open_process,
         "times": times,
         "cmdline": cmdline,
@@ -235,23 +287,68 @@ def _label(image: str, cmdline: Optional[str]) -> str:
     return _kind(image, cmdline)
 
 
+def _listed_services(r: dict) -> Optional[dict]:
+    try:
+        return {name.lower(): held for name, held in r["service_pids"]().items()}
+    except Exception:
+        return None
+
+
+def _service_pid(name: str, before: Optional[dict], after: Optional[dict]) -> tuple:
+    if before is None or after is None:
+        return None, "the service list could not be read"
+    ends = [listing.get(name.lower(), (0, 0)) for listing in (before, after)]
+    (pid0, _), (pid1, _) = ends
+    if not pid0 and not pid1:
+        return None, "the service is not running"
+    if pid0 != pid1:
+        return None, "its pid changed during the window"
+    if any(hosted > 1 for _pid, hosted in ends):
+        return None, "its process also hosts other services"
+    return pid0, None
+
+
+def _service_rows(procs: list, before: Optional[dict], after: Optional[dict]) -> dict:
+    def row(match: Callable[[int, str], bool], missing: Optional[Callable[[int, str], bool]] = None) -> dict:
+        if not any((missing or match)(pid, image) for pid, image, _cpu in procs):
+            return {"unmeasured": "no process with that image was seen"}
+        return {"cpu_s": round(sum(cpu for pid, image, cpu in procs if match(pid, image)), 3)}
+
+    def image_row(name: str) -> dict:
+        return row(lambda _pid, image: image == name)
+
+    inventory, inventory_why = _service_pid("InventorySvc", before, after)
+    wmi, wmi_why = _service_pid("Winmgmt", before, after)
+    return {
+        "Defender": image_row("msmpeng.exe"),
+        "InventorySvc": {"unmeasured": inventory_why} if inventory_why else row(lambda pid, _image: pid == inventory),
+        "WMI": {"unmeasured": wmi_why} if wmi_why else row(
+            lambda pid, image: pid == wmi or image == "wmiprvse.exe", lambda pid, _image: pid == wmi),
+        "System": row(lambda pid, _image: pid == 4),
+        "csrss": image_row("csrss.exe"),
+    }
+
+
 def _sample(
     window_s: float, poll_s: float, cpu_budget_s: float, r: dict, seen: Optional[list],
-    kinds_max: Optional[int], short_s: float, chains: Optional[Callable[[str], bool]],
+    kinds_max: Optional[int], short_s: float, chains: Optional[Callable[[str], bool]], services: bool,
 ) -> dict:
     cpu0 = r["thread_clock"]()
     handles: list = []
-    new: dict = {}  # (pid, create_s) -> {"pid", "handle", "kind", "cpu", "first", "last"}
+    new: dict = {}  # (pid, create_s) -> {"pid", "handle", "kind", "image", "cpu", "first", "last"}
     base: dict = {}  # (pid, create_s) -> [first cpu_s, last cpu_s]
+    images: dict = {}
     parents: dict = {}  # pid -> (create_s, ppid, image), latest holder of the pid
     labels: dict = {}  # (pid, create_s) -> ancestor name; only filled when `chains` is set
     lineages: dict = {}  # (kind, chain) -> count
     try:
+        services_before = _listed_services(r) if services else None
         t0 = r["clock"]()
         sys0 = r["system_times"]()
         for pid, ppid, create, cpu, image in r["table"]():
             if pid:
                 base[(pid, create)] = [cpu, cpu]
+                images[(pid, create)] = image
                 parents[pid] = (create, ppid, image)
 
         def open_read(pid: int, create: float) -> tuple:
@@ -308,7 +405,8 @@ def _sample(
                 if chains is not None:
                     labels[key] = _label(image, line)
                 new[key] = {
-                    "pid": pid, "handle": handle, "kind": _kind(image, line), "cpu": cpu, "first": now, "last": now}
+                    "pid": pid, "handle": handle, "kind": _kind(image, line), "image": image, "cpu": cpu,
+                    "first": now, "last": now}
             # A second pass: a parent born in the same poll must be named before its child looks it up.
             if chains is not None:
                 for key, ppid, _cpu, _image in born:
@@ -358,6 +456,11 @@ def _sample(
             if ended and life <= short_s:
                 short_lived += entry["cpu"]
                 short_lived_starts += 1
+        service_rows = None
+        if services:
+            procs = [(key[0], images[key].lower(), max(0.0, last - first)) for key, (first, last) in base.items()]
+            procs += [(key[0], entry["image"].lower(), entry["cpu"]) for key, entry in new.items()]
+            service_rows = _service_rows(procs, services_before, _listed_services(r))
     finally:
         for handle in handles:
             try:
@@ -406,6 +509,8 @@ def _sample(
             {"kind": kind, "chain": list(chain), "count": count}
             for (kind, chain), count in sorted(lineages.items(), key=lambda row: row[1], reverse=True)
         ]
+    if service_rows is not None:
+        out["services"] = service_rows
     return out
 
 
@@ -424,6 +529,7 @@ def sample(
     kinds_max: Optional[int] = _KINDS_MAX,
     short_s: float = 3.0,
     chains: Optional[Callable[[str], bool]] = None,
+    services: bool = False,
 ) -> Optional[dict]:
     """Watch process starts for `window_s` and report what they cost; None off Windows or on failure.
 
@@ -441,10 +547,18 @@ def sample(
     to the result: for each new process of a matching kind, up to 6 ancestor names nearest first,
     `(exited)` where an ancestor was never seen or its pid was reused. Names only, no command line.
 
+    `services=True` adds `"services": {name: {"cpu_s": x} | {"unmeasured": reason}}` for Defender
+    (`MsMpEng.exe`), InventorySvc (its hosting process), WMI (the Winmgmt process plus `WmiPrvSE.exe`),
+    System (pid 4) and csrss. `cpu_s` is CPU seconds used in the window, ended processes included.
+    A service is unmeasured when the service list cannot be read, it is not running, its process
+    hosts other services, its pid changed during the window, or no such process was seen.
+
     `readers` overrides any of: `table() -> [(pid, ppid, create_s, cpu_s, image)]`,
     `open(pid) -> handle|None`, `times(handle) -> (create_s, exit_s or 0, cpu_s)|None`,
     `cmdline(handle)`, `close(handle)`, `system_times() -> (idle, kernel, user)` in 100 ns ticks
-    with kernel including idle, `sessions()`, `cores()`, `clock()`, `thread_clock()`, `sleep(s)`.
+    with kernel including idle, `sessions()`, `cores()`, `clock()`, `thread_clock()`, `sleep(s)`,
+    `service_pids() -> {service name: (pid or 0, services in that process)}` (called only when
+    `services` is set).
     Never raises.
     """
     if readers is None and not _IS_WINDOWS:
@@ -452,6 +566,6 @@ def sample(
     try:
         merged = _windows_readers() if _IS_WINDOWS else {}
         merged.update(readers or {})
-        return _sample(window_s, poll_s, cpu_budget_s, merged, seen, kinds_max, short_s, chains)
+        return _sample(window_s, poll_s, cpu_budget_s, merged, seen, kinds_max, short_s, chains, services)
     except Exception:
         return None

@@ -1376,7 +1376,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-a"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-a": "project-agent-klabauter-57"}},
+                recorded_name={"some/path.txt": {"sess-a": "agent-klabauter-57"}},
                 edit_ts={"some/path.txt": {"sess-a": ts}},
             )
         )
@@ -1448,7 +1448,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     stub_import_liveness_module(_StubLiveness(session_live=lambda sid, cwd=None: True))
     stub_import_harness_registry_module(
         _StubHarnessRegistry(
-            lookup=lambda sid: _StubRegistryRecord("project-agent-klabauter-99")
+            lookup=lambda sid: _StubRegistryRecord("agent-klabauter-99")
             if sid == "sess-b"
             else None
         )

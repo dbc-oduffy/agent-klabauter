@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import shared_path_landing
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -32,7 +34,7 @@ REPORT = "reports/X1.md"
 DOC = "docs/" "wiki/note.md"
 CODE = "coordinator_core/mod.py"
 UNTRACKED_TEST = "coordinator_core/tests/test_mod_new.py"
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 MET = {"status": "met", "observation": "obs", "sidecar": "j.md"}
 
 
@@ -49,7 +51,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _author(root: Path, rel: str, text: str) -> None:
-    _write(root, rel, text)
+    journaled_write(root, RUN, rel, text)
     session_scope.touch(SELF, rel, cwd=str(root))
     touch_record.append_event(
         touch_record.sink_path(session_dir_for(root / ".git", SELF)),
@@ -116,6 +118,10 @@ def _land(root: Path, *, leave_code_dirty: bool) -> dict:
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt",
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
+    _write(root, f"{RUN_DIR_ROOT}/{RUN}/falsifier.json", json.dumps({
+        "run_id": RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
+    }))
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)
@@ -131,6 +137,8 @@ def _land(root: Path, *, leave_code_dirty: bool) -> dict:
 
 
 def test_review_code_paths_left_dirty_are_named_demote_the_criterion_and_credit_no_row(repo):
+    # the run's own record may follow the product in a commit of its own: look at everything since here
+    base = _git(repo, "rev-parse", "HEAD").strip()
     out = _land(repo, leave_code_dirty=True)
 
     assert out["committed"] is True and out.get("refused") is None, out
@@ -138,13 +146,14 @@ def test_review_code_paths_left_dirty_are_named_demote_the_criterion_and_credit_
     assert out["criterion_status"] == "not_met"
     assert out["credited_chunks"] == []
     assert CODE in out["exit_criterion_not_stamped"]
-    assert _git(repo, "show", "--name-only", "--format=", "HEAD").split().count(CODE) == 0
+    assert _git(repo, "diff", "--name-only", base, "HEAD").split().count(CODE) == 0
 
 
 def test_review_code_paths_committed_leave_no_gap_and_keep_the_criterion_met(repo):
+    base = _git(repo, "rev-parse", "HEAD").strip()
     out = _land(repo, leave_code_dirty=False)
 
     assert out["committed"] is True, out
     assert shared_path_landing.LEDGER_WITHHELD_PRODUCT not in out
     assert out["criterion_status"] == "met"
-    assert CODE in _git(repo, "show", "--name-only", "--format=", "HEAD").split()
+    assert CODE in _git(repo, "diff", "--name-only", base, "HEAD").split()

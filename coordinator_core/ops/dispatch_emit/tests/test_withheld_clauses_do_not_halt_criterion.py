@@ -72,6 +72,7 @@ def _not_met(**over) -> dict:
         "reason": "callers not switched",
         "differs_from_baseline": False,
         "observed": [{"kind": "command", "ref": "x", "result": "y"}],
+        "falsifier": {"present": True, "ran": True, "verdict": "pass", "output_anchor": "1 passed"},
         "clauses": [{"clause": "old op deleted", "status": "met", "observed_ref": "r"}],
         WITHHELD_CLAUSES_KEY: _WITHHELD,
     }

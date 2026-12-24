@@ -107,6 +107,8 @@ __all__ = [
     "head_branch",
     "head_sha",
     "ref_tips_digest",
+    "read_ref_tips",
+    "digest_ref_tips",
     "head_tree_sha",
     "source_sha_suffix",
     "format_source_sha_suffix",
@@ -725,33 +727,56 @@ def _head_sha_uncached(repo: Union[str, Path]) -> Optional[str]:
     return None
 
 
-def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
-    """A sha256 hex digest over every ref tip: HEAD's raw value, each loose ref under
-    `<common-dir>/refs/`, and the `packed-refs` entries (a packed ref shadowed by a loose one is
-    dropped). Moves when a commit lands or a ref is created, deleted, moved or repacked. Zero
-    spawns; transient `*.lock` files are ignored. Files-backend repos only: under reftable the
-    digest does not move on a commit.
+def _read_loose_refs(refs_root: str) -> Dict[str, str]:
+    """`refs/...` name -> stripped content; symlinked directories are not followed.
 
-    `None` when HEAD is unreadable; a caller treats it as "changed", never as stable.
-    """
-    try:
-        head = (resolve_git_dir(repo) / "HEAD").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    common_dir = resolve_git_common_dir(repo)
-
+    Raw `os.open`/`os.read`, not `Path` methods: a repo holds thousands of loose refs and
+    callers are on a process-time budget."""
     loose: Dict[str, str] = {}
-    refs_root = common_dir / "refs"
-    for dirpath, _dirs, files in os.walk(refs_root):
-        for name in files:
-            if name.endswith(".lock"):
-                continue
-            full = Path(dirpath) / name
+    pending = [(refs_root, "refs/")]
+    while pending:
+        directory, prefix = pending.pop()
+        try:
+            with os.scandir(directory) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
             try:
-                content = full.read_text(encoding="utf-8").strip()
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if not entry.is_symlink():
+                    pending.append((entry.path, f"{prefix}{entry.name}/"))
+                continue
+            if entry.name.endswith(".lock"):
+                continue
+            try:
+                fd = os.open(entry.path, os.O_RDONLY)
+                try:
+                    raw = chunk = os.read(fd, 4096)
+                    while len(chunk) == 4096:
+                        chunk = os.read(fd, 4096)
+                        raw += chunk
+                finally:
+                    os.close(fd)
             except OSError:
                 continue
-            loose[full.relative_to(common_dir).as_posix()] = content
+            loose[prefix + entry.name] = raw.decode("utf-8").strip()
+    return loose
+
+
+def read_ref_tips(repo: Union[str, Path]) -> Tuple[Optional[str], Dict[str, str], Dict[str, str]]:
+    """`(head, loose, packed)` read from disk with zero spawns: HEAD's raw value (`None` when
+    unreadable), each loose ref under `<common-dir>/refs/` (`*.lock` ignored), and each
+    `packed-refs` entry no loose ref shadows, its peeled `^sha` line appended to the value."""
+    try:
+        head: Optional[str] = (resolve_git_dir(repo) / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        head = None
+    common_dir = resolve_git_common_dir(repo)
+    loose = _read_loose_refs(str(common_dir / "refs"))
 
     packed: Dict[str, str] = {}
     try:
@@ -771,6 +796,27 @@ def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
         shadowed = ref_name in loose
         if not shadowed:
             packed[ref_name] = sha
+
+    return head, loose, packed
+
+
+def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
+    """A sha256 hex digest over every ref tip: HEAD's raw value, each loose ref under
+    `<common-dir>/refs/`, and the `packed-refs` entries (a packed ref shadowed by a loose one is
+    dropped). Moves when a commit lands or a ref is created, deleted, moved or repacked. Zero
+    spawns; transient `*.lock` files are ignored. Files-backend repos only: under reftable the
+    digest does not move on a commit.
+
+    `None` when HEAD is unreadable; a caller treats it as "changed", never as stable.
+    """
+    return digest_ref_tips(*read_ref_tips(repo))
+
+
+def digest_ref_tips(head: Optional[str], loose: Dict[str, str], packed: Dict[str, str]) -> Optional[str]:
+    """`ref_tips_digest` over an existing `read_ref_tips` result, for a caller that also needs
+    the tips themselves."""
+    if head is None:
+        return None
 
     digest = hashlib.sha256()
     digest.update(b"HEAD\0" + head.encode("utf-8") + b"\n")

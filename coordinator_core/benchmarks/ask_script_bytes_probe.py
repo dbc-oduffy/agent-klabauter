@@ -411,7 +411,7 @@ def literal_split(top: int = 10) -> dict:
     """The unhoisted, unstaged in-run-commit split ask exactly as `test_ask_script_byte_headroom` composes it.
 
     Composed under the suite's quarantine: no ambient `CLAUDE_PLUGIN_ROOT` or `COORDINATOR_SETTINGS_HOME`, and `HOME` a
-    fresh dir holding only a legacy `.coordinator-claude-settings`, so the roadmap arm stays unembedded and the settings
+    fresh dir holding only a legacy `.coordinator-claude-settings` (no `.agent-coordinator-settings`), so the roadmap arm stays unembedded and the settings
     path text matches the test. `total` equals the test's `in-run-commit split (literal_text) bytes` to within the
     length of the throwaway home path the script quotes in its example-retrieval-repo degraded line.
     Returns `{total, components, repeated_blocks, repeated_lines}`."""
@@ -1179,8 +1179,8 @@ def repeated_blocks(script: str, min_bytes: int = 512, top: int = 20) -> list[di
 
 
 def ready_restage_table(top: int = 15, hoist: bool = True) -> dict:
-    """Total of the ready-restage shape, its `_body_components` ranking (via a recompose one byte under the total, refusal captured) and `repeated_function_bodies`."""
-    from coordinator_core.ops.dispatch_emit import ask_compose, compose_size
+    """Total of the ready-restage shape, its `_body_components` ranking (via a recompose one byte under the delivered size, which the cap is held against; refusal captured) and `repeated_function_bodies`."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, ask_staged_prompts, compose_size
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
 
     p = _Patches()
@@ -1189,13 +1189,14 @@ def ready_restage_table(top: int = 15, hoist: bool = True) -> dict:
     finally:
         p.undo()
     total = _size(script)
+    delivered = _size(ask_staged_prompts.deliver_script(script))
     seen: list[tuple[str, int]] = []
     p = _Patches()
     try:
         p.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", ())
         p.setattr(compose_size, "cap_refusal", lambda _t, _c, components: seen.extend(components) or "captured")
         try:
-            compose_ready_restage(p, hoist, cap=total - 1)
+            compose_ready_restage(p, hoist, cap=delivered - 1)
         except ask_compose.AskComposeRefused:
             pass
     finally:
@@ -1736,4 +1737,7 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main(sys.argv[1:]))

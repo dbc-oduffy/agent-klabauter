@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -37,10 +38,10 @@ def repo(tmp_path):
     ls_files._tracked_files_cached.cache_clear()
     git = ["git", "-C", str(tmp_path)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
     (tmp_path / "tools/x").mkdir(parents=True)
     (tmp_path / "tools/x/closure_job.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run([*git, "add", "tools/x/closure_job.py"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "tools/x/closure_job.py"], check=True, creationflags=flags)
     yield tmp_path
     ls_files._tracked_files_cached.cache_clear()
 
@@ -84,7 +85,7 @@ def test_advisory_never_fails_the_check(repo):
 def test_exempt_basenames_never_collide(repo):
     (repo / "pkg").mkdir()
     (repo / "pkg/__init__.py").write_text("", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "pkg/__init__.py"],
+    git_setup.run(["git", "-C", str(repo), "add", "pkg/__init__.py"],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

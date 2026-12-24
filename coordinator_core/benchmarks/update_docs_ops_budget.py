@@ -269,7 +269,7 @@ def measure_op(op: str, source: Path, repo: Path, scratch: Path) -> dict:
 def installed_door(name: str = "coordinator-invoke") -> Optional[Path]:
     from coordinator_core._settings_home import settings_home_under
 
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     for candidate in (Path(home) / "bin" / f"{name}.exe", Path(home) / "bin" / name):
         if candidate.is_file():
             return candidate

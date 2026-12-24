@@ -10,12 +10,15 @@ import subprocess
 import pytest
 
 from coordinator_core.host_hooks import agy_adapter, shim
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _SUBAGENT_ID = "7c1f0e52-3a4b-4d6e-9f10-2b8a5c3d4e60"
 _CONVERSATION = "1efd6565-4b6a-434a-989d-f7814c28bdd8"
 _SUBAGENT_GUARD = "block-subagent-destructive-action"
+# A revert the subagent guard denies and the EM's own guards let through cold.
+_SUBAGENT_ONLY_DENY = "git reset --hard HEAD"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -35,7 +38,7 @@ def repo(tmp_path):
     path.mkdir()
     for args in (("init", "-q", "-b", "main"),
                  ("remote", "add", "origin", "https://github.com/me/thing.git")):
-        subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
     (path / "untracked.txt").write_text("u", encoding="utf-8")
     return path
 
@@ -53,6 +56,12 @@ def _payload(repo, command: str, **extra) -> dict:
 @pytest.mark.parametrize("key", ["agentId", "agent_id"])
 def test_agy_subagent_payload_draws_the_subagent_guard(repo, key):
     answer = shim.decide("agy", _payload(repo, "git clean -fdx", **{key: _SUBAGENT_ID}))
+    assert answer["decision"] == "deny"
+    assert _SUBAGENT_GUARD in answer["reason"]
+
+
+def test_agy_subagent_payload_draws_the_subagent_guard_on_the_command_the_em_may_run(repo):
+    answer = shim.decide("agy", _payload(repo, _SUBAGENT_ONLY_DENY, agentId=_SUBAGENT_ID))
     assert answer["decision"] == "deny"
     assert _SUBAGENT_GUARD in answer["reason"]
 
@@ -93,7 +102,7 @@ def test_agy_child_conversation_with_no_workspace_in_payload_still_draws_the_sub
 @pytest.mark.parametrize("row", [_EM_ROW, None], ids=["em-row", "no-rows"])
 def test_agy_em_conversation_in_the_store_is_not_a_subagent(repo, tmp_path, monkeypatch, row):
     _agy_store(tmp_path, monkeypatch, _CONVERSATION, row)
-    answer = shim.decide("agy", _payload(repo, "git reset --hard"))
+    answer = shim.decide("agy", _payload(repo, _SUBAGENT_ONLY_DENY))
     assert answer.get("decision") != "deny"
     assert _SUBAGENT_GUARD not in str(answer)
 
@@ -109,6 +118,6 @@ def test_agy_unreadable_store_reads_as_em_never_denies(repo, tmp_path, monkeypat
 
 @pytest.mark.parametrize("extra", [{}, {"agentId": ""}, {"agentId": None}], ids=["absent", "empty", "null"])
 def test_agy_em_payload_does_not_draw_the_subagent_guard(repo, extra):
-    answer = shim.decide("agy", _payload(repo, "git reset --hard", **extra))
+    answer = shim.decide("agy", _payload(repo, _SUBAGENT_ONLY_DENY, **extra))
     assert answer.get("decision") != "deny"
     assert _SUBAGENT_GUARD not in str(answer)

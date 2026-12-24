@@ -29,6 +29,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ops.emit.context import EmitContext
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.emit.sections import handoffs as handoffs_section
 from coordinator_core.ops.emit.sections import handoff_columns
 from coordinator_core.win_portability import no_console_creationflags
@@ -360,7 +361,7 @@ def test_unrecognized_value_quarantines_only_the_bad_record(mock_qr, tmp_path: P
 
 
 def _run_git_or_raise(repo_root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
         text=True,

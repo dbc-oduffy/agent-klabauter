@@ -1388,6 +1388,61 @@ def test_a_relay_gap_halt_without_a_sizing_stays_non_raising(tmp_path: Path) -> 
     assert hr.HALT_NEXT_ACTION_FIELD not in written
 
 
+PLAN = "docs/plans/2026-10/2026-10-16-foo-abc123.md"
+BLOCKING = ("R1", "R2")
+
+
+def _ledger_halt(d: Path) -> None:
+    hr.write_halt_marker(d, halted="ledger-check", sizing_rel=SIZING, plan_rel=PLAN, blocking=BLOCKING, blocking_items=[{"id": "R1", "remaining": "x"}])
+
+
+def test_a_later_halt_after_a_halted_prior_carries_plan_blocking_and_history(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060000-aaaaaa")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
+    marker = hr.read_strict(d)
+    assert marker["halted"] == "dependents_unstarted"
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
+    assert marker[hr.HALT_BLOCKING_ITEMS_FIELD] == [{"id": "R1", "remaining": "x"}]
+    assert [h["halted"] for h in marker[hr.HALT_HISTORY_FIELD]] == ["ledger-check"]
+
+
+def test_a_later_halt_after_a_resumed_prior_keeps_it_in_history_and_carries_fields(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060100-bbbbbb")
+    _ledger_halt(d)
+    assert hr.mark_resumed(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
+    marker = hr.read_strict(d)
+    assert marker["status"] == hr.STATUS_HALTED
+    assert [(h["halted"], h["status"]) for h in marker[hr.HALT_HISTORY_FIELD]] == [("ledger-check", hr.STATUS_RESUMED)]
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
+
+
+def test_an_explicit_empty_blocking_replaces_the_prior_one(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060200-cccccc")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING, blocking=(), blocking_items=[])
+    marker = hr.read_strict(d)
+    assert marker[hr.HALT_BLOCKING_FIELD] == [] and marker[hr.HALT_BLOCKING_ITEMS_FIELD] == []
+    assert marker[hr.HALT_PLAN_FIELD] == PLAN
+
+
+def test_a_terminal_or_other_sizing_prior_carries_nothing(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T060300-dddddd")
+    _ledger_halt(d)
+    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel="state/sizings/2026-10-16-other.yaml")
+    other = hr.read_strict(d)
+    assert hr.HALT_PLAN_FIELD not in other and hr.HALT_BLOCKING_FIELD not in other
+
+    landed = _dir(tmp_path, "20261016T060400-eeeeee")
+    _ledger_halt(landed)
+    marker = hr.read_strict(landed)
+    hr._write(landed, {**marker, "status": hr.STATUS_LANDED})
+    hr.write_halt_marker(landed, halted="dependents_unstarted", sizing_rel=SIZING)
+    again = hr.read_strict(landed)
+    assert hr.HALT_PLAN_FIELD not in again and hr.HALT_BLOCKING_FIELD not in again
+
+
 def _xs_sizing(root: Path, tshirt: str = "XS", **over) -> None:
     import yaml
 
@@ -1461,61 +1516,6 @@ def test_named_effective_stop_after_reads_none_as_the_clear(tmp_path: Path) -> N
     d.mkdir(parents=True)
     assert hr.named_effective_stop_after(d, "none") is None
     assert hr.named_effective_stop_after(d, "plan") == "plan"
-
-
-PLAN = "docs/plans/2026-10/2026-10-16-foo-abc123.md"
-BLOCKING = ("R1", "R2")
-
-
-def _ledger_halt(d: Path) -> None:
-    hr.write_halt_marker(d, halted="ledger-check", sizing_rel=SIZING, plan_rel=PLAN, blocking=BLOCKING, blocking_items=[{"id": "R1", "remaining": "x"}])
-
-
-def test_a_later_halt_after_a_halted_prior_carries_plan_blocking_and_history(tmp_path: Path) -> None:
-    d = _dir(tmp_path, "20261016T060000-aaaaaa")
-    _ledger_halt(d)
-    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
-    marker = hr.read_strict(d)
-    assert marker["halted"] == "dependents_unstarted"
-    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
-    assert marker[hr.HALT_BLOCKING_ITEMS_FIELD] == [{"id": "R1", "remaining": "x"}]
-    assert [h["halted"] for h in marker[hr.HALT_HISTORY_FIELD]] == ["ledger-check"]
-
-
-def test_a_later_halt_after_a_resumed_prior_keeps_it_in_history_and_carries_fields(tmp_path: Path) -> None:
-    d = _dir(tmp_path, "20261016T060100-bbbbbb")
-    _ledger_halt(d)
-    assert hr.mark_resumed(d)
-    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING)
-    marker = hr.read_strict(d)
-    assert marker["status"] == hr.STATUS_HALTED
-    assert [(h["halted"], h["status"]) for h in marker[hr.HALT_HISTORY_FIELD]] == [("ledger-check", hr.STATUS_RESUMED)]
-    assert marker[hr.HALT_PLAN_FIELD] == PLAN and marker[hr.HALT_BLOCKING_FIELD] == list(BLOCKING)
-
-
-def test_an_explicit_empty_blocking_replaces_the_prior_one(tmp_path: Path) -> None:
-    d = _dir(tmp_path, "20261016T060200-cccccc")
-    _ledger_halt(d)
-    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel=SIZING, blocking=(), blocking_items=[])
-    marker = hr.read_strict(d)
-    assert marker[hr.HALT_BLOCKING_FIELD] == [] and marker[hr.HALT_BLOCKING_ITEMS_FIELD] == []
-    assert marker[hr.HALT_PLAN_FIELD] == PLAN
-
-
-def test_a_terminal_or_other_sizing_prior_carries_nothing(tmp_path: Path) -> None:
-    d = _dir(tmp_path, "20261016T060300-dddddd")
-    _ledger_halt(d)
-    hr.write_halt_marker(d, halted="dependents_unstarted", sizing_rel="state/sizings/2026-10-16-other.yaml")
-    other = hr.read_strict(d)
-    assert hr.HALT_PLAN_FIELD not in other and hr.HALT_BLOCKING_FIELD not in other
-
-    landed = _dir(tmp_path, "20261016T060400-eeeeee")
-    _ledger_halt(landed)
-    marker = hr.read_strict(landed)
-    hr._write(landed, {**marker, "status": hr.STATUS_LANDED})
-    hr.write_halt_marker(landed, halted="dependents_unstarted", sizing_rel=SIZING)
-    again = hr.read_strict(landed)
-    assert hr.HALT_PLAN_FIELD not in again and hr.HALT_BLOCKING_FIELD not in again
 
 
 def test_an_accepted_abandon_resumed_prior_is_not_appended_to_history(tmp_path: Path) -> None:

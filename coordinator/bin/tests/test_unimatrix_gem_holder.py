@@ -174,9 +174,21 @@ def test_the_most_recently_seen_live_row_supplies_the_address() -> None:
         assert _resolve(rows, REMOTE)["candidates"][0]["address"] == NEW
 
 
-def test_only_a_stale_row_is_not_routed_for_a_remote_holder() -> None:
-    assert _resolve([_far(OLD, STALE)], REMOTE) == {"state": "vacant", "candidates": []}
-    assert _resolve([_far(OLD, None)], REMOTE) == {"state": "vacant", "candidates": []}
+@pytest.mark.parametrize("rows,reason", [
+    ([_far(OLD, STALE)], "not seen recently on this box"),
+    ([_far(OLD, None)], "never seen on this box"),
+    ([], "never seen on this box"),
+    ([_far(OLD, int(NOW * 1000) + 900_000)], "its last-seen stamp is 900s ahead of this box's clock; check both clocks"),
+])
+def test_a_live_remote_holder_with_no_live_row_is_unknown_and_named_never_vacant(rows, reason) -> None:
+    got = _resolve(rows, REMOTE)
+    assert got["state"] == "unknown"
+    assert got["candidates"] == [{"name": "group-em-d1", "box": "machine-a", "address": "group-em-d1",
+                                  "session_id": SID, "evidence": "record", "reason": reason}]
+
+
+def test_an_unseen_remote_holder_carries_the_address_its_record_gives() -> None:
+    assert _resolve([], {**REMOTE, "address": NEW})["candidates"][0]["address"] == NEW
 
 
 def test_an_ended_row_for_the_holder_session_does_not_supply_the_address() -> None:

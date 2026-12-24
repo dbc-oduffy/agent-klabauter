@@ -3100,6 +3100,7 @@ def cs_stamp_plan_implemented(
     commit: bool = True,
     ship_sha: Optional[str] = None,
     ledger_met: Optional[str] = None,
+    check: bool = False,
 ) -> int:
     """Flips a plan's frontmatter status: to implemented via the native
     coordinator_core.ops.plan_status_transition port (a completed 1:1,
@@ -3133,6 +3134,8 @@ def cs_stamp_plan_implemented(
     it a no-commit stamp has no sha and the cascade refuses every baton. ``ledger_met``
     (no-commit only) forwards ``--ledger-met``: a met-ledger observation that discharges an
     ``indeterminate`` review_stamp criterion at the transition's ``criterion_refusal``.
+
+    ``check=True`` passes ``--check``: the same refusals and exit codes, nothing written.
     """
     if refuse_open_spine_rows:
         open_ids = _open_spine_row_ids(Path(plan_path))
@@ -3158,10 +3161,12 @@ def cs_stamp_plan_implemented(
             argv += ["--ship-sha", ship_sha]
         if ledger_met:
             argv += ["--ledger-met", ledger_met]
+    if check:
+        argv.append("--check")
     return plan_status_transition.main(argv)
 
 
-def cs_stamp_plan_superseded(plan_path: str, by: str) -> int:
+def cs_stamp_plan_superseded(plan_path: str, by: str, *, check: bool = False) -> int:
     """Flips a plan's frontmatter status: to superseded via the native
     coordinator_core.ops.plan_status_transition port — the exact same
     in-process route cs_stamp_plan_implemented takes
@@ -3172,8 +3177,12 @@ def cs_stamp_plan_superseded(plan_path: str, by: str) -> int:
     its own, mirroring cs_stamp_plan_implemented's own "pure 0/1 contract"
     (see this module's docstring, Exit-code contract section). An
     already-superseded plan no-ops at rc 0 (the op's own idempotent-skip
-    branch, _stamp_superseded's `status == "superseded"` case)."""
-    return plan_status_transition.main(["stamp-superseded", "--plan", plan_path, "--by", by])
+    branch, _stamp_superseded's `status == "superseded"` case).
+    ``check=True`` passes ``--check``: the same refusals and exit codes, nothing written."""
+    argv = ["stamp-superseded", "--plan", plan_path, "--by", by]
+    if check:
+        argv.append("--check")
+    return plan_status_transition.main(argv)
 
 
 # ---------------------------------------------------------------------------

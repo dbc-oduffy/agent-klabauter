@@ -63,12 +63,12 @@ def _prompt(emitted, targets=SELECTORS, paths=SPECIAL):
     end = script.index("; if (_rpcRefusal(", start)
     call = script[start:end]
     defs = "\n".join(line for line in script.splitlines()
-                     if re.match(r"const (_PFC?\d+|_briefPrecedenceTail|_readStagedPrompt|_batchTargets|_agentRead|_agentHead\d*) = ", line))
+                     if re.match(r"const (_PFC?\d+|_W\d+|_RUNID|_briefPrecedenceTail|_readStagedPrompt|_batchTargets|_agentRead|_agentHead\d*)\s*=", line))
     fn_start = script.index("function _agentDefsClause() {")
     fn_end = script.index("\n}", fn_start) + 2
     program = (
         defs + "\n" + script[fn_start:fn_end] + "\n"
-        + "const _writes = []; const _runId = 'oracle-run';\n"
+        + "const _writes = []; const _runId = 'oracle-run'; const _lateIds = []; const _verifyLateIds = [];\n"
         + "const _relayRetryOnce = (_leg, run) => run(); const _lateFoldText = () => ''; const __agentTier = (o) => o;\n"
         + "const _manifest = " + json.dumps({"test_targets": targets, "review_declared_paths": paths}) + ";\n"
         + "const agent = async (prompt, options) => { if (options.label !== 'verify-tests') throw Error('wrong leg'); return prompt; };\n"
@@ -164,8 +164,9 @@ def test_default_emitter_measured_command_transports_one_json_object(emitted):
         r"First run `(.*?dispatch\.measured_rev.*?)`(?= with run_id|;)", text, re.S)]
     assert len(commands) == 1, commands
     operand = json.dumps({"run_id": "oracle-run", "paths": SPECIAL}, separators=(",", ":"))
-    assert "'" + operand.replace("'", "''") + "'" in commands[0], commands[0]
-    # On Windows the emitted operand is PowerShell-quoted (`''`) and Git Bash hands a native program one backslash
+    quoted = "'" + operand.replace("'", "''") + "'" if ask_compose._VERIFIER_POWERSHELL else shlex.quote(operand)
+    assert quoted in commands[0], commands[0]
+    # On Windows the emitted operand is PowerShell-quoted (`''`; POSIX-quoted elsewhere) and Git Bash hands a native program one backslash
     # for a doubled one, so the Bash-executed leg omits those two paths; the text assertion above covers them.
     paths = [p for p in SPECIAL if "\\" not in p and "'" not in p] if os.name == "nt" else SPECIAL
     root, fragments = _prompt(emitted, paths=paths)

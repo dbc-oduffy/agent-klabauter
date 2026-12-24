@@ -27,8 +27,11 @@ def _groupem_capacity_release(params: dict, repo_root: Optional[Path] = None) ->
     """JSON-RPC "groupem.capacity_release" handler: withdraw or end one box and GO id's capacity grant.
 
     Params:
-        box_id (str), run (str) -- required; the exact box and GO id.
-        event (str, optional) -- "withdraw" (default, before START) or "end" (every pid gone).
+        box_id (str), run (str) -- required; the GO id and the box, named by its id or a host alias
+            (the transport host, an FQDN or this machine's hostname).
+        event (str, optional) -- "withdraw" (default, before START; placer or live Group EM only) or "end"
+            (every pid gone; the placer, the live Group EM, or the slot-bound START executor, whose START
+            line has slot_id == run and names pids).
         pids (list of positive int, optional) -- pids of the ended run.
 
     Returns:

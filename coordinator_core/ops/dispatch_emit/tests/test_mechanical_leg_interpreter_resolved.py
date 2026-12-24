@@ -25,14 +25,14 @@ def test_overlay_leg_command_is_not_a_bare_path_interpreter(tmp_path):
     call = _call(tmp_path.as_posix())
     assert "clean_overlay_verify --run-id run-1" in call
     assert not _BARE.search(call), call
-    assert Path(sys.executable).as_posix() in call
+    assert cov.engine_python_command(tmp_path) in call
 
 
 def test_retest_remedy_command_is_not_a_bare_path_interpreter(tmp_path):
     call = ask_compose._invariant_retest_call(head="h", anchor="a", repo_root=str(tmp_path), run_id="run-1")
-    assert "retest_targeted --isolated-export --params-file " in call
+    assert "retest_targeted --params-file " in call and "--isolated-export" not in call
     assert not _BARE.search(call), call
-    assert Path(sys.executable).as_posix() in call
+    assert cov.engine_python_command(tmp_path) in call
 
 
 def test_clean_overlay_verify_remedy_names_an_absolute_interpreter(tmp_path):
@@ -82,7 +82,7 @@ def _fold(exit_code: int, detail: str) -> dict:
         "let _verify = { test: { status: 'pass', tests_failed: 0, summary: 's' } };\n"
         f"{fold}\nprocess.stdout.write(JSON.stringify(_verify.test)); }})();\n"
     )
-    done = subprocess.run([node, "-"], input=program, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([node, "-"], input=program, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

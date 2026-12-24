@@ -25,7 +25,7 @@ _PUBLISHED = "\nPublished: pushed to /d.\n"
 def _fixture(total: float, *, materialise: float = 12.0) -> str:
     return "\n".join(
         [
-            f"  [timing] round1: step:commit_clone_materialise: wall={materialise}s cpu=1.0s",
+            f"  [timing] round1: step:pinned_source_activate: wall={materialise}s cpu=1.0s",
             "  [timing] row-a: stage: 3.5s wall / 2.0s cpu",
             "  [timing] row-a: transform: 4.5s wall / 1.0s cpu",
             "  [timing] round1: step:real_run: wall=40.0s cpu=5.0s",
@@ -39,7 +39,7 @@ def _fixture(total: float, *, materialise: float = 12.0) -> str:
 def test_parses_both_line_kinds_without_double_counting() -> None:
     parsed = pps.parse_timing_text(_fixture(100.0))
     assert [s["step"] for s in parsed["steps"]] == [
-        "commit_clone_materialise", "real_run", "engine_import_probe", "push", "total",
+        "pinned_source_activate", "real_run", "engine_import_probe", "push", "total",
     ]
     assert [p["phase"] for p in parsed["phases"]] == ["stage", "transform"]
     assert parsed["phases"][0]["wall_s"] == 3.5 and parsed["phases"][0]["cpu_s"] == 2.0
@@ -55,7 +55,7 @@ def test_total_includes_materialise_when_step_total_excludes_it() -> None:
     # top-level sum = 100 + 40 + 3 = 143 < 560, so declared total governs
     assert pps.total_wall_s(parsed) == 560.0
     text = (
-        "  [timing] r: step:commit_clone_materialise: wall=300.0s cpu=1.0s\n"
+        "  [timing] r: step:pinned_source_activate: wall=300.0s cpu=1.0s\n"
         "  [timing] r: step:real_run: wall=250.0s cpu=1.0s\n"
         "  [timing] r: step:push: wall=60.0s cpu=1.0s\n"
         "  [timing] r: step:total: wall=320.0s cpu=1.0s\n"
@@ -104,7 +104,7 @@ def test_timeout_reports_fail_with_legs_seen(monkeypatch) -> None:
         raise subprocess.TimeoutExpired(
             cmd="x", timeout=1800,
             output=b"  [timing] r: step:real_run: wall=40.0s cpu=1.0s\n",
-            stderr=b"  [timing] r: step:commit_clone_materialise: wall=2.0s cpu=0.1s\n",
+            stderr=b"  [timing] r: step:pinned_source_activate: wall=2.0s cpu=0.1s\n",
         )
 
     monkeypatch.setattr(ab, "capture_real_round_phase_breakdown", boom)
@@ -112,7 +112,7 @@ def test_timeout_reports_fail_with_legs_seen(monkeypatch) -> None:
     assert result["ten_minute_gate"] == "fail"
     assert result["timed_out"] is True
     assert result["total_wall_s"] >= ab._REAL_ROUND_TIMEOUT_S
-    assert {s["step"] for s in result["steps"]} == {"real_run", "commit_clone_materialise"}
+    assert {s["step"] for s in result["steps"]} == {"real_run", "pinned_source_activate"}
 
 
 def test_disposable_parses_stderr_as_well_as_stdout(monkeypatch) -> None:
@@ -120,7 +120,7 @@ def test_disposable_parses_stderr_as_well_as_stdout(monkeypatch) -> None:
         return {
             "rc": 0,
             "stdout": "  [timing] r: step:real_run: wall=40.0s cpu=1.0s\n",
-            "stderr": "  [timing] r: step:commit_clone_materialise: wall=2.0s cpu=0.1s\n",
+            "stderr": "  [timing] r: step:pinned_source_activate: wall=2.0s cpu=0.1s\n",
             "dest": "d",
         }
 

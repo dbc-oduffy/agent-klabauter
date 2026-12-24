@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops import review_stamp as rs
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import close_background as cb
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def test_mirror_follows_a_real_gitignore(tmp_path: Path, monkeypatch: pytest.Mon
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     (tmp_path / ".gitignore").write_text("state/warp/\n" if ignored else "unrelated/\n", encoding="utf-8")
     _xs_spine(tmp_path)
     monkeypatch.setattr(rs, "mint_receipt", lambda *a, **k: {})

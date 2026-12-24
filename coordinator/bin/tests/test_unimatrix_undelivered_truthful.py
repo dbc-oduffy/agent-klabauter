@@ -27,14 +27,14 @@ def test_first_landing_marks_delivered_late_and_rearms_report_once(tmp_path):
     module, r = _router(tmp_path)
     r._mark_landed(None, [MID])
     ent = r.undelivered[MID]
-    assert ent["outcome"] == module.DELIVERED_LATE_OUTCOME == "delivered-late"
+    assert ent["outcome"] == module.DELIVERED_LATE_OUTCOME == "delivered-after-timeout"
     assert ent["landed"] and ent["reported"] is False and ent["landed_at"] > 0
     first = _send(r)
-    assert first["undelivered"][MID]["outcome"] == "delivered-late"
+    assert first["undelivered"][MID]["outcome"] == "delivered-after-timeout"
     assert first["undelivered"][MID]["landed_at"] == r.undelivered[MID]["landed_at"]
     for _ in range(3):
         assert "undelivered" not in _send(r)
-    assert r.undelivered[MID]["outcome"] == "delivered-late" and r.undelivered[MID]["reported"] is True
+    assert r.undelivered[MID]["outcome"] == "delivered-after-timeout" and r.undelivered[MID]["reported"] is True
 
 
 def test_already_landed_entry_is_untouched_by_a_second_landing(tmp_path):
@@ -45,6 +45,13 @@ def test_already_landed_entry_is_untouched_by_a_second_landing(tmp_path):
     r._mark_landed(None, [MID], retire=True)
     ent = r.undelivered[MID]
     assert ent["reported"] is True and ent["landed_at"] == stamp
+    assert "undelivered" not in _send(r)
+
+
+def test_a_landing_before_any_undelivered_report_is_never_reported(tmp_path):
+    _, r = _router(tmp_path)
+    r.undelivered[MID]["reported"] = False
+    r._mark_landed(None, [MID])
     assert "undelivered" not in _send(r)
 
 
@@ -65,7 +72,7 @@ def _main_with_reply(monkeypatch, capsys, undelivered):
         def endpoint_path(seed, endpoint_dir):
             return "ctl"
 
-    def stub_reply(r, ctl, to, text, seen):
+    def stub_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=False) -> int:
         seen.append({"ok": True, "undelivered": undelivered})
         return 0
 

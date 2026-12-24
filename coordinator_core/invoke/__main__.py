@@ -417,7 +417,11 @@ _HELP_EPILOG = """\
 Sending a mid-run revision to a warp run:
   coordinator-invoke workflow.revise '{"run_id": "<run id>", "verbatim": "<requirement>"}'
   params: run_id (required); verbatim (a requirement, adds a row); note (free text, no row);
+  revision_kind ("question"|"note"|"constraint"|"direction": research pipeline runs, with one note or verbatim);
   from (sending peer session); all_of_pm_ask (bool); out_of_scope (row ids, needs verbatim);
+  requirement (a peer or EM requirement, not the PM's words; needs from);
+  release_withhold ([{path, reason}]: lifts a withheld path); reopen (str reason: reopens a cancelled run);
+  test_targets ([repo-relative test path]: added to the run's scoped tests);
   withhold_paths ([{path, reason}]); add_paths ([repo-relative path]: write paths the run was not sized
   for; any outside its write set refuses); owned_red ([{nodeid, owner_run_id, reason?}]: failing tests another
   run owns); credit_chunks ([{chunk, evidence}]); build_only (bool);

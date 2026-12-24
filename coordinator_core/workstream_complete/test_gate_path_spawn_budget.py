@@ -42,6 +42,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 import coordinator_core.ops.gate_dimension_review as gate_dimension_review
 from coordinator_core.win_portability import no_console_creationflags
@@ -50,7 +51,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(*args: str, cwd) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False,
         **no_console_creationflags(),
     )

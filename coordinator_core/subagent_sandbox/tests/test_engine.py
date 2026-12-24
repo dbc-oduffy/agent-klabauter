@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.session import identity as session_identity
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.subagent_sandbox import engine
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -35,12 +36,12 @@ CANONICAL_TEAMMATE_AGENT_ID = "c7-agent-probe@session-2c79e462"
 
 @pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -139,7 +140,7 @@ def test_resolve_git_root_failed_resolution_is_not_memoized(
     assert first is None
     assert len(popen_spawn_count) == 1
 
-    subprocess.run(["git", "init", "-q"], cwd=not_yet_a_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=not_yet_a_repo, check=True, **no_console_passthrough_kwargs())
     second = engine.resolve_git_root(str(not_yet_a_repo))
     assert second == str(not_yet_a_repo)
     assert len(popen_spawn_count) == 2

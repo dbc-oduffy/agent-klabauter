@@ -56,6 +56,7 @@ APPEND_DEADLINE_SECS = 0.2
 #: Default caller wait of a non-droppable append; the write itself is never bounded. Pass ``wait_secs=None`` to wait indefinitely.
 RECORD_WAIT_SECS = 0.25
 _DEFAULT_WAIT: "object" = object()
+_DEFAULT_MODE = 0o644
 _WRITER_IDLE_SECS = 5.0
 _registry_lock = threading.Lock()
 #: Steady-state live writer threads never exceed this, however many distinct sinks are appended to.
@@ -115,7 +116,7 @@ def _forward(sink_str: str, encoded: bytes, retain: bool) -> bool:
     return True
 
 
-def _open_append_fd_windows(path: str) -> int:
+def _open_append_fd_windows(path: str, share_delete: bool = True) -> int:
     """Open ``path`` for atomic multi-process append on Windows, returning a Python fd.
 
     The correct fix (and the one Win32 itself documents as atomic for
@@ -127,6 +128,8 @@ def _open_append_fd_windows(path: str) -> int:
     ``msvcrt.open_osfhandle`` so the rest of this module (``os.write``,
     ``os.close``) stays platform-uniform. See this module's docstring for
     the negative-spec this fixes.
+
+    ``share_delete=False`` makes a rename or delete of ``path`` fail while this handle is open.
     """
     import _winapi
     import msvcrt
@@ -142,7 +145,7 @@ def _open_append_fd_windows(path: str) -> int:
     handle = _winapi.CreateFile(
         path,
         FILE_APPEND_DATA | GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | (FILE_SHARE_DELETE if share_delete else 0),
         0,
         OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
@@ -182,7 +185,7 @@ def _release_held(sink_str: str, held: "list[bytes]", dropped: int) -> None:
 
 def append_line(
     sink: "Path | str", encoded: bytes, droppable: bool = False, *, hold: bool = False,
-    wait_secs: "float | None | object" = _DEFAULT_WAIT,
+    wait_secs: "float | None | object" = _DEFAULT_WAIT, mode: int = _DEFAULT_MODE, share_delete: bool = True,
 ) -> "bool | None":
     """Atomically append ``encoded`` (already newline-terminated) to ``sink``.
 
@@ -219,12 +222,27 @@ def append_line(
     write: past it the call returns ``False`` and the job stays queued, so the line
     still lands, in order, once the sink's writer returns. ``True`` means it landed.
     Omitted it is ``RECORD_WAIT_SECS``; ``None`` waits indefinitely.
+
+    ``mode`` is the POSIX permission a missing sink is created with, under the umask; Windows ignores it.
+
+    ``share_delete=False`` is for a sink its consumer renames and then reads: on Windows the rename fails while
+    the append is open, so the line cannot land in a file already read. POSIX ignores it.
+
+    A forwarded or held line carries neither option, so ``droppable`` with either one raises ``ValueError``.
     """
     global _pending_ready
     sink_str = str(sink)
+    opts: "dict[str, object]" = {}
+    if mode != _DEFAULT_MODE:
+        opts["mode"] = mode
+    if not share_delete:
+        opts["share_delete"] = False
+    if droppable and opts:
+        raise ValueError(f"a droppable append takes no {'/'.join(opts)}")
     if droppable and _forward(sink_str, encoded, hold):
         return
     job = _Job(encoded)
+    job.opts = opts
     with _registry_lock:
         if droppable and sink_str in _stalled:
             if hold:
@@ -273,19 +291,20 @@ def append_line(
 
 
 class _Job:
-    __slots__ = ("encoded", "done", "error")
+    __slots__ = ("encoded", "done", "error", "opts")
 
     def __init__(self, encoded: bytes) -> None:
         self.encoded = encoded
+        self.opts: "dict[str, object]" = {}
         self.done = threading.Event()
         self.error: "BaseException | None" = None
 
 
-def _write_once(sink_str: str, encoded: bytes) -> None:
+def _write_once(sink_str: str, encoded: bytes, mode: int = _DEFAULT_MODE, share_delete: bool = True) -> None:
     if IS_WINDOWS:
-        fd = _open_append_fd_windows(sink_str)
+        fd = _open_append_fd_windows(sink_str) if share_delete else _open_append_fd_windows(sink_str, False)
     else:
-        fd = os.open(sink_str, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
+        fd = os.open(sink_str, os.O_APPEND | os.O_CREAT | os.O_WRONLY, mode)
     try:
         view = memoryview(encoded)
         while view:
@@ -401,7 +420,7 @@ def _writer_loop(sink_str: str, q: "queue.SimpleQueue") -> None:
             held: "list[bytes]" = []
             dropped = 0
             try:
-                _write_once(sink_str, job.encoded)
+                _write_once(sink_str, job.encoded, **job.opts)
             except Exception as exc:
                 job.error = exc
             finally:

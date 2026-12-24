@@ -1,6 +1,6 @@
 """agent_pipe.mailbox -- append-only per-session mailbox that workflow_watch.mailbox_line wakes on.
 
-append is one os.write on an O_APPEND fd so concurrent relays never interleave a line. The
+append goes through atomic_append.append_line so concurrent relays never interleave a line. The
 mailbox is a file the watcher tails; drain renames it away, reads it, and deletes it so a later append starts a fresh file.
 """
 from __future__ import annotations
@@ -9,16 +9,18 @@ import contextlib
 import os
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from coordinator_core.agent_pipe.contract import PipeMessage, mailbox_path
+from coordinator_core.atomic_append import append_line
 
 _CONSUMED_SUFFIX = ".consumed"
 
 
 @contextlib.contextmanager
-def _append_lock(path: Path):
-    """Windows only: the CRT emulates O_APPEND as seek-then-write, so serialize on a sibling .lock."""
+def _append_lock(path: Path) -> Iterator[None]:
+    """Windows only: serialize holders of `path` on a sibling .lock; a no-op elsewhere."""
     if sys.platform != "win32":
         yield
         return
@@ -48,11 +50,7 @@ def append(msg: PipeMessage) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (msg.to_json_line() + "\n").encode("utf-8")
     with _append_lock(path):
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
+        append_line(path, data, wait_secs=None, share_delete=False)
     return path
 
 

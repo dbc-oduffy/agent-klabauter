@@ -216,7 +216,9 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     path and the run's requirement ledger stays. `shared-tree` (`git rebase`/`git merge` on the land ref) is
     offered only when no path either side changed is dirty in the shared tree. `collisions` is
     `{path: [owner run ids]}` for every dirty path the shared-tree route would touch; with no route
-    left, `routes` is empty and `collisions` names the paths and owners. `untracked_all=False` is the tick
+    left, `routes` is empty and `collisions` names the paths and owners. An owner is a live run, or one
+    whose recorded hunks are still in the file; a path `run_id` owns whole lists none, and still collides.
+    The text gives the release call of a halted owner. `untracked_all=False` is the tick
     probe (`_dirty_paths`); an untracked directory entry then covers every touched path beneath it."""
     lock = [] if untracked_all else ["--no-optional-locks"]
     touched = _names(root, [*lock, "diff", "-z", "--name-only", f"HEAD...{ref_path}"]) | _names(
@@ -225,13 +227,21 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     dirty = _dirty_paths(root, untracked_all=untracked_all)
     colliding = sorted(path for path in touched if _covered(path, dirty))
     owners: dict = {}
-    for path in colliding:
-        try:
-            from coordinator_core.ops.dispatch_emit import co_tenant_owner
+    from coordinator_core.git import call_io_scope
 
-            owners[path] = list(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id or ""))
-        except Exception:  # noqa: BLE001 -- an unreadable owner record leaves the path ownerless
-            owners[path] = []
+    # one scope for every path, unless the caller already holds one: a nested scope would shadow it
+    with contextlib.nullcontext() if call_io_scope.scope_open() else call_io_scope.call_io_scope():
+        for path in colliding:
+            try:
+                from coordinator_core.ops.dispatch_emit import co_tenant_owner, hunk_provenance
+
+                if run_id and hunk_provenance.owned_whole(root, run_id, path):
+                    owners[path] = []
+                    continue
+                named = co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id or "")
+                owners[path] = [r for r in named if hunk_provenance._still_holds_hunks(root, r, path)]
+            except Exception:  # noqa: BLE001 -- an unreadable owner record leaves the path ownerless
+                owners[path] = []
     routes = []
     if run_id:
         routes.append("isolated-checkout")
@@ -248,7 +258,15 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     elif "shared-tree" in routes:
         action = f"reconcile with `git rebase {upstream}` or `git merge {upstream}` (no dirty path is touched), then re-fire"
     else:
-        shown = "; ".join(f"{p} (owners: {', '.join(o) or 'unknown'})" for p, o in owners.items())
+        from coordinator_core.ops.dispatch_emit import release_halted_path
+
+        def _named(run: str, path: str) -> str:
+            call = release_halted_path.release_call(root, run, path)
+            return f"{run} (release with {call})" if call else run
+
+        shown = "; ".join(
+            f"{p} (owners: {', '.join(_named(r, p) for r in o) or 'unknown'})" for p, o in owners.items()
+        )
         action = f"every reconcile route collides with dirty paths held by others: {shown}; wait for the owners to land or release them, then re-fire"
     return {"routes": routes, "collisions": owners, "next_action": action}
 

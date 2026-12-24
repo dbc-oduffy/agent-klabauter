@@ -75,6 +75,7 @@ _RAG_TOOLS = "mcp__project-rag__.*"
 #: `hooks.stop_dispatch`; a row for any of them would run a leg twice.
 EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_dispatch"),
+    _deny_row("PreToolUse", f"Bash|PowerShell|{_RAG_TOOLS}|mcp__project_rag__.*", "hooks.guard_engine_corpus_only"),
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.guard_git_merge_dirty_tree"),
     _deny_row("PreToolUse", "Agent", "hooks.guard_agent_route_admission"),
     _advise_row("PreToolUse", "Agent", "hooks.guard_ue_specialist_advisory"),
@@ -594,4 +595,5 @@ def dispatch_event(event: dict) -> dict:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root=None) -> dict:
-    return dispatch_event(payload_of(params))
+    payload = payload_of(params)
+    return dispatch_event(payload)

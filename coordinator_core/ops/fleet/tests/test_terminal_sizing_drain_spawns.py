@@ -13,6 +13,7 @@ import pytest
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.ceremony.git_native import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import terminal_sizing_drain
 from coordinator_core.ops.fleet._common import Move
 from coordinator_core.ops.fleet.tests.archive_git_free_seam import run
@@ -53,7 +54,7 @@ def test_in_process_dirty_arm_agrees_with_git_on_a_real_repo(tmp_path: Path) -> 
     for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"],
                  ["config", "user.name", "t"], ["config", "commit.gpgsign", "false"],
                  ["add", "-A"], ["commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True,
+        git_setup.run(["git", "-C", str(worktree), *args], check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     rels = [f"state/sizings/2026-10-0{i + 1}-movable-{i}.yaml" for i in range(3)]
     assert terminal_sizing_drain.dirty_among(worktree, rels) == set()
@@ -66,7 +67,7 @@ def test_in_process_dirty_arm_agrees_with_git_on_a_real_repo(tmp_path: Path) -> 
 def _git(worktree: Path, *args: str) -> str:
     import subprocess
 
-    done = subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True,
+    done = git_setup.run(["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout
 

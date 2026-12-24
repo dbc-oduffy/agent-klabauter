@@ -1,6 +1,7 @@
 """cold_chain: prefilter classes, real deny-class guards on a tmp repo, apply_patch drive-root deny, fail-open."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -166,10 +167,72 @@ def test_apply_patch_adding_a_drive_root_directory_is_denied_for_a_subagent(tmp_
     assert _denied(cold_chain.evaluate(_patch_event(target, tmp_path, agent_id="sub-1")))
 
 
-def test_apply_patch_inside_the_repo_or_by_the_main_session_is_allowed(tmp_path: Path) -> None:
-    root_target = Path(tmp_path.anchor) / "zz-cold-chain-new-dir" / "f.txt"
-    assert cold_chain.evaluate(_patch_event(tmp_path / "scratch" / "f.txt", tmp_path, agent_id="sub-1")) == {}
-    assert cold_chain.evaluate(_patch_event(root_target, tmp_path)) == {}
+@pytest.mark.parametrize("extra", [{}, {"agent_id": "sub-1"}])
+def test_apply_patch_inside_the_repo_is_allowed(tmp_path: Path, extra: dict) -> None:
+    assert cold_chain.evaluate(_patch_event(tmp_path / "scratch" / "f.txt", tmp_path, **extra)) == {}
+
+
+def test_apply_patch_adding_a_drive_root_directory_is_denied_for_the_main_session(tmp_path: Path) -> None:
+    target = Path(tmp_path.anchor) / "zz-cold-chain-new-dir" / "f.txt"
+    assert _denied(cold_chain.evaluate(_patch_event(target, tmp_path)))
+
+
+DRIVE_ROOT = "block-drive-root-new-dir-bash-write"
+
+
+@pytest.mark.parametrize("extra", [{}, {"agent_id": "sub-1"}])
+def test_shell_mkdir_of_a_new_drive_root_folder_is_denied_for_every_session(tmp_path: Path, extra: dict) -> None:
+    target = (Path(tmp_path.anchor) / "zz-cold-chain-new-dir").as_posix()
+    verdict = cold_chain.evaluate(_bash("mkdir %s" % target, tmp_path, **extra))
+    assert _denied(verdict) and DRIVE_ROOT in verdict["permissionDecisionReason"]
+    assert not Path(target).exists()
+
+
+@pytest.mark.parametrize("key", ["paths.zz_cold_root", "stores.zz.path", "external_workspaces.zz.path"])
+def test_shell_mkdir_in_a_documented_home_is_allowed_for_the_main_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    anchor = Path(tmp_path.anchor)
+    home = anchor / "zz-cold-chain-documented" / "home"
+    table, leaf = key.rsplit(".", 1)
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    (registry / "registry.local.toml").write_text(
+        "[%s]\n%s = '%s'\n" % (table, leaf, home.as_posix()), encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+
+    assert cold_chain.evaluate(_bash("mkdir %s" % (home / "new").as_posix(), tmp_path)) == {}
+    other = (anchor / "zz-cold-chain-undocumented").as_posix()
+    assert _denied(cold_chain.evaluate(_bash("mkdir %s" % other, tmp_path)))
+
+
+def test_every_drive_root_guard_sink_passes_the_cold_screen() -> None:
+    from coordinator_core.bash_guards import _write_bump_sink_shapes as sinks
+    from coordinator_core.bash_guards import block_drive_root_new_dir_bash_write as drive_guard
+
+    heads = sinks.WRITE_SINK_BINARIES | sinks.PS_WRITE_SINK_CMDLETS | drive_guard._PS_DIR_HEADS
+    commands = ["%s /x" % head for head in heads] + ["run %s /x" % flag for flag in drive_guard._OUT_FLAGS]
+    assert [c for c in commands if DRIVE_ROOT not in cold_chain.shell_candidates(c)] == []
+
+
+@pytest.mark.parametrize("command", [
+    "echo x > /x/f", "mkdir /x", "md C:\\x", "ni C:\\x", "New-Item -Path C:\\x", "cp a /x/b", "mv a /x/b",
+    "tee /x/f", "sed -i s/a/b/ /x/f", "tar -xf a.tar -C /x", "rsync a /x/b", "install a /x/b",
+    "Set-Content C:\\x\\f v", "Out-File C:\\x\\f", "curl -o /x/f u", "build --out=/x", "build --output-dir /x",
+    "pytest --basetemp=/x", "TMP=/x run", "export TMPDIR=/x", "TEMP=/x run", "PYTEST_DEBUG_TEMPROOT=/x run",
+    "$env:TMP = 'C:\\x'", "Set-Item env:TEMP C:\\x", "[Environment]::SetEnvironmentVariable('TMP','C:\\x')",
+])
+def test_a_main_command_with_a_slash_and_a_creation_mark_draws_the_drive_root_guard(command: str) -> None:
+    assert DRIVE_ROOT in cold_chain.shell_candidates(command)
+
+
+@pytest.mark.parametrize("command", ["ls /x", "git status", "cat /x/tmp/f", "grep -n a src/f", "mkdir x"])
+def test_a_main_command_without_both_a_slash_and_a_creation_mark_does_not(command: str) -> None:
+    assert DRIVE_ROOT not in cold_chain.shell_candidates(command)
+
+
+def test_a_subagent_draws_the_drive_root_guard_on_the_bare_slash_test() -> None:
+    assert DRIVE_ROOT in cold_chain.shell_candidates("ls /x", subagent=True)
 
 
 def test_apply_patch_update_never_reaches_the_write_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -282,7 +345,7 @@ def test_a_guard_that_spawns_is_skipped_and_the_popen_patch_is_restored(monkeypa
     from coordinator_core.bash_guards import block_worktree_creation as guard
 
     def spawning(payload):
-        subprocess.Popen(["git", "--version"])
+        subprocess.Popen(["git", "--version"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"permissionDecision": "deny", "permissionDecisionReason": "must not be reached"}
 
     before = subprocess.Popen
@@ -302,7 +365,7 @@ def test_the_table_accounts_for_every_irreversible_registry_guard() -> None:
     from coordinator_core.deny_registry import GUARD_DENY_CLASS, IRREVERSIBLE_CLASSES
     from coordinator_core.host_hooks import backstop
 
-    not_bash_dispatch = {"block-worktree-tool", "block-dispatch-suite-invocation"}
+    not_bash_dispatch = {"block-worktree-tool", "block-dispatch-suite-invocation", "guard-grep-tool-scope"}
     registry = {g for g, cls in GUARD_DENY_CLASS.items() if cls in IRREVERSIBLE_CLASSES}
     table, absent = set(cold_chain.SHELL_DENY_GUARDS), set(cold_chain.NO_COLD_FORM)
     assert not table & absent

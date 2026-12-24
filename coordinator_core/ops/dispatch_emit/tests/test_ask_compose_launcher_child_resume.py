@@ -1,6 +1,6 @@
 """A launcher child's render resumes past stage when its staged twin's inline slot carries a resume block.
 
-Render-level only: the emitted bytes are inspected, no node run. The node-level falsifier is the incident test."""
+Render-level, save the XS twin run at the foot, which needs node. The nesting falsifier is the incident test."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text, slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
-from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import _BLITZ_FN, _SIZING
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401  (stage_root is an autouse fixture)
+    _BLITZ_FN,
+    _SIZING,
+    stage_root,
+)
 
 pytestmark = pytest.mark.complete
 
@@ -499,3 +503,52 @@ def test_replan_preserves_ordinary_first_pending(monkeypatch):
     ctx.evaluate(source, -1)
     assert ctx.get_exception() is None
     assert json.loads(ctx.evaluate("JSON.stringify(result)", -1).to_string()) == {"handle": _H_OLD}
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("launcher_child", [True, False])
+def test_a_native_xs_run_reaches_its_executor_and_commit_with_no_engine_op(monkeypatch, stage_root, launcher_child) -> None:
+    import json
+    import os
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
+    from coordinator_core.ops.dispatch_emit.tests._node_support import fill_gate, payload_file
+    from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_stage_handle as stage
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node unavailable")
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
+    slot_gate(monkeypatch)
+    composed: list = []
+    script = compose_ask_script(
+        repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
+        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="scratch/warp/x.mjs",
+        in_run_commit=True, launcher_child=launcher_child, xs_native=True, composed_xs=composed,
+        writes=["pkg/f0.py"], **REVIEW_KW,
+    )
+    assert composed
+    manifest = stage.big_manifest(1)
+    reply = stage.stage_reply(manifest)
+    gate = {"arm": "xs", "halt": None, "baton": None, "resume_ledger": None, "tshirt": "XS",
+            "route": "spec-dispatch", "stage_reply": reply}
+    script = fill_gate(script, gate)
+    if launcher_child:
+        assert script.count(STAGED_INLINE_SLOT) == 1
+        inline = json.dumps({"handle": reply["manifest_handle"], "text": stage.sidecar_text(manifest)})
+        script = script.replace(STAGED_INLINE_SLOT, "const _STAGED_INLINE = " + inline + ";")
+    cfg = {"token": stage._TOKEN, "verify": {"items": stage._MET["items"]}, "commit": stage._LANDED,
+           "replies": {"blitz-stage-read": {"fast": "true", "verify": json.dumps({"items": stage._MET["items"], "late_rows": []})}}, **stage.readers_cfg()}
+    proc = subprocess.run(
+        [node, "-"], input=stage._NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert "minimal route" not in json.dumps(out["result"])
+    labels = [c["label"] for c in out["calls"]]
+    assert any(label and label.startswith(("work:", "C")) for label in labels), (labels, out["result"].get("halted_by"))
+    assert "commit" in labels, (labels, out["result"].get("halted_by"))

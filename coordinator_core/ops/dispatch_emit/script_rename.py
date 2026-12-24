@@ -11,6 +11,7 @@ rule is that scanner's; any ambiguity leaves a name alone.
 
 from __future__ import annotations
 
+import contextvars
 import heapq
 import re
 from collections.abc import Iterator
@@ -29,6 +30,8 @@ _DECL_WORDS = ("const", "let", "var", "function", "class")
 _KEY_PREV_WORDS = ("case", "default", "else", "do")
 _ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$"
 _FILL = "\x01"
+#: The names the last `shorten_identifiers` call in this context renamed, old -> new.
+LAST_MAPPING: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("script_rename_last_mapping", default={})
 _WORD_BEFORE = re.compile(r"[\w$]+$")
 
 
@@ -168,6 +171,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
     Plain identifiers spelled only inside the function block that ``scope_header`` opens are eligible too, under the
     same plain-reference rules; a script without that header renames `_` identifiers only.
     """
+    LAST_MAPPING.set({})
     if "_" not in script:
         return script
     code, other = _split(script)
@@ -253,6 +257,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
             pending = next(pool)
     if not mapping:
         return script
+    LAST_MAPPING.set(mapping)
 
     out: list[str] = []
     last = 0

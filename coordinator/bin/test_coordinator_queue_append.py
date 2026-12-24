@@ -34,6 +34,7 @@ import json
 import os
 from pathlib import Path
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import re
 import shutil
 import subprocess
@@ -767,7 +768,7 @@ def test_central_scope_writes_to_agent_klabauter_root() -> None:
     with _engine_root_tmpdir() as agent_klabauter_root_dir, \
          tempfile.TemporaryDirectory() as sibling_cwd:
         _seed_symlinked_agent_klabauter_root(agent_klabauter_root_dir)
-        init = subprocess.run(["git", "init", sibling_cwd], capture_output=True, text=True)
+        init = git_setup.run(["git", "init", sibling_cwd], capture_output=True, text=True)
         if init.returncode != 0:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
@@ -841,7 +842,7 @@ def test_project_scope_still_writes_cwd_relative() -> None:
          tempfile.TemporaryDirectory() as project_cwd:
         # Set CLAUDE_HOME to a different dir to confirm it is NOT used for project scope.
         _seed_symlinked_agent_klabauter_root(fake_agent_klabauter_root)
-        init = subprocess.run(["git", "init", project_cwd], capture_output=True, text=True)
+        init = git_setup.run(["git", "init", project_cwd], capture_output=True, text=True)
         if init.returncode != 0:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
@@ -1414,7 +1415,7 @@ def test_sentinel_file_ignored_KS3() -> None:
     sentinel_session_id = "test-sentinel-session-c2-xyz789"
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        init_result = subprocess.run(
+        init_result = git_setup.run(
             ["git", "init", tmpdir],
             capture_output=True, text=True,
         )
@@ -2080,7 +2081,7 @@ def test_routing_seam_absent_uses_legacy() -> None:
     name = "Test R1 — routing: total seam absence -> fails loud, no write (State-1, post de-node cutover)"
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:
@@ -2132,7 +2133,7 @@ def test_routing_seam_present_uses_native() -> None:
     name = "Test R2 — routing: seam-present -> native path, stdout = result out_path (State-2)"
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:
@@ -2181,7 +2182,7 @@ def test_native_provenance_parity() -> None:
     name = "Test R4 — AC11: native path receives CLI-resolved from_repo and session_id"
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:
@@ -2241,7 +2242,7 @@ def test_native_queue_scope_param_threading() -> None:
     name = "Test R4b — AC11: --queue-scope central appears in native op params"
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:
@@ -2283,7 +2284,7 @@ def test_skipped_envelope_emits_warn_no_path() -> None:
     name = "Test R5 — AC12: skipped envelope -> WARN to stderr, no path to stdout"
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:
@@ -2337,7 +2338,7 @@ def test_output_root_bypass_skips_native() -> None:
     with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as output_root, \
          tempfile.TemporaryDirectory() as git_root:
-        init = subprocess.run(
+        init = git_setup.run(
             ["git", "init", git_root], capture_output=True, text=True,
         )
         if init.returncode != 0:

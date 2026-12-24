@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.hooks import _engine_ask_gates as gates
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import deny, rewrite_input
 from coordinator_core.ipc import dispatch_message
@@ -518,7 +519,7 @@ def vibe_submit(tmp_path, monkeypatch):
     submitter, foreign = (tmp_path / name for name in ("submitter checkout", "foreign checkout"))
     for root, ask in ((submitter, "Update the submitter's changelog."), (foreign, "Foreign staging sentinel.")):
         root.mkdir()
-        subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+        git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
         staged = root / op.CANONICAL_PARAMS_PATH
         staged.parent.mkdir()
         staged.write_text(json.dumps({"ask": ask, "ask_source": "pm", "backend": "mistral"}), encoding="utf-8")
@@ -1224,7 +1225,7 @@ def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path
 def _git(root: Path, *args: str) -> None:
     import subprocess
 
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                    check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

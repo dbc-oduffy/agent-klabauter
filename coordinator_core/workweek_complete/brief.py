@@ -105,7 +105,7 @@ from coordinator_core.contract.decision_object.judgment import (
     build_judgment_point,
     partition_reportable,
 )
-from coordinator_core.ops import workday_complete_backfill_scan as backfill_scan
+from coordinator_core.ops import changelog_ops
 from coordinator_core.resolution.facade import resolve_operator_config
 from coordinator_core.session import record_homes
 from coordinator_core.workweek_start import header
@@ -810,14 +810,15 @@ def _archived_weeks(repo_root: Optional[str]) -> list[str]:
         return []
 
 
-def _gap_scan(repo_root: Optional[str], today: date) -> Optional[backfill_scan.GapScan]:
-    """The daily gap scan for the brief's date, or `None` when it cannot run."""
+def _read_missed_days(repo_root: Optional[str], today: date) -> tuple[list[date], str]:
+    """The missed changelog days for the brief's date, and why the read failed ('' on success)."""
     if not repo_root:
-        return None
+        return [], ""
     try:
-        return backfill_scan.scan(str(repo_root), today=today.isoformat())
-    except Exception:  # noqa: BLE001 - a missed-week source must not fail the brief
-        return None
+        missed = changelog_ops.missed_days(Path(repo_root), today=today.isoformat())
+        return [date.fromisoformat(d) for d in missed], ""
+    except Exception as exc:  # noqa: BLE001 - a missed-day read must not fail the brief
+        return [], f"{type(exc).__name__}: {exc}"
 
 
 def _has_week_summary(repo_root: Optional[str], week_start: str) -> bool:
@@ -828,21 +829,8 @@ def _has_week_summary(repo_root: Optional[str], week_start: str) -> bool:
     ).is_file()
 
 
-def _gap_days(result: Optional[backfill_scan.GapScan]) -> list[date]:
-    """Days the daily gap scan reports (rows plus `older_gaps`), oldest first."""
-    if result is None:
-        return []
-    days: set[date] = set()
-    for iso in [*(r.date for r in result.rows), *result.older_gaps]:
-        try:
-            days.add(date.fromisoformat(iso))
-        except ValueError:
-            continue
-    return sorted(days)
-
-
 def _gap_weeks(repo_root: Optional[str], days: list[date], chain: date, today: date) -> tuple[str, ...]:
-    """Completed weeks on `chain` holding a gap-scan day and no `WEEK-SUMMARY.md`, oldest first."""
+    """Completed weeks on `chain` holding a missed day and no `WEEK-SUMMARY.md`, oldest first."""
     current = week_window(today, chain)[0]
     starts = {week_window(d, chain)[0] for d in days}
     return tuple(
@@ -855,19 +843,18 @@ def _gap_weeks(repo_root: Optional[str], days: list[date], chain: date, today: d
 def _resolve_week_period(
     repo_root: Optional[str],
     now_local: datetime,
-    gap_scan: Optional[backfill_scan.GapScan],
+    days: list[date],
     *,
     catch_up: bool,
     conclude: bool,
 ) -> tuple[PeriodMode, Optional[date]]:
-    """The week's mode and its anchor. A missed week is a completed week the daily gap scan
-    reports and that has no `archive/week-changelogs/<start>/WEEK-SUMMARY.md`, plus (catch-up)
+    """The week's mode and its anchor. A missed week is a completed week holding a missed
+    day and no `archive/week-changelogs/<start>/WEEK-SUMMARY.md`, plus (catch-up)
     unarchived dated-file weeks and HEADER's `Week starting:` walk up to the in-progress week.
     No dated anchor and no gap week means no period arithmetic is possible: an unflagged run
     keeps the full concluding ceremony."""
     anchor = _read_week_anchor(repo_root)
     explicit = "catch_up" if catch_up else "conclude" if conclude else None
-    days = _gap_days(gap_scan)
     if anchor is None and explicit is None and not days:
         return (
             PeriodMode(
@@ -909,16 +896,14 @@ def _resolve_week_period(
     return replace(period, missed=tuple(sorted(missed))), anchor
 
 
-def _daily_gap_summary(result: Optional[backfill_scan.GapScan]) -> str:
-    """The daily backfill-scan's uncovered-day count for a catch-up lead; empty when the scan cannot run."""
-    if result is None:
+def _daily_gap_summary(days: list[date]) -> str:
+    """The missed-day count for a catch-up lead; empty when nothing is missed."""
+    if not days:
         return ""
-    older = ""
-    if result.older_gaps:
-        first, last = result.older_gaps[0], result.older_gaps[-1]
-        dates = first if first == last else f"{first}..{last}"
-        older = f" plus {len(result.older_gaps)} older ({dates})"
-    return f" Daily backfill-scan gaps: {len(result.rows)} day(s){older}."
+    dates = days[0].isoformat()
+    if len(days) > 1:
+        dates = f"{dates}..{days[-1].isoformat()}"
+    return f" Missed changelog days: {len(days)} ({dates})."
 
 
 def _catch_up_narration_lead(period: PeriodMode) -> str:
@@ -952,11 +937,11 @@ def brief(
 
     inputs = compute_brief_inputs()
     now = now_local if now_local is not None else local_now()
-    gap_scan = _gap_scan(inputs.repo_root, now.date())
+    days, missed_error = _read_missed_days(inputs.repo_root, now.date())
     period, week_anchor = _resolve_week_period(
         inputs.repo_root,
         now,
-        gap_scan,
+        days,
         catch_up=catch_up,
         conclude=conclude,
     )
@@ -993,8 +978,10 @@ def brief(
         narration = f"{narration} {reported_narration}"
     if in_catch_up:
         narration = (
-            f"{_catch_up_narration_lead(period)}{_daily_gap_summary(gap_scan)} {narration}"
+            f"{_catch_up_narration_lead(period)}{_daily_gap_summary(days)} {narration}"
         )
+    if missed_error:
+        narration = f"{narration} Missed-days read FAILED ({missed_error})."
 
     envelope = build_envelope(
         artifact={"kind": "ceremony", "name": "workweek-complete"},
@@ -1008,6 +995,10 @@ def brief(
     )
     emit(envelope)
     envelope[PERIOD_MODE_KEY] = period.to_dict()
+    # null plus the reason on a failed read, never an empty list.
+    envelope["missed_days"] = None if missed_error else [d.isoformat() for d in days]
+    if missed_error:
+        envelope["missed_days_error"] = missed_error
     return int(WorkweekExitCode.SUCCESS), envelope
 
 

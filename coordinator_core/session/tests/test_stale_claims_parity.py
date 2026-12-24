@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 from coordinator_core import claim_state
+from coordinator_core.testing import git_setup
 from coordinator_core.claim_state import resolve_claim_state
 from coordinator_core.ops.fleet import _common as fleet_common
 from coordinator_core.session import core, stale_claims
@@ -61,7 +62,7 @@ def _oracle_list_stale(repo_root: Optional[str] = None) -> List[_OracleEntry]:
 
 # --- Fixtures ----------------------------------------------------------------------------------
 def _make_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 

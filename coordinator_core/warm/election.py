@@ -17,7 +17,8 @@ plan deliberately does not restore). Route proved live on this box by the
 descriptor, asyncio's ``PipeServer``) --
 docs/research/spike-verdicts/2026-08-14-stdlib-named-pipe-server-on-windows.md.
 
-Pipe name shape: ``\\\\.\\pipe\\coordinator-core.<user-sid>.<clone-hash>.<engine-token>``.
+Pipe name shape: ``\\\\.\\pipe\\coordinator-core.<owner-sid>.<clone-hash>.<engine-token>``.
+``<owner-sid>`` is ``engine_owner_sid``; the SID a DACL admits stays the current user's.
 The namespace is flat and machine-global, so the SID and the resolved clone
 path are both load-bearing -- either component missing lets a agent-klabauter clone
 and a sibling clone (e.g. klabauter) collide on one server. ``engine_token``
@@ -97,7 +98,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from coordinator_core.warm.engine_root import current_engine_clone
 from typing import TYPE_CHECKING
@@ -112,6 +113,16 @@ __all__ = [
     "InsecureRuntimeDirError",
     "SocketPathTooLongError",
     "current_user_sid",
+    "OWNER_SID_RECORD_NAME",
+    "owner_sid_record_path",
+    "installed_owner_sid_record_path",
+    "engine_owner_sid",
+    "NotEngineOwner",
+    "require_engine_owner",
+    "RestrictedEngineToken",
+    "beside_program_owner_sid_record_path",
+    "engine_owner",
+    "process_token_is_restricted",
     "sandbox_principal_sids",
     "pipe_name",
     "elect",
@@ -154,6 +165,30 @@ class ElectionLost(ElectionError):
     @property
     def endpoint(self) -> str:
         return self.pipe_name
+
+
+class NotEngineOwner(RuntimeError):
+    """This process's user is not the engine owner ``owner_sid``. Deliberately
+    not an ``ElectionError``: nobody else won an election."""
+
+    reason = "not_engine_owner"
+
+    def __init__(self, owner_sid: str, record: Optional[Path] = None) -> None:
+        self.owner_sid = owner_sid
+        self.record = record
+        where = f" (recorded in {record})" if record is not None else ""
+        super().__init__(f"this user is not the engine owner {owner_sid}{where}")
+
+
+class RestrictedEngineToken(NotEngineOwner):
+    """The engine owner's own user under a restricted (sandbox) token: an engine
+    it started would hold the owner's pipe name with the sandbox's rights."""
+
+    reason = "restricted_token"
+
+    def __init__(self, owner_sid: str) -> None:
+        super().__init__(owner_sid)
+        self.args = (f"a restricted (sandboxed) token of {owner_sid} does not start the warm engine",)
 
 
 class InsecureRuntimeDirError(ElectionError):
@@ -261,15 +296,119 @@ def _default_engine_clone() -> Path:
     return current_engine_clone()
 
 
+#: Written by `door.build.write_owner_sid_sidecar` beside an exe; read by door.c there.
+OWNER_SID_RECORD_NAME = "door.owner-sid.txt"
+
+
+def owner_sid_record_path(engine_clone: Optional[Path] = None) -> Path:
+    """Path of the owner-SID record in ``engine_clone`` (default: the running checkout)."""
+    clone = engine_clone if engine_clone is not None else _default_engine_clone()
+    return Path(clone) / "coordinator_core" / "warm" / "door" / OWNER_SID_RECORD_NAME
+
+
+def installed_owner_sid_record_path() -> Optional[Path]:
+    """Path of the record beside the installed door (settings-home ``bin/``);
+    None when the settings home does not resolve."""
+    from coordinator_core._settings_home import settings_home
+
+    try:
+        return settings_home() / "bin" / OWNER_SID_RECORD_NAME
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+#: `_settings_home`'s directory names; mirrors door.c's `SETTINGS_DIR_NAME_W` pair.
+_SETTINGS_DIR_NAMES = (".agent-coordinator-settings", ".coordinator-claude-settings")
+
+
+def beside_program_owner_sid_record_path() -> Optional[Path]:
+    """The ``bin/`` record of the settings home the running script is installed
+    in (directly under one of its folders), else None: door.c's
+    ``installed_beside_owner_sid_w``, for a caller whose own home is another."""
+    program = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not program:
+        return None
+    home = Path(os.path.abspath(program)).parent.parent
+    if home.name.lower() not in _SETTINGS_DIR_NAMES:
+        return None
+    return home / "bin" / OWNER_SID_RECORD_NAME
+
+
+def _read_owner_sid(record: Path) -> Optional[str]:
+    """The record's SID, or None when absent, unreadable or malformed."""
+    try:
+        with open(record, "rb") as fh:
+            raw = fh.read(4097)
+    except OSError:
+        return None
+    text = raw.rstrip(b" \t\r\n")
+    if (
+        len(raw) <= 4096
+        and 4 < len(text) < 256
+        and text.startswith(b"S-1-")
+        and not text[4:].strip(b"0123456789-")
+    ):
+        return text.decode("ascii")
+    return None
+
+
+def engine_owner_sid(engine_clone: Optional[Path] = None) -> str:
+    """The SID that NAMES the warm pipe: the installed door's record, else the
+    one of the settings home this program is installed in, else the record in
+    ``engine_clone``, else ``current_user_sid()``. A malformed record counts as
+    absent. Never the SID a DACL admits.
+
+    Read on every call, as door.c does. Invariant: this order and door.c's
+    ``owner_sid_w`` accept rule are mirrored in ``client.py`` and both session
+    bridges."""
+    return engine_owner(engine_clone)[0]
+
+
+def engine_owner(engine_clone: Optional[Path] = None) -> "tuple[str, Optional[Path]]":
+    """``engine_owner_sid`` and the record it came from (None: no record, the caller's own SID)."""
+    for find in (
+        installed_owner_sid_record_path,
+        beside_program_owner_sid_record_path,
+        lambda: owner_sid_record_path(engine_clone),
+    ):
+        record = find()
+        sid = _read_owner_sid(record) if record is not None else None
+        if sid:
+            return sid, record
+    return current_user_sid(), None
+
+
+def process_token_is_restricted() -> bool:
+    """True when this process runs under a token with restricting SIDs. False
+    off Windows and on any API failure. A UAC-filtered token is not restricted."""
+    from coordinator_core.warm.client import _process_token_is_restricted
+
+    return _process_token_is_restricted()
+
+
+def require_engine_owner(engine_clone: Optional[Path] = None) -> str:
+    """Return ``current_user_sid()``; raise ``NotEngineOwner`` when it differs
+    from ``engine_owner_sid(engine_clone)``, or ``RestrictedEngineToken`` when
+    this is the owner under a restricted token. Windows-only."""
+    sid = current_user_sid()
+    owner, record = engine_owner(engine_clone)
+    if sid != owner:
+        raise NotEngineOwner(owner, record)
+    if process_token_is_restricted():
+        raise RestrictedEngineToken(owner)
+    return sid
+
+
 def pipe_name(
     engine_token: str,
     *,
     engine_clone: Optional[Path] = None,
     user_sid: Optional[str] = None,
 ) -> str:
+    """The warm pipe's name. With no ``user_sid`` it carries ``engine_owner_sid(engine_clone)``."""
     clone = engine_clone if engine_clone is not None else _default_engine_clone()
     clone_hash = hashlib.sha1(str(Path(clone).resolve()).encode("utf-8")).hexdigest()[:16]
-    sid = user_sid if user_sid is not None else current_user_sid()
+    sid = user_sid if user_sid is not None else engine_owner_sid(clone)
     return f"\\\\.\\pipe\\coordinator-core.{sid}.{clone_hash}.{engine_token}"
 
 
@@ -328,7 +467,7 @@ def _lookup_account_sid(name: str) -> Optional[str]:
 
 @functools.lru_cache(maxsize=1)
 def sandbox_principal_sids() -> tuple:
-    """SIDs of the sandbox principals a pipe DACL admits beyond the owner:
+    """SIDs of the sandbox principals the door credential's DACL admits beyond the owner:
     settings key ``warm.sandbox_principals`` (comma-separated account names),
     default ``CodexSandboxUsers``, each resolved in-process. An unresolvable
     name contributes nothing. Windows-only; empty elsewhere. Cached."""
@@ -410,17 +549,24 @@ def current_logon_sid() -> Optional[str]:
         kernel32.CloseHandle(htoken)
 
 
+#: ``FRFW`` without ``FILE_CREATE_PIPE_INSTANCE`` (0x4). A holder connects, but
+#: cannot add an instance and answer the engine's callers. An older client that
+#: opens with ``GENERIC_WRITE`` still connects: Windows drops that bit on a connect.
+_PIPE_CLIENT_RIGHTS = "0x12019b"
+
+
 def _pipe_sddl(sid: str, logon_sid: Optional[str] = None) -> str:
     """The warm pipe DACL. A restricted token must pass the DACL for its user
     SID and again for a restricting SID, so the server's own logon SID gets
-    read/write: the pipe stays scoped to this logon session. No Everyone ACE."""
+    ``_PIPE_CLIENT_RIGHTS``: the pipe stays scoped to this logon session. No
+    Everyone ACE, and none for the sandbox principals (PM-only)."""
     sddl = f"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})"
     if logon_sid:
-        sddl += f"(A;;FRFW;;;{logon_sid})"
+        sddl += f"(A;;{_PIPE_CLIENT_RIGHTS};;;{logon_sid})"
     return sddl
 
 
-def _build_security_attributes(sid: str):
+def _build_security_attributes(sid: str) -> Any:
     import ctypes
     from ctypes import wintypes
 

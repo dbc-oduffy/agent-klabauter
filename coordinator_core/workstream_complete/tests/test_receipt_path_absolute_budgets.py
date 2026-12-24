@@ -63,6 +63,7 @@ from coordinator_core.benchmarks.process_time import (
     batched_process_time_ms,
     in_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.subagent_sandbox.engine import load_policy, resolve_git_root
 from coordinator_core.subagent_sandbox.provision_report import (
@@ -104,19 +105,19 @@ _CLOSE_LEG_DRIVER = (
 
 def _build_close_leg_fixture(repo: Path) -> None:
     ncw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, creationflags=ncw)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, creationflags=ncw)
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=repo,
         check=True,
         creationflags=ncw,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"], cwd=repo, check=True, creationflags=ncw
     )
     (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "seed.txt"], cwd=repo, check=True, creationflags=ncw)
-    subprocess.run(["git", "commit", "-qm", "seed"], cwd=repo, check=True, creationflags=ncw)
+    git_setup.run(["git", "add", "seed.txt"], cwd=repo, check=True, creationflags=ncw)
+    git_setup.run(["git", "commit", "-qm", "seed"], cwd=repo, check=True, creationflags=ncw)
     claim_dir = hub_for_common(repo / ".git") / "c7-absolute-budget-sid"
     claim_dir.mkdir(parents=True)
 
@@ -276,19 +277,19 @@ def _provision_once(
 
 @pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=tmp_path,
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=tmp_path,
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=tmp_path,
         check=True,

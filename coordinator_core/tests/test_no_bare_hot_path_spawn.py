@@ -807,6 +807,17 @@ def test_no_bare_hot_path_spawn_in_publish_py() -> None:
     assert violations == [], "\n\n".join(_format_violation(site) for site in violations)
 
 
+def _popped_mapping(value: ast.expr) -> str | None:
+    """`kw` in `creationflags=kw.pop("creationflags", ...)`: a later `**kw` no longer carries the key."""
+    if (
+        isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "pop"
+        and isinstance(value.func.value, ast.Name) and value.args
+        and isinstance(value.args[0], ast.Constant) and value.args[0].value == "creationflags"
+    ):
+        return value.func.value.id
+    return None
+
+
 def find_double_console_suppressions(
     root: pathlib.Path,
 ) -> list[BareSpawnSite]:
@@ -860,9 +871,11 @@ def find_double_console_suppressions(
                 if not isinstance(call, ast.Call) or call.lineno in seen:
                     continue
                 sources = 0
+                popped = None
                 for kw in call.keywords:
                     if kw.arg == "creationflags":
                         sources += 1
+                        popped = _popped_mapping(kw.value)
                         continue
                     if kw.arg is not None:
                         continue
@@ -870,12 +883,26 @@ def find_double_console_suppressions(
                     func_name = _call_func_name(target)
                     if func_name is not None and _is_no_console_shaped(func_name):
                         sources += 1
-                    elif isinstance(kw.value, ast.Name) and kw.value.id in names:
+                    elif isinstance(kw.value, ast.Name) and kw.value.id in names and kw.value.id != popped:
                         sources += 1
                 if sources >= 2:
                     seen.add(call.lineno)
                     sites.append(BareSpawnSite(relpath, call.lineno, "<double>", "subprocess"))
     return sites
+
+
+@pytest.mark.parametrize("call,double", [
+    ('creationflags=kw.pop("creationflags", 0), **kw', False),
+    ('**kw, creationflags=kw.pop("creationflags", 0)', True),
+    ('creationflags=kw["creationflags"], **kw', True),
+    ('creationflags=kw.pop("env", 0), **kw', True),
+])
+def test_a_popped_creationflags_is_one_source(tmp_path: pathlib.Path, call: str, double: bool) -> None:
+    (tmp_path / "m.py").write_text(
+        f"import subprocess\ndef f():\n    kw = {{**no_console_creationflags()}}\n    subprocess.Popen([], {call})\n",
+        encoding="utf-8",
+    )
+    assert bool(find_double_console_suppressions(tmp_path)) is double
 
 
 def test_no_double_console_suppression() -> None:
@@ -1105,7 +1132,7 @@ _UNWALKED_ROOT_BASELINE: dict[str, int] = {
     # private `_git` runner was migrated onto `coordinator_core.git.run.
     # run_git` (shared-runner register is shrink-only), which suppresses the
     # console at the one place instead of at each call site.
-    "coordinator/lib": 8,
+    "coordinator/lib": 6,
     "coordinator/scripts": 2,
     # `coordinator/tests` is deliberately ABSENT (was present, removed on
     # review 2026-08-21). Every path under a `tests/` directory is filtered by

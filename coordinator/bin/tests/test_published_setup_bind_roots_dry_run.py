@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TARGETS_FILE = _REPO_ROOT / "setup" / "publish-targets.portable"
@@ -46,7 +47,7 @@ def _export_scripts_row(dest: Path, *, omit: "tuple[str, ...]" = ()) -> Path:
 def _git_root_with_origin(root: Path) -> Path:
     root.mkdir(parents=True)
     for argv in (["init", "-q"], ["remote", "add", "origin", "https://example.invalid/fixture.git"]):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), *argv], check=True, capture_output=True,
             creationflags=_NO_CONSOLE,
         )

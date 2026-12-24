@@ -49,6 +49,7 @@ def test_delivery_path_equals_wire_target(sender_and_receiver) -> None:
     tree = subprocess.run(
         ["git", "-C", str(receiver_repo), "ls-tree", "--name-only", f"{sha}:cross-repo/inbox"],
         capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     delivered = [n for n in tree.stdout.split() if n != ".gitkeep"]
     assert len(delivered) == 1

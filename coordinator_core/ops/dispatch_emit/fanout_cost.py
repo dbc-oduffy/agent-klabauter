@@ -73,6 +73,8 @@ AGENT_CALL_RE = re.compile(r"(?<![\w.])agent\(")
 _META_START = re.compile(r"export\s+const\s+meta\s*=\s*\{")
 # Trap: also matches `fanout: {` inside a quoted meta value such as the description.
 _FANOUT_KEY = re.compile(r"\bfanout\s*:\s*(?=\{)")
+# The emitted script's shortener unquotes object keys; string values pass through whole.
+_STRING_OR_BARE_KEY = re.compile(r'("(?:[^"\\]|\\.)*")|(?<=[{,])(\s*)([A-Za-z_$][\w$]*)(?=\s*:)')
 # Shapes check_meta_pure_literal refuses: interpolation, backtick, spread, a call.
 _IMPURE = re.compile(r"\$\{|`|\.\.\.|[A-Za-z_$][\w$]*\s*\(")
 
@@ -216,7 +218,10 @@ def read_fanout(script: str) -> dict[str, Any] | None:
     if not m:
         return None
     try:
-        value, _ = json.JSONDecoder().raw_decode(script, m.end())
+        quoted = _STRING_OR_BARE_KEY.sub(
+            lambda k: k.group(1) or f'{k.group(2)}"{k.group(3)}"', script[m.end():span[1]]
+        )
+        value, _ = json.JSONDecoder().raw_decode(quoted)
     except ValueError:
         return None
     return value if isinstance(value, dict) else None

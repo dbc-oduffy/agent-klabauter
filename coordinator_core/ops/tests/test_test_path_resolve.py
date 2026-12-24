@@ -1,9 +1,12 @@
 """test_path_resolve maps a bare subproject test path to its repo-relative file and groups targets by rootdir."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import test_path_resolve as tpr
+from coordinator_core.testing import git_setup
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -114,7 +117,7 @@ def test_default_listing_reads_git_ls_files(tmp_path: Path) -> None:
     import subprocess
 
     root = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    init_repo_from_template(root)
+    git_setup.run(["git", "-C", str(root), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     got = tpr.resolve_target(root, "tests/test_live_cell.py")
     assert got.path == "sub/tests/test_live_cell.py"

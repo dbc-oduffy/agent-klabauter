@@ -26,12 +26,15 @@ _SIZING = "state/sizings/2026-11/2026-11-24-ue-research-requires-addon-corpus-1d
 _CITED = "docs/plans/2026-11/2026-11-24-hnd-ue-research-requires-addon-cor-048922.md"
 _SLUG = "docs/plans/2026-11/2026-11-24-ue-research-requires-addon-corpus-1d7396.md"
 _WAIT = {PARKED_REPLY_KEY: "stage-wait", "plan_path": _CITED, "waiting": {"blockers": ["ask-blocker-1"], "deadline": 1789000000}}
+_GATE = {"arm": "s", "halt": None, "baton": None, "resume_plan": None, "resume_rows": None, "tshirt": "S",
+         "route": "spec-dispatch", "run_id": "run-1", "sizing_path": _SIZING}
 
 
 def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, cited: str | None) -> Path:
     if cited:
         (tmp_path / cited).parent.mkdir(parents=True)
         (tmp_path / cited).write_text("# plan\n", encoding="utf-8")
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *_a, **_k: dict(_GATE))
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "s")
     monkeypatch.setattr(ask_compose, "load_sizing", lambda *_: {"plan": cited} if cited else {})
     return tmp_path
@@ -49,8 +52,7 @@ def _run(script: str, replies: dict) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    gate = {"arm": "s", "halt": None, "baton": None, "resume_plan": None, "resume_rows": None, "tshirt": "S",
-            "route": "spec-dispatch"}
+    gate = dict(_GATE)
     cfg = {
         "token": handle._TOKEN, "verify": {"items": handle._MET["items"]}, "commit": handle._LANDED,
         "replies": {"gate": gate, "gate-stage": gate, **replies}, **handle.readers_cfg(),

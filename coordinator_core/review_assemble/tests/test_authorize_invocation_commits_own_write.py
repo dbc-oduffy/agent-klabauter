@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.primitives import stamp_approved_body_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.review_assemble import exec_auth_stamp
 from coordinator_core.review_assemble.exec_auth_stamp import EXIT_OK, main
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ _SIZING_TEXT = (
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

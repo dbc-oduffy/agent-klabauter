@@ -66,6 +66,7 @@ import pytest
 # Import guard — MUST precede any test so @register_op fires first.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.plan_tasks_mutate as plan_tasks_mutate  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.plan_tasks_mutate import _handler
@@ -127,7 +128,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,
@@ -4327,7 +4328,7 @@ def test_resolve_coded_sha_touching_none_of_the_writes_is_refused(tmp_path: Path
     plan = _seed_plan(repo, "sha-gate.md", _THREE_ROW_PLAN)
     (repo / "unrelated.txt").write_text("x", encoding="utf-8")
     for args in (["add", "unrelated.txt"], ["commit", "-m", "unrelated"]):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
@@ -4347,7 +4348,7 @@ def test_resolve_coded_sha_touching_a_write_passes_and_empty_writes_are_exempt(t
     (repo / "some").mkdir()
     (repo / "some" / "path.py").write_text("x", encoding="utf-8")
     for args in (["add", "some/path.py"], ["commit", "-m", "touch writes"]):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True,
         **no_console_creationflags(),

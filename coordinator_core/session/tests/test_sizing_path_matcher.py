@@ -59,6 +59,7 @@ def test_no_module_redeclares_the_sizing_pattern():
     out = subprocess.run(
         ["git", "ls-files", "--", "coordinator_core/*.py"],
         cwd=_REPO, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.split()
     offenders = []
     for rel in out:

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_reverify as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import review_edits
 from coordinator_core.session.machinery_paths import share_dir
 
@@ -41,9 +42,10 @@ def _sha(data: bytes) -> str:
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, f"git {args} rc={out.returncode}: {out.stderr}"
     return out.stdout.strip()
@@ -131,6 +133,7 @@ def test_a_peer_declaring_the_run_edited_data_file_does_not_make_the_node_foreig
 
 def test_a_node_naming_only_a_peer_declared_path_stays_foreign(world, monkeypatch) -> None:
     root, base = world
+    _write(root, PEER_DATA, AFTER)
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {PEER_DATA: "peer-run"})
     node = f"{PEER_READER}::test_rows"
     out = _revert(root, base, node)

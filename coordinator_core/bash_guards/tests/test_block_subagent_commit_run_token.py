@@ -150,10 +150,11 @@ def test_spent_receipt_does_not_admit_a_mismatched_invocation(repo, monkeypatch:
         monkeypatch.setattr(run_token, "TTL_SECONDS", -1)
     assert _check(_cmd(params)) is not None
     file_leg = _check_t(_file_cmd(repo), _spawn(repo, params, name=f"{case}.jsonl"))
-    if case == "no_receipt":
-        # A consumed run leaves a retired receipt that `run_token.halt_admits` honors for the
-        # halted run's record-only commit (9b4d33ffc2); only the inline leg stays refused.
+    if case in ("no_receipt", "expired"):
+        # The params-file leg admits the run's own token at any age (`run_token.halt_own_token`) for
+        # the halted run's record-only commit; a product commit still needs `admits`.
         assert file_leg is None
+        assert not run_token.admits(repo, params["run_id"], params["run_token"], params["script_path"])
     else:
         assert file_leg is not None
 

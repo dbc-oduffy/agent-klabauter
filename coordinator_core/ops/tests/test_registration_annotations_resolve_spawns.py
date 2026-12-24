@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ipc import get_op_handler
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ from coordinator_core.ops.tests.test_registration_annotations_resolve import (  
 
 def _git(args, cwd, stdin=None):
     try:
-        proc = subprocess.run(
+        proc = git_setup.run(
             ["git", *args],
             cwd=str(cwd),
             input=stdin,

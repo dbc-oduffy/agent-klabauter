@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import subprocess
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = pathlib.Path(__file__).resolve().parent.parent
 _SCRIPT = pathlib.Path(os.environ.get("SAFE_COMMIT_SCRIPT_UNDER_TEST", _BIN_DIR / "coordinator-safe-commit.py"))
@@ -22,7 +23,7 @@ def _load_cli_module():
 
 
 def _git(repo: pathlib.Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    return git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
 def test_committed_state_reports_only_the_committed_paths(tmp_path):

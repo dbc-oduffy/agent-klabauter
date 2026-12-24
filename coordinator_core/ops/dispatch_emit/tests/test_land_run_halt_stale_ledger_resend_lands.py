@@ -29,6 +29,12 @@ OTHER = {"items": [{"id": "R1", "status": "unmet", "reason": "the item has no ev
 MIXED = {"items": [*STALE["items"], {"id": "R2", "status": "unmet", "reason": "the item has no evidence"}]}
 
 
+@pytest.fixture(autouse=True)
+def _records_committable(repo):
+    # The halt `land` route drops ignored records, so the records must be committable for it to commit.
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
+
+
 def _halted_run(root) -> str:
     """Land the halt of a run whose finished chunk's ``done.py`` is withheld; spend its token onto the
     records-only halt commit. Returns the token."""

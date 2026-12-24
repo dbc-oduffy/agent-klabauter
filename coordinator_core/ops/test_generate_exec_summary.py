@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from coordinator_core import meta_repo_identity
+from coordinator_core.testing import git_setup
 from coordinator_core import state_root as state_root_mod
 from coordinator_core.ops import generate_exec_summary as mod
 from coordinator_core.win_portability import no_console_creationflags
@@ -35,7 +36,7 @@ pytestmark = [
 
 
 def _git(repo: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, *args],
         check=True,
         capture_output=True,
@@ -51,7 +52,7 @@ def repo(tmp_path, monkeypatch):
     repo_dir = tmp_path / "repo"
     (repo_dir / "docs").mkdir(parents=True)
     (repo_dir / "state").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(repo_dir)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo_dir)], check=True, capture_output=True, **no_console_creationflags())
 
     readme = repo_dir / "README.md"
     readme.write_text(

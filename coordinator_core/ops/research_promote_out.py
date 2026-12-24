@@ -45,6 +45,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.ops import _research_roots, _research_trail
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.session.scope import release_committed_claims_in_process_or_retain
 
 PROVENANCE_NAME = "provenance.yaml"
 
@@ -256,6 +257,7 @@ def promote_landed(
         for p in created:
             p.unlink(missing_ok=True)
         return _err(f"commit refused: {exc}", paths=commit_rel)
+    release_committed_claims_in_process_or_retain(worktree, commit_rel, session_id, "research.promote_out")
     return {
         "exit_code": 0, "committed": True, "already_promoted": False, "sha": sha or "",
         "source_sha": head, "source_run_id": run_id, "target": target_rel,

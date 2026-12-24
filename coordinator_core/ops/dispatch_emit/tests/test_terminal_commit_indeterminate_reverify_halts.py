@@ -78,4 +78,4 @@ def test_retest_that_ran_the_targeted_set_still_clears_an_indeterminate_reverify
                        "failed_tests": [NODE]})
 
     assert out["targeted_tests_check"] == "pass-on-retest"
-    assert "refused" not in out
+    assert "refused" not in out, (out["refused"], out.get("error"))

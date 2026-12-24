@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies imp
 from coordinator_core.ops.tests.test_review_prep import _call as prep_call, _write as prep_write  # noqa: F401
 from coordinator_core.ops.tests.test_review_prep import repo as prep_repo  # noqa: F401  (fixture)
 from coordinator_core.session.touch_record import compute_content_hash
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -136,7 +137,7 @@ def test_land_refuses_a_stale_blob_verdict_and_names_only_the_changed_file(repo)
 
     assert out["committed"] is False and out["refused"] == land_run.VERDICT_PIN_STALE, out
     assert out["paths"] == ["src/b.py"] and "src/a.py" not in out["error"]
-    assert prod._git(["rev-parse", "HEAD"], repo).strip() == head
+    assert head_before_record_commits(repo) == head
 
 
 def test_land_commits_a_verdict_whose_pins_match_the_blobs(repo) -> None:  # noqa: F811

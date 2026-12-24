@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 from coordinator_core import request_cwd
 
+from coordinator_core.session_hub_path import hub_for_common
+
 PHASE_UNFIRED = "unfired"
 PHASE_IN_FLIGHT = "in_flight"
 PHASE_LANDED_GREEN = "landed_green"
@@ -526,7 +528,7 @@ def _prove_non_em_worker(payload) -> bool:
             hint = _json.loads(native.read_text(encoding="utf-8")).get("process_generation_hint", "")
             pid = int(str(hint).removeprefix("pid=")) if str(hint).startswith("pid=") else None
             if pid:
-                base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+                base = hub_for_common(root / ".git") / "workflow-fires" / "headless"
                 if base.is_dir():
                     attempts_files = _worker_receipts(base, "pid", pid, "attempts.json")
                     for attempts_path in attempts_files:
@@ -548,7 +550,7 @@ def _prove_non_em_worker(payload) -> bool:
         try:
             import json as _json
 
-            base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+            base = hub_for_common(root / ".git") / "workflow-fires" / "headless"
             if base.is_dir():
                 receipts = _worker_receipts(base, "session", session_id, "process.json")
                 for receipt_path in receipts:

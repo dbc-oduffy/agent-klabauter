@@ -1,11 +1,13 @@
 """Registry RMW races preserve native task/transcript/end evidence."""
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.session import host_session_registry as host_registry
 from coordinator_core.session import host_session_registry as registry
 from pathlib import Path
 
@@ -96,36 +98,37 @@ def test_alias_allocates_once_then_stays_immutable_across_repo_resume(live,monke
     monkeypatch.setattr(registry.socket,'gethostname',lambda:'MACHINE-A.long.example')
     payload={'session_id':SID,'cwd':str(live),'hook_event_name':'SessionStart','source':'startup'}
     first=registry.register_current(payload,live)
-    assert first['address_version']==1 and first['name'].endswith('-codex-machine-a-long-1')
+    assert first['address_version']==1 and re.search(r'-codex-machine-a-long-[a-z0-9]{3}$',first['name'])
     assert first['box']=='MACHINE-A.long.example' and len(first['name'])<=64
-    counter=(live/'.alias-sequence').read_bytes()
     elsewhere=live/'other repo';elsewhere.mkdir()
     monkeypatch.setattr(registry.socket,'gethostname',lambda:'different-host')
     again=registry.register_current({**payload,'cwd':str(elsewhere),'source':'resume'},live)
     assert again['name']==first['name'] and again['box']==first['box']
-    assert (live/'.alias-sequence').read_bytes()==counter
 
 
-def test_alias_counter_reset_cannot_reuse_ended_row_address(live,monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_redrawn_suffix_cannot_reuse_an_ended_row_address(live,monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(registry.socket,'gethostname',lambda:'machine-a')
     payload={'session_id':SID,'cwd':str(live)}
+    draws=iter(['aaa','aaa','bbb'])
+    monkeypatch.setattr(host_registry,'_draw_codex_suffix',lambda:next(draws))
     first=registry.register_current(payload,live)
     registry.unregister(SID,live)
-    (live/'.alias-sequence').write_text('0')
     second=registry.register_current({**payload,'session_id':'00000000-0000-4000-8000-000000000002'},live)
-    assert first['name']!=second['name'] and second['name'].endswith('-2')
+    assert first['name']!=second['name'] and second['name'].endswith('-bbb')
 
 
-def test_parallel_alias_allocation_uses_one_global_sequence(live,monkeypatch: pytest.MonkeyPatch) -> None:
+def test_parallel_alias_allocation_never_publishes_one_address_twice(live,monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(registry.socket,'gethostname',lambda:'machine-a')
     barrier=threading.Barrier(2)
+    draws=iter(['aaa','aaa','bbb'])
+    monkeypatch.setattr(host_registry,'_draw_codex_suffix',lambda:next(draws))
     def start(number):
         barrier.wait(timeout=0.2)
         return registry.register_current({'session_id':f'00000000-0000-4000-8000-{number:012d}','cwd':str(live)},live)
     with ThreadPoolExecutor(max_workers=2) as pool:
         rows=list(pool.map(start,[2,3]))
     assert len({row['name'] for row in rows})==2
-    assert sorted(int(row['name'].rsplit('-',1)[1]) for row in rows)==[1,2]
+    assert sorted(row['name'].rsplit('-',1)[1] for row in rows)==['aaa','bbb']
 
 
 @pytest.mark.parametrize('child_fields', [
@@ -188,19 +191,16 @@ def test_registry_reuses_observed_cli_audience_for_native_start(live,monkeypatch
     row=registry.register_current({'session_id':SID,'cwd':str(live),'hook_event_name':'SessionStart','source':'startup'},live)
     assert row['role']==expected
     assert ('address_version' in row) == (expected == 'em')
-    assert (live / '.alias-sequence').exists() == (expected == 'em')
 
 
 def test_worker_resume_drops_prior_route_without_allocating_another(live):
     payload = {"session_id": SID, "cwd": str(live)}
     prior = registry.register_current(payload, live, env={})
     assert prior["address_version"] == 1
-    sequence = (live / ".alias-sequence").read_bytes()
     for env in ({"COORDINATOR_AGENT_ROLE": "workflow-agent"}, {}):
         row = registry.register_current(payload, live, env=env)
         assert row["role"] == "workflow-agent"
         assert "address_version" not in row and "box" not in row
-        assert (live / ".alias-sequence").read_bytes() == sequence
 
 
 def test_session_start_payload_model_is_observation_and_survives_end(live,monkeypatch: pytest.MonkeyPatch) -> None:

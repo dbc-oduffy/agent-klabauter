@@ -357,8 +357,8 @@ def test_a_withheld_print_blob_is_never_an_own_blob_even_when_it_carries_a_peers
 def test_an_own_delta_over_the_merge_cap_is_named_too_large_not_an_overlap(repo, leg, monkeypatch):
     from coordinator_core.git import own_delta_merge
 
-    _pair(repo, _edit(BASE, 1, "A-ONE"), _edit(BASE, 8, "B-EIGHT"), BASE)
-    _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"))
+    _pair(repo, _edit(BASE, 1, "A-ONE"), _edit(BASE, 8, "B-EIGHT"), _edit(_edit(BASE, 1, "A-ONE"), 8, "B-EIGHT"))
+    _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"), keep_worktree=True)
     monkeypatch.setattr(own_delta_merge, "MAX_FOLD_LINES", 3)
     reply = _land(repo, [A, B])
     assert reply["committed"] is False and reply["refused"] == joint.REFUSED_TOO_LARGE, reply
@@ -377,10 +377,15 @@ def _dirty_baseline_pair(repo: Path) -> str:
     return a_text
 
 
-def _advance(repo: Path, rel: str, text: str) -> None:
+def _advance(repo: Path, rel: str, text: str, keep_worktree: bool = False) -> None:
+    """Commit `text` as `rel` at HEAD; `keep_worktree` puts the file's prior worktree bytes back, as a peer's
+    commit leaves the run's own uncommitted image in place."""
+    prior = (repo / rel).read_bytes() if keep_worktree else None
     (repo / rel).write_text(text, encoding="utf-8", newline="\n")
     _git(repo, "add", "--", rel)
     _git(repo, "commit", "-q", "-m", f"advance {rel}", "--", rel)
+    if prior is not None:
+        (repo / rel).write_bytes(prior)
 
 
 def test_a_path_unchanged_since_the_run_base_never_reports_overlap_over_a_dirty_baseline(repo, leg):
@@ -395,7 +400,7 @@ def test_a_path_unchanged_since_the_run_base_never_reports_overlap_over_a_dirty_
 
 def test_a_path_advanced_at_head_over_the_run_hunk_still_refuses_overlap(repo, leg):
     _dirty_baseline_pair(repo)
-    _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"))
+    _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"), keep_worktree=True)
     head = _git(repo, "rev-parse", "HEAD").strip()
     reply = _land(repo, [A, B])
     assert reply["committed"] is False and reply["refused"] == joint.REFUSED_OVERLAP, reply

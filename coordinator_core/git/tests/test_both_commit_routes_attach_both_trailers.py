@@ -48,6 +48,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.git.commit_trailers import (
     apply_missing_trailers,
@@ -69,7 +70,7 @@ _BARE_MESSAGE = "chore: a commit whose author typed no trailer\n"
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import review_edit_source, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -51,7 +52,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, **no_console_creationflags(),
     ).stdout.decode("utf-8")

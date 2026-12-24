@@ -19,6 +19,7 @@ process running under a different name. This mirrors the existing
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -335,8 +336,10 @@ class TestAC11ShapeDriftTripwire:
 
         checked_any = False
         for path in files:
-            # `<pid>.json` filename convention.
-            assert path.stem.lstrip("-").isdigit(), f"{path.name} does not follow the <pid>.json convention"
+            # `<pid>.json`, or `<pid>.<16 hex>.json` for a relay's multiplexed entries.
+            assert re.fullmatch(r"-?\d+(\.[0-9a-f]{16})?", path.stem), (
+                f"{path.name} does not follow the <pid>[.<digest>].json convention"
+            )
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):

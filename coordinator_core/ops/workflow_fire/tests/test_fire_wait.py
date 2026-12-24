@@ -15,6 +15,7 @@ from coordinator_core.git import run as git_run
 from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.workflow_fire import fire, headless, wait
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture
@@ -487,6 +488,7 @@ def test_headless_execute_refresh_reads_outcome_published_during_owner_probe(
                                     "older-commit", "already-landed"])
 def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, monkeypatch, damage):
     import hashlib
+    import site
     import sys
     import threading
     import time
@@ -507,7 +509,7 @@ def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, mo
         pytest.skip("node unavailable")
 
     def git(*argv):
-        return subprocess.check_output(["git", *argv], cwd=repo, text=True,
+        return git_setup.check_output(["git", *argv], cwd=repo, text=True,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
 
     git("init", "-q")
@@ -614,6 +616,7 @@ try {{
     }), encoding="utf-8")
     worker_replies = []
     halt_origins = []
+    product_heads = []
     measurements = []
     git_measurements = []
     tracking = threading.local()
@@ -668,6 +671,8 @@ try {{
         elif label == "commit" and damage == "product-binding":
             event["binding"] = {**event["binding"], "depth": 0}
         response = event.get("result")
+        if not product_heads and isinstance(response, dict) and response.get("committed") is False:
+            product_heads.append(git("rev-parse", "HEAD"))
         if damage == "live-root" and response == {"committed": False}:
             assert twin.exists()
             root_script.write_bytes(root_script.read_bytes() + b"\n// drift")
@@ -695,9 +700,12 @@ try {{
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, {str(Path(headless.__file__).resolve().parents[3])!r})
+# trap: the runner's allowlisted worker env drops PYTHONUSERBASE, so a quarantined HOME hides user-site packages.
+sys.path.append({site.getusersitepackages()!r})
 from coordinator_core.git.git_state import head_sha
 from coordinator_core.invoke.__main__ import _dispatch_argv
 from coordinator_core.ops.dispatch_emit import run_token
@@ -712,7 +720,9 @@ label = os.environ["COORDINATOR_WORKFLOW_AGENT_LABEL"]
 damage = {damage!r}
 if label == "halt-commit" and damage in ("forged-sha", "unrelated-commit"):
     reply = {{"committed": True, "sha": {base!r} if damage == "unrelated-commit" else "1" * 40}}
-elif label == "halt-commit" and damage == "older-commit" and head_sha(Path.cwd()) != {base!r}:
+elif label == "halt-commit" and damage == "older-commit" and subprocess.run(
+        ["git", "cat-file", "-e", "HEAD:{RECORD_DIR_ROOT}/{run_id}/halted.json"], stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0:
     reply = {{"committed": True, "sha": head_sha(Path.cwd()), "refused": "halt-write-indeterminate"}}
 elif label == "commit" and damage in ("live-twin", "live-root"):
     if damage == "live-twin":
@@ -770,6 +780,10 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
     assert token not in json.dumps(outcome)
     assert headless.fire.fire_status(record.stem, cwd=str(repo))["halt_commit_outcome"] == outcome
     drifted = damage in {"scope", "scope-caught", "live-twin"}
+    # A refused product landing commits the run's own records, so the halt leg starts from there, not from `base`.
+    product_head, = product_heads
+    landed_by_product = git("diff", "--name-only", base, product_head).splitlines()
+    assert all(path.startswith(f"{RECORD_DIR_ROOT}/") for path in landed_by_product), landed_by_product
     if damage in {None, "root", "scope"}:
         # A fresh source CLI process must discover the RPC without test imports.
         source = Path(headless.__file__).resolve().parents[3]
@@ -806,7 +820,7 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
             assert "scope_drift" not in outcome
         assert outcome == expected
         assert "refused" not in outcome
-        assert git("rev-parse", sha + "^") == base
+        assert git("rev-parse", sha + "^") == product_head
         halt_blob = git("show", f"{sha}:{RECORD_DIR_ROOT}/{run_id}/halted.json")
         assert json.loads(halt_blob)["halted"] == "commit"
         assert json.loads(halt_blob)["reason"] == "no product chunk lands"
@@ -819,7 +833,7 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
         assert result["result"]["halt_commit"]["committed"] is False
         assert outcome == {"fire_id": "a" * 32, "run_id": run_id, "request_id": halt_requests[-1],
                            "committed": False, "refused": "halt-commit-unverified"}
-        assert git("rev-parse", "HEAD^" if damage == "older-commit" else "HEAD") == base
+        assert git("rev-parse", "HEAD^" if damage == "older-commit" else "HEAD") == product_head
     else:
         assert visited == (["retire"] if damage == "no-product" else ["commit"]), result
         assert result["state"] == "exited" and result["exit_code"] != 0
@@ -829,7 +843,7 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
                                       "missing-pin": "halt-root-pin",
                                       "stale-claim": "halt-product-binding", "foreign-claim": "halt-product-binding"}[damage]
         assert "refused_detail" not in outcome and "scope_drift" not in outcome
-        assert git("rev-parse", "HEAD") == base
+        assert git("rev-parse", "HEAD") == product_head
         assert run_id in result["halted_runs"]
         assert not result["halt_commits"]
     if worker_replies:

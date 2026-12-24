@@ -4,6 +4,7 @@ import hashlib
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 from coordinator_core.ops.workflow_fire import fire, headless, op
 from pathlib import Path
 
@@ -200,11 +201,14 @@ def test_malformed_private_contract_releases_reservation_before_any_worker(nativ
     assert fire.count_live_fires(str(script.parent), notify=False) == 0
 
 
-def test_legacy_ask_continuation_requires_route_before_spawn(tmp_path: Path) -> None:
-    from coordinator_core.ops.workflow_fire import op
+def test_legacy_ask_continuation_requires_route_before_spawn(native, tmp_path: Path) -> None:
+    original, _, registry, calls = native
     script = tmp_path / "scratch/warp/ask-20261124T124801-52a3c8.workflow.mjs"
-    with pytest.raises(ValueError, match="explicit execution route"):
-        op._workflow_fire({"script_path": str(script)}, tmp_path)
+    script.parent.mkdir(parents=True)
+    original.rename(script)
+    reply = op._workflow_fire({"script_path": str(script)}, tmp_path)
+    assert reply["refused"] == "routing-unresolved" and reply["execution_started"] is False
+    assert not calls and not list(registry.glob("*.json"))
 
 
 def test_refire_issued_ask_keeps_run_id_in_fire_record(native, tmp_path):
@@ -213,11 +217,13 @@ def test_refire_issued_ask_keeps_run_id_in_fire_record(native, tmp_path):
     script = tmp_path / "scratch" / "warp" / f"{run_id}.workflow.mjs"
     script.parent.mkdir(parents=True)
     original.rename(script)
+    ledger.bind_verified_route(tmp_path, run_id, {"version": 1, "session_id": "verified-test-em",
+                                                  "provider": "codex"})
     params = {"backend": "codex", "executor": "headless", "script_path": str(script),
               "expected": digest, "refire": True}
     result = op._workflow_fire(params, tmp_path)
     assert result["run_id"] == run_id
     assert fire.fire_status(result["fire_id"], cwd=str(tmp_path))["run_id"] == run_id
-    with pytest.raises(ValueError, match="run_id"):
-        op._workflow_fire({**params, "run_id": "other-run"}, tmp_path)
+    mismatch = op._workflow_fire({**params, "run_id": "other-run"}, tmp_path)
+    assert mismatch["refused"] == "routing-unresolved" and run_id in mismatch["reason"]
     assert len(calls) == 1

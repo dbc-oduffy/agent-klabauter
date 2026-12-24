@@ -79,13 +79,26 @@ def _compose(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
 
 
+def _owner_live(monkeypatch: pytest.MonkeyPatch, live: bool = True) -> None:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "route_takeover_available", lambda *a: not live)
+
+
 def _halt(repo: Path) -> None:
     halted_run.write_halt_marker(record_dir(repo, RUN), halted="criterion_not_met", sizing_rel=REL, run_base_sha=BASE)
 
 
+def _owned_by_live_session(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stage(repo)
+    monkeypatch.setattr("coordinator_core.session.liveness.session_live", lambda sid: sid == SESSION)
+
+
 def test_resume_paused_hands_a_claude_em_the_native_workflow_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _halt(repo)
+    _owned_by_live_session(repo, monkeypatch)
     _compose(monkeypatch)
+    _owner_live(monkeypatch)
     monkeypatch.setattr(halted_run, "halted_run_named", lambda base, run_id, sizing: run_id)
     monkeypatch.setattr(native_route, "resolve", lambda *a: native_route.NativeRoute(native_route.NATIVE, "claude", "t"))
     monkeypatch.setattr(halt_pauses, "_journaled_provider_hash", lambda base, run_id: halt_resume_record.provider_prompt_sha256())
@@ -99,11 +112,24 @@ def test_resume_paused_hands_a_claude_em_the_native_workflow_call(repo: Path, mo
 @pytest.mark.parametrize("host", ["codex", "agy", "grok"])
 def test_resume_paused_names_the_host_that_has_no_native_path(repo: Path, monkeypatch: pytest.MonkeyPatch, host: str) -> None:
     _halt(repo)
+    _owned_by_live_session(repo, monkeypatch)
     _compose(monkeypatch)
+    _owner_live(monkeypatch)
     monkeypatch.setattr(halted_run, "halted_run_named", lambda base, run_id, sizing: run_id)
     monkeypatch.setattr(native_route, "resolve", lambda *a: native_route.NativeRoute(native_route.HEADLESS, host, f"no_native_path: {host}"))
     reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert reply["native"] is False and reply[native_route.NO_NATIVE_PATH] == host
+    assert "native_call" not in reply
+
+
+def test_resume_paused_takeover_of_a_dead_owner_offers_no_native_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo)
+    _compose(monkeypatch)
+    _owner_live(monkeypatch, False)
+    monkeypatch.setattr(halted_run, "halted_run_named", lambda base, run_id, sizing: run_id)
+    monkeypatch.setattr(native_route, "resolve", lambda *a: native_route.NativeRoute(native_route.NATIVE, "claude", "t"))
+    reply = halt_pauses.resume_paused({"run_id": RUN, "session_id": SESSION}, repo)
+    assert reply["native"] is False and reply[native_route.NO_NATIVE_PATH] == "ownership takeover", reply
     assert "native_call" not in reply
 
 

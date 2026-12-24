@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import primitives as prim
+from coordinator_core.testing import git_setup
 from coordinator_core.session import record_homes
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.win_portability import no_console_creationflags
@@ -104,7 +105,7 @@ def test_blitz_land_approval_writes_the_stamp(tmp_path, monkeypatch):
     plan.parent.mkdir(parents=True)
     plan.write_text(_plan_text(status="draft", extra="deliverable_id: dlv-b-1\n"), encoding="utf-8")
 
-    out = bl.approve_ready(tmp_path, Path(record_homes.record_path("", "handoffs", "b-1.md")).as_posix(), "docs/plans/p.md", {})
+    out = bl.approve_ready(tmp_path, baton.relative_to(tmp_path).as_posix(), "docs/plans/p.md", {})
 
     assert out["stamped"] is True
     text = plan.read_text(encoding="utf-8")
@@ -128,7 +129,7 @@ def test_disposition_writeback_carries_a_verified_stamp_only():
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
 
 
 def test_exec_auth_authorize_invocation_refuses_changed_body(tmp_path):

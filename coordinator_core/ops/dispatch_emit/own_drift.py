@@ -52,7 +52,7 @@ def _own_drift_actuals(
         session_id=session_id,
         agent_ids=sorted(
             {a for a in (review_writes or {}).values() if a and a != REVIEW_RECORD_AGENT}
-            | set(drift_attribution.session_agent_ids(worktree_root, session_id))
+            | set(drift_attribution.session_agent_ids(worktree_root, session_id, list(actual)))
         ),
         own_blobs=drift_attribution.run_recorded_blobs(record_dir, list(actual)),
         run_started_at=0.0,

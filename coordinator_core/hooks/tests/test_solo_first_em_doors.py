@@ -215,7 +215,7 @@ def test_control_a_path_a_live_run_declares_is_still_advised(door: Door) -> None
                     "old_string": "VALUE_0 = 0\n", "new_string": "VALUE_0 = int('1')\n"},
     )
     answer = json.dumps(_result(door.invoke("hooks.preuse_write_dispatch", payload), "live run"))
-    assert "A live engine run owns this path" in answer, answer
+    assert "A live run owns this path" in answer, answer
 
 
 def test_control_a_size_stage_spawn_write_is_still_judged(door: Door) -> None:

@@ -64,6 +64,18 @@ _ROUND_ROW = re.compile(
 )
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 class RoundSubStep:
     """One `<round>` `_time_phase` label summed over its calls; cpu_total is None when no call reported it."""
 
@@ -241,7 +253,7 @@ def _run_round(extra: "Sequence[str]") -> "Tuple[int, List[str]]":
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with log_path.open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            [sys.executable, str(_ROUND_SCRIPT), *extra],
+            [_python(), str(_ROUND_SCRIPT), *extra],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

@@ -1,4 +1,4 @@
-"""ask_gate runs the land-ref check only for an ask that names writes or declared_writes, on a real tmp_path repo behind its origin."""
+"""ask_gate carries the diverged land-ref verdict on an ask that names writes or declared_writes, on a real tmp_path repo behind its origin."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def diverged_root(tmp_path: Path, monkeypatch) -> tuple[Path, list[Path]]:
     monkeypatch.setattr(ask_gate, "_landed_run_stop", lambda root, run_id: None)
     calls: list[Path] = []
     real = upstream_behind.check
-    monkeypatch.setattr(upstream_behind, "check", lambda r: calls.append(r) or real(r))
+    monkeypatch.setattr(upstream_behind, "check", lambda r, **kw: calls.append(r) or real(r, **kw))
     return root, calls
 
 
@@ -44,7 +44,7 @@ def _ask(root: Path, **extra) -> dict:
     )
 
 
-def test_an_ask_with_writes_is_refused_by_the_land_ref_check(diverged_root) -> None:
+def test_an_ask_with_writes_carries_the_land_ref_verdict(diverged_root) -> None:
     root, calls = diverged_root
 
     reply = _ask(root, writes=["x.py"])
@@ -53,23 +53,10 @@ def test_an_ask_with_writes_is_refused_by_the_land_ref_check(diverged_root) -> N
     assert "1 ahead of and 1 behind" in str(reply)
 
 
-def test_an_ask_with_only_declared_writes_is_refused_by_the_land_ref_check(diverged_root) -> None:
+def test_an_ask_with_only_declared_writes_carries_the_land_ref_verdict(diverged_root) -> None:
     root, calls = diverged_root
 
     reply = _ask(root, writes=[], declared_writes=["x.py"])
 
     assert len(calls) == 1
     assert "1 ahead of and 1 behind" in str(reply)
-
-
-def test_an_ask_with_no_writes_never_runs_the_land_ref_check(diverged_root) -> None:
-    root, calls = diverged_root
-
-    for extra in ({"writes": []}, {}, {"writes": ["  "], "declared_writes": [""]}):
-        try:
-            reply = _ask(root, **extra)
-        except Exception:  # noqa: BLE001 -- later legs may refuse the absent sizing; only the check is asserted
-            reply = {}
-        assert "1 ahead of and 1 behind" not in str(reply)
-
-    assert calls == []

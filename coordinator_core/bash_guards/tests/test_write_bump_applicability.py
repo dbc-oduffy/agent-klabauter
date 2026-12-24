@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import publish_round
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.session_hub_path import hub_for_common
@@ -54,7 +55,7 @@ def _isolated_settings_home(tmp_path, monkeypatch):
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path, name: str = "repo") -> Path:

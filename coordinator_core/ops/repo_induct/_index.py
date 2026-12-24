@@ -41,7 +41,7 @@ def _narrow_plan(rag, slug: str, root: Path, extractor_install_argv, fleet_langu
             slug: cli + ["--project-root", str(root), "--non-interactive", f"--producers={lite_producers}"]
         },
         "index_needs_kind": True,
-        "extractor_argv": extractor_install_argv(rag, fleet_languages([root])),
+        "extractor_argvs": extractor_install_argv(rag, fleet_languages([root])),
     }
 
 

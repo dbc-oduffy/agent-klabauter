@@ -468,6 +468,8 @@ rationale.
 | `COORDINATOR_ALLOW_HEAVY_BOX_HOLD` | `guard-heavy-command-admission` box-hold leg | `bash_guards/guard_heavy_command_admission.py` |
 | `COORDINATOR_ALLOW_HEAVY_RAM_FLOOR` | `guard-heavy-command-admission` ram-floor leg | `bash_guards/guard_heavy_command_admission.py` |
 | `COORDINATOR_ALLOW_HEAVY_SESSION_CAP` | `guard-heavy-command-admission` session-cap leg | `bash_guards/guard_heavy_command_admission.py` |
+| `COORDINATOR_ALLOW_KILL_BY_PORT_OR_TREE` | `deny-kill-by-port-or-tree` | `bash_guards/block_kill_by_port_or_tree.py` |
+| `COORDINATOR_ALLOW_CODEX_EXEC_WITHOUT_UNELEVATED_SANDBOX` (win32 only) | `guard-codex-exec-windows-sandbox` | `bash_guards/guard_codex_exec_windows_sandbox.py` |
 | `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL` (Bash leg) | `block-dev-repo-sentinel-removal` | `bash_guards/block_dev_repo_sentinel_removal.py` |
 | `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL` (Write/Edit leg) | `block-dev-repo-sentinel-write` | `write_guards/block_dev_repo_sentinel_write.py` |
 | `COORDINATOR_OVERRIDE_SUBAGENT_PLAN_BODY` (Bash leg) | `block-subagent-plan-body-write` | `bash_guards/block_subagent_plan_body_bash_write.py` |
@@ -487,7 +489,7 @@ rationale.
 | `COORDINATOR_OVERRIDE_PROSE_QUEUE_CREATION` | `nudge-prose-queue-creation` | `write_guards/nudge_prose_queue_creation.py` |
 | `COORDINATOR_OVERRIDE_OWN_INBOX` | `validate-frontmatter-schema` (`_own_inbox_deny_message`) | `write_guards/validate_frontmatter_schema_deny.py` |
 | `COORDINATOR_OVERRIDE_ROADMAP_GRAPH_FIELDS` | roadmap-baton required-graph-fields (`_cf_spinoff_roadmap_requires_graph`) | `frontmatter/schema_validate.py` |
-| `COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR` | `block-drive-root-new-dir-write`, `block-drive-root-new-dir-bash-write` (box-degrading deny, PM R2). Sessions whose cwd is under the general-work root or the Group EM root, new repos (checkouts/links) and moves out of a repo are never blocked. An EM in autonomous mode, or on G-EM say-so, may set it to `1` for a deliberate new drive-root or home folder; it needs no PM verbatim. Prefer `<repo>/scratch/`, and question whether the content is worth keeping before copying it anywhere | `write_guards/_drive_root.py`, `write_guards/block_drive_root_new_dir_write.py`, `bash_guards/block_drive_root_new_dir_bash_write.py` |
+| `COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR` | `block-drive-root-new-dir-write`, `block-drive-root-new-dir-bash-write` (box-degrading deny, PM R2). Main and helper sessions are refused a new top-level drive or home folder, the Group EM root included. Sessions whose cwd is under the general-work root are exempt. Existing folders, checkouts, links and documented homes (machine-local `paths.*_root`, `stores.*.path`, `external_workspaces.*.path`) pass. An EM in autonomous mode, or on G-EM say-so, may set it to `1` for a deliberate new drive-root or home folder; it needs no PM verbatim. Prefer `<repo>/scratch/`, `paths.scratch_root`, `paths.build_root` or `paths.durable_root`, and question whether the content is worth keeping before copying it anywhere | `write_guards/_drive_root.py`, `write_guards/block_drive_root_new_dir_write.py`, `bash_guards/block_drive_root_new_dir_bash_write.py` |
 | `COORDINATOR_OVERRIDE_AGENT_MODEL_PIN` | `enforce-agent-model-pin` (`check`, composed into `PreToolUse(Agent)` via `block_unenumerated_agent_type.check()`) | `hooks/enforce_agent_model_pin.py` |
 
 ## Override keys outside the bash-guard/write-guard suite

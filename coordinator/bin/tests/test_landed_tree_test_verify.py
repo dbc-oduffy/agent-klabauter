@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,7 @@ DIRTY_IDX = "def add_run():\n    return 1\n\n\ndef record_claim():\n    return 2
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run([*_GIT, "-C", str(repo), *args], check=True, capture_output=True, creationflags=_FLAGS)
+    git_setup.run([*_GIT, "-C", str(repo), *args], check=True, capture_output=True, creationflags=_FLAGS)
 
 
 def _write(repo: Path, files: dict) -> None:

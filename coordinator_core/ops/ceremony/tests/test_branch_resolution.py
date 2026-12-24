@@ -119,6 +119,7 @@ from coordinator_core.ops.ceremony.branch_resolution import (
 )
 from coordinator_core.ops.ceremony.receipt_emit import is_not_yet_run, read_receipt
 from coordinator_core.ops.ceremony.pipeline_context import PipelineContext
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -130,12 +131,12 @@ def _run(coro) -> Any:
 
 def _wire_origin_pushing_only_current_head(root: Path, tmp_path: Path) -> None:
     bare = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "--bare", "-b", "main", str(bare)],
         capture_output=True, check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "remote", "add", "origin", str(bare)],
         cwd=str(root), capture_output=True, check=True,
         **no_console_creationflags(),
@@ -302,21 +303,21 @@ def repo(tmp_path) -> WscResolveRepo:
 @pytest.fixture
 def git_repo(tmp_path) -> WscResolveRepo:
     repo = WscResolveRepo(tmp_path / "repo")
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo.root),
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
-    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=str(repo.root),
+    git_setup.run(["git", "config", "user.email", "test@test.com"], cwd=str(repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo.root),
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=str(repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
-    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=str(repo.root),
+    git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=str(repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
     (repo.root / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo.root), capture_output=True, check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo.root),
+    git_setup.run(["git", "add", "-A"], cwd=str(repo.root), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-m", "init"], cwd=str(repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
     return repo
@@ -448,12 +449,12 @@ def test_session_added_plans_since_boundary_excludes_old_commit(git_repo):
 
     plan = git_repo.root / "docs" / "plans" / "past-plan.md"
     plan.write_text("# Past Plan\n", encoding="utf-8")
-    subprocess.run(["git", "add", str(plan)], cwd=str(git_repo.root),
+    git_setup.run(["git", "add", str(plan)], cwd=str(git_repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
     env = os.environ.copy()
     env["GIT_COMMITTER_DATE"] = "2000-01-01T00:00:00+0000"
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", f"add past plan\n\nSession-Id: {sid}",
          "--date", "2000-01-01T00:00:00+0000"],
         cwd=str(git_repo.root), capture_output=True, check=True, env=env,
@@ -689,10 +690,10 @@ def test_scan_session_scratch_git_tracked_excluded(git_repo):
     tracked_file = git_repo.root / "tasks" / "some-feature" / "tracked.md"
     tracked_file.parent.mkdir(parents=True, exist_ok=True)
     tracked_file.write_text("tracked content\n", encoding="utf-8")
-    subprocess.run(["git", "add", str(tracked_file)], cwd=str(git_repo.root),
+    git_setup.run(["git", "add", str(tracked_file)], cwd=str(git_repo.root),
                    capture_output=True, check=True,
                    **no_console_creationflags(),)
-    subprocess.run(["git", "commit", "-m", "add tracked tasks file"],
+    git_setup.run(["git", "commit", "-m", "add tracked tasks file"],
                    cwd=str(git_repo.root), capture_output=True, check=True,
                    **no_console_creationflags(),)
     os.utime(tracked_file, (mtime_after, mtime_after))
@@ -758,14 +759,14 @@ def test_c1_divergent_predecessor_field_rejected_by_validate():
 
 
 def _commit(repo_root, message, *, date=None, add=("-A",)):
-    subprocess.run(["git", "add", *add], cwd=str(repo_root), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", *add], cwd=str(repo_root), capture_output=True, check=True, **no_console_creationflags())
     env = None
     if date is not None:
         import os as _os
         env = dict(_os.environ)
         env["GIT_AUTHOR_DATE"] = date
         env["GIT_COMMITTER_DATE"] = date
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", message],
         cwd=str(repo_root), capture_output=True, check=True, env=env,
         **no_console_creationflags(),
@@ -1242,7 +1243,7 @@ def _redate_init(root: Path) -> None:
     import os as _os
 
     env = dict(_os.environ, GIT_AUTHOR_DATE=_OLD_DATE, GIT_COMMITTER_DATE=_OLD_DATE)
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "--amend", "--no-edit", "--allow-empty"],
         cwd=str(root), capture_output=True, check=True, env=env, **no_console_creationflags(),
     )

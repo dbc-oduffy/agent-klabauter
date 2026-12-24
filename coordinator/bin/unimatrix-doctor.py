@@ -612,12 +612,12 @@ def roster_failure_problems(ctx, name, remote, own_probs) -> list:
     return probs
 
 
-def python_pin_problems(ctx):
+def python_pin_problems(ctx) -> list:
     """A problem line when the machine-local `unimatrix.python` pin is unset or names a missing file."""
     al, roster = ctx["autolink"], ctx["roster"]
-    val = al.pin_key_value(roster, run=ctx["run"])
+    val = al.pin_key_value(roster)
     if val is None:
-        return [f"{al.PYTHON_KEY} is unset in machine-local (or the reader or a console python is unavailable); supervisors fall back to an unpinned interpreter; "
+        return [f"{al.PYTHON_KEY} is unset in machine-local (or the reader is unavailable); supervisors fall back to an unpinned interpreter; "
                 f"remedy: python {roster.settings_home() / 'bin' / '_machine_local.py'} set {al.PYTHON_KEY} <absolute console python path>"]
     if not os.path.isfile(val):
         return [f"{al.PYTHON_KEY} names a missing interpreter: {val}; remedy: set it to an existing console python"]
@@ -825,12 +825,12 @@ def member_alias(ctx, name, host=None):
     return name
 
 
-def relay_key(ctx, name, host=None):
+def relay_key(ctx, name, host=None) -> str:
     """The relay key autolink would use toward `name` at `host` (resolved by `member_alias`), with every lookup
     spawn routed through the injected run."""
     al, roster, run = ctx["autolink"], ctx["roster"], ctx["run"]
     name = member_alias(ctx, name, host)
-    return al.resolve_key(roster, name, local_fn=lambda r, a: al.machine_local_key(r, a, run=run),
+    return al.resolve_key(roster, name, local_fn=al.machine_local_key,
                           ssh_fn=lambda r, a: al.ssh_identity_file(r, a, run=run))
 
 

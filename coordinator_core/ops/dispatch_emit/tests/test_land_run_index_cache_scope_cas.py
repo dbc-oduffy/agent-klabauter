@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import os
 import time
 from contextlib import ExitStack, contextmanager
@@ -191,9 +192,10 @@ def op_without_outer_scope(tmp_path_factory):
 
 
 def test_land_run_parses_each_index_state_at_most_once(op):
-    walks = op["op_all_states"]
-    assert walks, "the op made no counted parse: the counters are not wired"
-    assert max(walks.values()) <= 1, walks
+    assert op["reply"].get("committed") is True, op["reply"]
+    assert op["tally"].parser_walks, "no parse counted at all: the counters are not wired"
+    # The op reads the index by path only, so it makes no full entry walk of any state.
+    assert op["op_all_states"] == {}, op["op_all_states"]
 
 
 def test_the_parse_counter_fails_when_the_scope_is_removed(tmp_path, monkeypatch):
@@ -202,9 +204,9 @@ def test_the_parse_counter_fails_when_the_scope_is_removed(tmp_path, monkeypatch
     from coordinator_core.benchmarks import stat_dirty_index_parse_scale as bench
 
     root = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / "a.py").write_text("x")
-    subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     bench.inflate_index(root, 2_000)
     with tallying(monkeypatch, root) as tally:
         read_index_paths(root)
@@ -237,7 +239,8 @@ def test_a_fresh_read_reparses_every_time_inside_the_scope(op):
 
 def test_scoped_reads_after_a_write_by_the_ops_own_staging_reparse(op):
     assert op["reply"].get("committed") is True, op["reply"]
-    assert len(op["tally"].by_state["parser"]) >= 2, op["tally"].by_state
+    assert op["tally"].by_state["parser"], "the read after the op's staging was served from its cache"
+    assert op["rewrite"]["walks_for_new_state"] == 1, op["rewrite"]
 
 
 def test_fresh_read_never_serves_a_cached_snapshot(tmp_path, monkeypatch):

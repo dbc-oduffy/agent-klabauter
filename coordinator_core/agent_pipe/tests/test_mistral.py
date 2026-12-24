@@ -210,6 +210,24 @@ def _vibe_runner(lsof_text: str):
         returncode=0, stdout=ps if argv[0] == "ps" else lsof_text, stderr="")
 
 
+def _files_of(lsof_text: str):
+    table: dict[int, dict] = {}
+    pid, kind = None, None
+    for line in lsof_text.splitlines():
+        tag, val = line[0], line[1:]
+        if tag == "p":
+            pid = int(val)
+            table[pid] = {"cwd": None, "names": []}
+        elif tag == "f":
+            kind = val
+        elif tag == "n" and pid is not None:
+            if kind == "cwd":
+                table[pid]["cwd"] = val
+            else:
+                table[pid]["names"].append(val)
+    return lambda pids: {p: table[p] for p in pids if p in table}
+
+
 @pytest.fixture(autouse=True)
 def _posix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(live.sys, "platform", "darwin")
@@ -222,19 +240,20 @@ def test_classifies_vibe_processes() -> None:
 
 
 def test_vibe_tui_via_app_server_lock(tmp_path: Path) -> None:
-    out = live.find_live(pid=700, run=_vibe_runner(_vibe_lsof(tmp_path)), home=tmp_path)
+    text = _vibe_lsof(tmp_path)
+    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text))
     assert out == {"sessions": [{"agent": "mistral", "pid": 700, "cwd": "/work/proj", "conversation": VIBE_CONV}]}
 
 
 def test_vibe_lock_held_by_tui_itself(tmp_path: Path) -> None:
     text = f"p700\nfcwd\nn/work/proj\nf9\nn{tmp_path}/.vibe/logs/session/active/{VIBE_CONV}.lock\n"
-    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path)
+    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text))
     assert out["sessions"][0]["conversation"] == VIBE_CONV and "ambiguous" not in out["sessions"][0]
 
 
 def test_vibe_no_lock_observed_fails_safe(tmp_path: Path) -> None:
     text = "p700\nfcwd\nn/work/proj\nf4\nn%s/.vibe/logs/vibe-rs.log\np710\n" % tmp_path
-    assert live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path) == {"sessions": []}
+    assert live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text)) == {"sessions": []}
 
 
 def test_vibe_two_servers_no_tty_pairing_is_ambiguous(tmp_path: Path) -> None:
@@ -246,6 +265,6 @@ def test_vibe_two_servers_no_tty_pairing_is_ambiguous(tmp_path: Path) -> None:
     def run(argv, **kw):
         return SimpleNamespace(returncode=0, stdout=ps if argv[0] == "ps" else text, stderr="")
 
-    out = live.find_live(pid=700, run=run, home=tmp_path)
+    out = live.find_live(pid=700, run=run, home=tmp_path, files_of=_files_of(text))
     assert len(out["sessions"]) == 2 and all(s["ambiguous"] for s in out["sessions"])
     assert {s["conversation"] for s in out["sessions"]} == {VIBE_CONV, other}

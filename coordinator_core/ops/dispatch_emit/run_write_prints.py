@@ -545,10 +545,25 @@ def _owned_by(root: Path, run_id: str, session_id: str) -> bool:
     return session_id in _owners(read_run_stage(root, run_id) or {})
 
 
+def _is_relayed_request(line: str) -> bool:
+    """True when the transcript line is the harness's relayed-user-request message."""
+    try:
+        content = json.loads(line)["message"]["content"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(content, str):
+        return False
+    head = content.split("\n", 1)[0]
+    return head.startswith("[Workflow harness") and "user request]" in head
+
+
 def _prompt_runs(root: Path, transcript: str, session_id: str, runs: Sequence[str]) -> list:
-    """The runs of `session_id` named by the prompt that opens `transcript`."""
+    """The runs of `session_id` named by the prompt that opens `transcript`. A relayed user request ahead of
+    it is not the prompt: a run id it names counts for nothing."""
     with open(transcript, "rb") as handle:
         prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
+        if _is_relayed_request(prompt):
+            prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
     named = [r for r in runs if r in prompt]
     return named + [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
 

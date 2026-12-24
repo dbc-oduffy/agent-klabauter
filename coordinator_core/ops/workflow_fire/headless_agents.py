@@ -21,7 +21,8 @@ import jsonschema
 
 from coordinator_core import tenant_priority
 from coordinator_core.session import worker_pointers
-from coordinator_core._settings_home import settings_home_child_env
+from coordinator_core._settings_home import settings_home, settings_home_child_env
+from coordinator_core.ambient_tool_path import augmented_path
 from coordinator_core.agent_pipe.contract import PAYMENT_PATTERN as _PAYMENT_PATTERN
 from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import (
@@ -32,8 +33,8 @@ from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
-from coordinator_core.ops.dispatch_emit import repo_gate_env
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
+from coordinator_core.ops.dispatch_emit import code_lookup, repo_gate_env
+from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, WITHHELD, repo_opts_out
 from coordinator_core.ops.workflow_fire.receipt import carry_fire_token
 from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
@@ -53,6 +54,22 @@ WINDOWS_PROMPT_PREFIX = (
     'Do not wrap a command in cmd.exe /c, use POSIX parameter expansion, or add literal backslash-escaped quotes. '
     'Use Python or native PowerShell for file operations. Preserve all operation arguments and JSON payloads.\n\n'
 )
+
+
+def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`(allowed, disallowed)` example-retrieval-repo grant for a claude worker given `prompt`.
+
+    A marked prompt names every repo-reaching tool as disallowed: a permissive permission mode would
+    otherwise let an ungranted one through. It also disallows the shell commands that run example-retrieval-repo.
+    """
+    if code_lookup.marked_commit(prompt) is None:
+        return CLAUDE_WORKER_RAG_TOOLS, ()
+
+    def qualified(names: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(f"mcp__project-rag__{name}" for name in names)
+
+    return (qualified(code_lookup.ENGINE_ONLY_TOOLS),
+            qualified(code_lookup.REPO_REACHING_TOOLS) + code_lookup.SHELL_DENY_RULES)
 
 
 def _host_os_name() -> str:
@@ -871,7 +888,9 @@ def run_agent(
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
     elif backend == "claude":
-        executable = shutil.which("claude", path=env.get("PATH"))
+        # trap: the plugin's hooks name `hook-run` bare; without this directory the worker runs unguarded, silently.
+        env["PATH"] = augmented_path(env, candidates=[str(settings_home() / "bin")])
+        executable = shutil.which("claude", path=env["PATH"])
         if not executable:
             raise AgentFailed("claude executable unavailable")
         for key in ("USER", "LOGNAME"):
@@ -880,15 +899,19 @@ def run_agent(
         withheld = repo_opts_out(repo_root)
         if withheld or options.get("mcpServers") == []:
             # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
+            marked = code_lookup.marked_commit(prompt) is not None
+            denied = RAG_DENY_RULES if withheld else code_lookup.SHELL_DENY_RULES if marked else ()
             argv = [executable, "-p", *_CLAUDE_STREAM,
-                    *(("--disallowedTools", *RAG_DENY_RULES) if withheld else ()), "--strict-mcp-config"]
+                    *(("--disallowedTools", *denied) if denied else ()), "--strict-mcp-config"]
         else:
+            allowed, disallowed = _claude_rag_grant(prompt)
             try:
-                mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
+                mcp_config = servers_for(allowed, artifact_dir)
             except WorkerMcpConfigRefused as exc:
                 raise AgentFailed(str(exc)) from exc
-            argv = [executable, "-p", *_CLAUDE_STREAM, "--allowedTools",
-                    *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
+            argv = [executable, "-p", *_CLAUDE_STREAM, "--allowedTools", *allowed,
+                    *(("--disallowedTools", *disallowed) if disallowed else ()),
+                    "--strict-mcp-config", "--mcp-config", str(mcp_config)]
         lane_tools = options.get("tools")
         if lane_tools:
             if not isinstance(lane_tools, (list, tuple)) or not all(isinstance(t, str) and t for t in lane_tools):
@@ -912,7 +935,7 @@ def run_agent(
             argv += ["--model", str(options["model"])]
     elif backend == "muse":
         if repo_opts_out(repo_root):
-            raise AgentFailed("this repo withholds example-retrieval-repo from workers and muse has no switch for it; "
+            raise AgentFailed(f"{WITHHELD} and muse has no switch for it; "
                               "use another backend")
         # Lazy import: codex_runner.workflow imports helpers from this module, so a top-level
         # import would be circular. Reuse its muse argv/model/effort builders, never copy them.

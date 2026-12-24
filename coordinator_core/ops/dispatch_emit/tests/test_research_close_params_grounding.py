@@ -53,9 +53,9 @@ def test_require_grounding_is_set_when_the_manifest_runs_a_grounding_stage(monke
     manifest.write_text(manifest.read_text(encoding="utf-8").rstrip("\n") + "\n" + _STAGE, encoding="utf-8")
     (pdir / "grounding-template.md").write_text("Ground the digests.\n", encoding="utf-8")
     _setup(monkeypatch, tmp_path, root)
-    assert '"require_grounding":true' in _script(capsys).replace(" ", "")
+    assert "require_grounding:true" in _script(capsys).replace(" ", "")
 
 
 def test_require_grounding_is_absent_without_a_grounding_stage(monkeypatch, tmp_path, capsys):
     _setup(monkeypatch, tmp_path, _FIXTURE)
-    assert '"require_grounding"' not in _script(capsys)
+    assert "require_grounding:" not in _script(capsys)

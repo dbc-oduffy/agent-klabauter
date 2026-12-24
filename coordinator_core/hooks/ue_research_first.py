@@ -30,6 +30,8 @@ _LIB_REL = ("hooks", "scripts", "ue_research_first_lib.py")
 _SIBLINGS = ("subagent_ue_banner.py", "ue_job_shapes.py")
 _PRIVATE_NAME = "_agent_klabauter_example_game_repo_ue_research_first_lib"
 
+EDITOR_TOOLS_LINE = "To drive a live Unreal editor, use its MCP control tools before writing your own script."
+
 _cache: dict[str, tuple[tuple, Any]] = {}
 
 
@@ -102,7 +104,7 @@ def _with_first_line(nag_text: str) -> str:
 
     if EXAMPLE_GAME_REPO_FIRST_LINE in nag_text:
         return nag_text
-    return f"{nag_text}\n{EXAMPLE_GAME_REPO_FIRST_LINE}"
+    return f"{nag_text}\n{EDITOR_TOOLS_LINE}"
 
 
 @register_op("hooks.holodeck_research_first_nag")

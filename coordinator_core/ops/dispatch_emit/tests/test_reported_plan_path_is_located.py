@@ -14,7 +14,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.sizing_fire import PLAN_PATH_JS, s_plan_located, s_plan_path
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, shared_decls
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -22,6 +22,7 @@ pytestmark = [
     pytest.mark.usefixtures("m_plus_known_arm"),
     pytest.mark.spawns_process,
     pytest.mark.cadence,
+    pytest.mark.usefixtures("m_plus_known_arm"),
     pytest.mark.skipif(shutil.which("node") is None, reason="node absent"),
 ]
 
@@ -39,14 +40,16 @@ def _script(repo_root: str) -> str:
 
 def _assignment(script: str) -> str:
     """The script's first blitz-leg `_planRel` assignment line."""
-    return next(ln for ln in script.split("\n") if ln.startswith("    _planRel = (_ready &&"))
+    return next(ln for ln in script.split("\n") if ln.startswith("    _planRel = ((_lp) => (_ready"))
 
 
 def _drive(root, ready_js: str) -> str | None:
+    script = _script(str(root))
     program = (
         f"const REPO_ROOT = {json.dumps(str(root))}; const _sizingRel = {json.dumps(SIZING)};\n"
-        f"{PLAN_PATH_JS}\nlet _planRel = null; const _ready = {ready_js};\n"
-        f"{_assignment(_script(str(root)))}\nconsole.log(JSON.stringify({{ planRel: _planRel }}));\n"
+        f"{PLAN_PATH_JS}\nlet _planRel = null; const _ready = {ready_js};\n{shared_decls(script)}\n"
+        + next(ln for ln in script.split("\n") if ln.startswith("  const _sizingPlanPath = ")) + "\n"
+        f"{_assignment(script)}\nconsole.log(JSON.stringify({{ planRel: _planRel }}));\n"
     )
     out = subprocess.run(
         ["node", "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()

@@ -5,8 +5,12 @@ target set that cannot finish in it is split into sequential legs (one pytest pr
 per test), every test that finished before the deadline is credited from `leg_reporter`'s event lines, and
 the files that cannot fit are named with their seconds so their owner fixes them.
 
-Durations are recorded per file in the engine's runtime dir (`durations_path`), keyed by repo root from each leg's own reports; with
-none recorded, legs split by file count.
+Durations are recorded per file in the engine's runtime dir (`durations_path`), keyed by repo root from each leg's own reports. A
+file with none counts as the mean of those recorded (at least 1 s), or 10 s when there are none, and legs pack to
+85% of the time available.
+
+With a `credit` (`leg_credit.LegCredit`), a file that passed whole in an earlier fire on an identical tree is not
+rerun.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,6 +34,12 @@ from coordinator_core.testing.leg_reporter import RESULTS_ENV
 MAX_FILES_PER_LEG = 12
 #: The reporter is loaded by file path in the pytest child: the repo under test need not import `coordinator_core`.
 PLUGIN_FILE = str(Path(__file__).with_name("leg_reporter.py"))
+#: The share of the time available that a leg is packed to; the rest covers its own preparation.
+PACK_SHARE = 0.85
+#: Seconds an unrecorded file counts as when the repo has no recorded duration at all.
+UNRECORDED_S = 10.0
+#: The most seconds held back from a leg's deadline for the tree snapshot that follows it.
+MAX_SNAPSHOT_HOLD_S = 30.0
 
 
 class LegTimeout(subprocess.TimeoutExpired):
@@ -76,11 +87,20 @@ def _save_durations(cwd: str, durations: dict[str, float]) -> None:
         pass
 
 
-def plan_legs(targets: Sequence[str], durations: dict[str, float], cap_s: float
+def _estimator(durations: dict[str, float]) -> Callable[[str], float]:
+    """Seconds a file is expected to take, never 0."""
+    unrecorded = max(sum(durations.values()) / len(durations), 1.0) if durations else UNRECORDED_S
+    return lambda f: max(durations[f], 0.01) if f in durations else unrecorded
+
+
+def plan_legs(targets: Sequence[str], durations: dict[str, float], cap_s: float, pack_s: float | None = None
               ) -> tuple[list[list[str]], list[dict]]:
     """(legs, slow). A bare file whose recorded duration alone exceeds `cap_s` is `slow` ({file, seconds}) and
-    joins no leg. The rest pack first-fit in order: a leg closes when its recorded seconds would pass `cap_s`
-    or it holds `MAX_FILES_PER_LEG` files. Node ids of one file stay together."""
+    joins no leg. The rest pack first-fit in order: a leg closes when its estimated seconds would pass `pack_s`
+    (default `PACK_SHARE` of `cap_s`) or it holds `MAX_FILES_PER_LEG` files. A file over `pack_s` alone gets its
+    own leg. Node ids of one file stay together."""
+    pack = cap_s * PACK_SHARE if pack_s is None else pack_s
+    estimate = _estimator(durations)
     by_file: dict[str, list[str]] = {}
     for t in targets:
         by_file.setdefault(file_of(t), []).append(t)
@@ -93,13 +113,13 @@ def plan_legs(targets: Sequence[str], durations: dict[str, float], cap_s: float
         if d is not None and d > cap_s and all(n.replace("\\", "/") == f for n in nodes):
             slow.append({"file": f, "seconds": round(d, 1)})
             continue
-        if cur and ((d is not None and est + d > cap_s) or files >= MAX_FILES_PER_LEG):
+        e = estimate(f)
+        if cur and (est + e > pack or files >= MAX_FILES_PER_LEG):
             legs.append(cur)
             cur, est, files = [], 0.0, 0
         cur.extend(nodes)
         files += 1
-        if d is not None:
-            est += d
+        est += e
     if cur:
         legs.append(cur)
     return legs, slow
@@ -170,8 +190,30 @@ def worker_cap(n_legs: int) -> int:
     return max(1, min(n_legs, box))
 
 
+def _snapshot(credit) -> object | None:
+    try:
+        return credit.snapshot()
+    except Exception:  # noqa: BLE001 -- unproven identity only costs a rerun
+        return None
+
+
+def _credited_files(targets: Sequence[str], durations: dict[str, float], credit, snap) -> dict[str, dict]:
+    """`{file: entry}` of the bare-file targets to skip. When that is every file, the shortest still runs."""
+    by_file: dict[str, list[str]] = {}
+    for t in targets:
+        by_file.setdefault(file_of(t), []).append(t)
+    bare = [f for f, nodes in by_file.items() if all(n.replace("\\", "/") == f for n in nodes)]
+    try:
+        found = dict(credit.credited(bare, snap))
+    except Exception:  # noqa: BLE001
+        return {}
+    if found and len(found) == len(by_file):
+        del found[min(found, key=_estimator(durations))]
+    return found
+
+
 def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: Callable[[], float],
-             cap_s: float, scratch: Path) -> tuple[int, list[str], dict]:
+             cap_s: float, scratch: Path, credit=None) -> tuple[int, list[str], dict]:
     """Run `targets` as legs through `pytest_fn(leg_targets, cwd, seconds_left[, env=])`; (rc, lines, info).
 
     A `pytest_fn` taking `env` runs the legs concurrently (`worker_cap` workers), each with its own results
@@ -179,34 +221,67 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
     held to `cap_s / len(legs)`, so an over-long leg cannot starve the rest. Either way a leg that hits its
     deadline is recorded `timed_out` and the others still run.
 
+    `credit` (a `leg_credit.LegCredit`) drops the files it credits and is told of each leg that started pytest;
+    each leg's deadline then holds back twice the fire-start snapshot's seconds.
+
     `info`: `slow` (over-cap files the plan excluded), `legs` (count run), `missing` (requested ids that match no
-    collected test) and `batches` (per leg: index,
-    targets, rc, passed, failed, timed_out). One leg returns pytest's own output untouched. When any leg
-    timed out, `LegTimeout` is raised with `credit` for everything that finished, `batches` included."""
+    collected test), `batches` (per leg: index, targets, rc, passed, failed, timed_out), `outcomes` ({node id:
+    passed, failed, skipped or not-run}; not-run is deselected or collected without a finished event) and
+    `credited` (the skipped files' entries). One leg returns pytest's own output untouched. When any leg timed
+    out, `LegTimeout` is raised with `credit` for everything that finished, `batches` and `credited` included."""
     durations = load_durations(cwd)
-    legs, slow = plan_legs(targets, durations, cap_s)
+    first_snap, hold, skipped = None, 0.0, {}
+    if credit is not None:
+        started = time.monotonic()
+        first_snap = _snapshot(credit)
+        if first_snap is not None:
+            hold = min(2 * (time.monotonic() - started), MAX_SNAPSHOT_HOLD_S)
+            skipped = _credited_files(targets, durations, credit, first_snap)
+    live = [t for t in targets if file_of(t) not in skipped]
+    credited = list(skipped.values())
+    legs, slow = plan_legs(live, durations, cap_s, pack_s=PACK_SHARE * min(cap_s, remaining()))
     scratch.mkdir(parents=True, exist_ok=True)
     concurrent = len(legs) > 1 and _accepts_env(pytest_fn)
+    workers = worker_cap(len(legs)) if concurrent else 1
     share = cap_s / len(legs) if legs else cap_s
+    before = first_snap
+    record_lock = threading.Lock()
     prior = os.environ.get(RESULTS_ENV)
     paths = [scratch / f"leg-{n}.jsonl" for n in range(len(legs))]
 
     def one(n: int) -> tuple[int, list[str], subprocess.TimeoutExpired | None]:
         paths[n].unlink(missing_ok=True)
-        seconds = remaining() if concurrent or len(legs) == 1 else min(remaining(), share)
+        seconds = remaining() - hold
+        if not (concurrent or len(legs) == 1):
+            seconds = min(seconds, share)
         try:
             if _accepts_env(pytest_fn):
                 rc, lines = pytest_fn(legs[n], cwd, seconds, env={**os.environ, RESULTS_ENV: str(paths[n])})
             else:
                 os.environ[RESULTS_ENV] = str(paths[n])
                 rc, lines = pytest_fn(legs[n], cwd, seconds)
+            result = rc, lines, None
         except subprocess.TimeoutExpired as exc:
-            return 124, [], exc
-        return rc, lines, None
+            result = 124, [], exc
+        if first_snap is not None and seconds > 0:
+            record(n, result[0], result[2] is not None)
+        return result
+
+    def record(n: int, rc: int, timed_out: bool) -> None:
+        """Snapshot after leg `n` and record it. One worker chains each leg's `before` to the previous `after`."""
+        nonlocal before
+        after = _snapshot(credit)
+        with record_lock:
+            try:
+                credit.record(legs[n], read_events(paths[n]), rc, timed_out, before, after)
+            except Exception:  # noqa: BLE001 -- a failed record only costs a rerun
+                pass
+            if workers == 1:
+                before = after
 
     try:
         if concurrent:
-            with ThreadPoolExecutor(max_workers=worker_cap(len(legs))) as pool:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 results = list(pool.map(one, range(len(legs))))
         else:
             results = [one(n) for n in range(len(legs))]
@@ -224,10 +299,13 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
         unrun: list[str] = []
         flying: list[dict] = []
         first_timeout: subprocess.TimeoutExpired | None = None
+        not_run: list[str] = []
         for n, (rc, _lines, exc) in enumerate(results):
             events = read_events(paths[n])
             t = _tally_events(events, time.time())
             missing += [i for e in events if e.get("k") == "missing" for i in e.get("ids", [])]
+            not_run += t["unfinished"]
+            not_run += [i for e in events if e.get("k") == "deselected" for i in e.get("ids", [])]
             any_collected = any_collected or t["collected"]
             all_done.extend(t["done"])
             spent.update(t["spent"])
@@ -247,10 +325,16 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
         _record(cwd, durations, spent, flying[0]["file"] if flying else None)
         err = LegTimeout(first_timeout.cmd, first_timeout.timeout)
         err.credit = {"done": all_done, "unrun": unrun, "slow": [*slow, *flying], "collected": any_collected,
-                      "batches": batches}
+                      "batches": batches, "credited": credited}
         raise err from first_timeout
     _record(cwd, durations, spent, None)
-    info = {"slow": slow, "legs": len(legs), "batches": batches, "missing": missing}
+    outcomes = dict.fromkeys(not_run, "not-run")
+    for e in all_done:
+        # A test finished twice (a rerun plugin, or targets overlapping across legs) never loses a failure.
+        if outcomes.get(e["id"]) != "failed":
+            outcomes[e["id"]] = e["outcome"]
+    info = {"slow": slow, "legs": len(legs), "batches": batches, "missing": missing, "outcomes": outcomes,
+            "credited": credited}
     outs = [(rc, lines) for rc, lines, _ in results]
     if not outs:
         return 5, [], info

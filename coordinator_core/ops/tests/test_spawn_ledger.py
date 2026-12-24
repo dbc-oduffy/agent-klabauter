@@ -52,7 +52,7 @@ def test_delete_row():
 
 
 def test_reap_deletes_dead_pid_and_reused_ctime_on_write():
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     child.wait()
     dead = LedgerRow(child.pid, 1.0, SESSION, "", ["python"])
     reused = LedgerRow(os.getpid(), 1.0, SESSION, "", ["python"])
@@ -69,7 +69,7 @@ def test_reap_deletes_dead_pid_and_reused_ctime_on_write():
 
 def test_reap_removes_ctime_mismatch_sibling(tmp_path):
     parent = psutil.Process()
-    sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         p = ledger.ledger_root() / SESSION / f"{sibling.pid}.json"
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -261,3 +261,47 @@ def test_powershell_here_string_does_not_hide_a_real_detached_launch():
 
     assert detach_shape("$s = @'\ndata\n'@\nStart-Process $exe") == "opaque"
     assert detach_shape('$s = @"\n$(Start-Process $x)\n"@\nStart-Process $exe') == "opaque"
+
+
+@pytest.mark.parametrize("command", [
+    "if($x){ & $exe | Out-Null & }",
+    "if($x){ & (Get-X) & }",
+    "if($x){ & $exe && c & }",
+    "if($x){ & $exe `\n & }",
+    "if($x){ & a.exe }; & nohup $e",
+    "if($x){ & a.exe }; & setsid $e",
+    "if($x){ & a.exe }; $p = Start-Process $exe",
+    "if($x){ Start-ThreadJob { & $exe } }",
+    "if($x){ icm -AsJob { & $exe } }",
+    "Start-Job -ScriptBlock $sb",
+    "start /b $exe",
+    "if($x){ start $exe }",
+    "& $exe &;b",
+    "((& $e &))",
+    "$x = (& $exe 1 &)",
+    "(& $exe a) &",
+    "& $exe 1 &\nb.exe",
+    "if($true){ & $exe 1 &\n}",
+])
+def test_powershell_detach_of_an_unnameable_command_is_opaque(command: str) -> None:
+    assert ledger.detach_shape(command, powershell=True) == "opaque"
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("& $exe a 2>&1\nb.exe", "none"),
+    ("(& $exe a 2>&1)", "none"),
+    ("& (Get-X) 1", "none"),
+    ("& $exe start now", "none"),
+    ("$o = @'\na & b > c\n'@\n& $exe", "none"),
+    ("cat <<'EOF'\na & b > c\nEOF", "none"),
+    ("start notepad", "recordable"),
+    ("Start-Job { python a.py }", "recordable"),
+    ("if($x){ & a.exe & }", "recordable"),
+])
+def test_powershell_foreground_and_literal_detaches_are_not_opaque(command: str, expected: str) -> None:
+    assert ledger.detach_shape(command, powershell=True) == expected
+
+
+@pytest.mark.parametrize("command", ["(& $exe 1 &)", "start /b $exe", "Start-Job -ScriptBlock $sb"])
+def test_bash_reading_does_not_take_the_powershell_detach_rules(command: str) -> None:
+    assert ledger.detach_shape(command) != "opaque"

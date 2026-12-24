@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.run_commenting_sweep  # noqa: F401 -- fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.run_commenting_sweep import (
@@ -48,34 +49,34 @@ def _init_repo(base: Path) -> Path:
     """
     repo = base / "repo"
     repo.mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=repo,
         capture_output=True,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=repo,
         capture_output=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "test"],
         cwd=repo,
         capture_output=True,
         **no_console_creationflags(),
     )
     (repo / "README.md").write_text("baseline\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "README.md"],
         cwd=repo,
         capture_output=True,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "baseline"],
         cwd=repo,
         capture_output=True,
@@ -89,7 +90,7 @@ def _track_bytes(repo: Path, rel_path: str, content: bytes) -> Path:
     path = repo / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
-    subprocess.run(
+    git_setup.run(
         ["git", "add", rel_path],
         cwd=repo,
         capture_output=True,
@@ -202,7 +203,7 @@ def test_default_scope_excludes_unchanged_committed_files(tmp_path):
     """
     repo = _init_repo(tmp_path)
     _track_file(repo, "src/unchanged.py", "# fixed the retry loop as of 2026-09-25\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "commit the unchanged file"],
         cwd=repo,
         capture_output=True,
@@ -239,7 +240,7 @@ def test_explicit_paths_scans_whole_repo_regardless_of_diff_scope(tmp_path):
     repo = _init_repo(tmp_path)
     _track_file(repo, "src/a.py", "# fixed the retry loop as of 2026-09-25\n")
     _track_file(repo, "src/b.py", "# callers assume UTC\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "commit both"],
         cwd=repo,
         capture_output=True,
@@ -261,7 +262,7 @@ def test_explicit_paths_scans_whole_repo_regardless_of_diff_scope(tmp_path):
 def test_base_param_overrides_default_branch_resolution(tmp_path):
     repo = _init_repo(tmp_path)
     _track_file(repo, "src/older.py", "# added by the Game Dev Reviewer, per the PM\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "older"],
         cwd=repo,
         capture_output=True,
@@ -277,7 +278,7 @@ def test_base_param_overrides_default_branch_resolution(tmp_path):
         **no_console_creationflags(),
     ).stdout.strip()
     _track_file(repo, "src/newer.py", "# fixed the retry loop as of 2026-09-25\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "newer"],
         cwd=repo,
         capture_output=True,
@@ -294,7 +295,7 @@ def test_base_param_overrides_default_branch_resolution(tmp_path):
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo,
         capture_output=True,

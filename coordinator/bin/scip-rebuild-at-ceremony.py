@@ -6,8 +6,8 @@ Purpose: example-retrieval-repo's ceremony-gated SCIP cadence arm fires only whe
 it; this is that call, invoked from `handoff`, `workstream-complete`, and
 `merging-to-main` after each ceremony's own commit lands.
 
-Binary resolution is by `machine-local get project_rag.bin.project_rag_cli`; a key naming a
-missing file falls back to the installed `example-retrieval-repo-cli` (PATH, interpreter Scripts dirs)
+Binary resolution is by the registry key `project_rag.bin.project_rag_cli`; a key naming a
+missing file falls back to the installed `project-rag-cli` (PATH, interpreter Scripts dirs)
 and the spawned line names the stale pointer. No cwd-relative fallback; the registry is never
 rewritten. A missing key skips only on a box without example-retrieval-repo (`repos.project_rag` unset);
 with example-retrieval-repo registered, it -- like a key naming a file that no longer exists -- prints a `defect -- <reason>`
@@ -35,9 +35,8 @@ itself; it only reads it, best-effort, and a missing/unreadable/malformed record
 means no second line.
 
 Negative-spec:
-  - Does NOT invoke the bare `machine-local` wrapper (forbidden for consumers) -- resolves `<settings-home>/bin/
-    _machine_local.py` by path arithmetic and runs it under `sys.executable`, the same
-    shape `claude_machine_local.py`'s `_reader_invocation` uses.
+  - Does NOT spawn `machine-local` or its reader to read a key -- `bin/lib`'s `read_key`
+    loads `<settings-home>/bin/_machine_local.py` in process.
   - Does NOT wait on, poll, or report the outcome of the spawned rebuild/publish chain --
     watching is the sequencer's own job, not this script's.
   - Does NOT validate `--repo-root` beyond making it the child's cwd -- the CLI resolves
@@ -164,35 +163,33 @@ def _settings_home() -> Path:
 
 
 def _resolve_registry_key(key: str) -> tuple[str | None, str | None]:
-    """Resolve `key` via `<settings-home>/bin/_machine_local.py get <key>`.
+    """Resolve `key` in process through `<settings-home>/bin/_machine_local.py`.
 
     Returns (value, None) on success, (None, reason) on any failure -- a missing
-    reader, a missing/unset key, or a non-zero exit are all reported the same way:
+    reader, a missing/unset key, or a non-zero rc are all reported the same way:
     a reason string this script's caller turns into a `skipped -- <reason>` line.
-    Never raises; never shells through the bare `machine-local` wrapper.
+    Never raises; never spawns a process.
     """
-    reader = _settings_home() / "bin" / "_machine_local.py"
+    home = _settings_home()
+    reader = home / "bin" / "_machine_local.py"
     if not reader.is_file():
         return None, f"machine-local reader not found at {reader}"
-    bin_lib = str(_THIS.parent / "lib")
-    if bin_lib not in sys.path:
-        sys.path.insert(0, bin_lib)
-    from machine_local_impl_resolve import read_registry_key
-
     try:
-        rc, out, err = read_registry_key(
-            key, reader, _console_python, 2.0, subprocess.run, check=False, **no_console_creationflags()
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        bin_lib = str(_THIS.parent / "lib")
+        if bin_lib not in sys.path:
+            sys.path.insert(0, bin_lib)
+        from machine_local_impl_resolve import read_key
+
+        rc, value, error = read_key(key, home=str(home))
+    except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
         return None, f"machine-local reader invocation failed: {exc}"
-    value = out.strip()
     if rc != 0 or not value:
-        return None, f"registry key {key!r} unresolved ({err.strip() or 'no value'})"
+        return None, f"registry key {key!r} unresolved ({error or ('not found in registry' if rc == 1 else 'no value')})"
     return value, None
 
 
 def _installed_cli() -> Path | None:
-    """The installed `example-retrieval-repo-cli`: PATH first, then the Scripts dirs of the running
+    """The installed `project-rag-cli`: PATH first, then the Scripts dirs of the running
     interpreter, the console interpreter and the user scheme. None when none holds it."""
     found = shutil.which("project-rag-cli")
     if found:

@@ -26,15 +26,18 @@ import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import yaml
 
 from coordinator_core.contract import grind_vocab as vocab
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import _workflow_contract as wc
 from coordinator_core.ops.dispatch_emit import grind_commit_contract
 from coordinator_core.ops.dispatch_emit import grind_compose as gc
 from coordinator_core.ops.dispatch_emit import grind_profile as gp
+from coordinator_core.ops.dispatch_emit import invoke_form
 from coordinator_core.ops.dispatch_emit.queue_select import Manifest, ManifestEntry
 
 from .conftest import REVIEW_KW
@@ -72,18 +75,20 @@ def _compose(**overrides) -> str:
     manifest = overrides.pop("manifest", None) or _fixture_manifest()
     knobs = gp.resolve_appetite(profile, appetite)
     knobs.update(overrides)
-    script = gc.compose_grind_script(
-        manifest,
-        profile,
-        knobs,
-        run_dir=Path("state/queue-grind/fixture/run-1"),
-        appetite=appetite,
-        agent_type_host=None,
-        queue_dirs=["state/bug-backlog"],
-        stage_models=stage_models,
-        targeted_runner=targeted_runner,
-        **REVIEW_KW,
-    )
+    # Launcher and sidecar text differ per host shell; the golden holds the POSIX one.
+    with mock.patch.object(invoke_form, "host_shell", return_value=invoke_form.POSIX):
+        script = gc.compose_grind_script(
+            manifest,
+            profile,
+            knobs,
+            run_dir=Path("state/queue-grind/fixture/run-1"),
+            appetite=appetite,
+            agent_type_host=None,
+            queue_dirs=["state/bug-backlog"],
+            stage_models=stage_models,
+            targeted_runner=targeted_runner,
+            **REVIEW_KW,
+        )
     return _without_engine_interpreter(script)
 
 
@@ -204,7 +209,7 @@ def test_stage_models_override_changes_one_call_and_records_it() -> None:
     script = grind_only(_compose(stage_models={"triage": "opus"}))
     assert script.count("model: 'opus'") == base.count("model: 'opus'") + 1
     assert "stage_models: STAGE_MODELS_USED" in script
-    assert 'const STAGE_MODELS_USED = {"triage": "opus"};' in script
+    assert 'const STAGE_MODELS_USED = {"triage":"opus"};' in script
     assert "STAGE_MODELS_USED" not in base
     assert _compose(stage_models={}) == _compose()
 
@@ -368,7 +373,7 @@ def test_commit_failed_hand_back_names_the_runnable_settle_run_command() -> None
     assert script.count("+ SETTLE_HINT") == 7
     hint = script[script.index("const SETTLE_HINT"):]
     hint = hint[: hint.index("\n")]
-    assert "backlog-grind-assemble grind-row settle-run --profile-dir " in hint
+    assert "backlog-grind-assemble\" grind-row settle-run --profile-dir " in hint
     assert "+ _shq(PROFILE_DIR) +" in hint and "+ _shq(REPO_ROOT) +" in hint and "+ _shq(RUN_ID)" in hint
     assert "--profile fixture --run-id " in hint
     assert " --queue state/bug-backlog --repo-root " in hint
@@ -450,7 +455,7 @@ def test_agent_call_site_count_independent_of_row_count() -> None:
     small_count, _small_bytes = _agent_count(7)
     large_count, large_bytes = _agent_count(300)
     assert small_count == large_count
-    assert large_bytes < 206 * 1024  # measured 204.7 KiB at 300 rows
+    assert large_bytes < 189 * 1024  # measured 188.2 KiB at 300 rows
 
 
 def test_row_check_reads_the_script_as_delivered() -> None:
@@ -464,6 +469,15 @@ def test_row_check_reads_the_script_as_delivered() -> None:
     entries = grind_rows._extract_manifest(delivered)
     assert entries == grind_rows._extract_manifest(composed) and len(entries) == 7
     assert grind_rows._extract_batch_rows(delivered, "P0-b0") == grind_rows._extract_batch_rows(composed, "P0-b0") != None
+
+
+def test_every_prompt_ends_in_the_one_shared_sidecar_text() -> None:
+    from coordinator_core.ops.dispatch_emit import agent_sidecar
+
+    script = _compose()
+    text = agent_sidecar._clause_head()[2:60]
+    assert script.count(text) == 1 and script.index("const _SCH = '") < script.index(text) < script.index("const QUEUE_GRIND_MANIFEST = ")
+    assert script.count("_SCH + '" + agent_sidecar.SIDECAR_ROOT) == script.count(agent_sidecar.SIDECAR_ROOT + "/") > 10
 
 
 def test_prep_empty_retry_loop_backs_off_and_carries_no_attempt_cap() -> None:
@@ -587,7 +601,7 @@ def test_routing_table_rendered_matches_profile_graph_edges_including_size_and_t
     profile = _fixture_profile()
     routing = gc.build_routing_table(profile)
     script = _compose(profile=profile)
-    assert '"triage": {"edges": {"confirmed-bug": "fix", "not-reproduced": "refute_close"}' in script
+    assert '"triage":{"edges":{"confirmed-bug":"fix","not-reproduced":"refute_close"}' in script
     for node_id, node in profile.graph.items():
         assert routing[node_id]["edges"] == dict(node.edges)
         assert routing[node_id]["kind"] == node.kind
@@ -1195,7 +1209,7 @@ def test_drain_commit_is_handed_the_run_cost_record_body() -> None:
     script = _compose()
     assert "  ..._runRecordFields(),\n" in script[script.index("const HANDBACK = {"):]
     assert "return { run_record: _runCostRecord()," in script[script.index("function _runRecordFields()"):]
-    assert script.count("return { ..._runRecordFields(), halted:") == 4
+    assert script.count("return { ..._runRecordFields(), halted:") == 8
     assert "--record-from-transcript" not in script and "--record-urlenc" not in script
     assert "--record-len" not in script and "--record-sha256" not in script
     assert ".rec'" not in script and "RUNREC-OPEN-" not in script and "RUNREC-CLOSE-" not in script
@@ -3485,7 +3499,7 @@ def test_fix_target_reached_through_verify_nodes_is_found_and_ambiguity_refused(
 
 def test_below_floor_size_collapse_only_for_a_row_whose_own_verdict_reaches_fix() -> None:
     script = _compose()
-    assert 'const SIZE_FIX_ENTRIES = {"confirmed-bug": "fix"};' in script
+    assert 'const SIZE_FIX_ENTRIES = {"confirmed-bug":"fix"};' in script
     assert "SIZE_FIX_ENTRIES[String(row.origin)" in script
     assert "_belowFloor && _ownTarget && ROUTING[_ownTarget]" in script
 
@@ -3698,7 +3712,7 @@ def _eval_lock_keys(script: str, declared_by_row: dict[str, list[str]]) -> dict[
         "for (const r of Object.keys(d)) { out[r] = _lockKeysFor({ declaredFiles: d[r] }, r); }\n"
         "console.log(JSON.stringify(out));\n"
     )
-    done = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True, timeout=30)
+    done = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(done.stdout)
 
 
@@ -3810,7 +3824,7 @@ def _git_repo(tmp_path: Path, files: dict[str, str]) -> Path:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
     for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
-        subprocess.run(["git", "-C", str(root), *argv], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(root), *argv], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root
 
 
@@ -4326,7 +4340,7 @@ def _execute_action(tmp_path: Path, action: dict, monkeypatch: pytest.MonkeyPatc
     (root / "state" / "bug-backlog").mkdir(parents=True)
 
     def git(*a: str) -> None:
-        subprocess.run(["git", *a], cwd=str(root), check=True, capture_output=True, text=True)
+        git_setup.run(["git", *a], cwd=str(root), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     git("config", "user.email", "t@example.com")

@@ -2652,6 +2652,11 @@ def _write_back(
                     }
                 ),
             )
+        from coordinator_core.sizing_assemble.ask_class import ASK_CLASS_OPERATIONAL, classify_ask
+
+        ask_class = classify_ask(str(decision.get("intent") or doc.get("intent") or ""))
+        operational = ask_class == ASK_CLASS_OPERATIONAL
+        text = _set_scalar(text, "ask_class", ask_class)
         existing = doc.get("exit_criterion")
         existing = dict(existing) if isinstance(existing, dict) else {}
         prior_accepted = existing.get("accepted")
@@ -2669,11 +2674,13 @@ def _write_back(
                     existing["click_paths"] = click_paths
             mode = doc.get("interaction_mode") or interaction_mode
             route_now, tshirt_now = decision["route"], decision["resolved_estimate"]["tshirt"]
-            stale_marker = UNWIRED_MARKER in statement and wiring_clause_refusal(statement) is None
+            stale_marker = UNWIRED_MARKER in statement and (
+                operational or wiring_clause_refusal(statement) is None
+            )
             if stale_marker:
                 statement = existing["statement"] = _without_unwired_marker(statement)
             skipped = bool(statement) and sizing_acceptance_skipped(route_now, tshirt_now)
-            unwired = wiring_clause_refusal(statement) if skipped else None
+            unwired = wiring_clause_refusal(statement) if skipped and not operational else None
             if unwired is not None:
                 statement = existing["statement"] = _repair_wiring_clause(
                     statement, str(decision.get("intent") or "")

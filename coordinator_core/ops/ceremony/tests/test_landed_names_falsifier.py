@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony.commit_source import post_commit_reader
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.landed_names import uncommitted_name_refusals
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

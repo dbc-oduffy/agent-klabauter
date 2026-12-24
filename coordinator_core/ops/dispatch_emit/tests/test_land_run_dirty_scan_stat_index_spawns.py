@@ -132,7 +132,7 @@ def test_index_parse_failure_falls_back_to_hashing_every_literal(repo, hashed, m
     def boom(*_a, **_k):
         raise git_index.IndexParseError("bad")
 
-    monkeypatch.setattr(git_index, "parse_index_identity", boom)
+    monkeypatch.setattr(git_index, "locate_selective", boom)
     changed, _i, _h = land_run._dirty_among(repo, _literals())
     assert changed == set()
     assert sorted(hashed) == _literals()

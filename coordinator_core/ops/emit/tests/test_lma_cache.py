@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core._data_root import ENV_OVERRIDE, EngineDataRootUnresolved, engine_data_root
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.emit import enrich, lma_cache
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -34,7 +35,7 @@ pytestmark = [
 
 
 def _git(root: Path, *args: str, env: "dict | None" = None) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,

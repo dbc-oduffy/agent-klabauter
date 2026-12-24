@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops  # noqa: F401 -- populates _REGISTRY
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
 from coordinator_core.contract.cockpit_schema.entities.sizing_summary import SizingSummary
 from coordinator_core.contract.cockpit_schema.entities.workflow_run import WorkflowRun
@@ -50,7 +51,7 @@ def _dispatch(op: str, root: Path) -> dict:
 
 
 def _seed(root: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True,
         **no_console_creationflags(),
     )

@@ -32,6 +32,7 @@ import coordinator_core.pickup_assemble.apply as pa_apply
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 from coordinator_core.tests.git_seed import seeded_repo
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Real-git spawn is load-bearing: AC10's scoped-commit test proves the
 # explicit pathspec survives a dirty shared index with real sibling-session
@@ -54,7 +55,7 @@ def _isolated_session_env(monkeypatch):
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -508,7 +509,7 @@ class TestConsumeHandoffDeprecatedAlias:
         monkeypatch.setattr(
             pa_apply,
             "cs_claim_handoff",
-            lambda _path, return_result=False: (
+            lambda _path, return_result=False, reopen_reason=None: (
                 {"exit_code": 0, "applied": True} if return_result else 0
             ),
         )
@@ -671,7 +672,7 @@ class TestReturnTypeNormalization:
         monkeypatch.setattr(
             pa_apply,
             "cs_claim_handoff",
-            lambda _path, return_result=False: (
+            lambda _path, return_result=False, reopen_reason=None: (
                 {"exit_code": 1, "applied": False, "error": "simulated failure"}
                 if return_result
                 else 1
@@ -1844,20 +1845,19 @@ class TestGateRecheckOrderingBeforeClaim:
         def _boom(*_a, **_kw):
             raise RuntimeError("simulated claim-handoff failure")
 
-        monkeypatch.setattr(pa_apply, "cs_claim_handoff", _boom)
+        with monkeypatch.context() as patched:
+            patched.setattr(pa_apply, "cs_claim_handoff", _boom)
 
-        exit_code, report = pa_apply.apply(
-            "state/handoffs/g5.md",
-            session_id="sid-gate-partial-rerun",
-            repo_root=repo,
-            decisions={"jgate": {"disposition": "cleared"}},
-        )
-        assert exit_code == pa_apply.APPLY_EXIT_PARTIAL_MUTATION
-        assert report["landed"] == ["d1", "d-gate-recheck"]
-        text_after_first = hp.read_text(encoding="utf-8")
-        assert "deployment_state: ready_to_fire" in text_after_first
-
-        monkeypatch.undo()
+            exit_code, report = pa_apply.apply(
+                "state/handoffs/g5.md",
+                session_id="sid-gate-partial-rerun",
+                repo_root=repo,
+                decisions={"jgate": {"disposition": "cleared"}},
+            )
+            assert exit_code == pa_apply.APPLY_EXIT_PARTIAL_MUTATION
+            assert report["landed"] == ["d1", "d-gate-recheck"]
+            text_after_first = hp.read_text(encoding="utf-8")
+            assert "deployment_state: ready_to_fire" in text_after_first
 
         rerun_exit_code, rerun_report = pa_apply.apply(
             "state/handoffs/g5.md",

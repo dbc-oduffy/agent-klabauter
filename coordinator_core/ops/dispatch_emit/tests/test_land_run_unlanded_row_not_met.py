@@ -100,7 +100,7 @@ def test_an_unlanded_credited_row_demotes_a_met_judge_to_not_met(repo):
     assert out["criterion_status"] == "not_met"
     persisted = read_run_outcome(repo, RUN_A)["inline_review"]["criterion"]
     assert persisted["status"] == "not_met"
-    assert persisted["judge_at_landing"] == MET
+    assert {k: v for k, v in persisted["judge_at_landing"].items() if k != "falsifier"} == MET
     assert persisted["unlanded_rows"] == ["C2"]
 
 
@@ -110,4 +110,5 @@ def test_with_every_row_landed_a_met_judge_is_still_met(repo):
     assert out["committed"] is True, out
     assert not out.get("incomplete_reasons")
     assert out["criterion_status"] == "met"
-    assert read_run_outcome(repo, RUN_A)["inline_review"]["criterion"] == MET
+    kept = read_run_outcome(repo, RUN_A)["inline_review"]["criterion"]
+    assert {k: v for k, v in kept.items() if k != "falsifier"} == MET

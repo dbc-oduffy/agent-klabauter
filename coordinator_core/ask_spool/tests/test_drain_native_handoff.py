@@ -47,7 +47,7 @@ def _no_headless(monkeypatch):
 
 
 def _spec_claude(**extra):
-    return _spec(backend=None, **extra)
+    return _spec(backend="claude", **extra)
 
 
 def test_a_claude_em_entry_is_handed_off_not_fired_and_its_grant_revoked(tmp_path, gate, monkeypatch, notices):

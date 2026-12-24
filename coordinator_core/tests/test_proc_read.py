@@ -47,7 +47,7 @@ def test_stuck_lsof_subprocess_run_blocks_past_timeout(fake_lsof, monkeypatch):
 
     def call():
         try:
-            subprocess.run(["lsof"], capture_output=True, timeout=1)
+            subprocess.run(["lsof"], capture_output=True, timeout=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             pass
         done.set()
@@ -96,6 +96,7 @@ def test_holders_finds_other_process_and_excludes_self(tmp_path):
     child = subprocess.Popen(
         [sys.executable, "-c", f"import time; f=open({str(held)!r}); print('ready', flush=True); time.sleep(30)"],
         stdout=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         assert child.stdout.readline().strip() == b"ready"

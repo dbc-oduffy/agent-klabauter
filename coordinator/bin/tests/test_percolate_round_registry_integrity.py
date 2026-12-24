@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -34,7 +35,7 @@ _FILES = {
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
 
@@ -64,8 +65,8 @@ def _run(monkeypatch, tmp_path, source: Path, *extra: str):
     monkeypatch.setattr(_mod, "_bootstrap_engine", lambda: None)
     monkeypatch.setattr(_mod, "_fold_bar_refusal", lambda *a, **k: None)
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda override: str(tmp_path / "root"))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(tmp_path / "dest"))
     monkeypatch.setattr(_mod, "_field7_preflight", lambda *a, **k: None)
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: reached.append(a) or 0)
     import coordinator_core.percolate.source_preflight as preflight

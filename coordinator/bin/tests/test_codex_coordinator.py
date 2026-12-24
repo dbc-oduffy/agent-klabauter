@@ -21,6 +21,16 @@ CONCURRENCY = "agents.max_concurrent_threads_per_session=8"
 EXPECTED_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
 
+class _OsNamed:
+    """`os` with another `name`, for one module's binding; the process-global `os` is untouched."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
+
+
 @pytest.fixture(autouse=True)
 def _disposable_codex_home(monkeypatch, tmp_path):
     """main() reads, heals and records app-server ports under the Codex home: never the operator's."""
@@ -284,7 +294,7 @@ def test_main_uses_direct_launcher_without_a_second_status_surface(monkeypatch, 
     for bar in (pty_bar, conpty_bar):
         monkeypatch.setattr(bar, "run_with_bar", lambda *a, **kw: pytest.fail("Codex already has a native footer"))
     with monkeypatch.context() as platform_patch:
-        platform_patch.setattr(os, "name", platform)
+        platform_patch.setattr(cc, "os", _OsNamed(platform))
         result = cc.main(argv)
     assert result == 9
     assert launched == [launcher_args]

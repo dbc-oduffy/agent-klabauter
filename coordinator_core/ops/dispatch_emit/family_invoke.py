@@ -11,14 +11,18 @@ authored a path. Every file it writes goes through `claimed_write`.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
+
+from coordinator_core.codex_runner import sandbox_preflight
 
 from coordinator_core.ops.dispatch_emit import engine_identity
 from coordinator_core.ops.dispatch_emit import family_availability
@@ -30,14 +34,19 @@ __all__ = ("invoke", "main", "resolve_session_id")
 
 _BACKENDS = ("codex", "grok", "agy", "mistral", "muse")
 _UNCHANGED = rec_mod.UNCHANGED_CAUSE
-_WIN32_CODEX_WRITE = f"{stage_family.WIN32_CODEX_WRITE_REASON}; route this write stage to another family"
 _TIMEOUT_S = 3600
+_WIN32_WRITE_TIMEOUT_S = 900
+_monotonic = time.monotonic
 _NO_SESSION = (
     "no parent session id: pass --session-id, set COORDINATOR_SESSION_ID, or launch from a run whose "
     "run-stage.json records its session_id"
 )
 _ARTIFACT_FILES = ("stdout.jsonl", "stderr.txt", "process.json", "last.txt")
 _LINE_CAP = 300
+# `(run_id, request_id)` for the worker being spawned; the usage ledger records it only when both are set.
+_USAGE_KEY: contextvars.ContextVar = contextvars.ContextVar("family_usage_key", default=(None, None))
+# The stage being run; the codex runner reads it, so the runner signature stays the injectable one.
+_STAGE: contextvars.ContextVar = contextvars.ContextVar("family_stage", default="other")
 _AUTH_RE = re.compile(r"refresh token|not logged in|unauthori[sz]ed|\b401\b|\blog ?in\b|\bauthentication\b", re.IGNORECASE)
 
 
@@ -82,9 +91,12 @@ def _agent_runner(prompt: str, *, backend: str, repo_root: Path, artifact_dir: P
     try:
         if not parent_session_id:
             raise workflow.AgentFailed(_NO_SESSION)
+        run_id, request_id = _USAGE_KEY.get()
         workflow.run_agent(
             prompt, {"label": "family-stage"}, repo_root=repo_root, artifact_dir=artifact_dir, backend=backend,
             parent_session_id=parent_session_id, on_spawn=on_spawn,
+            # invariant: not `run_id=`, which would record the engine identity a second time beside `on_spawn`.
+            fire_id=run_id, request_id=request_id, _usage_run_id=run_id,
         )
     except Exception as exc:  # noqa: BLE001 -- AgentFailed and spawn errors alike become the recorded error
         error = f"{type(exc).__name__}: {exc}"[:600]
@@ -98,9 +110,33 @@ def _agent_runner(prompt: str, *, backend: str, repo_root: Path, artifact_dir: P
     return {"argv": argv, "exit_code": code, "error": error}
 
 
+def _usage_step(what: str, step: Callable[..., Any], *args: Any) -> None:
+    """Run one usage-ledger step; a failure is named on this process's stderr and never reaches the stage result."""
+    try:
+        step(*args)
+    except Exception as exc:  # noqa: BLE001 -- telemetry never changes a stage's outcome
+        print(f"family_invoke: codex usage {what} failed: {type(exc).__name__}: {exc}"[:_LINE_CAP], file=sys.stderr)
+
+
+def _publish_usage(artifact_dir: Path, proc: Any, parent_session_id: str, run_id: Optional[str], request_id: Optional[str]) -> None:
+    """Write the codex worker's process receipt and ledger record, as `workflow.run_agent` does for the other families."""
+    from coordinator_core.codex_runner import workflow
+
+    receipt = workflow._save_process(
+        artifact_dir, proc, "codex", {"label": "family-stage"}, None, broker_root_session_id=parent_session_id,
+        broker_fire_id=run_id, broker_request_id=request_id, run_id=run_id,
+    )
+    workflow._record_execution(parent_session_id, run_id, request_id, "completed", receipt=receipt)
+
+
 def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_session_id: Optional[str] = None,
                   on_spawn: Optional[Callable[[int], None]] = None) -> dict:
-    """codex: `exec` under `--sandbox` with writable roots exactly the worktree and its scratch temp dir."""
+    """codex: `exec` under `--sandbox` with writable roots exactly the worktree and its scratch temp dir.
+
+    A win32 `write` stage forces the unelevated sandbox on this child and runs under `_WIN32_WRITE_TIMEOUT_S`.
+    """
+    import subprocess
+
     from coordinator_core.agent_pipe.start_context import reduction
     from coordinator_core.codex_runner import workflow
     from coordinator_core.codex_runner.codex_spawn_env import WRITABLE_TEMP_RELPATH, shape_codex_child, writeback_codex_auth
@@ -118,28 +154,47 @@ def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_se
     env = workflow._environment()
     preflight_auth(env=env, requested=False)
     cli = resolve_codex(env=env)
+    env["COORDINATOR_AGENT_PROVIDER"] = env["COORDINATOR_AGENT_VENDOR"] = "codex"
+    # invariant: `workflow._join_startup_model` names the model only for a `workflow-agent` session record.
+    env["COORDINATOR_AGENT_ROLE"] = "workflow-agent"
     try:
         shape_codex_child(env, writable_root=root)
     except SandboxSetupRefused as exc:
         raise workflow.AgentFailed(str(exc)) from exc
+    win32_write = _STAGE.get() == "write" and sys.platform == "win32"
+    override = ("-c", sandbox_preflight.UNELEVATED_OVERRIDE) if win32_write else ()
+    timeout_s = _WIN32_WRITE_TIMEOUT_S if win32_write else _TIMEOUT_S
     argv = codex_scoped_stage_argv(
         cli, [str(root), str(root / WRITABLE_TEMP_RELPATH)], "--ephemeral", "-o", str(artifact_dir / "last.txt"),
-        *reduction("codex", "code"), "-",
+        *override, *reduction("codex", "code"), "-",
     )
     proc = None
     repo_gate_env.clear_cache()
+    run_id, request_id = _USAGE_KEY.get()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            proc = workflow._run_admitted(
-                argv, with_worker_preamble("codex", prompt, repo_root=root), env=env, repo_root=root, artifact_dir=artifact_dir,
-                backend="codex", options={"label": "family-stage"}, parent_session_id=parent_session_id, timeout_s=_TIMEOUT_S,
-                on_spawn=on_spawn, stdout=out, stderr=err,
-            )
+            _usage_step("start record", workflow._record_execution, parent_session_id, run_id, request_id, "started")
+            began = _monotonic() if win32_write else 0.0
+            try:
+                proc = workflow._run_admitted(
+                    argv, with_worker_preamble("codex", prompt, repo_root=root), env=env, repo_root=root,
+                    artifact_dir=artifact_dir, backend="codex", options={"label": "family-stage"},
+                    parent_session_id=parent_session_id, timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
+                )
+            except (workflow.AgentFailed, subprocess.TimeoutExpired) as exc:
+                if not win32_write or _monotonic() - began < timeout_s:
+                    raise
+                raise workflow.AgentFailed(
+                    f"defect: codex write on the proven root {root} did not finish within {timeout_s}s; "
+                    f"fallback to {stage_family.FALLBACK}"
+                ) from exc
         finally:
             writeback_codex_auth(env)
             for handle, name in ((out, "stdout.jsonl"), (err, "stderr.txt")):
                 handle.seek(0)
                 replace_bytes(artifact_dir / name, handle.read())
+            if proc is not None:
+                _usage_step("publish", _publish_usage, artifact_dir, proc, parent_session_id, run_id, request_id)
     return {"argv": argv, "exit_code": proc.returncode, "error": None if proc.returncode == 0 else f"codex exited {proc.returncode}"}
 
 
@@ -239,15 +294,22 @@ def invoke(
     try:
         if family not in _BACKENDS:
             raise ValueError(f"family {family!r} has no vendor CLI; expected one of {'|'.join(_BACKENDS)}")
-        if family == "codex" and stage == "write" and sys.platform == "win32":
-            raise RuntimeError(_WIN32_CODEX_WRITE)
+        _, rerouted = stage_family.resolve_for_stage(family, stage, str(root))
+        if rerouted:
+            raise RuntimeError(rerouted)
         prompt = (root / prompt_path).read_text(encoding="utf-8")
         # The default runner records the engine-identity receipt at spawn; an injected runner keeps its signature.
         spawn_kw = {} if runner else {"on_spawn": engine_identity.spawn_recorder(root, run_id, stage)}
-        ran = (runner or _default_runner)(
-            prompt, backend=family, repo_root=root, artifact_dir=artifact_dir,
-            parent_session_id=resolve_session_id(root, run_id, session_id), **spawn_kw,
-        )
+        usage_key = _USAGE_KEY.set((run_id, f"{row}:{stage}"))
+        stage_key = _STAGE.set(stage)
+        try:
+            ran = (runner or _default_runner)(
+                prompt, backend=family, repo_root=root, artifact_dir=artifact_dir,
+                parent_session_id=resolve_session_id(root, run_id, session_id), **spawn_kw,
+            )
+        finally:
+            _STAGE.reset(stage_key)
+            _USAGE_KEY.reset(usage_key)
         info = ran if isinstance(ran, dict) else {}
         argv = [str(a) for a in info.get("argv") or []]
         error = info.get("error") or None

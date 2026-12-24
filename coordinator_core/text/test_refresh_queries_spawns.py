@@ -36,6 +36,7 @@ Port source: coordinator/bin/refresh-queries.js (coordinator-content-repo)
 """
 from __future__ import annotations
 
+import subprocess
 import os
 from pathlib import Path
 
@@ -44,6 +45,7 @@ import pytest
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.text.refresh_queries import walk_md
+from coordinator_core.testing import git_setup
 
 
 # ---------------------------------------------------------------------------
@@ -81,7 +83,7 @@ def _write(p: Path, content: str) -> Path:
 def _git_init(root: Path) -> None:
     import subprocess
 
-    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    git_setup.run(["git", "-C", str(root), "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_walk_md_in_a_git_worktree_is_one_ls_files_spawn(tmp_path, monkeypatch):
@@ -123,7 +125,7 @@ def test_walk_md_in_a_git_worktree_stats_no_listed_file_individually(tmp_path, m
     for i in range(5):
         _write(tmp_path / "sub" / f"f{i}.md", "x" * i)
     _write(tmp_path / "gone.md", "x")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "gone.md"], check=True)
+    git_setup.run(["git", "-C", str(tmp_path), "add", "gone.md"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / "gone.md").unlink()
 
     real = os.lstat

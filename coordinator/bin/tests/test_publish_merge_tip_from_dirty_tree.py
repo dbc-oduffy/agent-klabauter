@@ -51,6 +51,7 @@ _PKG = "plugin/pkg"
 _REGISTRY_REL = "setup/publish-targets.portable"
 _STORE_REL = "setup/percolate-hooks/percolate-store.yaml"
 _ROUND_REL = "coordinator/bin/percolate-round.py"
+_LOADER_REL = "coordinator/bin/lib/pinned_source.py"
 
 
 def _load(name: str, filename: str):
@@ -65,6 +66,18 @@ def _load(name: str, filename: str):
 publish = _load("publish_merge_tip_dirty_tree_under_test", "publish.py")
 publish._bootstrap_engine()
 from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_pin_left():
+    """Each test loads its own pinned loader and leaves this process unpinned."""
+    held = sys.modules.pop("pinned_source", None)
+    yield
+    loader = sys.modules.pop("pinned_source", None)
+    if loader is not None:
+        loader.deactivate()
+    if held is not None:
+        sys.modules["pinned_source"] = held
 
 
 def _git(root: Path, *args: str, check: bool = True) -> str:
@@ -127,6 +140,7 @@ class Checkout:
         _write(self.src / _PKG / "changed.py", "changed = 'base'\n")
         _write(self.src / _PKG / "gone.py", "gone = 'base'\n")
         _write(self.src / _ROUND_REL, "# round entry\n")
+        _write(self.src / _LOADER_REL, (_BIN_DIR / "lib" / "pinned_source.py").read_text(encoding="utf-8"))
         _write(self.src / _REGISTRY_REL, f"row-a|mirror|repo:dest|plugin|out|||\n")
         _write(self.src / _STORE_REL, 'schema_version: "1.0.0"\n')
         self.base = _commit_all(self.src, "base")
@@ -209,7 +223,6 @@ class PublishWorld:
         mp.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (co.src, "test-rung"))
         mp.setattr(publish, "load_targets", lambda setup_dir, target_filter=None, **_: [row])
         mp.setattr(publish, "_seed_published_engine_pin", lambda *a, **k: None)
-        mp.setattr(publish, "_export_engine_at_ref", lambda repo_root, ref: publish._ENGINE_ROOT)
         mp.setattr(engine, "_transform_memo_dir", lambda: tmp / "memo")
         mp.setattr(percolate_run, "load_store", lambda path: {})
         mp.setattr(percolate_run, "resolve_target", lambda store, name: section)
@@ -268,31 +281,44 @@ def _dest_head_files(dest: Path) -> "set[str]":
     return set(_git(dest, "ls-tree", "-r", "--name-only", "HEAD").split("\n")) - {""}
 
 
-def test_round_entry_runs_from_the_pushed_merge_while_the_checkout_stays_dirty_on_landing(
-    checkout, tmp_path, monkeypatch, capsys
-):
-    rnd = _load("percolate_round_merge_tip_under_test", "percolate-round.py")
-    cc = rnd._commit_clone_module()
-    ran: "list[tuple[Path, str, list[str]]]" = []
+def _round_over(checkout: Checkout, tmp_path: Path, monkeypatch, name: str):
+    """(round module over `checkout`, runs): the pin is real; the pinned entry's run is captured as
+    (sha its code is read from, entry, argv, the entry's text as read then)."""
+    rnd = _load(name, "percolate-round.py")
+    ran: "list[tuple[str, str, list[str], str]]" = []
     monkeypatch.setattr(rnd, "_REPO_ROOT", checkout.src)
     monkeypatch.setattr(rnd, "_bootstrap_engine", lambda: None)
     monkeypatch.setattr(rnd, "_resolve_percolate_root", lambda override: "root")
     monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root, source_ref=None: str(checkout.src))
     monkeypatch.setattr(rnd, "_live_repo_root", lambda: tmp_path / "round-log-root")
-    monkeypatch.setattr(cc, "default_cache_root", lambda: tmp_path / "clone-cache")
-    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: ran.append((clone, entry, argv)) or 0)
+    loader = rnd._load_pinned_source(checkout.src, "HEAD")
+
+    def capture(root, sha, entry, argv) -> int:
+        assert rnd._publisher_head() == sha
+        ran.append((sha, entry, argv, (checkout.src / entry).read_text(encoding="utf-8")))
+        return 0
+
+    monkeypatch.setattr(loader, "run_entry", capture)
+    return rnd, ran
+
+
+def test_round_entry_runs_from_the_pushed_merge_while_the_checkout_stays_dirty_on_landing(
+    checkout, tmp_path, monkeypatch, capsys
+):
+    rnd, ran = _round_over(checkout, tmp_path, monkeypatch, "percolate_round_merge_tip_under_test")
     checkout.make_dirty()
+    _write(checkout.src / _ROUND_REL, f"# {_UNSTAGED}\n")
 
     rc = rnd.main(["row-a", "--source-ref", "origin/release"])
 
     err = capsys.readouterr().err
     assert rc == 0, err
     assert len(ran) == 1, err
-    clone, entry, argv = ran[0]
-    assert entry == _ROUND_REL
+    sha, entry, argv, entry_text = ran[0]
+    assert sha == checkout.merge
+    assert (entry, entry_text) == (_ROUND_REL, "# round entry\n")
     last_ref = len(argv) - 1 - argv[::-1].index("--source-ref")
     assert argv[last_ref + 1] == checkout.merge
-    assert (clone / ".git" / "HEAD").read_text(encoding="utf-8").strip() == checkout.merge
 
 
 def test_publish_entry_ships_the_merge_bytes_and_no_uncommitted_byte(checkout, monkeypatch, capsys):
@@ -329,8 +355,7 @@ def test_publish_entry_ships_the_merge_bytes_and_no_uncommitted_byte(checkout, m
 
 
 def test_neither_entry_moves_the_checkout(checkout, tmp_path, monkeypatch, capsys):
-    rnd = _load("percolate_round_merge_tip_unmoved_under_test", "percolate-round.py")
-    cc = rnd._commit_clone_module()
+    rnd, _ran = _round_over(checkout, tmp_path, monkeypatch, "percolate_round_merge_tip_unmoved_under_test")
     world = checkout.publish_world(monkeypatch, capsys)
     rc, out = world.run("--source-ref", checkout.base)
     assert rc == 0, out
@@ -338,13 +363,6 @@ def test_neither_entry_moves_the_checkout(checkout, tmp_path, monkeypatch, capsy
     before = checkout.snapshot()
     assert before["status"], "the checkout must be dirty for this test to mean anything"
 
-    monkeypatch.setattr(rnd, "_REPO_ROOT", checkout.src)
-    monkeypatch.setattr(rnd, "_bootstrap_engine", lambda: None)
-    monkeypatch.setattr(rnd, "_resolve_percolate_root", lambda override: "root")
-    monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root, source_ref=None: str(checkout.src))
-    monkeypatch.setattr(rnd, "_live_repo_root", lambda: tmp_path / "round-log-root")
-    monkeypatch.setattr(cc, "default_cache_root", lambda: tmp_path / "clone-cache")
-    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: 0)
     # A refusal must leave the checkout alone too, so this test does not depend on either call succeeding.
     rnd.main(["row-a", "--source-ref", "origin/release"])
     capsys.readouterr()

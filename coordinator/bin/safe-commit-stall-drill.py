@@ -47,6 +47,18 @@ _INVOKE_BUDGET_SECS = 30.0
 _CPU_SAMPLE_SECS = 0.02
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _kill_drill() -> Any:
     """The sibling kill drill, loaded by path (its filename is not an importable module name)."""
     spec = importlib.util.spec_from_file_location("safe_commit_kill_drill", _HERE / "safe-commit-kill-drill.py")
@@ -89,7 +101,7 @@ def run_wrapper(root: Path, kill, claims: Path, claim_timeout: float) -> dict:
     env = {k: v for k, v in os.environ.items() if k != "COORDINATOR_WARM"}
     env.update(kill._THREAD_CAPS)
     env["COORDINATOR_SESSION_ID"] = str(uuid.uuid4())
-    argv = [sys.executable, str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-safe-commit.py"), "stall drill commit", "--", _DECLARED]
+    argv = [_python(), str(_REPO_ROOT / "coordinator" / "bin" / "coordinator-safe-commit.py"), "stall drill commit", "--", _DECLARED]
     head0 = kill._head(root)
     before = kill._claims(claims)
     started = time.monotonic()

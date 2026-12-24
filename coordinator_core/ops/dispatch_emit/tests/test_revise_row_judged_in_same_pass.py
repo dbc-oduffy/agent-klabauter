@@ -26,7 +26,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_late_revise_row_judged_e2e im
     repo,
 )
 
-pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 
 @pytest.fixture(autouse=True)

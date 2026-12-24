@@ -323,28 +323,27 @@ def _run_quiet(argv, env=None) -> str:
     return proc.stdout.strip()
 
 
-def resolve_machine_local_cli(plugin_root: Optional[str]) -> Optional[list]:
-    """Resolve an invocation argv for the machine-local CLI, resolved
-    relative to THIS INSTALL/UNINSTALL RUN's own coordinator plugin tree (the
-    ``plugin_root`` arg — the caller passes ``CLAUDE_PLUGIN_ROOT`` or an
-    equivalent resolved root), not the target coordinator root being
-    installed/uninstalled (bash comment on ``_uninstall_ml_set``: using the
-    target root was the original bug — it worked only by coincidence when
-    running-coordinator == target-coordinator).
+ENGINE_MACHINE_LOCAL_PY = (
+    Path(__file__).resolve().parents[2] / "coordinator" / "templates" / "bin" / "_machine_local.py"
+)
+"""The running engine tree's ``_machine_local.py``: what the installer invokes and deploys."""
 
-    Resolution order mirrors ``_uninstall_ml_set``:
-        1. ``<plugin_root>/templates/bin/_machine_local.py`` via python3 (Convention B).
+
+def resolve_machine_local_cli(plugin_root: Optional[str]) -> Optional[list]:
+    """Resolve an invocation argv for the machine-local CLI.
+
+    Resolution order:
+        1. ``ENGINE_MACHINE_LOCAL_PY`` via the current interpreter. A plugin's
+           own ``templates/bin/_machine_local.py`` is never run.
         2. ``<plugin_root>/bin/machine-local`` shim, if executable.
         3. ``machine-local`` on PATH.
 
-    Returns ``None`` if no resolution path succeeds.
+    ``plugin_root`` is this run's own coordinator plugin tree, not the target
+    root being installed or uninstalled. Returns ``None`` if nothing resolves.
     """
+    if ENGINE_MACHINE_LOCAL_PY.is_file():
+        return [sys.executable, str(ENGINE_MACHINE_LOCAL_PY)]
     if plugin_root:
-        py_impl = Path(plugin_root) / "templates" / "bin" / "_machine_local.py"
-        if py_impl.is_file():
-            import sys
-
-            return [sys.executable, str(py_impl)]
         shim = Path(plugin_root) / "bin" / "machine-local"
         if os.name == "nt":
             # The bare shim is EXTENSION-LESS, so CreateProcess cannot exec it
@@ -378,8 +377,8 @@ def ml_set_with_reason(
     argv = resolve_machine_local_cli(plugin_root)
     if argv is None:
         print(
-            "_uninstall_ml_set: cannot resolve a machine-local CLI (no sibling "
-            "bin/machine-local, no templates/bin/_machine_local.py, and no "
+            "_uninstall_ml_set: cannot resolve a machine-local CLI (no engine "
+            "_machine_local.py, no plugin bin/machine-local, and no "
             f"fallback on PATH) — cannot clear {key}"
         )
         return False, "no machine-local CLI could be resolved"

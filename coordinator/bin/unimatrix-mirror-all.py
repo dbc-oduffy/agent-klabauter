@@ -96,7 +96,11 @@ def live_sessions(skip):
     sess = _roster().sessions_dir()
     holders = []
     out = {}
-    for f in sorted(os.listdir(sess)):
+    try:
+        files = sorted(os.listdir(sess))
+    except FileNotFoundError:  # no harness session has ever registered here
+        files = []
+    for f in files:
         if not f.endswith(".json"):
             continue
         try:

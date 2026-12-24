@@ -101,7 +101,9 @@ def test_ok_close_lands_closure_commit_with_run_closed_trailer(halted):
     _assert_closure_commit(root, record, base)
     committed = _git(root, "show", "--name-only", "--format=", "HEAD").splitlines()
     run_dir = record.relative_to(root).as_posix()
-    assert {p for p in committed if p.startswith(run_dir + "/")} <= {f"{run_dir}/halted.json", f"{run_dir}/kept.json"}
+    assert {p for p in committed if p.startswith(run_dir + "/")} <= {
+        f"{run_dir}/{name}" for name in ("halted.json", "kept.json", "run-outcome.json")
+    }
     untracked = set(_git(root, "status", "--porcelain", "--untracked-files=all", "--", run_dir).split()) - {"??"}
     assert f"{run_dir}/halted.json" not in untracked
     assert f"{run_dir}/run-stage.json" in untracked

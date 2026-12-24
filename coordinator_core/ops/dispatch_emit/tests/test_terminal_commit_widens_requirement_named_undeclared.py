@@ -19,7 +19,7 @@ OTHER = "other.py"
 
 
 def _call(repo, *ids):
-    verdict = {"items": [{"id": i, "status": "met", "wired": True} for i in ids or ("R1",)]}
+    verdict = {"items": [{"id": i, "status": "met", "wired": True, "evidence": "the landed diff"} for i in ids or ("R1",)]}
     return terminal_commit._handler(
         {
             "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": _REVIEWED,
@@ -80,7 +80,7 @@ def test_requirement_named_but_sizing_excluded_file_is_never_widened(repo):  # n
     )
     _git(repo, "add", SIZING)
     _git(repo, "commit", "-q", "-m", "sizing excludes other")
-    rl.revise(repo, RUN, verbatim=f"make {NAMED}::test_x pass, and update {OTHER}")
+    rl.revise(repo, RUN, verbatim=f"make {NAMED}::test_x pass; do not touch {OTHER}")
     _put(repo, NAMED, "def test_x():\n    assert True\n")
     _put(repo, OTHER, "o = 1\n")
     run_dir = repo / RUN_DIR_ROOT / RUN

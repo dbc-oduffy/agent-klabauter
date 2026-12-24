@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release.state import detect
 from pathlib import Path
 
@@ -15,7 +16,7 @@ NOTES = "archive/release-notes"
 
 
 def _g(root, *args, out: bool = False):
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )
@@ -38,7 +39,7 @@ def repo(tmp_path: Path) -> Path:
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
     work.mkdir()
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True,
+    git_setup.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True,
                    **no_console_creationflags())
     _g(work, "init", "-q", "-b", "main")
     _g(work, "remote", "add", "origin", str(origin))

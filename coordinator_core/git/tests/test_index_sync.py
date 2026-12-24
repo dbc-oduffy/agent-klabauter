@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.index_sync import IndexSyncRefused, sync_shared_index
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -21,7 +22,7 @@ _BIN = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "sync-share
 
 
 def _git(repo: Path, *args: str, env: dict | None = None, check: bool = True) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
          "-c", "core.autocrlf=false", *args],
         cwd=str(repo), capture_output=True, text=True, env=env, check=check,

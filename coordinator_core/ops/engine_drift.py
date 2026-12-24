@@ -44,13 +44,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from coordinator_core.engine_version import MIN_KNOWN_GOOD_SHA, engine_identity, resolve_engine_source_head
-from coordinator_core.git.run import run_git
+from coordinator_core.git.git_dir import checkout_is_shallow
 from coordinator_core.git_scope import (
     PROBE_NO,
     PROBE_UNKNOWN,
     PROBE_YES,
     git_predicate,
-    scoped_git_env,
 )
 from coordinator_core.ipc import register_op
 
@@ -203,7 +202,7 @@ def _git_is_behind(running_sha: str, floor_sha: str, repo: Path) -> Optional[boo
 
 def _diagnose_indeterminate(floor_sha: str, engine_dir: Path) -> str:
     """Why ancestry failed in `engine_dir` (the ancestry repo): runs only on the
-    indeterminate path (at most two spawns).
+    indeterminate path (at most one spawn).
 
     Floor present, or the probe itself failing, is a generic git error; floor absent splits
     on whether the clone is shallow.
@@ -215,13 +214,15 @@ def _diagnose_indeterminate(floor_sha: str, engine_dir: Path) -> str:
     )
     if verdict != PROBE_NO:
         return CAUSE_GIT_ERROR
-    shallow = run_git(
-        ["-C", str(engine_dir), "rev-parse", "--is-shallow-repository"],
-        env=scoped_git_env(),
-    )
-    if shallow.ok and shallow.stdout.strip() == "true":
-        return CAUSE_SHALLOW
-    return CAUSE_FLOOR_ABSENT if shallow.ok else CAUSE_GIT_ERROR
+    from coordinator_core.git.repo_root import _walk_for_repo
+
+    # `engine_dir` may be a subdirectory; checkout_is_shallow reads a checkout root.
+    start = Path(engine_dir).resolve()
+    found = _walk_for_repo(start)
+    shallow = checkout_is_shallow(found[1] if found else start)
+    if shallow is None:
+        return CAUSE_GIT_ERROR
+    return CAUSE_SHALLOW if shallow else CAUSE_FLOOR_ABSENT
 
 
 _ORIGIN_CANDIDATE_REF = "refs/remotes/origin/candidate"
@@ -247,6 +248,20 @@ def _read_origin_candidate(engine_dir: Path) -> Optional[str]:
     return None
 
 
+def _merge_parent_is(head, candidate: str, engine_dir: Path) -> bool:
+    """True when HEAD is an unstamped merge of `candidate` over a same-tree stamped parent.
+
+    Installed main is a merge of candidate, so the merge HEAD itself never equals
+    origin/candidate. In-process object read: no spawn.
+    """
+    if head.basis != "merge-parent" or head.engine_head is None:
+        return False
+    from coordinator_core.git.git_state import read_commit
+
+    info = read_commit(engine_dir, head.engine_head)
+    return info is not None and any(_same_commit(p, candidate) for p in info.parents)
+
+
 def _mirror_only_verdict(head, floor: str, engine_dir: Path) -> dict:
     """Verdict for a mirror with no registered source tree, from the clone's own refs.
 
@@ -269,7 +284,7 @@ def _mirror_only_verdict(head, floor: str, engine_dir: Path) -> dict:
                 "is unreadable in the engine clone. Fetch origin in the engine checkout."
             ),
         }
-    if _same_commit(head.engine_head, candidate):
+    if _same_commit(head.engine_head, candidate) or _merge_parent_is(head, candidate, engine_dir):
         return {
             "state": "current",
             "running_sha": head.sha,
@@ -306,7 +321,8 @@ def probe_engine_drift(engine_dir: Optional[Path] = None) -> dict:
     ident = engine_identity(engine_dir)
     head = resolve_engine_source_head(engine_dir)._replace(sha=ident.sha)
     floor = MIN_KNOWN_GOOD_SHA
-    mirror = head.basis == "mirror-stamp"
+    # Every basis but "source-tree" is a published mirror, whose history is not agent-klabauter's.
+    mirror = head.basis != "source-tree"
 
     repo: Optional[Path]
     if mirror:

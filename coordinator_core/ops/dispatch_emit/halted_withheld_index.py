@@ -883,7 +883,7 @@ def _fresh_entry(root: str, run_id: str) -> Optional[RunEntry]:
 #: write costs one re-derivation. `halted_run._write` records the row with the marker; a reader that finds none
 #: derives it once and `claims_flush` persists it.
 _CLAIMS_FILE = ".coordinator-local/halt-claims.json"
-_CLAIMS_CAP = 4096
+_CLAIMS_CAP = 16384
 _CLAIM_ROW = "halt-claim-row"
 _CLAIM_TABLE = "halt-claim-table"
 _CLAIM_ROWS: dict = {}  # repo root -> [(mtime_ns, size) | None, {run id: row}]
@@ -970,19 +970,114 @@ def claim_get(repo_root, run_id: str) -> Optional[dict]:
     return call_io_scope.memo(_CLAIM_ROW, f"{root}\0{run_id}", lookup)
 
 
-def claim_footprint(repo_root, run_id: str) -> Optional[dict]:
+def claim_footprint(repo_root, run_id: str, *, live: bool = False) -> Optional[dict]:
     """`claim_get`, deriving and holding the row (flushed by `claims_flush`) when none is valid. None when it cannot
-    be derived: the caller reads the run's files."""
+    be derived: the caller reads the run's files. A run with no `halted.json` gets a row only with `live`, which a
+    caller passes for a run that holds a token."""
     row = claim_get(repo_root, run_id)
     if row is None and call_io_scope.scope_open():  # outside a scope a derivation would parse the files twice
         root = str(Path(repo_root))
-        if not os.path.exists(os.path.join(root, RECORD_DIR_ROOT, run_id, HALTED_FILE)):
-            return None  # a live run has no marker: its files are read as before, no row to keep
+        if not live and not os.path.exists(os.path.join(root, RECORD_DIR_ROOT, run_id, HALTED_FILE)):
+            return None
         row = _derive_claim(root, run_id)
         if row is not None:
             _CLAIM_PENDING.setdefault(root, {})[run_id] = row
             call_io_scope.invalidate(_CLAIM_ROW)
     return row
+
+
+def marker_was_read(repo_root, run_id: str, st: os.stat_result) -> bool:
+    """True when a claim row was derived from a strict read of the `halted.json` that `st` describes."""
+    root = str(Path(repo_root))
+    row = _CLAIM_PENDING.get(root, {}).get(run_id) or _claim_table(root).get(run_id)
+    try:
+        return row["g"][0] == [st.st_mtime_ns, st.st_size]
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
+def record_paths(repo_root, run_id: str) -> Optional[frozenset]:
+    """The paths `run_id`'s own-edit journals (lineage included), write prints and kept blobs name, held on its
+    claim row under its own signature. None when unknown (no valid claim row, an unreadable record or a lineage
+    that cannot be signed): the caller reads the run's records."""
+    root = str(Path(repo_root))
+    row = claim_get(repo_root, run_id)
+    if row is None:
+        return None
+    part = row.get("r")
+    if not (isinstance(part, dict) and _record_part_valid(root, run_id, part)):
+        part = _derive_record_part(root, run_id)
+        if part is None:
+            return None
+        _CLAIM_PENDING.setdefault(root, {})[run_id] = {**row, "r": part}
+        call_io_scope.invalidate(_CLAIM_ROW)
+    return frozenset(part["p"])
+
+
+def _file_sig(path: str) -> object:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0
+    return [st.st_mtime_ns, st.st_size]
+
+
+def _earlier_tagged(root: str, run_id: str, tag: str) -> list:
+    """Root-relative record dirs `own_edit_journal` may take as same-sizing predecessors of `run_id`."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as oej
+
+    if not tag:
+        return []
+    mine = oej._stamp(run_id)
+    return sorted(
+        "/".join((*parts, name))
+        for parts in oej._WARP_ROOTS
+        for name in oej._tagged_listing(Path(root).joinpath(*parts), tag)
+        if name != run_id and oej._stamp(name) < mine
+    )
+
+
+def _record_part_valid(root: str, run_id: str, part: dict) -> bool:
+    try:
+        return all(_file_sig(os.path.join(root, rel)) == sig for rel, sig in part["g"]) and (
+            _earlier_tagged(root, run_id, part["t"]) == part["n"]
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _derive_record_part(root: str, run_id: str) -> Optional[dict]:
+    """`record_paths`' stored form. Every file is stat'ed before it is read for paths."""
+    try:
+        from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal as oej, run_write_prints
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        directory = record_dir(Path(root), run_id)
+        sizing = oej._run_json(directory).get("sizing_rel")
+        tag = Path(sizing).stem.rsplit("-", 1)[-1] if isinstance(sizing, str) and sizing else ""
+        tag = tag if oej._SIZING_TAG.fullmatch(tag) else ""
+        lineage = oej._lineage(directory)
+        names = {d.name for d in lineage}
+        for rec in lineage:
+            run = oej._run_json(rec)
+            if any(isinstance(run.get(f), str) and run[f] not in names for f in oej._LINK_FIELDS):
+                return None  # a link that resolves to no dir yet could appear later
+        earlier = _earlier_tagged(root, directory.name, tag)
+        files = [oej.journal_path(d) for d in lineage] + [d / "run.json" for d in lineage]
+        files += [Path(root) / rel / "run.json" for rel in earlier]
+        files += [directory / run_write_prints.PRINTS_FILE, directory / kept_work.KEPT_FILE]
+        signed = [[os.path.relpath(f, root).replace(os.sep, "/"), _file_sig(str(f))] for f in files]
+        journal = oej.entries(directory)
+        prints = run_write_prints.read(Path(root), run_id)
+        own_journal = _file_sig(str(oej.journal_path(directory)))
+        if not journal and own_journal and own_journal[1]:
+            return None
+        if prints is None and (directory / run_write_prints.PRINTS_FILE).exists():
+            return None
+        paths = set(journal) | set(prints or ()) | set(kept_work.kept_fingerprints(directory))
+        return {"g": signed, "t": tag, "n": earlier, "p": sorted(paths)}
+    except Exception:  # noqa: BLE001 -- unknown: the caller reads the run's records
+        return None
 
 
 def claims_flush(repo_root) -> None:
@@ -996,26 +1091,113 @@ def claims_flush(repo_root) -> None:
         _CLAIM_ROWS.pop(root, None)
         rows = dict(_claim_table(root))
         rows.update(pending)
-        for stale in list(rows)[: max(0, len(rows) - _CLAIMS_CAP)]:
-            rows.pop(stale, None)
+        _trim_claims(rows)
         atomic_write_bytes(os.path.join(root, _CLAIMS_FILE), json.dumps(rows, separators=(",", ":")).encode("utf-8"))
         _CLAIM_ROWS.pop(root, None)
     except OSError:
         _CLAIM_PENDING.setdefault(root, {}).update(pending)
 
 
+def _trim_claims(rows: dict) -> None:
+    """Bring `rows` toward `_CLAIMS_CAP`, oldest inserted first: runs whose id stamp is past the token TTL, then
+    ids with no stamp. A run inside the TTL is never dropped, so the table may stay over the cap."""
+    excess = len(rows) - _CLAIMS_CAP
+    if excess <= 0:
+        return
+    from coordinator_core.ops.dispatch_emit.run_token import TTL_SECONDS
+
+    cutoff_ns = time.time_ns() - TTL_SECONDS * 1_000_000_000
+    past: list = []
+    unstamped: list = []
+    for run_id in rows:
+        stamp = _stamp_ns(run_id)
+        if stamp is None:
+            unstamped.append(run_id)
+        elif stamp < cutoff_ns:
+            past.append(run_id)
+    for run_id in (past + unstamped)[:excess]:
+        del rows[run_id]
+
+
 def record_claim(repo_root, run_id: str) -> None:
     """Derive and persist `run_id`'s claim row; called with every marker write. Never raises."""
+    record_claims(repo_root, (run_id,))
+
+
+def record_claims(repo_root, run_ids: Iterable[str]) -> None:
+    """Derive the claim row of each of `run_ids`, live runs included, and persist them in one table write.
+    Never raises."""
     try:
         root = str(Path(repo_root))
         call_io_scope.invalidate(_CLAIM_ROW)
-        row = _derive_claim(root, run_id)
-        if row is not None:
-            _CLAIM_PENDING.setdefault(root, {})[run_id] = row
-            claims_flush(root)
+        for run_id in run_ids:
+            row = _derive_claim(root, run_id)
+            if row is not None:
+                _CLAIM_PENDING.setdefault(root, {})[run_id] = row
+        claims_flush(root)
         forget_fresh()
     except Exception:  # noqa: BLE001 -- the row is derived again by the next reader
         pass
+
+
+#: Append-only `[run id, run.json stat signature, sizing_rel]` lines for every run, landed and live included.
+#: Outside `INDEX_DIR`: nothing that lists run entries sees it. The last line of a run wins.
+_SIZING_FILE = ".coordinator-local/halt-sizing.jsonl"
+_SIZING_SLACK = 1000  # superseded lines tolerated past one per run before a rewrite
+
+
+def sizing_sig(run_json: str) -> Optional[list]:
+    """`[mtime_ns, size, inode]` of a run.json, None when it cannot be stat'ed. No open."""
+    try:
+        st = os.stat(run_json)
+    except OSError:
+        return None
+    return [st.st_mtime_ns, st.st_size, st.st_ino]
+
+
+def sizing_rows(repo_root) -> dict:
+    """`{run id: (signature, sizing_rel)}`, "" for a run bound to no sizing, from one read. A row speaks for a
+    run only while its signature equals `sizing_sig` of that run.json now. A torn or unreadable line, or file,
+    yields no row: the caller reads run.json."""
+    file = os.path.join(os.fspath(repo_root), _SIZING_FILE)
+    try:
+        with open(file, "rb") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return {}
+    out: dict = {}
+    for line in lines:
+        try:
+            run_id, sig, sizing = json.loads(line)
+            if isinstance(sizing, str):
+                out[run_id] = (sig, sizing)
+        except (ValueError, TypeError):
+            continue
+    if len(lines) > 2 * len(out) + _SIZING_SLACK:
+        try:  # a line a peer appends meanwhile is lost, and its run is read once again
+            atomic_write_bytes(file, _sizing_lines((k, *v) for k, v in out.items()))
+        except OSError:
+            pass
+    return out
+
+
+def _sizing_lines(rows: Iterable[tuple]) -> bytes:
+    return "".join(json.dumps(list(r), separators=(",", ":")) + "\n" for r in rows).encode("utf-8")
+
+
+def record_sizings(repo_root, rows: Iterable[tuple]) -> None:
+    """Append `(run id, signature, sizing_rel)` rows. The signature is taken before the run.json it describes
+    was read, or under its write lock, so a racing rewrite leaves a row that no longer matches. Never raises."""
+    data = _sizing_lines(rows)
+    if not data:
+        return
+    file = os.path.join(os.fspath(repo_root), _SIZING_FILE)
+    try:
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "ab") as fh:
+            fh.write(data)
+    except OSError:
+        _LOG.debug("sizing rows not recorded", exc_info=True)
 
 
 def run_ids(repo_root: Path) -> list[str]:

@@ -80,7 +80,9 @@ def _retire(path: str, ctx, pool, claim: Path, holder) -> None:
 
 
 def _live_children(baseline: set) -> set:
-    return {c.pid for c in psutil.Process().children(recursive=True) if c.is_running()} - baseline
+    """Live children since `baseline`, without the interpreter's one resource tracker: it serves every pool and ends with this process."""
+    tracker = multiprocessing.resource_tracker._resource_tracker._pid
+    return {c.pid for c in psutil.Process().children(recursive=True) if c.is_running()} - baseline - {tracker}
 
 
 @pytest.mark.parametrize("path", _PATHS)

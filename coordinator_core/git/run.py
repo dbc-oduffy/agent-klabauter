@@ -107,7 +107,7 @@ import contextlib
 import os
 import sys
 
-from typing import Mapping, NamedTuple, Optional, Sequence
+from typing import Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from coordinator_core.telemetry import spawn_counter
 from coordinator_core.win_portability import leaf_spawn_creationflags, no_console_creationflags
@@ -338,6 +338,15 @@ def _is_leaf_argv(args: Sequence[str]) -> bool:
 #: `scoped_worktree_status` gates on that env var being set. Leaf classification reads the
 #: caller's `args`, never this prefix (a global `-c` would make every argv non-leaf).
 _GC_AUTO_OFF = ("-c", "gc.auto=0")
+
+# git 2.54's default `geometric` maintenance ignores gc.auto, so porcelain that triggers it also turns it off.
+_AUTO_MAINTENANCE_VERBS = frozenset({"commit", "merge", "fetch", "pull", "rebase", "am", "cherry-pick", "revert"})
+
+
+def _gc_off(args: Sequence[str]) -> Tuple[str, ...]:
+    if _AUTO_MAINTENANCE_VERBS.isdisjoint(args):
+        return _GC_AUTO_OFF
+    return (*_GC_AUTO_OFF, "-c", "maintenance.auto=false")
 
 _GIT_EXE: Optional[str] = None
 
@@ -727,7 +736,7 @@ def run_git(
                 else:
                     io_kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **mode_kwargs}
                 proc = subprocess.Popen(
-                    [_git_exe(), *_GC_AUTO_OFF, *args], cwd=request_cwd.or_bound(cwd),
+                    [_git_exe(), *_gc_off(args), *args], cwd=request_cwd.or_bound(cwd),
                     env=_remote_env(env) if remote else (dict(env) if env is not None else None),
                     **io_kwargs,
                     **spawn_flags,
@@ -826,7 +835,7 @@ def run_git_stream(
     timer = None
     try:
         with subprocess.Popen(
-            [_git_exe(), *_GC_AUTO_OFF, *args],
+            [_git_exe(), *_gc_off(args), *args],
             cwd=request_cwd.or_bound(cwd),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

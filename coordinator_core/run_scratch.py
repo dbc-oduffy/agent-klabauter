@@ -15,7 +15,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 
-from coordinator_core._settings_home import settings_home
+try:
+    from coordinator_core._settings_home import settings_home
+except ImportError:  # publish loads this file by path before `coordinator_core` is importable
+    import importlib.util
+
+    _spec = importlib.util.spec_from_file_location(
+        "_run_scratch_settings_home", Path(__file__).with_name("_settings_home.py")
+    )
+    _module = importlib.util.module_from_spec(_spec)
+    sys.modules[_spec.name] = _module
+    _spec.loader.exec_module(_module)
+    settings_home = _module.settings_home
 
 MARK_FILE = ".owner.json"
 SCRATCH = "scratch"

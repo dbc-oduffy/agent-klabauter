@@ -26,6 +26,9 @@ class Verdict(NamedTuple):
     rejudged_by: Optional[str]
     falsifier_known: bool
     falsifier: Optional[list]
+    #: The unmet criterion a re-judge replaced. The completion gate reads it underneath the re-judge,
+    #: whose record carries no judge author or falsifier.
+    superseded: Optional[dict] = None
 
 
 class CloseRefusal(Exception):
@@ -149,9 +152,10 @@ def read_verdict(
             f"no judge verdict in the close-job record, the review record or the task output for {run_id!r}. "
             "Pass task_output_path=<the run's task-output file>.",
         )
-    rejudged_by = None
+    rejudged_by = superseded = None
     replaced = _rejudge(repo_root, plan_id, review)
     if criterion["status"] != "met" and replaced is not None:
+        superseded = criterion
         criterion, rejudged_by = replaced
     if "falsifier_broken" in record:
         marked = record["falsifier_broken"]
@@ -164,7 +168,7 @@ def read_verdict(
         known, falsifier = True, None
     else:
         known, falsifier = False, None
-    return Verdict(criterion, source, rejudged_by, known, falsifier)
+    return Verdict(criterion, source, rejudged_by, known, falsifier, superseded)
 
 
 def _is_landed(worktree_root: Path, sha: Any) -> bool:
@@ -219,6 +223,17 @@ def _plan_frontmatter(text: Optional[str]) -> dict:
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _flip_review(worktree_root: Path, plan_rel: str, criterion: dict) -> dict:
+    """The completion gate's review document: the judged criterion, and the test counts the
+    plan's minted ``review_stamp`` records (the stamp holds neither judge author nor falsifier)."""
+    from coordinator_core.ops.dispatch_emit import terminal_commit
+
+    stamp = _plan_frontmatter(terminal_commit._read_rel(worktree_root, plan_rel)).get("review_stamp")
+    build_test = stamp.get("build_test") if isinstance(stamp, dict) else None
+    build_test = build_test if isinstance(build_test, dict) else {}
+    return {"criterion": criterion, "tests": {"status": build_test.get("verdict"), "run": build_test.get("ran")}}
 
 
 def _commit_v2(params: dict, root: Path):
@@ -460,6 +475,24 @@ def _pay(
             "review_stamp": "minted", "plan_status": "implemented",
         }
 
+    # After `_regated`, so a gate's own `met` cannot outrank the engine's result.
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+    from coordinator_core.ops.dispatch_emit.engine_falsifier import apply_engine_verdict
+
+    # A re-judge carries no falsifier of its own; keep the replaced verdict's captured one.
+    carried = (verdict.superseded or {}).get("falsifier")
+    if isinstance(carried, dict):
+        gated["falsifier"] = {**carried, **(gated.get("falsifier") or {})}
+    engine_run = apply_engine_verdict(
+        worktree_root, _run_key(run_id), plan_rel, {"criterion": gated},
+        tc._close_kind(plan_text) == ("xs-s-run", False),
+    )
+    if judged == "met" and engine_run and engine_run["status"] in ("fail", "indeterminate"):
+        judged = "not_met" if engine_run["status"] == "fail" else "indeterminate"
+        base["criterion_status"] = judged
+    if engine_run_summary(engine_run):
+        base["engine_falsifier"] = engine_run_summary(engine_run)
+
     amend: dict = {}
     if gated != record.get("criterion"):
         amend["criterion"] = gated
@@ -551,6 +584,7 @@ def _pay(
     stamped_result = tc._stamp_coded_commit(
         _commit_v2, worktree_root, repo_root, {plan_rel: set()}, terminal_sha, session_id,
         also_commit=also_commit, flip_plan=plan_rel if flip else None, receipt=None,
+        inline_review=_flip_review(worktree_root, plan_rel, {**(verdict.superseded or {}), **gated}) if flip else None,
     ) if also_commit else {"rows_coded": {}, "coded_sha": None}
     flipped = stamped_result.pop("_flip", None)
     stamped_result.pop("_committed", None)

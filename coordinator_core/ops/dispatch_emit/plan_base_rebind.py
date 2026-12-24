@@ -114,6 +114,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(why)
 
     changed = []
+    crlf = b"\r\n" in plan_path.read_bytes()
 
     def mutate(current: str) -> str:
         try:
@@ -123,7 +124,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         except ValueError as exc:
             raise MutateAbort(str(exc)) from exc
         changed.append(new != current)
-        return new
+        # locked_rmw reads with universal newlines, so a CRLF plan is restored here.
+        return new.replace("\n", "\r\n") if changed[-1] and crlf else new
 
     try:
         after = locked_rmw(plan_path, mutate, repo_root=root)

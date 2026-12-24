@@ -11,6 +11,7 @@
 # Usage:
 #   plan-status-transition stamp-implemented --plan <p> --falsifier-verdict pass \
 #       --falsifier-output <raw> --prose <line>
+#   plan-status-transition <verb> --plan <p> [options] --check   (writes nothing)
 #
 # Exit codes: the op's own main() code, or 3 on transport failure (engine root
 # unresolvable or coordinator_core import failure).
@@ -38,6 +39,7 @@ _USAGE = (
     "usage: plan-status-transition <verb> --plan <path> [options]\n"
     "  e.g. plan-status-transition stamp-implemented --plan <p> "
     "--falsifier-verdict pass --falsifier-output <raw> --prose <line>\n"
+    "  --check on any verb reports the apply's refusal and exit code, and writes nothing.\n"
     "  An unknown verb lists the supported verbs."
 )
 

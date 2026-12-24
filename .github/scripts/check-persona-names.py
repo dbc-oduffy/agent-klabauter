@@ -325,6 +325,7 @@ PROTECTED_LITERALS = (
     "project_rag_cli",
     "project_rag_server.py",
     "project-rag-mcp",
+    "project-rag-cli",
     "install_project_rag_plugin.py",
     "coordinator_whoami.project_rag",
     "project_rag_core.",
@@ -420,6 +421,11 @@ WIRE_CONSTANT_SITES: tuple = (
     (
         "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
         "RAG_MANDATE",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/codex_runner/workflow.py",
+        "_PROJECT_RAG_ALLOW",
         "project-rag",
     ),
     ("coordinator_core/ops/dispatch_emit/rag_use.py", "HALT_PROJECT_RAG_UNUSED", "project_rag"),

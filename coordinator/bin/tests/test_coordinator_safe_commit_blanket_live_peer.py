@@ -11,6 +11,7 @@ import subprocess
 import pytest
 from pathlib import Path
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -36,7 +37,7 @@ def _load_cli_module() -> ModuleType:
 
 
 def _git(repo, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True
     ).stdout
 

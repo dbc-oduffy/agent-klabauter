@@ -205,6 +205,32 @@ def hold_reason(root: Path, run_id: str, path: str) -> Optional[str]:
         return None
 
 
+def release_call(root: Path, run_id: str, path: str) -> Optional[str]:
+    """The ``dispatch.release_halted_path`` call that frees ``run_id``'s hold on ``path``, as refusal
+    text; None when the op would not release it (run not ``halted``, or ``hold_reason`` answers) or the
+    marker cannot be read. Read-only; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        rel = _norm(path)
+        marker = halted_run.read_strict(record_dir(Path(root), run_id))
+        if not rel or not marker or marker.get("status") != halted_run.STATUS_HALTED:
+            return None
+        if hold_reason(root, run_id, rel) is not None:
+            return None
+        params = {"run_id": run_id, "path": rel, "reason": "<why this halt no longer protects the path>"}
+        return f"{OP_NAME} {json.dumps(params)}"
+    except Exception:  # noqa: BLE001 -- no call is named
+        return None
+
+
+def _release_suffix(root: Path, run_id: Optional[str], path: str) -> str:
+    """``"; release with <call>"`` when ``release_call`` names one for ``run_id``'s hold on ``path``, else ``""``."""
+    call = release_call(root, run_id, path) if run_id else None
+    return f"; release with {call}" if call else ""
+
+
 def release_path(root: Path, run_id: str, path: str, reason: str, session_id: str = "") -> dict:
     """Release `path` from halted `run_id`'s holds, recording `reason`; the op reply dict. Never raises."""
     if not isinstance(reason, str) or not reason.strip():

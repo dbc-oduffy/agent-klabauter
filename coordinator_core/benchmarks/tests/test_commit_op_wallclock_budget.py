@@ -308,6 +308,7 @@ from typing import Iterator, List, Optional
 import pytest
 
 from coordinator_core._settings_home import default_settings_home
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     LiveTreeAccountant,
@@ -377,7 +378,7 @@ def _fwd(p) -> str:
 
 
 def _git(repo, *args, check=True, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

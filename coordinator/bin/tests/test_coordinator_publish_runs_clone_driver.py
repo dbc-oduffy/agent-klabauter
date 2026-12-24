@@ -1,9 +1,11 @@
-"""coordinator-publish runs the invoking clone's publish.py and coordinator_core, not the
-registered worktree's. Drives the real wrapper file at default arguments against tmp_path trees."""
+"""coordinator-publish runs the invoking checkout's publish.py and coordinator_core when launched
+from another one; otherwise it runs its own publish.py read from the round's commit, never the working
+tree. Drives the real wrapper file at default arguments against tmp_path trees."""
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +26,7 @@ _STUB_DRIVER = textwrap.dedent(
     import coordinator_core
     print("DRIVER=" + __file__)
     print("CORE=" + coordinator_core.__file__)
+    print("MARK=first")
     sys.exit(0)
     """
 )
@@ -42,21 +45,7 @@ def _make_tree(root: Path, *, git: bool, wrapper: bool) -> Path:
     return root
 
 
-def _run(worktree: Path, cwd: Path, *, own_core_on_path: bool = False) -> dict[str, str]:
-    env = None
-    if own_core_on_path:
-        # The own-tree legs put no root on sys.path; an interpreter without an installed
-        # coordinator_core needs the worktree root handed to it.
-        env = {**os.environ, "PYTHONPATH": str(worktree)}
-    proc = subprocess.run(
-        [sys.executable, str(worktree / "coordinator" / "bin" / "coordinator-publish.py")],
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        **no_console_creationflags(),
-    )
+def _fields(proc: subprocess.CompletedProcess) -> dict[str, str]:
     assert proc.returncode == 0, proc.stderr
     return dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
 
@@ -70,7 +59,11 @@ def test_runs_clone_driver_and_core_when_launched_from_a_clone(tmp_path):
     clone = _make_tree(tmp_path / "clone", git=True, wrapper=False)
     sub = clone / "scratch"
     sub.mkdir()
-    out = _run(worktree, sub)
+    proc = subprocess.run(
+        [sys.executable, str(worktree / "coordinator" / "bin" / "coordinator-publish.py")],
+        cwd=str(sub), capture_output=True, text=True, timeout=60, **no_console_creationflags(),
+    )
+    out = _fields(proc)
     assert _same(out["DRIVER"], clone / "coordinator" / "bin" / "publish.py")
     assert _same(out["CORE"], clone / "coordinator_core" / "__init__.py")
 
@@ -94,96 +87,38 @@ def test_in_process_leg_with_worktree_paths_already_on_sys_path(tmp_path):
     )
     proc = subprocess.run(
         [sys.executable, str(harness)],
-        cwd=str(clone),
-        capture_output=True,
-        text=True,
-        timeout=60,
-        **no_console_creationflags(),
+        cwd=str(clone), capture_output=True, text=True, timeout=60, **no_console_creationflags(),
     )
-    assert proc.returncode == 0, proc.stderr
-    out = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    out = _fields(proc)
     assert _same(out["DRIVER"], clone / "coordinator" / "bin" / "publish.py")
     assert _same(out["CORE"], clone / "coordinator_core" / "__init__.py")
-
-
-def _driver_clone(proc: subprocess.CompletedProcess) -> Path:
-    assert proc.returncode == 0, proc.stderr
-    out = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-    return Path(out["DRIVER"]).resolve().parents[2]
-
-
-def test_runs_a_commit_clone_when_cwd_is_inside_its_own_tree(tmp_path):
-    repo = _real_repo(tmp_path / "repo")
-    clone = _driver_clone(_run_dirty(repo, repo, tmp_path))
-    assert clone.name == _git(repo, "rev-parse", "HEAD")
-
-
-def test_runs_a_commit_clone_when_cwd_is_in_no_checkout(tmp_path):
-    repo = _real_repo(tmp_path / "repo")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    clone = _driver_clone(_run_dirty(repo, elsewhere, tmp_path))
-    assert clone.name == _git(repo, "rev-parse", "HEAD")
-
-
-def test_failed_materialise_refuses_and_never_runs_the_live_tree(tmp_path):
-    repo = _real_repo(tmp_path / "repo")
-    live_driver = repo / "coordinator" / "bin" / "publish.py"
-    live_driver.write_text("print('LIVE-DRIVER-RAN')\n", encoding="utf-8")
-    (repo / "coordinator" / "bin" / "lib" / "commit_clone.py").write_text(
-        textwrap.dedent(
-            """
-            from pathlib import Path
-            def is_commit_clone(root): return False
-            def default_cache_root(): return Path("unused")
-            def materialise_commit_clone(*a, **k): raise RuntimeError("injected materialise failure")
-            """
-        ),
-        encoding="utf-8",
-    )
-    proc = _run_dirty(repo, repo, tmp_path)
-    assert proc.returncode == 1
-    assert "refused" in proc.stderr and "nothing ran from the live tree" in proc.stderr
-    assert "Retry:" in proc.stderr
-    assert "LIVE-DRIVER-RAN" not in proc.stdout and "DRIVER=" not in proc.stdout
-
-
-def test_unresolvable_commit_refuses_and_never_runs_the_live_tree(tmp_path):
-    repo = _real_repo(tmp_path / "repo")
-    proc = _run_dirty(repo, repo, tmp_path, "--commit", "no-such-ref")
-    assert proc.returncode == 1
-    assert "refused" in proc.stderr and "Retry:" in proc.stderr
-    assert "DRIVER=" not in proc.stdout
 
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
 
 
 def _real_repo(root: Path) -> Path:
-    """A committed git repo carrying the real wrapper, commit_clone and temp_layout beside a stub driver."""
+    """A committed git repo carrying the real wrapper, loader and temp_layout beside a stub driver."""
     bin_dir = root / "coordinator" / "bin"
     (bin_dir / "lib").mkdir(parents=True)
     (root / "coordinator_core").mkdir()
     (root / "coordinator_core" / "__init__.py").write_text("", encoding="utf-8")
     shutil.copy2(_WRAPPER.parents[2] / "coordinator_core" / "temp_layout.py", root / "coordinator_core" / "temp_layout.py")
     shutil.copy2(_WRAPPER, bin_dir / "coordinator-publish.py")
-    shutil.copy2(_WRAPPER.parent / "lib" / "commit_clone.py", bin_dir / "lib" / "commit_clone.py")
+    shutil.copy2(_WRAPPER.parent / "lib" / "pinned_source.py", bin_dir / "lib" / "pinned_source.py")
+    shutil.copy2(_WRAPPER.parent / "lib" / "python_interp.py", bin_dir / "lib" / "python_interp.py")
     (bin_dir / "publish.py").write_text(_STUB_DRIVER, encoding="utf-8")
     _git(root, "init", "-q")
     _git(root, "add", ".")
     _git(root, "commit", "-qm", "init")
-    # A non-dry-run publish pushes its source commit to origin before stamping; a tmp bare origin only.
-    origin = root.parent / (root.name + "-origin.git")
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
-    _git(root, "remote", "add", "origin", str(origin))
     return root
 
 
-def _run_dirty(repo: Path, cwd: Path, tmp_path: Path, *argv: str) -> subprocess.CompletedProcess:
+def _run(repo: Path, cwd: Path, tmp_path: Path, *argv: str) -> subprocess.CompletedProcess:
     cache = tmp_path / "tmp"
     cache.mkdir(exist_ok=True)
     env = {**os.environ, "TMP": str(cache), "TEMP": str(cache), "TMPDIR": str(cache)}
@@ -193,61 +128,64 @@ def _run_dirty(repo: Path, cwd: Path, tmp_path: Path, *argv: str) -> subprocess.
     )
 
 
-def test_dirty_live_tree_publishes_from_a_commit_clone_and_never_refuses(tmp_path):
+def _pinned_sha(proc: subprocess.CompletedProcess) -> str:
+    assert proc.returncode == 0, proc.stderr
+    found = re.search(r"running from checkout pinned at ([0-9a-f]{40})", proc.stderr)
+    assert found, proc.stderr
+    return found.group(1)
+
+
+@pytest.mark.parametrize("where", ["own-tree", "no-checkout", "checkout-without-driver"])
+def test_a_dirty_tree_runs_heads_driver_from_the_checkout_and_writes_no_copy(tmp_path, where):
     repo = _real_repo(tmp_path / "repo")
-    sha = _git(repo, "rev-parse", "HEAD")
+    cwd = repo
+    if where != "own-tree":
+        cwd = tmp_path / "elsewhere"
+        cwd.mkdir()
+        if where == "checkout-without-driver":
+            (cwd / ".git").mkdir()
     live_driver = repo / "coordinator" / "bin" / "publish.py"
     live_driver.write_text("print('DIRTY-DRIVER-RAN')\nraise SystemExit(9)\n", encoding="utf-8")
-    proc = _run_dirty(repo, repo, tmp_path)
-    assert proc.returncode == 0, proc.stderr
-    assert "publisher code differs" not in proc.stderr
-    assert "DIRTY-DRIVER-RAN" not in proc.stdout
-    out = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-    driver = Path(out["DRIVER"]).resolve()
-    assert driver.parents[2].name == sha
-    assert driver.parents[3].name == "agent-klabauter-commit-clone"
-    assert (driver.parents[2] / ".git").is_dir()
-    assert _same(out["CORE"], driver.parents[2] / "coordinator_core" / "__init__.py")
+    proc = _run(repo, cwd, tmp_path)
+    assert _pinned_sha(proc) == _git(repo, "rev-parse", "HEAD")
+    out = _fields(proc)
+    assert out["MARK"] == "first" and "DIRTY-DRIVER-RAN" not in proc.stdout
+    assert _same(out["DRIVER"], live_driver)
+    assert _same(out["CORE"], repo / "coordinator_core" / "__init__.py")
+    assert not list((tmp_path / "tmp").rglob("agent-klabauter-commit-clone"))
     assert live_driver.read_text(encoding="utf-8").startswith("print('DIRTY-DRIVER-RAN')")
 
 
-def test_explicit_commit_materialises_that_commit_not_head(tmp_path):
+def test_explicit_commit_runs_that_commits_driver_not_heads(tmp_path):
     repo = _real_repo(tmp_path / "repo")
     first = _git(repo, "rev-parse", "HEAD")
-    (repo / "coordinator" / "bin" / "lib" / "later.py").write_text("x = 1\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "later")
-    proc = _run_dirty(repo, tmp_path, tmp_path, "--commit", first)
-    assert proc.returncode == 0, proc.stderr
-    out = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-    clone = Path(out["DRIVER"]).resolve().parents[2]
-    assert clone.name == first
-    assert not (clone / "coordinator" / "bin" / "lib" / "later.py").exists()
+    driver = repo / "coordinator" / "bin" / "publish.py"
+    driver.write_text(_STUB_DRIVER.replace("MARK=first", "MARK=later"), encoding="utf-8")
+    _git(repo, "commit", "-qam", "later")
+    proc = _run(repo, tmp_path, tmp_path, "--commit", first)
+    assert _pinned_sha(proc) == first
+    assert _fields(proc)["MARK"] == "first"
 
 
-def test_a_clone_is_not_cloned_again(tmp_path):
+def test_a_loader_failure_refuses_and_never_runs_the_working_tree(tmp_path):
     repo = _real_repo(tmp_path / "repo")
-    first = _run_dirty(repo, repo, tmp_path)
-    clone_root = Path(dict(line.split("=", 1) for line in first.stdout.splitlines() if "=" in line)["DRIVER"]).resolve().parents[2]
-    cache = clone_root.parent
-    before = sorted(p.name for p in cache.iterdir())
-    again = subprocess.run(
-        [sys.executable, str(clone_root / "coordinator" / "bin" / "coordinator-publish.py")],
-        cwd=str(tmp_path), env={**os.environ, "TMP": str(tmp_path / "tmp"), "TEMP": str(tmp_path / "tmp"), "TMPDIR": str(tmp_path / "tmp")},
-        capture_output=True, text=True, timeout=120, **no_console_creationflags(),
+    (repo / "coordinator" / "bin" / "lib" / "pinned_source.py").write_text(
+        "def code_commit(root, sha):\n    raise RuntimeError('injected loader failure')\n", encoding="utf-8"
     )
-    assert again.returncode == 0, again.stderr
-    assert sorted(p.name for p in cache.iterdir()) == before
-    out = dict(line.split("=", 1) for line in again.stdout.splitlines() if "=" in line)
-    assert _same(out["DRIVER"], clone_root / "coordinator" / "bin" / "publish.py")
+    _git(repo, "commit", "-qam", "broken loader")
+    proc = _run(repo, repo, tmp_path)
+    assert proc.returncode == 1
+    assert "refused" in proc.stderr and "nothing ran from the working tree" in proc.stderr
+    assert "injected loader failure" in proc.stderr
+    assert "DRIVER=" not in proc.stdout
 
 
-def test_enclosing_checkout_without_publish_driver_is_not_a_clone(tmp_path):
+def test_unresolvable_commit_refuses_and_never_runs_the_working_tree(tmp_path):
     repo = _real_repo(tmp_path / "repo")
-    other = tmp_path / "other"
-    (other / ".git").mkdir(parents=True)
-    clone = _driver_clone(_run_dirty(repo, other, tmp_path))
-    assert clone.name == _git(repo, "rev-parse", "HEAD")
+    proc = _run(repo, repo, tmp_path, "--commit", "no-such-ref")
+    assert proc.returncode == 1
+    assert "refused" in proc.stderr
+    assert "DRIVER=" not in proc.stdout
 
 
 def _source_repo(root: Path, text: str) -> Path:
@@ -261,11 +199,14 @@ def _source_repo(root: Path, text: str) -> Path:
 
 
 def _gate_rows(repo: Path, rows: list[tuple[str, Path]]) -> None:
-    """A gate stub in `repo` answering `list-targets --source-dirs` with one `row|source_dir` line per row."""
+    """Commit a gate stub in `repo` answering `list-targets --source-dirs` with one `row|source_dir`
+    line per row (the gate runs from the commit, so it must be in one)."""
     lines = [f"{name}|{src}" for name, src in rows]
     (repo / "coordinator" / "bin" / "percolate-gate.py").write_text(
         f"print({chr(10).join(lines)!r})\n" if lines else "raise SystemExit(1)\n", encoding="utf-8"
     )
+    _git(repo, "add", "coordinator/bin/percolate-gate.py")
+    _git(repo, "commit", "-qm", "gate rows")
 
 
 def _target_source(tmp_path: Path, repo: Path) -> tuple[Path, str]:
@@ -275,18 +216,18 @@ def _target_source(tmp_path: Path, repo: Path) -> tuple[Path, str]:
     return source, _git(source, "rev-parse", "HEAD")
 
 
-def test_a_commit_held_only_by_the_target_source_repo_runs_a_clone_at_checkout_head(tmp_path):
+def test_a_commit_held_only_by_the_target_source_repo_runs_checkout_head(tmp_path):
     repo = _real_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
     _source, target_sha = _target_source(tmp_path, repo)
-    proc = _run_dirty(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", target_sha)
-    assert _driver_clone(proc).name == head != target_sha
+    head = _git(repo, "rev-parse", "HEAD")
+    proc = _run(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", target_sha)
+    assert _pinned_sha(proc) == head != target_sha
 
 
 def test_a_commit_absent_from_checkout_and_target_source_repo_refuses_naming_that_repo(tmp_path):
     repo = _real_repo(tmp_path / "repo")
     source, _target_sha = _target_source(tmp_path, repo)
-    proc = _run_dirty(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", "d" * 40)
+    proc = _run(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", "d" * 40)
     assert proc.returncode == 1
     assert "does not resolve to a commit" in proc.stderr and str(source) in proc.stderr
     assert "DRIVER=" not in proc.stdout
@@ -296,7 +237,7 @@ def test_a_target_commit_with_no_nameable_rows_still_refuses(tmp_path):
     repo = _real_repo(tmp_path / "repo")
     _source, target_sha = _target_source(tmp_path, repo)
     _gate_rows(repo, [])
-    proc = _run_dirty(repo, tmp_path, tmp_path, "--commit", target_sha)
+    proc = _run(repo, tmp_path, tmp_path, "--commit", target_sha)
     assert proc.returncode == 1
     assert "does not resolve to a commit" in proc.stderr
 
@@ -309,12 +250,12 @@ def _two_repo_rows(tmp_path: Path, repo: Path) -> tuple[Path, Path, str]:
 
 
 @pytest.mark.parametrize("mirror_flags", [(), ("--dest-root-override", "X", "--dest-root-live", "Y")])
-def test_a_commit_held_by_one_of_two_row_repos_runs_a_clone(tmp_path, mirror_flags):
+def test_a_commit_held_by_one_of_two_row_repos_runs_checkout_head(tmp_path, mirror_flags):
     repo = _real_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
     _a, _b, b_sha = _two_repo_rows(tmp_path, repo)
-    proc = _run_dirty(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", b_sha, *mirror_flags)
-    assert _driver_clone(proc).name == head != b_sha
+    head = _git(repo, "rev-parse", "HEAD")
+    proc = _run(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", b_sha, *mirror_flags)
+    assert _pinned_sha(proc) == head != b_sha
     assert "does not resolve" not in proc.stderr
 
 
@@ -322,15 +263,67 @@ def test_a_commit_held_by_one_of_two_row_repos_runs_a_clone(tmp_path, mirror_fla
 def test_a_commit_held_by_no_row_repo_refuses_naming_every_row_and_repo(tmp_path, mirror_flags):
     repo = _real_repo(tmp_path / "repo")
     repo_a, repo_b, _b_sha = _two_repo_rows(tmp_path, repo)
-    proc = _run_dirty(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", "d" * 40, *mirror_flags)
+    proc = _run(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", "d" * 40, *mirror_flags)
     assert proc.returncode == 1
     assert f"row 'a' -> {repo_a}" in proc.stderr and f"row 'b' -> {repo_b}" in proc.stderr
     assert "DRIVER=" not in proc.stdout
 
 
-def test_a_commit_held_by_a_row_repo_runs_a_clone_with_no_target_named(tmp_path):
+def test_a_commit_held_by_a_row_repo_runs_checkout_head_with_no_target_named(tmp_path):
     repo = _real_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
     _a, _b, b_sha = _two_repo_rows(tmp_path, repo)
-    proc = _run_dirty(repo, tmp_path, tmp_path, "--percolate-root", "x", "--commit", b_sha)
-    assert _driver_clone(proc).name == head != b_sha
+    head = _git(repo, "rev-parse", "HEAD")
+    proc = _run(repo, tmp_path, tmp_path, "--percolate-root", "x", "--commit", b_sha)
+    assert _pinned_sha(proc) == head != b_sha
+
+
+def _recording_gate(repo: Path, log: Path, source: Path) -> None:
+    """Commit a gate stub in `repo` that logs its argv (the gate runs from the commit)."""
+    (repo / "coordinator" / "bin" / "percolate-gate.py").write_text(
+        "import sys\n"
+        f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\n"
+        f"print('agent-coordinator|' + {str(source)!r})\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "coordinator/bin/percolate-gate.py")
+    _git(repo, "commit", "-qm", "recording gate")
+
+
+def test_the_door_asks_the_gate_for_rows_at_the_named_commit(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    source, target_sha = _target_source(tmp_path, repo)
+    log = tmp_path / "gate-argv.txt"
+    _recording_gate(repo, log, source)
+    proc = _run(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", target_sha)
+    assert _pinned_sha(proc) == _git(repo, "rev-parse", "HEAD")
+    assert f"--source-ref {target_sha}" in log.read_text(encoding="utf-8")
+
+
+def test_the_door_asks_the_gate_for_rows_at_the_named_source_ref(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    source, target_sha = _target_source(tmp_path, repo)
+    log = tmp_path / "gate-argv.txt"
+    _recording_gate(repo, log, source)
+    _run(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--source-ref", target_sha)
+    assert f"--source-ref {target_sha}" in log.read_text(encoding="utf-8")
+
+
+def test_the_door_passes_no_ref_to_the_gate_when_none_was_named(tmp_path):
+    import argparse
+    import importlib.util
+
+    repo = _real_repo(tmp_path / "repo")
+    source, _target_sha = _target_source(tmp_path, repo)
+    log = tmp_path / "gate-argv.txt"
+    _recording_gate(repo, log, source)
+    spec = importlib.util.spec_from_file_location("_cwp_under_test", _WRAPPER)
+    door = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(door)
+
+    rows = door._target_source_dirs(
+        repo / "coordinator" / "bin",
+        argparse.Namespace(percolate_root="x", target="agent-coordinator", commit="", source_ref=""),
+    )
+
+    assert rows == [("agent-coordinator", source)]
+    assert "--source-ref" not in log.read_text(encoding="utf-8")

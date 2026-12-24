@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import block_push_pr_non_owned_remote as ownership_guard
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import push_state as ps
 
 BRANCH = "example-operator/machine-a/2026-11-19"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -117,7 +118,7 @@ def test_queued_job_reads_as_retrying_with_its_last_stderr(repo: Path) -> None:
     from coordinator_core.warm import push_background as pb
 
     head = _commit(repo, "b.txt")
-    pb._write_job(repo, {"state": "queued", "sha": head, "last_stderr": "git push: timed out"})
+    pb._write_job(repo, {"branch": BRANCH, "launched_branch": BRANCH, "state": "queued", "sha": head, "last_stderr": "git push: timed out"})
     out = ps.push_state(repo)
     assert out["retrying"] is True
     assert out["last_error"] == "git push: timed out"
@@ -129,7 +130,7 @@ def test_running_job_reads_as_retrying(repo: Path) -> None:
     from coordinator_core.warm import push_background as pb
 
     head = _commit(repo, "b.txt")
-    pb._write_job(repo, {"state": "running", "sha": head})
+    pb._write_job(repo, {"branch": BRANCH, "launched_branch": BRANCH, "state": "running", "sha": head})
     assert ps.push_state(repo)["retrying"] is True
 
 
@@ -138,7 +139,7 @@ def test_finished_or_unstarted_job_is_not_retrying(repo: Path, state: str) -> No
     from coordinator_core.warm import push_background as pb
 
     head = _commit(repo, "b.txt")
-    pb._write_job(repo, {"state": state, "sha": head})
+    pb._write_job(repo, {"branch": BRANCH, "launched_branch": BRANCH, "state": state, "sha": head})
     assert ps.push_state(repo)["retrying"] is False
 
 
@@ -147,7 +148,7 @@ def test_job_bound_to_an_older_sha_is_not_retrying(repo: Path) -> None:
 
     old = _git(repo, "rev-parse", "HEAD")
     _commit(repo, "b.txt")
-    pb._write_job(repo, {"state": "queued", "sha": old, "last_stderr": "stale"})
+    pb._write_job(repo, {"branch": BRANCH, "launched_branch": BRANCH, "state": "queued", "sha": old, "last_stderr": "stale"})
     out = ps.push_state(repo)
     assert out["retrying"] is False
     assert out["last_error"] is None

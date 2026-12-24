@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_land_run_freed_note_ag
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_refire_inherits_withheld_scope as rf
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import RUN, SELF, repo  # noqa: F401  (fixture)
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -72,7 +73,7 @@ def test_several_measured_paths_in_the_commit_with_identical_bytes_are_all_commi
     out = prod._land(repo)
 
     assert out["committed"] is True and out.get("refused") is None, out
-    assert set(PATHS) <= set(prod._tree(repo))
+    assert set(PATHS) <= set(prod._tree(repo, head_before_record_commits(repo)))
 
 
 def test_one_drifted_path_in_the_commit_among_identical_ones_refuses_alone(repo):  # noqa: F811
@@ -85,7 +86,7 @@ def test_one_drifted_path_in_the_commit_among_identical_ones_refuses_alone(repo)
 
     assert out["committed"] is False and out["refused"] == land_run.LANDING_TREE_DIFFERS, out
     assert out["paths"] == [PATHS[1]]
-    assert prod._git(["rev-parse", "HEAD"], repo) == head
+    assert head_before_record_commits(repo) == head.strip()
 
 
 def test_held_measured_paths_with_identical_bytes_stay_out_without_refusing(repo):  # noqa: F811
@@ -95,8 +96,9 @@ def test_held_measured_paths_with_identical_bytes_stay_out_without_refusing(repo
 
     out = prod._land(repo)
 
-    assert out["committed"] is True and out.get("refused") is None, out
-    assert not set(PATHS) & set(prod._tree(repo))
+    assert out["committed"] is False and out["refused"] == land_run.NOT_LANDED_REFUSED, out
+    assert out["unlanded_paths"] == list(PATHS), out
+    assert not set(PATHS) & set(prod._tree(repo, out["halt_commit"]["sha"]))
     assert set(PATHS) <= {ln[3:] for ln in prod._git(["status", "--porcelain", "-uall"], repo).splitlines()}
 
 
@@ -120,7 +122,7 @@ def test_path_freed_from_a_halted_sibling_lands_when_the_record_carries_its_blob
     out = prod._land(repo)
 
     assert out["committed"] is True and out.get("refused") is None, out
-    assert fr.SRC in prod._tree(repo)
+    assert fr.SRC in prod._tree(repo, head_before_record_commits(repo))
 
 
 def test_path_a_halted_sibling_holds_refuses_when_its_bytes_differ_from_the_record(repo):  # noqa: F811

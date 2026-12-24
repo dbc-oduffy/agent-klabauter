@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from coordinator_core.authz.classification import OP_CLASSIFICATION, OpClass
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.completion_evidence import OP_COMPLETION_EVIDENCE, EvidenceClass
 from coordinator_core.ops.ceremony import close_background as cb
 from coordinator_core.ops.ceremony import close_review as cr
@@ -32,7 +33,7 @@ def _record(root):
 
 
 def _g(repo, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

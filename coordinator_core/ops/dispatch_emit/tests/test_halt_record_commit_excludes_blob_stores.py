@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM,
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -191,6 +192,6 @@ def test_an_evicted_path_lands_without_its_blob_in_the_tree(repo, monkeypatch, p
         repo, repo, {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: {"halted": "ledger-check", "reason": "row R1 open"}}
     )
 
-    assert out["committed"] is True, out
+    records_only_halt(out, "mod.py")
     _landed(repo, base, record_file=f"{REC}/halted.json")
     assert (repo / REC / halt_tree_evict.BLOBS_DIR).is_dir()

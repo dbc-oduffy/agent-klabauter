@@ -45,9 +45,11 @@ def _put(repo, *, brief=None, paths=None) -> None:
 def _script(repo, *extra):
     assert cli.main(["--ask", "--sizing", REL, "--repo-root", str(repo), *extra]) == 0
     (path,) = sorted((repo / RUN_DIR_ROOT).glob("*.workflow.mjs"))
-    return path.read_text(encoding="utf-8")
+    staged = [f.read_text(encoding="utf-8") for f in sorted((repo / "state" / "warp").glob("*/prompts/*.md"))]
+    return "\n".join([path.read_text(encoding="utf-8"), *staged])
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_slice_brief_and_context_paths_declare_the_em_brief(repo) -> None:
     _put(repo, brief=BRIEF, paths=CTX)
     script = _script(repo)
@@ -55,6 +57,7 @@ def test_slice_brief_and_context_paths_declare_the_em_brief(repo) -> None:
     assert f"Read each context file first: {CTX}" in script
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_slice_with_paths_but_no_brief_still_declares_an_em_brief(repo) -> None:
     _put(repo, paths=CTX)
     script = _script(repo)
@@ -70,6 +73,7 @@ def test_a_missing_context_path_is_refused(repo, capsys: pytest.CaptureFixture[s
     assert not list((repo / RUN_DIR_ROOT).glob("*.workflow.mjs"))
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_slice_without_the_keys_emits_no_em_brief(repo) -> None:
     _put(repo)
     assert f"const {EM_BRIEF_VAR} =" not in _script(repo)

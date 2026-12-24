@@ -13,6 +13,7 @@ import pytest
 from coordinator_core import win_portability as wp
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows console semantics")
+_DETACHED = 0x00000008
 
 
 @pytest.fixture
@@ -44,7 +45,7 @@ def _spawn(flags, startupinfo=None) -> None:
     "no_console, flags, expected",
     [
         (True, 0, wp._CREATE_NO_WINDOW),
-        (True, wp._DETACHED_PROCESS, wp._DETACHED_PROCESS),
+        (True, _DETACHED, _DETACHED),
         (True, wp._CREATE_NEW_CONSOLE, wp._CREATE_NEW_CONSOLE),
         (False, 0, 0),
     ],
@@ -97,7 +98,7 @@ def test_pythonw_parent_child_gets_windowless_console(tmp_path: Path) -> None:
         "from coordinator_core.win_portability import install_console_less_spawn_default as i;i();"
         f"subprocess.run([r'{sys.executable}', '-I', '-c', {child!r}], stdin=subprocess.DEVNULL, timeout=30)"
     )
-    subprocess.run([str(pythonw), "-I", "-S", "-c", parent], timeout=60, check=True)
+    subprocess.run([str(pythonw), "-I", "-S", "-c", parent], timeout=60, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     cp, hwnd = out.read_text().split()
     assert cp != "0", "child must have a console, so its own subtree inherits it"
     assert hwnd == "0", "that console must have no window"

@@ -55,18 +55,42 @@
       "timeout_ms": 1080,
       "cost_class": "within"
     },
+    "project_structure_map": {
+      "samples": 5,
+      "caller_process_ms_min": 134.585,
+      "caller_process_ms_median": 150.449,
+      "timing_ms_min": 7215,
+      "timing_ms_median": 7215,
+      "timing_ms_max": 7215,
+      "timing_ms_samples": 1,
+      "wall_ms_min": 17477,
+      "wall_ms_median": 21232,
+      "wall_ms_max": 25784,
+      "daemon_process_ms_per_call": 11361.2,
+      "daemon_process_ms_per_call_raw": 11361.2,
+      "response_bytes_median": 11470477,
+      "timeout_ms": 51568,
+      "cost_class": "over-bar",
+      "pending": {"max_wait_s": 20},
+      "note": "macOS, loopback HTTP, atlas mapping of 39 systems and 4373 files; every sampled reply was shortened (provenance.shortened_tier 1). Daemon time is the daemon pid's CPU over 8 calls (3 pending) on a shared daemon; the idle-adjusted figure came out negative, so only raw is recorded. timeout_ms is twice the wall maximum; fetch also caps each call at the time left of pending.max_wait_s, which the sampled wall times often exceed."
+    },
     "example_retrieval_repo_show_index": {
       "samples": 5,
-      "caller_process_ms_min": 109.375,
-      "caller_process_ms_median": 125.0,
-      "timing_ms_min": 1186,
-      "timing_ms_median": 1425,
-      "timing_ms_max": 1829,
-      "daemon_process_ms_per_call": 1849.4,
-      "daemon_process_ms_per_call_raw": 2790.6,
-      "response_bytes_median": 3233,
-      "timeout_ms": 3658,
-      "cost_class": "over-bar"
+      "caller_process_ms_min": 0.62,
+      "caller_process_ms_median": 1.76,
+      "timing_ms_min": 12626,
+      "timing_ms_median": 14803,
+      "timing_ms_max": 16980,
+      "timing_ms_samples": 2,
+      "wall_ms_min": 8190,
+      "wall_ms_median": 21632,
+      "wall_ms_max": 38418,
+      "daemon_process_ms_per_call": 13110.0,
+      "daemon_process_ms_per_call_raw": 13110.0,
+      "response_bytes_median": 4581,
+      "timeout_ms": 33960,
+      "cost_class": "over-bar",
+      "note": "macOS; ok replies only. About half of the calls answered verdict timeout after 26-37 s instead."
     },
     "project_staleness_check": {
       "samples": 5,
@@ -85,18 +109,18 @@
   "needs": {
     "system-map": {
       "covered": true,
-      "door": "project_architecture_graph",
+      "door": "project_structure_map",
       "calls_per_run": 1,
-      "fields": ["data.systems[].name", "data.unmapped.file_count", "data.unmapped.share", "data.coupling_bands"],
-      "reason": "names only: data.systems[] entries carry {name} and no file_count or line_count in the answer for this repo; the system names are rag's top-level-directory set (11), not the atlas's"
+      "fields": ["data.systems[].name", "data.systems[].file_count", "data.systems[].line_count", "data.limits"],
+      "reason": "one call over the atlas mapping, shared with edges and last-touch. line_count is a sum of symbol line spans. A shortened reply holds names only and leaves this need uncovered (door-reply-shortened), which is what every sample on this repo returned"
     },
     "edges": {
       "covered": true,
-      "door": "project_architecture_graph",
+      "door": "project_structure_map",
       "calls_per_run": 1,
       "fetch": true,
-      "fields": ["data.edges[].from_system", "data.edges[].to_system", "data.edges[].weight", "data.fan_in", "data.boundary_citations[].source_file", "data.limits"],
-      "reason": "static module-level imports only (data.limits.excludes); same single call as system-map, sent with the `repo` argument so it does not depend on the daemon's cwd binding. fetch:true opts the one graph call into structure.fetch on the caller's own process cost (caller_process_ms_median); the door's daemon cost_class stays over-bar and removing this flag returns edges to door-over-bar"
+      "fields": ["data.edges[].from_system", "data.edges[].to_system", "data.edges[].weight", "data.limits"],
+      "reason": "static module-level imports only (data.limits.excludes); same single call as system-map, sent with project_root so it does not depend on the daemon's cwd binding. fetch:true opts the one structure-map call into structure.fetch on the caller's own process cost (caller_process_ms_median); the door's daemon cost_class stays over-bar and removing this flag returns system-map, edges and last-touch to door-over-bar"
     },
     "file-index": {
       "covered": true,
@@ -113,22 +137,24 @@
       "reason": "one call per atlas page (23 system pages and 4 top-level pages); resolution is target_missing | unresolved | ambiguous | resolved, so a dead path is target_missing or unresolved; the answer names no last-touching commit"
     },
     "last-touch": {
-      "covered": false,
-      "door": null,
-      "calls_per_run": 0,
-      "fields": [],
-      "reason": "no door returns the last commit that touched a path"
+      "covered": true,
+      "door": "project_structure_map",
+      "calls_per_run": 1,
+      "fields": ["data.files[].path", "data.files[].last_touch.sha", "data.files[].last_touch.committed_at", "data.index_commit", "data.last_touch_unavailable"],
+      "reason": "same single call as system-map; data.index_commit is the last-touch scan's HEAD, never the index build commit. A shortened reply holds paths only and leaves this need uncovered (door-reply-shortened)"
     }
   },
   "system_set": {
     "result": "disagrees",
-    "rag_only": [".coordinator-local", ".github", "bin", "conftest", "coordinator", "coordinator_core", "docs", "drive_root_write_guard", "scripts", "state", "tasks"],
-    "atlas_only": ["assemblers", "benchmarks", "cartography", "ceremony-ops", "contract-schemas", "distill", "docgen", "emit-engine", "engine-runtime", "fleet-drift-detection", "fleet-ops", "guards", "hooks", "install-node", "install-substrate", "invocation-substrate", "operator-cli", "ops-flat", "percolate", "publish-scrub", "session-ops", "support-libraries", "worklife-ops"],
-    "unmapped_share": 0.7765095867706332,
-    "accepts_caller_mapping": false
+    "comparison": "atlas mapping sent to project_structure_map: 39 mapped systems, 44 system entries in the reply; the extra ones are the door's own buckets and structure.fetch drops them. The shortened reply's names were not captured, so atlas_only and unmapped_share are not measured.",
+    "rag_only": null,
+    "atlas_only": null,
+    "unmapped_share": null,
+    "accepts_caller_mapping": true
   },
   "index_currency": {
     "stated": true,
+    "fetch": true,
     "door": "example_retrieval_repo_show_index",
     "field": "data.refs.l2.branches[].git_sha",
     "per_layer": {
@@ -140,7 +166,7 @@
         "value_seen": "2aa2bbd6a743ffffd09c70d9a6a95fb776a8e2c7",
         "branch_key_seen": "work/machine-a/2026-10-04+dirty",
         "branch_key_matches_live_branch": false,
-        "note": "stamps are keyed by branch name with a +dirty suffix; the live branch is work/machine-a/2026-10-04to12, so no stamp is keyed to it. Stamp date 2026-10-06T05:04:46+01:00 agrees with the structural index age the graph envelope reports (provenance.index_age_seconds.project_structural_index = 552039 at the first call)."
+        "note": "stamps are keyed by branch name with a +dirty suffix, one row per (branch, sha) ordered by symbol count, capped at 20. Re-sampled 2026-12-22 on macOS: every ok reply carried the list, several rows keyed to the live branch; a reply served from cache was marked stale (age about 1500 s) and held no row for that branch. The fields above this note are the earlier sample."
       },
       "project_staleness_check": {
         "field": "data.layer_refs.l2.stamped_sha",
@@ -166,5 +192,5 @@
     "process_ms": 356.25
   },
   "verdict": "viable",
-  "uncovered": ["last-touch"]
+  "uncovered": []
 }

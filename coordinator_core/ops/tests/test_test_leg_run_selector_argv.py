@@ -62,7 +62,7 @@ def test_the_runner_runs_file_and_node_id_targets_positionally(tmp_path):
     ids = tmp_path / "ids.txt"
     ids.write_text(f"{test_file}\n{test_file}::test_a\n", encoding="utf-8")
     proc = subprocess.run([sys.executable, "-c", tlr._IDS_RUNNER, str(ids), "-p", "no:cacheprovider", "-q",
-                           "--rootdir", str(tmp_path)], capture_output=True, text=True, cwd=tmp_path)
+                           "--rootdir", str(tmp_path)], capture_output=True, text=True, cwd=tmp_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "passed" in proc.stdout
 

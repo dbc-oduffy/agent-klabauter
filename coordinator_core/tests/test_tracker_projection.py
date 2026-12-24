@@ -51,6 +51,7 @@ import json
 import threading
 
 from coordinator_core import tracker_entities, tracker_store
+from coordinator_core.testing import git_setup
 from coordinator_core import tracker_transitions as tt
 from coordinator_core.tracker_entities import (
     CLOSURE_FIDELITY_VALUES,
@@ -99,7 +100,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_halt_records_kept_work import
     _git,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -34,7 +35,7 @@ def test_landed_marker_carries_envelope_and_kept_pointer(repo, call):
 
     out = call(repo, _halted(_envelope()))
 
-    assert out["committed"] is True, out
+    records_commit_sha(out)
     action = _landed_marker(repo)["next_action"]
     assert halt_refire.is_refire_next_action(action)
     assert action["resume"]["stage"] == {"kept": KEPT_POINTER, "chunks": ["C1"], "plan_gate": False}
@@ -54,5 +55,5 @@ def test_legacy_string_next_action_is_omitted_from_landed_marker(repo, call):
 
     out = call(repo, _halted("fix the file"))
 
-    assert out["committed"] is True, out
+    records_commit_sha(out)
     assert "next_action" not in _landed_marker(repo)

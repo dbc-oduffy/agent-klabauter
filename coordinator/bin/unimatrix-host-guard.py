@@ -38,6 +38,10 @@ import threading
 import time
 from pathlib import Path
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
+
 HOOK = "unimatrix-host-guard"
 NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}, "muse": {}, "mistral": {}}
 NEUTRAL_UNKNOWN = "neutral-unknown"
@@ -339,7 +343,7 @@ def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_ro
             "reason": "WARNING: Klabauter guard DEGRADED (%s); %s; proceeding open" % (cause, note)}, "degraded"
 
 
-def _run_shim(host, stdin_text, engine_root, box) -> None:
+def _run_shim(host: str, stdin_text: str, engine_root: str | None, box: dict[str, Any]) -> None:
     """Worker body. Stamps box["phase"] (thread_start, import, run, done) and box["marks"] (perf_counter at
     thread start, import done, run done) and binds box["steps"] as the shim's step record, so a timeout row can
     name where the wall went."""
@@ -375,7 +379,7 @@ def _run_shim(host, stdin_text, engine_root, box) -> None:
         box["detail"] = _exc_detail(exc)
 
 
-def _timeout_detail(box, t0, now) -> dict:
+def _timeout_detail(box: dict[str, Any], t0: float, now: float) -> dict:
     """Timeout-row detail: `phase` the worker was in at expiry (thread_start when it never ran) and the ms spent
     reaching each mark, measured from `t0` (worker.start); a phase still open is measured up to `now`. With a
     step record, also `running`, `running_ms` and `steps`."""

@@ -13,11 +13,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
-from coordinator_core.ops.dispatch_emit import land_run, peer_hunk_gate, run_token
+from coordinator_core.ops.dispatch_emit import land_run, live_run_writes, own_edit_journal, peer_hunk_gate, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import shared_path_landing
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
+from coordinator_core.ops.dispatch_emit.ask_contract import (
+    ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT, ManifestRow, StageManifest, record_dir,
+)
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
@@ -28,10 +31,18 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 SELF = "5e1f0000-0000-4000-8000-0000000000c3"
 SENIOR_SESSION = "5e1f0000-0000-4000-8000-0000000000c4"  # a landing session is never its own holder (test_replay_preg4_halted_claims_successor_lands)
-SENIOR = "ask-20261024T100000-aaaaaa"
-JUNIOR = "ask-20261024T100001-bbbbbb"
-SOLO = "ask-20261024T100002-cccccc"
+
+
+def _run_id(seconds_ago: int, tag: str) -> str:
+    # trap: a run whose id is dated long ago reads as over, and an ended run's records claim no line
+    return f"ask-{time.strftime('%Y%m%dT%H%M%S', time.gmtime(time.time() - seconds_ago))}-{tag}"
+
+
+SENIOR = _run_id(62, "aaaaaa")
+JUNIOR = _run_id(61, "bbbbbb")
+SOLO = _run_id(60, "cccccc")
 SIZING = "state/sizings/20260101-a.yaml"
+JUNIOR_SIZING = "state/sizings/20260101-b.yaml"
 F = "pkg/shared.py"
 T = "tests/test_junior.py"
 REVIEWED = reviewed()
@@ -40,8 +51,9 @@ DLV = "dlv-alpha-aaaaaa"
 PLAN = "docs/plans/p.md"
 NODE = "tests/test_a.py::test_x"
 CLOSED: list = []
-BASE = "base = 0\n"
-BOTH_HUNKS = "base = 0\nsenior = 1\njunior = 1\n"
+BASE = "base = 0\nkeep = 0\nlast = 0\n"
+SENIOR_ONLY = "base = 0\nsenior = 1\nkeep = 0\nlast = 0\n"
+BOTH_HUNKS = SENIOR_ONLY + "junior = 1\n"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -115,19 +127,24 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def _declare_run(root: Path, run_id: str, paths: tuple, session: str = SELF) -> str:
+def _declare_run(root: Path, run_id: str, paths: tuple, session: str = SELF, sizing: str = SIZING) -> str:
     """A live ledger-bearing ask run of ``session`` declaring ``paths`` in one chunk; returns its minted run token."""
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=paths),), deliverable_id=DLV, plan_path=PLAN)
     _write(root, f"{RUN_DIR_ROOT}/{run_id}/commit-request.txt", render_marker(request) + "\n")
     manifest = StageManifest(
-        run_dir=f"{RUN_DIR_ROOT}/{run_id}", rows=(), review_declared_paths=(),
+        run_dir=f"{RECORD_DIR_ROOT}/{run_id}", rows=(ManifestRow(
+            id="C1", agent_type="x", model="m", brief_path="b", writes=paths, wave=0, register_rows=("R1",),
+        ),), review_declared_paths=(),
         marker_path=f"{RUN_DIR_ROOT}/{run_id}/commit-request.txt",
     )
-    _write(root, f"{RUN_DIR_ROOT}/{run_id}/manifest.json", json.dumps(manifest.to_json()))
-    _write(root, f"{run_id}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{run_id}/manifest.json\n")
+    staged = {**manifest.to_json(), "head_sha": _head(root)}
+    _write(root, f"{RECORD_DIR_ROOT}/{run_id}/manifest.json", json.dumps(staged))
+    _write(root, f"{run_id}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RECORD_DIR_ROOT}/{run_id}/manifest.json\n")
     rl.start(root, run_id, all_of_pm_ask=False)
-    rl.bind(root, run_id, SIZING)
-    return run_token.mint(root, run_id, f"{run_id}.mjs", session_id=session)
+    rl.bind(root, run_id, sizing)
+    token = run_token.mint(root, run_id, f"{run_id}.mjs", session_id=session)
+    live_run_writes.index_stage(root, run_id, staged)
+    return token
 
 
 def _land(root: Path, run_id: str, token: str, **extra) -> dict:
@@ -142,8 +159,9 @@ def _head(root: Path) -> str:
     return _git(root, "rev-parse", "HEAD").strip()
 
 
-def _tree(root: Path, rev: str = "HEAD") -> set:
-    return set(_git(root, "show", "--name-only", "--format=", rev).split())
+def _landed_since(root: Path, base: str) -> set:
+    """Paths the commits after ``base`` changed; the run's own record may follow its product in a commit of its own."""
+    return set(_git(root, "diff", "--name-only", base, "HEAD").split())
 
 
 def _dirty(root: Path) -> set:
@@ -155,8 +173,14 @@ def siblings(repo):
     """SENIOR then JUNIOR, minted in that order, both declaring F; JUNIOR also T. F carries both hunks."""
     senior_token = _declare_run(repo, SENIOR, (F,), session=SENIOR_SESSION)
     time.sleep(0.05)
-    junior_token = _declare_run(repo, JUNIOR, (F, T))
+    # trap: two runs of one sizing are a run and its refire, and a refire is never held by its predecessor
+    _write(repo, JUNIOR_SIZING, (repo / SIZING).read_text(encoding="utf-8"))
+    junior_token = _declare_run(repo, JUNIOR, (F, T), sizing=JUNIOR_SIZING)
+    # trap: each anchored on its own line of HEAD, so either hunk replays without the other
+    own_edit_journal.append(record_dir(repo, SENIOR), F, "edit", "base = 0\n", "base = 0\nsenior = 1\n")
+    own_edit_journal.append(record_dir(repo, JUNIOR), F, "edit", "last = 0\n", "last = 0\njunior = 1\n")
     _author(repo, F, BOTH_HUNKS)
+    journaled_write(repo, JUNIOR, T, "def test_junior():\n    assert True\n")
     _author(repo, T, "def test_junior():\n    assert True\n")
     return repo, senior_token, junior_token
 
@@ -171,21 +195,23 @@ def test_the_junior_is_refused_while_the_senior_holds_the_shared_path(siblings):
     assert out.get("committed") is not True
     assert F in out["error"] and f"held by {SENIOR}" in out["error"], out
     assert out["peer_held_left"] == [{"path": F, "sessions": [SENIOR_SESSION]}], out
-    assert _head(repo) == head
+    assert not {F, T} & _landed_since(repo, head), "neither the product nor its test"
     assert T in _dirty(repo) and F in _dirty(repo)
     assert run_token.admits(repo, JUNIOR, junior_token, f"{JUNIOR}.mjs")
     assert not CLOSED
 
 
-def test_the_senior_lands_the_shared_file_whole_past_the_junior_declaration(siblings):
+def test_the_senior_lands_its_own_line_of_the_shared_file_past_the_junior_declaration(siblings):
     repo, senior_token, junior_token = siblings
 
+    head = _head(repo)
     out = _land(repo, SENIOR, senior_token)
 
     assert out["committed"] is True, out
     assert out.get("refused") != peer_hunk_gate.PEER_HUNKS_CO_DECLARED, out
-    assert F in _tree(repo)
-    assert _git(repo, "show", f"HEAD:{F}") == BOTH_HUNKS
+    assert F in _landed_since(repo, head)
+    assert _git(repo, "show", f"HEAD:{F}") == SENIOR_ONLY
+    assert F in _dirty(repo), "the junior's line stays in the tree"
     assert T in _dirty(repo)
     assert CLOSED and CLOSED[-1].get("ledger_met")
 
@@ -196,11 +222,12 @@ def test_the_junior_refire_after_the_senior_landed_lands_its_rows_with_the_ledge
     assert refused.get("refused") == shared_path_landing.SHARED_PATH_SIBLING_HELD, refused
     assert _land(repo, SENIOR, senior_token)["committed"] is True
 
+    head = _head(repo)
     out = _land(repo, JUNIOR, junior_token)
 
     assert out["committed"] is True, out
     assert out.get("refused") is None, out
-    assert T in _tree(repo)
+    assert T in _landed_since(repo, head)
     assert _git(repo, "show", f"HEAD:{F}") == BOTH_HUNKS
     assert F not in {p for ps in (out.get("stranded") or {}).values() for p in ps}
     assert F not in _dirty(repo) and T not in _dirty(repo)
@@ -211,13 +238,16 @@ def test_the_junior_refire_after_the_senior_landed_lands_its_rows_with_the_ledge
 
 def test_a_ledger_landing_whose_only_product_path_is_withheld_is_not_landed(repo):
     token = _declare_run(repo, SOLO, (F, T))
+    journaled_write(repo, SOLO, F, BOTH_HUNKS)
     _author(repo, F, BOTH_HUNKS)
+    journaled_write(repo, SOLO, T, "def test_solo():\n    assert True\n")
     _author(repo, T, "def test_solo():\n    assert True\n")
 
+    head = _head(repo)
     out = _land(repo, SOLO, token, withhold_paths=[{"path": F, "reason": "em keeps it"}])
 
     assert out.get("committed") is not True and out["refused"] == "land-not-landed", out
     assert f"unlanded: {F}" in out["error"], out
-    assert T in _tree(repo) and F not in _tree(repo)
+    assert T in _landed_since(repo, head) and F not in _landed_since(repo, head)
     assert F in _dirty(repo)
     assert not any(c.get("ledger_met") for c in CLOSED)

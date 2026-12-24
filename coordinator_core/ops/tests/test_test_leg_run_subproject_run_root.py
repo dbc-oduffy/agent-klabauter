@@ -8,7 +8,9 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 SUB = "naked-vs-coordinator"
 RUN = "run-subproject-root"
@@ -24,11 +26,11 @@ def _write(path: Path, text: str) -> None:
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    init_repo_from_template(repo)
     _write(repo / SUB / "pyproject.toml", "[tool.pytest.ini_options]\n")
     _write(repo / SUB / TARGET, "def test_live_cell():\n    assert True\n")
-    subprocess.run([*GIT, "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True)
+    git_setup.run([*GIT, "-C", str(repo), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "-C", str(repo), "commit", "-qm", "seed"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return repo
 
 

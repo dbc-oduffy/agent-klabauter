@@ -12,6 +12,7 @@ from coordinator_core.ops.cutover_gate import (
     CutoverSchemaResolutionError,
     resolve_cutover_schema,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -27,7 +28,7 @@ _SCHEMA_BODY = {
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

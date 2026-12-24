@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 import subprocess
 from pathlib import Path
@@ -12,16 +13,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core.ops import review_stamp as rs
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+from coordinator_core.ops.plan_tasks_mutate import EM_DISCHARGE_KEY, evidence_sidecar_path
 from coordinator_core.ops.dispatch_emit.verdict_supersession import (
     criterion_at_current_bytes,
     latest_criterion_record,
     review_image,
 )
 from coordinator_core.ops.review_mint.execute_review import _prompt_literal
-from coordinator_core.ops.tests.test_rejudge_hand_worked_plan import _FLAGS, _case_one
+from coordinator_core.ops.tests.test_rejudge_hand_worked_plan import _FLAGS, _case_one, js_object_after
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -31,6 +34,11 @@ _KEYS = {"agent_type", "model", "prompt", "schema", "ident"}
 def _bound_literal(prompt: str) -> str:
     """The prompt's literal as the delivered script writes it, without its closing quote (a suffix may follow)."""
     return bind_script_literals(_prompt_literal(prompt))[:-1]
+
+
+def _result_var(script: str, phase: str) -> str:
+    """The name delivery gave the variable holding the result of ``phase``'s agent call."""
+    return re.search(rf"phase\('{phase}'\);\s*const (\w+)\s*=\s*await agent\(", script)[1]
 
 
 def _brief(repo: Path, plan: Path, capsys) -> dict:
@@ -57,9 +65,10 @@ def test_brief_prompt_schema_and_ident_match_the_workflow_script(tmp_path, capsy
     rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
     script = out.read_text(encoding="utf-8")
     assert _bound_literal(brief["prompt"]) in script
-    assert json.dumps(brief["schema"], sort_keys=True) in script
-    assert json.dumps(brief["ident"], sort_keys=True) in script
-    assert brief["agent_type"] in script
+    agent_type = f"agentType: '{brief['agent_type']}'"
+    assert agent_type in script
+    assert js_object_after(script, "schema:", script.index(agent_type)) == brief["schema"]
+    assert js_object_after(script, "reverify_delivery:") == brief["ident"]
 
 
 def test_as_agent_brief_without_rejudge_is_refused_in_one_line(tmp_path, capsys):
@@ -206,7 +215,7 @@ def test_pytest_prime_runs_test_runner_phase_before_the_judge_phase(tmp_path):
     assert runner < script.index("agentType: 'coordinator:test-runner'") < judge
     assert script.count("agent(") == 2
     assert _PYTEST_CMD in script
-    assert 'JSON.stringify(_prime)' in script
+    assert f"JSON.stringify({_result_var(script, 'Prime pytest run')})" in script
     assert "never run pytest yourself" in script
 
 
@@ -214,10 +223,12 @@ def test_pytest_prime_judge_prompt_receives_the_runner_output(tmp_path):
     repo, plan = _case_one(tmp_path)
     _with_prime(repo, plan, f"`{_PYTEST_CMD}` passes.")
     script = _emit(repo, plan)
-    suffix = 'prime pytest run: " + JSON.stringify(_prime)'
+    prime, judge = _result_var(script, "Prime pytest run"), _result_var(script, "Criterion judge")
+    suffix = f'prime pytest run: " + JSON.stringify({prime})'
     assert suffix in script
-    assert script.index("const _prime = await") < script.index("const _judge = await")
-    assert script.index("const _judge = await") < script.index(suffix)
+    judge_call = script.index(f"const {judge} = await agent(")
+    assert script.index(f"const {prime} = await agent(") < judge_call < script.index(suffix)
+    assert script.index(suffix) < script.index("agentType: 'coordinator:exit-criterion-judge'")
 
 
 def test_non_pytest_prime_keeps_the_judge_only_script(tmp_path):
@@ -226,7 +237,7 @@ def test_non_pytest_prime_keeps_the_judge_only_script(tmp_path):
     script = _emit(repo, plan)
     assert script.count("agent(") == 1
     assert "coordinator:test-runner" not in script
-    assert "const _prime" not in script
+    assert "Prime pytest run" not in script
 
 
 def test_brief_for_a_pytest_prime_carries_the_same_runner_step(tmp_path, capsys):
@@ -265,3 +276,42 @@ def test_falsifier_how_naming_pytest_is_the_prime_command(tmp_path):
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
     subprocess.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
     assert rd._prime_pytest_commands(str(plan), repo) == [_PYTEST_CMD]
+
+
+def _with_open_em_row(plan: Path, *, discharged: bool) -> None:
+    row = (
+        "- id: C3\n  title: Row C3\n  change_kind: code-edit\n  surface: C3.py\n"
+        "  em_run: true\n  deferred: false\n  disposition: open\n  body: |\n    Row C3.\n"
+    )
+    text = plan.read_text(encoding="utf-8")
+    head, fence, tail = text.rpartition("```")
+    plan.write_text(head + row + fence + tail, encoding="utf-8")
+    if discharged:
+        entry = {"recorded_at": "2026-10-13T00:00:00Z", "evidence": "ran it", "commit": "a" * 40}
+        evidence_sidecar_path(plan).write_text(yaml.safe_dump({EM_DISCHARGE_KEY: {"C3": entry}}), encoding="utf-8")
+
+
+def test_an_em_discharged_open_row_is_briefed_recorded_and_stamped(tmp_path, capsys):
+    repo, plan = _case_one(tmp_path)
+    _with_open_em_row(plan, discharged=True)
+    brief = _brief(repo, plan, capsys)
+    assert rd.main([
+        "record", "--judge-json", json.dumps(_judged()), "--ident", json.dumps(brief),
+        "--repo-root", str(repo),
+    ]) == 0
+    sidecar = evidence_sidecar_path(plan)
+    discharge = sidecar.read_bytes()
+    sidecar.unlink()
+    with pytest.raises(rs.MintRefusal, match="spine rows not coded: C3"):
+        rs.mint(plan, repo, build_test_path=None)
+    sidecar.write_bytes(discharge)
+    assert rs.mint(plan, repo, build_test_path=None)["criterion"]["status"] == "met"
+
+
+def test_an_open_row_without_a_discharge_still_refuses(tmp_path, capsys):
+    repo, plan = _case_one(tmp_path)
+    _with_open_em_row(plan, discharged=False)
+    rc = cli_module.main(["--repo-root", str(repo), "--plan", str(plan), "--rejudge", "--as-agent-brief"])
+    captured = capsys.readouterr()
+    assert rc != cli_module.EXIT_OK
+    assert "has rows not coded: C3" in captured.err

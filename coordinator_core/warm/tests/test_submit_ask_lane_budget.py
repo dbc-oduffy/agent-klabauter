@@ -15,17 +15,15 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import submit_engine_ask
-from coordinator_core import _engine_landing
 from coordinator_core.warm import server, telemetry
 
 _SLOW_SECS = 0.6
 
 
 @pytest.fixture(autouse=True)
-def _tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The context's `engine_root` is a tmp dir, never the tree this process imported: without this a stamped checkout
-    answers every frame with the engine-moved skew and exits the process."""
-    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
+def _engine_tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A temporary `engine_root` reads as a swapped engine tree, which evicts and `os._exit`s this process."""
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
 
 
 class _VersionState:

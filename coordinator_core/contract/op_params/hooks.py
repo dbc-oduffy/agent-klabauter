@@ -43,6 +43,7 @@ _OPS = (
     "hooks.guard_doctrine_changelog_prose",
     "hooks.guard_doctrine_surface_ratio",
     "hooks.guard_editor_python_direct",
+    "hooks.guard_engine_corpus_only",
     "hooks.guard_family_stage_prompt_preamble",
     "hooks.guard_git_merge_dirty_tree",
     "hooks.guard_handoff_summary_cap_on_write",

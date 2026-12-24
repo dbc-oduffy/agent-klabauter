@@ -797,11 +797,16 @@ def _write_register(root: Path, plan_path: str, inline_review: object, sha: str)
               if isinstance(r, dict) and r.get(rr.JUDGE_CLAIM, rr.CLAIM_THIS_PLAN) == rr.CLAIM_THIS_PLAN]
     if not judged:
         return {}
-    from coordinator_core.ops.dispatch_emit.register_gate import register_target
+    from coordinator_core.ops.dispatch_emit.register_gate import (
+        landing_verdict_source,
+        register_target,
+        verdict_evidence,
+    )
 
     sizing_rel, claimed, _own, _pins = register_target(root, plan_path)
     if sizing_rel is None:
         return {}
+    judged = verdict_evidence(root, plan_path, judged, landing_verdict_source(sha))
     from datetime import datetime, timezone
 
     from coordinator_core.frontmatter.schema_validate import format_validation_errors, validate_frontmatter

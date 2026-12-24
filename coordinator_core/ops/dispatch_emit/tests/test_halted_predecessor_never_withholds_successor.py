@@ -91,7 +91,8 @@ def test_a_sibling_of_another_sizing_named_by_the_co_declared_hold_still_withhol
 
     out = _land(repo, hand_commit=False)
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert out["halt_commit"]["committed"] is True and CODE in out["unlanded_paths"], out
     assert (out.get("withheld") or {}).get(CODE) == f"withheld by {sibling}", out
     assert CODE not in _git(repo, "show", "--name-only", "--format=", "HEAD").split(), out
 

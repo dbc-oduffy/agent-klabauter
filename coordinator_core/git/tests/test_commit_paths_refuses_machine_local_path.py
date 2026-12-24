@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import CommitRefused
 from pathlib import Path
 
@@ -15,7 +16,7 @@ _SHARE = ".coordinator-local/subagent-share/r.md"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout.strip()
 

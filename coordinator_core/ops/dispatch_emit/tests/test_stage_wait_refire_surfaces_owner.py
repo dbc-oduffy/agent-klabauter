@@ -43,7 +43,7 @@ def test_a_spooled_refire_sends_exactly_the_existing_resume_notice(repo, wakes) 
     run_token._wake_stage_waiters(repo, "b1")
     assert len(spool.list_pending(str(repo))) == 1
     assert [target for target, _ in wakes] == ["s1"]
-    assert "resumed by the engine" in wakes[0][1]["line"]
+    assert "woken by the engine" in wakes[0][1]["line"] and "not started" in wakes[0][1]["line"]
     assert "retry_notice" not in stage_wait.read(repo, "waiter")
 
 

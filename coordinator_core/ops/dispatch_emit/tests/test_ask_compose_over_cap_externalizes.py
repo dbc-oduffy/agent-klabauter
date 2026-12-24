@@ -55,7 +55,8 @@ def _compose_shape(staged_out: dict | None) -> str:
 
 
 def _bytes(script: str) -> int:
-    return len(script.encode("utf-8"))
+    """The script's size as the cap measures it: its delivered form."""
+    return len(ask_compose.deliver_script(script).encode("utf-8"))
 
 
 def _pointer_paths(script: str) -> list[str]:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -20,7 +21,7 @@ PLAN = "state/mise-inventory/run.spine.md"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -87,9 +88,13 @@ def test_checkpoint_staging_the_caller_update_lands(repo):
     assert result["committed"] is True, result
 
 
-def test_non_checkpoint_commit_is_not_symbol_checked(repo):
+def test_non_checkpoint_commit_is_not_symbol_checked(repo, monkeypatch):
     _remove_symbol(repo)
+    calls: list = []
+    monkeypatch.setattr(commit_v2, "_checkpoint_symbol_refusal", lambda *a, **k: calls.append(a))
 
     result = _call(repo, {"paths": ["pkg/held.py"], "message": "plain"})
 
-    assert result["committed"] is True, result
+    assert calls == []
+    # The every-commit import-closure gate is what refuses the outside caller here.
+    assert result["committed"] is False and result["error"].startswith("import_closure_gate:"), result

@@ -158,7 +158,7 @@ def write_deferral(root: RepoRoot, run_id: str, params: dict) -> Path:
 #: `<engine_record_dir>/halt-deferrals/<root key>/<run_id>`: one empty pointer per deferral record of a checkout, written
 #: before the record and removed after it. Legal reader states: pointer and record, or a pointer alone (skipped); never a
 #: record alone. `.adopted` marks a checkout whose pre-pointer records were found by one scan of its record root.
-HALT_DEFERRALS_DIR = "halt-deferrals"
+_DEFERRALS_DIR_NAME = "halt-deferrals"
 ADOPTED_NAME = ".adopted"
 
 
@@ -174,7 +174,7 @@ def _pointer_dir(root: RepoRoot) -> Optional[Path]:
         return None
     if home is None:
         return None
-    return home / HALT_DEFERRALS_DIR / hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return home / _DEFERRALS_DIR_NAME / hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
 
 
 def _adopt(root: RepoRoot, pointers: Path) -> bool:

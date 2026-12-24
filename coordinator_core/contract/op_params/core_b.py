@@ -41,7 +41,7 @@ PARAMS: Dict[str, frozenset[str]] = {
     ),
     "percolate.build_token_index": _keys("root"),
     "percolate.run": _keys(
-        "dest_prefix effective_source_count liveness_root phase rename_manifest scope source_root "
+        "dest_prefix effective_source_count liveness_root phase removed_rels rename_manifest scope source_root "
         "store_path target target_name target_root written_paths"
     ),
     "plugin_health.sentinel": _keys("arg mode"),

@@ -576,16 +576,16 @@ def test_dispatch_emit_inventory_path_emits_prompts_leading_with_precedence_clau
     assert result["ok"] is True
     script = output_path.read_text(encoding="utf-8")
 
-    # The emitted script carries the clause once, in the `_shared[0]` template
-    # literal (backtick-escaped), and every row's executor prompt is composed as
+    # The emitted script carries the clause once, in entry 0 of the prompt-head table
+    # (`_shared`, renamed on delivery), a template literal (backtick-escaped), and every row's executor prompt is composed as
     # `_shared[0] + 'Execute <id>: ...'`, so each resolved leg prompt leads with it.
-    shared_match = re.search(r"const _shared = \[\s*`((?:\\.|[^`\\])*)`", script)
-    assert shared_match is not None, "emitted script has no _shared prompt-head table"
-    shared_head = re.sub(r"\\(.)", r"\1", shared_match.group(1))
+    shared_match = re.search(r"const (\w+) = \[\s*`((?:\\.|[^`\\])*)`", script)
+    assert shared_match is not None, "emitted script has no prompt-head table"
+    shared_head = re.sub(r"\\(.)", r"\1", shared_match.group(2))
     assert shared_head.startswith(_BRIEF_PRECEDENCE_CLAUSE)
 
     for chunk_id in ("C1", "C2", "C3"):
-        composed = re.findall(r"_shared\[0\] \+ 'Execute " + chunk_id + ":", script)
+        composed = re.findall(re.escape(shared_match.group(1)) + r"\[0\] \+ 'Execute " + chunk_id + ":", script)
         assert len(composed) == 1, f"{chunk_id}: leg prompt is not composed from the clause-leading _shared[0]"
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import authoring_leaks
+from coordinator_core.testing import git_setup
 from coordinator_core.authoring_leaks import import_closure, leak_gate
 from coordinator_core.ops.ceremony import commit_gates
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,7 +20,7 @@ N_PY = 2
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

@@ -1,7 +1,8 @@
 """Structured per-run withhold list: product paths an EM ruled out of a run's terminal commit.
 
-Invariant: a withhold lives only in a run's record dir (beside ``notes.jsonl``) and expires when
-that dir lands with the commit that honoured it. Stdlib only; spawns no process.
+Invariant: a withhold lives only in a run's record dir (beside ``notes.jsonl``). It binds that run
+and its successors (``lineage_dirs``), never a predecessor or an unrelated run, until a release line
+or a landed ``blocker_run`` lifts it. Spawns no process.
 """
 
 from __future__ import annotations
@@ -19,6 +20,24 @@ MAX_ENTRIES = 64
 REASON_CAP = 500
 _SAFE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 _RECORD_PREFIX = Path(home_dir("", "warp")).as_posix() + "/"
+
+
+def lineage_dirs(root: Path, run_id: str) -> list[Path]:
+    """Record dirs whose withholds bind ``run_id``: predecessors oldest first, then the run's own, so
+    that in ``read`` the later run wins. An unrecorded or unreadable predecessor adds nothing."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+
+    root = Path(root)
+    own = record_dir(root, run_id)
+    earlier: list[Path] = []
+    try:
+        linked = rl._linked_runs(root, run_id, rl.read_run(own) or {}, rl._NOTE_LINKS)
+        earlier = [rl.run_dir(root, pid) for pid, rec in reversed(linked) if rec is not None]
+    except Exception:  # noqa: BLE001 -- an unreadable lineage adds no predecessor; own dirs are still read
+        earlier = []
+    scratch = root / RUN_DIR_ROOT / run_id
+    return list(dict.fromkeys([*earlier, *([scratch] if scratch != own else []), own]))
 
 
 def validate(raw: object) -> list[dict]:

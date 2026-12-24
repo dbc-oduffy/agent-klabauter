@@ -35,6 +35,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.handoff_transition as ht
 from coordinator_core.frontmatter.baton_class import kind_values_for_canonical
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
@@ -64,7 +65,7 @@ _TEST_SID = "22222222-2222-2222-2222-222222222222"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

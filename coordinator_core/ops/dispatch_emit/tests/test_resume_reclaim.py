@@ -13,6 +13,8 @@ import pytest
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr, resume_reclaim
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
 _NOW = 100000.0
 
 
@@ -57,7 +59,7 @@ def test_the_module_runs_as_a_cli(tmp_path: Path) -> None:
     _run(tmp_path, RECORD_DIR_ROOT, "run-a", "closed", {"at": 1.0, "deadline_at": 2.0, "owner": None})
     out = subprocess.run(
         [sys.executable, "-m", "coordinator_core.ops.dispatch_emit.resume_reclaim", str(tmp_path)],
-        capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        cwd=_REPO_ROOT, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout.splitlines()[-1]) == {"reclaimed": 1}

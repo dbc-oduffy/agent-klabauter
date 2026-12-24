@@ -391,7 +391,7 @@ def _holder_pid(path: Path) -> str:
         pass
     try:
         from coordinator_core import proc_read
-    except ImportError:
+    except Exception:  # noqa: BLE001 - an engine that cannot be resolved is an unknown holder
         return "unknown"
     try:
         pids = [str(p) for p in proc_read.holders(str(path), 3) if p != os.getpid()]

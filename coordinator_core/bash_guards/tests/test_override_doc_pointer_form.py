@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from coordinator_core._settings_home import settings_home_basename
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.bash_guards._override_doc import (
     OVERRIDE_KEYS_DOC,
     OVERRIDE_KEYS_DOC_DISPLAY,
@@ -38,7 +38,7 @@ from pathlib import Path
 #: Mirrors the disposition probe's own criterion set — any one of these
 #: appearing in a guard MESSAGE a session working in an unrelated repo would
 #: see is the exact defect this plan closes.
-_CRITERION_MARKERS = ("agent-klabauter", "agent-klabauter", "DoE-claude", "content-engine")
+_CRITERION_MARKERS = ("agent-klabauter", "agent-klabauter", "coordinator-content-repo", "content-engine")
 
 
 def test_display_form_names_no_repo() -> None:
@@ -50,7 +50,7 @@ def test_display_form_names_no_repo() -> None:
 
 
 def test_display_form_is_settings_root_literal() -> None:
-    assert OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/" + settings_home_basename() + "/")
+    assert OVERRIDE_KEYS_DOC_DISPLAY.startswith(("~/" + SETTINGS_DIR_NAME + "/", "~/" + LEGACY_SETTINGS_DIR_NAME + "/"))
     assert OVERRIDE_KEYS_DOC_DISPLAY.endswith("guard-override-keys.md")
 
 

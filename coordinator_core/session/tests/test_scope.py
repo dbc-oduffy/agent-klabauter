@@ -38,6 +38,7 @@ Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c0929
 from __future__ import annotations
 
 from coordinator_core.tests.git_seed import seeded_repo
+from coordinator_core.testing import git_setup
 import json
 import os
 import re
@@ -429,8 +430,8 @@ class TestTouchNormalization:
         repo = _make_repo(tmp_path)
         target = repo / "café.md"
         target.write_text("y", encoding="utf-8")
-        subprocess.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-m", "add non-ascii file"], cwd=str(repo), check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -807,8 +808,8 @@ class TestFastArmGuardClausesPinned:
         repo = _make_repo(tmp_path)
         target = repo / "café.md"
         target.write_text("y", encoding="utf-8")
-        subprocess.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-m", "add non-ascii file"], cwd=str(repo), check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -840,8 +841,8 @@ class TestFastArmGuardClausesPinned:
         real_dir = repo / "actual"
         real_dir.mkdir()
         (real_dir / "foo.py").write_text("y")
-        subprocess.run(["git", "add", "actual/foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "actual/foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-m", "add actual/foo.py"], cwd=str(repo), check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -883,8 +884,8 @@ class TestFastArmGuardClausesPinned:
         repo = _make_repo(tmp_path)
         (repo / "src").mkdir()
         (repo / "src" / "a.py").write_text("y")
-        subprocess.run(["git", "add", "src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-m", "add src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-m", "add src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
         target = repo / "src"
 
         candidate, _exc = scope._relpath_candidate(str(target), str(repo))
@@ -914,8 +915,8 @@ class TestFastArmGuardClausesPinned:
         repo = _make_repo(tmp_path)
         (repo / "d").mkdir()
         (repo / "d" / "a.txt").write_text("y")
-        subprocess.run(["git", "add", "d/a.txt"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-m", "add d/a.txt"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "d/a.txt"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-m", "add d/a.txt"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
         target = repo / "d"
 
         assert scope.normalize_touch_path(str(target), cwd=str(repo)) is None
@@ -1134,8 +1135,8 @@ class TestNormalizeTouchPathDifferential:
         repo = _make_repo(tmp_path)
         (repo / "src").mkdir()
         (repo / "src" / "a.py").write_text("y")
-        subprocess.run(["git", "add", "src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-m", "add src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-m", "add src/a.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
         target = repo / "src"
         old = pre_c1_scope.normalize_touch_path(str(target), cwd=str(repo), root=str(repo))
         new = scope.normalize_touch_path(str(target), cwd=str(repo), root=str(repo))
@@ -1146,8 +1147,8 @@ class TestNormalizeTouchPathDifferential:
         repo = _make_repo(tmp_path)
         target = repo / "café.md"
         target.write_text("y", encoding="utf-8")
-        subprocess.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "café.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-m", "add non-ascii file"], cwd=str(repo), check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -1192,8 +1193,8 @@ class TestNormalizeTouchPathDifferential:
         real_dir = repo / "actual"
         real_dir.mkdir()
         (real_dir / "foo.py").write_text("y")
-        subprocess.run(["git", "add", "actual/foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "actual/foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-m", "add actual/foo.py"], cwd=str(repo), check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -2141,7 +2142,7 @@ class TestC0AgentDirJsonlOnlyUnion:
 
         (repo / "coordinator" / "agent_dir_owned").mkdir(parents=True)
         (repo / "coordinator" / "agent_dir_owned" / "inner.py").write_text("z")
-        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
         result = scope.compute_scope("bystander", cwd=str(repo))
 
@@ -2507,8 +2508,8 @@ class TestComputeScopeLiveness:
 
         # clean.py: committed, no uncommitted content -> claim is stale.
         (repo / "clean.py").write_text("z")
-        subprocess.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add clean.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -3057,8 +3058,8 @@ class TestAttribution:
         core.init("peer", cwd=str(repo))
 
         (repo / "clean.py").write_text("z")
-        subprocess.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add clean.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4443,8 +4444,8 @@ class TestReleaseCommittedClaims:
         core.init("s-rel1", cwd=str(repo))
         (repo / "foo.py").write_text("x")
         scope.touch("s-rel1", "foo.py", cwd=str(repo))
-        subprocess.run(["git", "add", "foo.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "foo.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit foo"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4497,8 +4498,8 @@ class TestReleaseCommittedClaims:
         core.init("s-rel4", cwd=str(repo))
         (repo / "hunked.py").write_text("v1")
         scope.touch("s-rel4", "hunked.py", cwd=str(repo))
-        subprocess.run(["git", "add", "hunked.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "hunked.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "first hunk"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4529,8 +4530,8 @@ class TestReleaseCommittedClaims:
         core.init("s-rel7a", cwd=str(repo))
         (repo / "clean.py").write_text("x")
         scope.touch("s-rel7a", "clean.py", cwd=str(repo))
-        subprocess.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "clean.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit clean"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4575,8 +4576,8 @@ class TestReleaseCommittedClaims:
         core.init("s-rel8", cwd=str(repo))
         (repo / "cycle.py").write_text("v1")
         scope.touch("s-rel8", "cycle.py", cwd=str(repo))
-        subprocess.run(["git", "add", "cycle.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "cycle.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit cycle"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4617,8 +4618,8 @@ class TestReleaseCommittedClaims:
         core.init("s-rename", cwd=str(repo))
         (repo / "old_name.py").write_text("x")
         scope.touch("s-rename", "old_name.py", cwd=str(repo))
-        subprocess.run(["git", "add", "old_name.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "old_name.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit old_name"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4627,7 +4628,7 @@ class TestReleaseCommittedClaims:
             ["git", "mv", "old_name.py", "new_name.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "rename to new_name"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4661,8 +4662,8 @@ class TestReleaseCommittedClaims:
 
         (repo / "shared.py").write_text("x")
         scope.touch("s-releaser", "shared.py", cwd=str(repo))
-        subprocess.run(["git", "add", "shared.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "shared.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit shared"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4786,8 +4787,8 @@ class TestCrossDialectClaimCancellation:
 
         # Commit it so release_committed_claims sees it clean, then release
         # under the forward-slashed dialect via the real release helper.
-        subprocess.run(["git", "add", "state/x.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "state/x.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit state/x.md"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4817,8 +4818,8 @@ class TestCrossDialectClaimCancellation:
         before = claim_index.lookup(["state\\y.md"], sessions_dir=sessions_dir)
         assert before == {"state\\y.md": ["s-xd2"]}
 
-        subprocess.run(["git", "add", "state/y.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "state/y.md"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit state/y.md"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4852,8 +4853,8 @@ class TestBackslashedRelativePathspecCommitClearsClaimEndToEnd:
             "pkg/mod.py": ["s-e2e"]
         }
 
-        subprocess.run(["git", "add", "pkg/mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "pkg/mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit pkg/mod.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -4883,8 +4884,8 @@ class TestBackslashedRelativePathspecCommitClearsClaimEndToEnd:
             "pkg2/mod.py": ["s-e2e-fwd"]
         }
 
-        subprocess.run(["git", "add", "pkg2/mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "pkg2/mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", "commit pkg2/mod.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )

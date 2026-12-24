@@ -16,8 +16,10 @@ three-write requirement:
      (`refs/remotes/<remote>/<branch>`, the branch `resolve_receiver_landing`
      names), anchors it under `refs/coordinator/inbox/*` and writes a durable
      push-pending record in the SENDER's outbox — ZERO git spawns on the green
-     path, no hook from the receiver's tree ever fires (AC3). The receiver's
-     HEAD, branch refs, index and worktree are never written. The warm
+     path, no hook from the receiver's tree ever fires (AC3). This step
+     writes none of the receiver's HEAD, branch refs, index or worktree; an
+     inbox file absent from its worktree is materialized separately (see
+     Negative-spec). The warm
      engine's push-pending sweep pushes the commit (never inline) and retries
      a failed push from the record.
   2. Sender: move `.coordinator-local/memo-outbox/<topic>.md` -> `sent/`, deriving the

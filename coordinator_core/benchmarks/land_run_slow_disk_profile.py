@@ -674,6 +674,7 @@ def run_op_latency_wedged(workdir: Path, attribute: bool = False) -> Row:
 
     from coordinator_core import atomic_append, ipc
 
+    saved_env = dict(os.environ)
     declare_benchmark_origin()
     _bind_session()
     repo = workdir / "op-latency-wedged"
@@ -705,6 +706,9 @@ def run_op_latency_wedged(workdir: Path, attribute: bool = False) -> Row:
             ipc._REGISTRY.pop(NOOP_OP, None)
         else:
             ipc._REGISTRY[NOOP_OP] = saved[3]
+        for key in set(os.environ) - set(saved_env):
+            del os.environ[key]
+        os.environ.update(saved_env)
     mine = meter.for_thread(handler_thread)
     row.injected_wait_ms = mine.total_ms
     row.sync_points = {seam: round(ms, 3) for seam, ms in mine.by_seam.items()}

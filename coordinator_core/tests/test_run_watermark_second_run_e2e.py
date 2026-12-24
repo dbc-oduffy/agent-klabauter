@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ipc as ipc
+from coordinator_core.testing import git_setup
 import coordinator_core.ops  # noqa: F401  (registers the ops)
 from coordinator_core import run_watermark
 from coordinator_core.distill import manifest_schema as schema
@@ -32,7 +33,7 @@ DISTILL_RUN = "2026-11-13-01h00"
 
 
 def _git(root: Path, *argv: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *argv], cwd=root, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     return (done.stdout or "").strip()
@@ -103,9 +104,8 @@ def _apply_disposal(root: Path, run_id: str) -> None:
     )
     path = root / "state" / "scratch" / "artifact-distillation" / run_id / "disposal-manifest.json"
     path.write_text(json.dumps(stamped, indent=2), encoding="utf-8")
-    result = _dispatch(
-        "distill.apply_disposal", {"run_id": run_id, "harvest_committed_sha": _git(root, "rev-parse", "HEAD")}, root
-    )
+    harvest_sha = _git(root, "log", "-1", "--format=%H", "--", "state/distillation-log.md")
+    result = _dispatch("distill.apply_disposal", {"run_id": run_id, "harvest_committed_sha": harvest_sha}, root)
     assert result["failed"] == []
 
 
@@ -138,6 +138,33 @@ def test_distill_second_run_scopes_changed_files_plus_next_backlog_slice(distill
     assert 10 < len(slice_) < TOTAL - covered
     assert slice_ == {_rel(d) for d in days[covered : covered + len(slice_)]}
     assert second_spawns == 1
+
+
+def test_distill_scope_bounds_changed_files_by_the_run_budget_and_loses_none(distill_repo, monkeypatch):
+    root, days = distill_repo, _days()
+    first, _ = _scope(root, DISTILL_RUN, monkeypatch)
+    _apply_disposal(root, DISTILL_RUN)
+
+    changed = {_rel(d) for d in days}
+    for day in days:
+        (root / _rel(day)).write_text(_memo("edited after the first run"), encoding="utf-8")
+
+    scanned: set[str] = set()
+    for hour in range(2, 12):
+        run_id = f"2026-11-13-{hour:02d}h00"
+        result = _dispatch("distill.scope", {"run_id": run_id}, root)
+        assert all(result["budget"]["within"].values()), result["budget"]
+        manifest = json.loads((root / result["input_json_path"]).read_text(encoding="utf-8"))
+        batched = {p for batch in manifest["batches"] for p in batch}
+        deferred = {row["path"] for row in manifest["deferred"]}
+        assert changed <= batched | deferred
+        assert not batched & scanned, "an unchanged file was scanned twice while others were owed"
+        scanned |= batched
+        _apply_disposal(root, run_id)
+        if scanned == changed:
+            break
+    # Every edited file (which includes the whole backlog) was scanned after its edit.
+    assert len(first) < len(changed) and scanned == changed
 
 
 def test_distill_run_skipped_at_apply_leaves_the_watermark_byte_identical(distill_repo, monkeypatch):

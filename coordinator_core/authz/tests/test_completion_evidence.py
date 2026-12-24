@@ -28,7 +28,10 @@ def test_every_declared_key_is_classified_mutating() -> None:
 
 def test_no_entry_declares_ack() -> None:
     for op, value in OP_COMPLETION_EVIDENCE.items():
-        assert value in (EvidenceClass.FIRE_AND_FORGET,), op
+        assert value in (
+            EvidenceClass.FIRE_AND_FORGET,
+            EvidenceClass.JOURNALED_LATE_OUTCOME,
+        ), op
 
 
 def test_module_has_no_imports_beyond_enum_and_types() -> None:

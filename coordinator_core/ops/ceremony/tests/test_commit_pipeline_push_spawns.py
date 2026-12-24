@@ -35,6 +35,7 @@ from typing import List, Sequence
 import pytest
 
 import coordinator_core.ops.ceremony.git_native as git_native_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.push import push_with_retry
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -42,7 +43,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args: Sequence[str], cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

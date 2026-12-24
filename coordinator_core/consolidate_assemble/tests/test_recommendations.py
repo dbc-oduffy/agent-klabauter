@@ -12,6 +12,7 @@ from typing import Any, Optional
 import pytest
 
 from coordinator_core import consolidate_assemble as ca
+from coordinator_core.testing import git_setup
 from coordinator_core.consolidate_assemble import recommend as rec
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -30,7 +31,7 @@ def git(root: Path, *args: str, email: str = ME, input: Optional[str] = None) ->
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": email,
     }
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), env=env, input=input, capture_output=True, text=True, check=True,
         **no_console_creationflags(),

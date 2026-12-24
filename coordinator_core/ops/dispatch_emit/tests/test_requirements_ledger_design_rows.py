@@ -96,7 +96,7 @@ def test_met_without_repo_root_fails(run) -> None:
 def test_not_met_marked_non_essential_still_fails(run) -> None:
     _root, ledger, design, _ = run
     out = rl.judge(ledger, _verdict(ledger, design, status="not_met", essential=False))
-    assert not out["pass"] and out["failures"][0]["reason"] == "not met"
+    assert not out["pass"] and out["failures"][0]["reason"].startswith(rl.NOT_MET_NO_REMAINING_REASON)
 
 
 def test_post_commit_cannot_meet_a_design_row(run) -> None:

@@ -137,7 +137,7 @@ def test_superseded_scan_hands_only_earlier_same_sizing_records_to_the_parser(tm
 
     class Tokens:
         @staticmethod
-        def held_records(_root):
+        def held_records_for(_root, *, run_ids):
             return []
 
     assert land_run._superseded(tmp_path, MINE, SIZING, None, Tokens) == ((), set())
@@ -152,7 +152,7 @@ def _handed_to_parser(tmp_path, monkeypatch, sizing: str) -> list:
 
     class Tokens:
         @staticmethod
-        def held_records(_root):
+        def held_records_for(_root, *, run_ids):
             return []
 
     land_run._superseded(tmp_path, MINE, sizing, None, Tokens)

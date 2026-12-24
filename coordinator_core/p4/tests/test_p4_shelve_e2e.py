@@ -61,6 +61,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -74,7 +75,7 @@ _NO_WINDOW = no_console_creationflags()
 
 
 def _run(args, cwd=None, check=True, timeout=30):
-    return subprocess.run(
+    return git_setup.run(
         args,
         cwd=str(cwd) if cwd is not None else None,
         check=check,

@@ -2711,14 +2711,7 @@ def _main(argv: "list[str]") -> int:
         print(hand_back.line, file=sys.stderr)
         return EXIT_OK
     except ScriptOverCapError as exc:
-        if args.plan and not args.inventory:
-            print(
-                f"emit-dispatch-workflow: ERROR — no supported split exists for a direct plan emit: {exc}. "
-                "Emit the plan through the inventory route (`--inventory <record>`), which cuts parts.",
-                file=sys.stderr,
-            )
-        else:
-            print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+        print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
         return EXIT_DATA_ERROR
     except PipelineEmitRefused as exc:
         for reason in exc.reasons:

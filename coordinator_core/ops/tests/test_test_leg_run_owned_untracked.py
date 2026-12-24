@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_withheld_index, stranded_sibling
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.win_portability import no_console_creationflags
@@ -28,7 +29,7 @@ NO_DETAIL = "pytest printed no exception or assertion detail"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -92,16 +93,26 @@ def _a_live_peer_declares(root, monkeypatch, path):
     monkeypatch.setattr(abandoned_runs, "_token_records", lambda _root: [{"run_id": PEER_RUN}])
 
 
-@pytest.mark.parametrize("how", ["touched", "withheld"])
-def test_a_run_owned_tracked_source_a_live_peer_also_declared_is_overlaid_so_its_untracked_test_collects(
-        run_repo, tmp_path, monkeypatch, how):
+def test_a_withheld_source_a_live_peer_also_declared_is_not_taken_as_the_runs_own(run_repo, tmp_path, monkeypatch):
     root, base = run_repo
-    _own_source_beside_a_foreign_hunk(root, how)
+    _own_source_beside_a_foreign_hunk(root, "withheld")
     _a_live_peer_declares(root, monkeypatch, MOD)
 
     receipt = _leg(root, base, tmp_path / "o.json")
 
-    assert MOD in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["status_after"] != "pass" and receipt["peer_edits_verdict"] == "needs-peer-edit", receipt
+    assert [(e["path"], e["holder"]) for e in receipt["peer_edits"]] == [(MOD, PEER_RUN)], receipt
+
+
+def test_a_touched_source_a_live_peer_also_declared_is_the_runs_own_so_its_untracked_test_collects(
+        run_repo, tmp_path, monkeypatch):
+    root, base = run_repo
+    _own_source_beside_a_foreign_hunk(root, "touched")
+    _a_live_peer_declares(root, monkeypatch, MOD)
+
+    receipt = _leg(root, base, tmp_path / "o.json")
+
+    assert receipt["status"] == "pass" and receipt["own_tree"]["overlaid"] == [], receipt
     assert receipt["tests_run"] > 0, receipt
     assert "zero_run_cause" not in receipt, receipt
 
@@ -113,11 +124,11 @@ def test_the_same_source_with_no_peer_declaring_it_is_overlaid_and_its_test_runs
 
     receipt = _leg(root, base, tmp_path / "o.json")
 
-    assert MOD in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["status"] == "pass" and receipt["own_tree"]["overlaid"] == [], receipt
     assert receipt["tests_run"] > 0 and "zero_run_cause" not in receipt, receipt
 
 
-def test_a_symbol_defined_only_in_foreign_uncommitted_code_is_named_not_reported_as_the_runs_failing_test(
+def test_a_symbol_only_foreign_uncommitted_code_defines_proves_nothing_and_its_file_is_named(
         run_repo, tmp_path):
     root, base = run_repo
     _put(root, MOD, "VALUE = 1\nPEER = 2\n")
@@ -126,9 +137,8 @@ def test_a_symbol_defined_only_in_foreign_uncommitted_code_is_named_not_reported
 
     receipt = _leg(root, base, tmp_path / "o.json")
 
-    assert receipt["zero_run_cause"] == ltt.ZERO_RUN_FOREIGN_DEPENDENCY, receipt
-    assert receipt["import_error"]["symbol"] == "PEER" and receipt["import_error"]["source_path"] == MOD, receipt
-    assert OWNED not in receipt["failing"], receipt
+    assert receipt["status_after"] != "pass" and receipt["peer_edits_verdict"] == "needs-peer-edit", receipt
+    assert [e["path"] for e in receipt["peer_edits"]] == [MOD] and MOD in receipt["summary"], receipt
 
 
 @pytest.mark.parametrize("target", [

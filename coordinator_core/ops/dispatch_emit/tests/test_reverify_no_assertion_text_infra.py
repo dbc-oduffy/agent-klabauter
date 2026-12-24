@@ -10,6 +10,15 @@ from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.tests.test_review_reverify import _revert, world  # noqa: F401 -- `world` is the shared fixture
 
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    """These tests read the composed script by its source spelling, so the identifier rename and the minify stay off."""
+    from coordinator_core.ops.dispatch_emit import script_minify, script_rename
+
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+
 PLAIN = "tests/test_plain.py::test_p"
 MOD = "tests/test_mod.py::test_v"
 PLACEHOLDER = "exit 1; no assertion text captured"

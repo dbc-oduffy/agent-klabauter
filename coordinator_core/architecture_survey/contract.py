@@ -116,8 +116,42 @@ def validate_digest(obj: Any) -> list[str]:
 
 
 def validate_structure(obj: Any) -> list[str]:
-    """Return schema errors for a structure.json object; an empty list means valid."""
-    return _validate(obj, "structure")
+    """Return schema and index cross-field errors for a structure.json object; an empty list means valid."""
+    errors = _validate(obj, "structure")
+    index = obj.get("index") if isinstance(obj, dict) else None
+    if isinstance(index, dict):
+        errors.extend(_index_errors(index))
+    return errors
+
+
+def _index_errors(index: dict[str, Any]) -> list[str]:
+    """Rules the schema cannot state: which index fields may be null, and when a reason is owed."""
+    errors: list[str] = []
+    state = index.get("state")
+    reason = index.get("reason")
+    has_reason = isinstance(reason, str) and bool(reason.strip())
+    commit = index.get("commit")
+    behind = index.get("commits_behind")
+    if state == "unmeasured":
+        if not has_reason:
+            errors.append("index.reason: required when state is unmeasured")
+        if commit is not None:
+            errors.append("index.commit: must be null when state is unmeasured")
+        if behind is not None:
+            errors.append("index.commits_behind: must be null when state is unmeasured")
+    elif state in ("current", "behind"):
+        if commit is None:
+            errors.append(f"index.commit: must not be null when state is {state}")
+        if behind is None:
+            errors.append(f"index.commits_behind: must not be null when state is {state}")
+        elif state == "current" and isinstance(behind, int) and behind > 0:
+            errors.append("index.commits_behind: must be 0 when state is current")
+        elif state == "behind" and behind == 0:
+            errors.append("index.commits_behind: must be above 0 when state is behind")
+    for key in ("dropped_paths", "unindexed"):
+        if key in index and index[key] is None and not has_reason:
+            errors.append(f"index.reason: required when {key} is null")
+    return errors
 
 
 def validate_agent_results(obj: Any, source: str | None = None) -> list[str]:

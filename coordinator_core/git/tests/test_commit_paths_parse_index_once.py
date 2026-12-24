@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_state
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import commit_paths
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -21,7 +22,7 @@ def _git(root: Path, *args: str) -> None:
         os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
     )
-    subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, creationflags=_NO_WINDOW, check=True)
+    git_setup.run(["git", *args], cwd=root, env=env, capture_output=True, creationflags=_NO_WINDOW, check=True)
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -49,8 +50,16 @@ def test_n_cr_bearing_paths_parse_index_once(tmp_path, monkeypatch):
     for n in names:
         (root / n).write_bytes(b"a\r\nb\r\n")
     parses = _count_parses(monkeypatch)
+    from coordinator_core.git import commit as commit_mod
+
+    for reader in ("locate_selective", "parse_index_identity"):
+        def counting(*a, _real=getattr(commit_mod, reader), **k) -> "dict | None":
+            parses.append(1)
+            return _real(*a, **k)
+
+        monkeypatch.setattr(commit_mod, reader, counting)
     commit_paths(root, names, "add crlf files")
-    assert len(parses) == 1
+    assert len(parses) == 2  # staged read, post-landing stat refresh; never per path
 
 
 def test_conversion_still_reads_the_index_blob(tmp_path, monkeypatch):

@@ -74,7 +74,8 @@ _SHARED_DECL = re.compile(r"^const _(?:BB|PF|SJ)\d+ = (?:`(?:[^`\\]|\\.)*`|[^\n]
 def _prelude(script: str) -> str:
     """Bindings outside the span that its scout prompts reference."""
     gate_owner = next(line for line in script.splitlines() if line.startswith("  function _hostGateOwner()"))
-    return "\n".join([gate_owner, *(m.group(0) for m in _SHARED_DECL.finditer(script))])
+    refire = re.findall(r"^const _refireCmd = .*;$", script, re.M)
+    return "\n".join([gate_owner, *refire, *(m.group(0) for m in _SHARED_DECL.finditer(script))])
 
 
 def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path, **compose) -> dict:

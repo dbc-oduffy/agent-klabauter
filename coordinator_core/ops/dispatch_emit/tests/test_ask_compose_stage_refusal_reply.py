@@ -1,5 +1,5 @@
 """A ready entry whose readyOpReply carries `error` and no manifest_handle halts as a stage refusal with that
-text and its owed ids; error-with-handle and error-less handle-less replies still halt as not whole."""
+text and its owed ids; error-with-handle and error-less handle-less replies halt as not whole when the disk holds no staged manifest."""
 
 from __future__ import annotations
 
@@ -47,12 +47,12 @@ def test_an_error_only_readyop_reply_keeps_its_owed_ids(monkeypatch):
 
 def test_an_error_with_a_handle_still_halts_as_not_whole(monkeypatch):
     reply = {**stage_reply(_DISK), "error": _ERR}
-    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": reply}))
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": reply}), read={})
     assert out["result"]["halted_by"]["reason"].startswith("stage manifest relay is not whole")
 
 
 def test_a_handleless_errorless_reply_still_halts_as_not_whole(monkeypatch):
-    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": {"rows": []}}))
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": {"rows": []}}), read={})
     assert out["result"]["halted_by"]["reason"] == "stage manifest relay is not whole: manifest_handle"
 
 

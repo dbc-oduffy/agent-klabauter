@@ -94,9 +94,9 @@ def test_hoist_memo_serves_the_same_script_and_recomputes_a_changed_one(monkeypa
     calls: list[str] = []
     real = prompt_fragments._hoist_repeated_fragments
 
-    def counting(script: str, *, anchor: str) -> str:
+    def counting(script: str, *, anchor: str, **kw) -> str:
         calls.append(script)
-        return real(script, anchor=anchor)
+        return real(script, anchor=anchor, **kw)
 
     monkeypatch.setattr(prompt_fragments, "_hoist_repeated_fragments", counting)
     monkeypatch.setattr(prompt_fragments, "_HOIST_MEMO", {})

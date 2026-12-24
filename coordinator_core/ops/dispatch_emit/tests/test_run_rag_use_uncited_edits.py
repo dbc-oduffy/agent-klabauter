@@ -44,7 +44,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(rag_use, "rag_tier", lambda _root, **_kw: "ue" if state["ue"] else "rag")
     monkeypatch.setattr(rag_use, "is_ue_repo", lambda _root: state["ue"])
     monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda _root, **_kw: state["example-game-repo"])
-    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: True)
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serving_state", lambda _cwd=None: True)
     plugin = tmp_path / "plugin"
     roles = plugin / rag_use.GATED_ROLES_RELPATH
     roles.parent.mkdir(parents=True)
@@ -208,7 +208,7 @@ def test_reply_lists_on_halted_and_unhalted_alike_and_is_never_inside_rag_use(en
     env.add("a1", "scout", _edit(), agent_type="coordinator:scout")
     out = env()
     assert "halted_by" not in out and "ue_uncited_edits" in out and "ue_uncited_edits" not in out["rag_use"]
-    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: False)
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serving_state", lambda _cwd=None: False)
     halted = env()
     assert halted["halted_by"] and "ue_uncited_edits" in halted and "ue_uncited_edits" not in halted["rag_use"]
 

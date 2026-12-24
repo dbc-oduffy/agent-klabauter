@@ -33,6 +33,7 @@ import unittest
 from pathlib import Path
 
 from coordinator_core.ops.verify_parallel_review_lens_orthogonality import static_check
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 import pytest
@@ -48,7 +49,7 @@ _CLI = os.path.join(_BIN_DIR, "parallel-review-orthogonality-guard.py")
 
 
 def _git(cwd: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,

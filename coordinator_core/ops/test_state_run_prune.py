@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.distill.run_shell import SHELL_MARK
 from coordinator_core.distill.warp_consumed import removal_targets, source_digest_line
 from coordinator_core.ops import state_run_prune
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.state_commit_policy import PERMANENT_RUN_FILES, STATE_RUN_RETENTION_SECONDS
 from coordinator_core.win_portability import no_console_creationflags
@@ -26,7 +27,7 @@ RUN = "ask-20261101T000001-aaaaaa"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

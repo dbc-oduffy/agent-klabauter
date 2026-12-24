@@ -1531,11 +1531,26 @@ def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path
             f"no owner is proved; next: {_hand_edit_remedy(repo_root, run_id, path)}, then re-send review.prep"
         )
     if owner and isinstance(res.get("peers"), dict):
-        counts = ", ".join(f"{n}: {c}" for n, c in sorted(res["peers"].items()))
-        return (
-            f"hunks {lines}: another owner session's record adds lines the file also adds that nothing explains "
-            f"({counts}); next: let that run land or release them, then re-send review.prep"
-        )
+        missing = res.get("missing") or {}
+        shared = {n: c - len(missing.get(n, ())) for n, c in res["peers"].items()}
+        said = []
+        counts = ", ".join(f"{n}: {c}" for n, c in sorted(shared.items()) if c > 0)
+        if counts:
+            said.append(
+                f"another owner session's record adds lines the file also adds that nothing explains ({counts}); "
+                "next: let that run land them"
+            )
+        if missing:
+            from coordinator_core.ops.dispatch_emit.own_hunk_candidate import LONE_LINE_PEER_AGE_S
+
+            named = ", ".join(f"{n}: {' '.join(shas)}" for n, shas in sorted(missing.items()))
+            call = json.dumps({"run_id": sorted(missing)[0], "path": path, "reason": "<why>"}, separators=(",", ":"))
+            said.append(
+                f"a peer run's recorded blob is missing from this repo, so its lines cannot be compared ({named}); next: "
+                f"let that run land, or have its owner release the path (coordinator-invoke dispatch.release_halted_path '{call}'); "
+                f"the claim lapses {LONE_LINE_PEER_AGE_S // 86400} days after the run started"
+            )
+        return f"hunks {lines}: {'; also '.join(said)}; then re-send review.prep"
     if owner:
         return (
             f"hunks {lines} belong to or collide with {owner}, whose record differs from this file's bytes; "
@@ -2041,13 +2056,18 @@ def _own_hunk_views(
                 views[path] = unreadable
                 continue
             res = own_hunk_candidate.candidate(repo_root, run_id, path, stored[1], tree, declared=True)
+            catalog = own_hunk_candidate.is_catalog(path)
             unprinted = (
                 _unprinted(res, own_hunk_candidate.candidate(repo_root, run_id, path, stored[1], tree, declared=False))
-                if peers
+                if peers and not catalog
                 else []
             )
         except (OSError, ValueError):
             views[path] = unreadable
+            continue
+        if catalog and "bytes" not in res:
+            why = str(res.get("error") or res.get("refused") or "")
+            views[path] = _PathView(None, False, False, ((own_hunk_candidate.UNSPLITTABLE, ""),), why)
             continue
         if "bytes" not in res:
             if res.get("refused") == own_hunk_candidate.PRE_STAGE_DIRT and not peers and not own_hunk_candidate._peer_dirs(repo_root, run_id, path):
@@ -2085,7 +2105,8 @@ def _own_hunk_views(
             )
             continue
         try:
-            narrowed = _journal_narrowed(repo_root, run_id, path, stored[1], res["bytes"])
+            # A catalog image is whole entries; a line-level narrowing would cut inside one.
+            narrowed = res["bytes"] if catalog else _journal_narrowed(repo_root, run_id, path, stored[1], res["bytes"])
         except (OSError, ValueError):
             narrowed = res["bytes"]
         if narrowed != res["bytes"]:
@@ -2880,8 +2901,9 @@ def undeclared_split(
     that the run did not adopt (not in its measured delta, or unclaimed, or peer-held): listed for review
     to see, never sliced as the run's own. ``adopted`` is the paths changed since the run's stage dirt
     snapshot that none of ``declared`` covers, no live peer holds (``run_write_set._without_peer_held``)
-    and a self session positively claimed (``_without_foreign_claimed``). Snapshot candidates are empty
-    without a snapshot, and empty when every declared path is clean
+    and a self session positively claimed (``_without_foreign_claimed``). Neither kind of candidate is
+    adopted when only another run's workflow agents wrote it (``_sibling_agent_only``). Snapshot candidates
+    are empty without a snapshot, and empty when every declared path is clean
     (``_declared_provably_clean``): a run with no edit of its own adopts no foreign dirt. Empty too when
     more than ``MAX_ADOPTED_UNDECLARED`` survive: the frozen diff stays the declared footprint, and only
     the measured paths among them are kept (foreign-dirt candidates are all dropped). Spawns no
@@ -2924,7 +2946,8 @@ def _undeclared_split(
     measured = [p for p in measured if not _foreign_plan_doc(p, plan_path)]
     measured = _without_sibling_owned(repo_root, measured, run_id)
     found = [p for p in found if not _foreign_plan_doc(p, plan_path)]
-    candidates = [*measured, *found]
+    theirs = _sibling_agent_only(repo_root, run_id, [*measured, *found], session_id)
+    candidates = [p for p in (*measured, *found) if p not in theirs]
     kept = list(_without_peer_held(repo_root, candidates, session_id, run_id)) if candidates else []
     kept_measured = [p for p in kept if p in measured]
     if len(kept_measured) > MAX_ADOPTED_UNDECLARED:
@@ -3079,9 +3102,8 @@ def _landed_or_withheld(
     be that peer's commit, so it is compared at its HEAD blob instead. Trap: an unreadable HEAD tree settles
     nothing by bytes."""
     from coordinator_core.ops.dispatch_emit import run_withhold
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    settled = set(run_withhold.read([record_dir(repo_root, run_id)])) & set(tree_bytes)
+    settled = set(run_withhold.read(run_withhold.lineage_dirs(repo_root, run_id))) & set(tree_bytes)
     head = git_state.head_sha(repo_root)
     head_bytes = _range_blob_bytes(repo_root, head, dict(tree_bytes)) if head else None
     if head_bytes is not None:
@@ -3145,6 +3167,65 @@ def _without_sibling_owned(repo_root: Path, paths: Sequence[str], run_id: str) -
         return [p for p in paths if p not in sibling or journal.get(own_edit_journal.norm_path(p))]
     except Exception:  # noqa: BLE001 -- no sibling view: the measured path stays
         return list(paths)
+
+
+def _sibling_agent_only(repo_root: Path, run_id: str, paths: Sequence[str], session_id: str) -> set:
+    """Those of ``paths`` that only another run's workflow agents wrote. Writers are the agents of own-edit-miss
+    rows and of recent run dirs' own journals; ``run_write_prints.workflow_owner`` names each agent's run,
+    whether or not that run is live. A path is never listed when this run's journal or print log holds it, when
+    any writer resolves to no run, when any writer's run is this one or its own lineage, or when a shell command
+    of one of this run's agents may have written it (``own_edit_recover.shell_writes``). A main-session write
+    that left no miss row or journal line is not seen. An unreadable input lists nothing. Spawns nothing."""
+    if not paths:
+        return set()
+    try:
+        from coordinator_core.git import call_io_scope
+        from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints, stranded_sibling
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, read_run_stage, record_dir
+        from coordinator_core.ops.dispatch_emit.resume_gate import _owners
+
+        mine = set(own_edit_journal.entries(record_dir(repo_root, run_id)))
+        mine |= {e["path"] for e in run_write_prints.print_log(repo_root, run_id) if not e["dropped"]}
+        wanted = {p for p in paths if own_edit_journal.norm_path(p) not in mine}
+        if not wanted:
+            return set()
+        writers = {
+            path: set(agents)
+            for path, agents in own_edit_recover.missed_writers(repo_root, run_id, sorted(wanted)).items()
+        }
+        base = Path(repo_root) / RECORD_DIR_ROOT
+        peers = call_io_scope.memo(
+            "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+        )
+        for _name, rdir in peers:
+            raw = call_io_scope.read_bytes(own_edit_journal.journal_path(rdir))
+            for line in (raw or b"").splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                    continue
+                path, agent = own_edit_journal.norm_path(row["path"]), row.get("agent_id")
+                if path in wanted and isinstance(agent, str):
+                    writers.setdefault(path, set()).add(agent)
+        if not writers:
+            return set()
+        sessions = sorted({*_owners(read_run_stage(repo_root, run_id) or {}), *([session_id] if session_id else [])})
+        owners: Dict[str, Optional[str]] = {}
+        for agent in sorted(set().union(*writers.values())):
+            hit = next(
+                (h for s in sessions if (h := run_write_prints.workflow_owner(repo_root, s, agent, (run_id,)))), None
+            )
+            owners[agent] = hit[0] if hit else None
+        runs = {run for run in owners.values() if run}
+        ours = {run_id} | _own_kin(repo_root, run_id, sorted(runs))
+        theirs = {p for p, agents in writers.items() if all(owners[a] and owners[a] not in ours for a in agents)}
+        if theirs:
+            theirs -= own_edit_recover.shell_writes(repo_root, run_id, sorted(wanted))
+        return theirs
+    except Exception:  # noqa: BLE001 -- no evidence of another writer: every path stays a candidate
+        return set()
 
 
 def _sibling_declared(repo_root: Path, paths: Sequence[str], run_id: str) -> set:
@@ -3450,6 +3531,50 @@ def _with_unattributed(
     return reply
 
 
+def _bare(path: object) -> str:
+    return str(path).removeprefix(":(literal)").replace("\\", "/")
+
+
+def _catalog(path: object) -> bool:
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+
+    return own_hunk_candidate.is_catalog(_bare(path))
+
+
+def _dirty_catalogs(repo_root: Path, paths: Sequence[str]) -> set:
+    """The generated catalogs among ``paths`` whose worktree bytes differ from HEAD; all of them when unreadable."""
+    catalogs = [p for p in paths if _catalog(p)]
+    if not catalogs:
+        return set()
+    from coordinator_core.contract.catalog_entry_split import load_images
+
+    try:
+        head, tree = load_images(repo_root)
+    except Exception:  # noqa: BLE001 -- unreadable: attribution then drops the path with its reason
+        return set(catalogs)
+    return {p for p in catalogs if head.get(_bare(p)) != tree.get(_bare(p))}
+
+
+def _all_withheld_reply(
+    repo_root: Path, params: dict, base: str, head: str, withheld: Sequence[str],
+    group_index: Optional[int], group_count: Optional[int],
+) -> dict:
+    """The empty-diff reply of a run whose every path is withheld: no slices, no error, so it reaches its commit."""
+    plan_path = str(params.get("plan_path") or "")
+    session = str(params.get("session_id") or "")
+    reply = _fail("")
+    reply.update(
+        plan_id=_plan_id(repo_root, plan_path) if plan_path else "",
+        share_dir=_rel(Path(share_dir(str(repo_root), session)), repo_root) if session else "",
+        basis="range" if head else "worktree",
+        run_base_sha=base,
+        verdict=EMPTY_DIFF_VERDICT,
+        review_skip={"kind": EMPTY_DIFF_VERDICT, "paths": sorted(withheld)},
+        error=None,
+    )
+    return _for_group(reply, group_index, group_count)
+
+
 @register_op("review.prep")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "review.prep". Params: ``base`` (str sha), exactly one of ``paths`` (list[str]) and
@@ -3592,10 +3717,11 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
 
         own_withheld = _withheld_paths(repo_root, run_id)
         if own_withheld:
-            before = len(paths)
-            paths = [p for p in paths if str(p).replace("\\", "/") not in own_withheld]
-            if before and not paths:
-                return _fail(f"run {run_id!r} has no reviewable paths (every path is withheld from the run)")
+            dropped = [str(p) for p in paths if _bare(p) in own_withheld]
+            paths = [p for p in paths if _bare(p) not in own_withheld]
+            declared_pins = [p for p in declared_pins if _bare(p) not in own_withheld]
+            if dropped and not paths:
+                return _all_withheld_reply(repo_root, params, base, head, dropped, group_index, group_count)
             held_by_peer = {p: v for p, v in held_by_peer.items() if str(p).replace("\\", "/") not in own_withheld}
             undeclared = [p for p in undeclared if str(p).replace("\\", "/") not in own_withheld]
         from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _foreign_withheld_only as foreign_only
@@ -3603,7 +3729,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
 
         with review_prep_legs.leg("handler.halted_withheld"):
             held = foreign_halted_withheld(repo_root, run_id, str(params.get("plan_path") or "") or None, [str(p) for p in paths])
-            foreign_withheld = sorted(foreign_only(repo_root, run_id, sorted(held), held=held))
+            # A catalog is owned per op entry, so a peer's file-level claim does not decide it.
+            foreign_withheld = sorted(
+                p for p in foreign_only(repo_root, run_id, sorted(held), held=held) if not _catalog(p)
+            )
         if foreign_withheld:
             for p in foreign_withheld:
                 if not _declared(p):
@@ -3626,13 +3755,20 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             evidence = _peer_evidence(
                 repo_root, run_id, [str(p) for p in paths if str(p) not in {*halted_foreign, *entry_pairs}]
             )
-            attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
+            # A peer's dirt in a catalog is often unrecorded, so a dirty one is attributed without evidence.
+            dirty_catalogs = _dirty_catalogs(
+                repo_root, [str(p) for p in paths if _declared(p) and str(p) not in entry_pairs]
+            )
+            attributed = [
+                str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence or str(p) in dirty_catalogs
+            ]
             if attributed:
                 own_edit_recover.recover(repo_root, run_id, [p.removeprefix(":(literal)") for p in attributed])
             views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
             views = _lineage_owned_views(repo_root, run_id, views, halted_foreign)
         shared_hunks = [
-            {"path": p, "owner": owner, "outcome": outcome} for p, v in sorted(views.items()) for outcome, owner in v.named
+            {"path": p, "owner": owner, "outcome": outcome, **({"reason": v.why} if outcome == "unsplittable" else {})}
+            for p, v in sorted(views.items()) for outcome, owner in v.named
         ]
         failures = {
             "unreadable": "shared-file attribution inputs are unreadable",
@@ -3643,20 +3779,27 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
                 failures[outcome] + (f" ({views[p].why})" if views[p].why else ""),
                 sorted({*evidence[p], *owner.split(",")} - {""}),
             )
-            for p in evidence if _inside_repo(p)
+            for p in evidence if _inside_repo(p) and not _catalog(p)
             for outcome, owner in views[p].named if outcome in failures
             if _declared(p)
         }
         if failed_peer_views and any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
             refusal = _unfrozen_reply(failed_peer_views, shared_hunks)
-            return _with_unattributed(repo_root, run_id, refusal, declared_pins, {})
+            return _with_unattributed(repo_root, run_id, refusal, [p for p in declared_pins if not _catalog(p)], {})
         from coordinator_core.ops.dispatch_emit import measured_rev
 
         own_measured = set(measured_rev.touched_paths(repo_root, run_id))
-        gone = {p for p in halted_foreign if not views[p].has_view and p not in own_measured} | {
-            p for p in evidence if views[p].drop
+        gone = {p for p in halted_foreign if not views[p].has_view and p not in own_measured and not _catalog(p)} | {
+            p for p in evidence if views[p].drop and not _catalog(p)
         }
         own_hunk_bytes = {p: v.view for p, v in views.items() if v.view is not None}
+        # A catalog with no own entry, or one that cannot be split, leaves review without halting it.
+        catalog_out = {p for p, v in views.items() if _catalog(p) and (v.drop or not v.has_view)}
+        if catalog_out:
+            paths = [p for p in paths if str(p) not in catalog_out]
+            held_by_peer = {p: v for p, v in held_by_peer.items() if p not in catalog_out}
+            undeclared = [p for p in undeclared if p not in catalog_out]
+            held = {p: r for p, r in held.items() if p not in catalog_out}
         if gone:
             for p in sorted(gone):
                 if not _declared(p):
@@ -3744,11 +3887,13 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         reply = {**reply, "pin_reconcile": pin_reconcile}
     if repinned_peer_drift and not reply.get("error"):
         reply = {**reply, "repinned_peer_drift": repinned_peer_drift}
-    if (halted_foreign or foreign_withheld) and not reply.get("error"):
+    if halted_foreign or foreign_withheld:
         reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign, *foreign_withheld})}
     if run_id and not head:
         with review_prep_legs.leg("handler.unattributed_edits"):
-            reply = _with_unattributed(repo_root, run_id, reply, declared_pins, own_hunk_bytes)
+            reply = _with_unattributed(
+                repo_root, run_id, reply, [p for p in declared_pins if not _catalog(p)], own_hunk_bytes
+            )
     if bind_run_id is not None and not reply.get("error"):
         reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)
     return reply

@@ -5,18 +5,19 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.architecture_survey import census_shape, tree_census
+from coordinator_core.testing import git_setup
 import pytest
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _repo(tmp_path: Path, paths: list[str]) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel in paths:
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("x\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    git_setup.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return tmp_path
 
 

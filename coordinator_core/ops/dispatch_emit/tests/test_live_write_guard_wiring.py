@@ -28,7 +28,7 @@ def test_evict_records_bytes_and_leaves_the_tree(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(live_write_guard, "check_live_write", boom)
     idx = hte.evict(root, rec, ["a.py"])
     sha = idx["a.py"]["blob"]
-    assert idx["a.py"]["head"] == sha
+    assert idx["a.py"]["head"] is None and idx["a.py"]["base"] is None
     assert (rec / hte.BLOBS_DIR / sha).read_bytes() == BAD
     assert json.loads((rec / hte.EVICTED_FILE).read_text(encoding="utf-8")) == idx
     assert (root / "a.py").read_bytes() == BAD

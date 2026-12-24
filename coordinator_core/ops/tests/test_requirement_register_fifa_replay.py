@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.sizing_ship as ship_mod
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
 
@@ -25,7 +26,7 @@ RULING = {"source": "pm", "quote": "defer it", "ref": "ruling-1", "on": "2026-10
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, timeout=15, stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # popup-safe-env-suppressed
         check=True,

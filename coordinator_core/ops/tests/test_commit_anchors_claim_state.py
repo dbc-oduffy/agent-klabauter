@@ -33,6 +33,7 @@ from unittest import mock
 import pytest
 
 import coordinator_core.claim_state as claim_state_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.commit_anchors import _resolve_anchor
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -42,7 +43,7 @@ _LIVE_CLAIMANT_SESSION_ID = "22222222-2222-2222-2222-222222222222"
 
 
 def _git(args, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + args,
         cwd=str(cwd),
         capture_output=True,

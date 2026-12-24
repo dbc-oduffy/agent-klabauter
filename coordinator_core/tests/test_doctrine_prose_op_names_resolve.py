@@ -83,6 +83,8 @@ _KNOWN_STALE_BARE: dict[tuple[str, str], int] = {
     ("docs/wiki/em-operating-model/verification-before-completion.md", "review_trail.write"): 1,
     ("docs/wiki/hook-best-practices/state-placement-law.md", "session.boot_sweep"): 1,
     ("docs/wiki/skills-corpus/architecture-survey-residue.md", "cartography.churn"): 1,
+    ("docs/wiki/skills-corpus/architecture-survey-residue.md", "cartography.tree"): 1,
+    ("docs/wiki/ceremony-calibration/cutover-state-machine.md", "cartography.edges"): 1,
     ("skills/roadmap-planning/residue/contact-points-checklist.md", "session.boot_sweep"): 1,
 }
 

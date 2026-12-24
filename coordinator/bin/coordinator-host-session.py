@@ -69,13 +69,60 @@ def _user_sid() -> str:
         kernel32.CloseHandle(htoken)
 
 
-def _owner_sid(root: Path) -> str:
+def _installed_record() -> 'Path | None':
+    # invariant: mirrors client._cli_installed_record: None where _settings_home.settings_home() raises
+    # ValueError, nothing stripped. This file is installed without coordinator/lib, so it imports nothing.
     try:
-        text = (root / 'coordinator_core' / 'warm' / 'door' / 'door.owner-sid.txt').read_text(encoding='utf-8').strip()
-    except (OSError, UnicodeDecodeError):
-        text = ''
-    if text.startswith('S-1-') and not text.strip('0123456789-S'):
-        return text
+        claude_home = os.environ.get('CLAUDE_HOME', '')
+        if claude_home:
+            trimmed = claude_home.rstrip('/\\')
+            leaf = trimmed[max(trimmed.rfind('/'), trimmed.rfind('\\')) + 1:]
+            refused = leaf.casefold() == '.claude' or not Path(claude_home).root
+            base = None if refused else Path(claude_home)
+        else:
+            base = Path.home()
+        override = os.environ.get('COORDINATOR_SETTINGS_HOME', '')
+        if override:
+            home = Path(override)
+            if not home.root:
+                return None
+            if base is not None:
+                legacy = base / '.coordinator-claude-settings'
+                stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))
+                if stale and (base / '.agent-coordinator-settings').exists():
+                    home = base / '.agent-coordinator-settings'
+        elif base is None:
+            return None
+        else:
+            home = base / '.agent-coordinator-settings'
+            if not home.exists() and (base / '.coordinator-claude-settings').exists():
+                home = base / '.coordinator-claude-settings'
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return home / 'bin' / 'door.owner-sid.txt'
+
+
+def _beside_record() -> 'Path | None':
+    home = Path(os.path.abspath(__file__)).parent.parent
+    if home.name.lower() not in ('.agent-coordinator-settings', '.coordinator-claude-settings'):
+        return None
+    return home / 'bin' / 'door.owner-sid.txt'
+
+
+def _owner_sid(root: Path) -> str:
+    # invariant: mirrors election.engine_owner_sid (installed record, then the one of the settings home this
+    # file is installed in, then the checkout's, then the caller).
+    for record in (_installed_record(), _beside_record(), root / 'coordinator_core' / 'warm' / 'door' / 'door.owner-sid.txt'):
+        if record is None:
+            continue
+        try:
+            with open(record, 'rb') as fh:
+                raw = fh.read(4097)
+        except OSError:
+            continue
+        text = raw.rstrip(b' \t\r\n')
+        if len(raw) <= 4096 and 4 < len(text) < 256 and text.startswith(b'S-1-') and not text[4:].strip(b'0123456789-'):
+            return text.decode('ascii')
     return _user_sid()
 
 
@@ -87,12 +134,68 @@ def _endpoint(root: Path, token: str) -> str:
     return str(Path(base) / 'coordinator' / 'warm' / clone_hash / f'{token}.sock')
 
 
+def _pipe_owner_trusted(owner: 'str | None', expected: 'str | None', own_sid) -> bool:
+    # invariant: mirrors client._pipe_owner_trusted (engine owner, Administrators for an elevated engine, caller).
+    if not owner:
+        return False
+    return owner in (expected, 'S-1-5-32-544') or owner == own_sid()
+
+
+def _pipe_owner_sid(handle: int) -> 'str | None':
+    # invariant: mirrors client._pipe_owner_sid.
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    advapi32.GetKernelObjectSecurity.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetSecurityDescriptorOwner.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    buf = ctypes.create_string_buffer(512)
+    size, defaulted = wintypes.DWORD(0), wintypes.BOOL()
+    owner, text = ctypes.c_void_p(), wintypes.LPWSTR()
+    if not advapi32.GetKernelObjectSecurity(handle, 1, buf, 512, ctypes.byref(size)):
+        return None
+    if not advapi32.GetSecurityDescriptorOwner(buf, ctypes.byref(owner), ctypes.byref(defaulted)) or not owner:
+        return None
+    if not advapi32.ConvertSidToStringSidW(owner, ctypes.byref(text)):
+        return None
+    try:
+        return text.value
+    finally:
+        kernel32.LocalFree(text)
+
+
+def _open_owned_pipe(endpoint: str) -> BinaryIO:
+    """invariant: mirrors client._open_owned_pipe. Another account's pipe is FileNotFoundError (no engine); nothing is sent first."""
+    import _winapi
+    import errno
+    import msvcrt
+
+    # FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES; SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
+    handle = _winapi.CreateFile(endpoint, 0x0012018B, 0, _winapi.NULL, _winapi.OPEN_EXISTING, 0x00110000, _winapi.NULL)
+    try:
+        prefix = '\\\\.\\pipe\\coordinator-core.'
+        expected = endpoint[len(prefix):].split('.')[0] if endpoint.startswith(prefix) else None
+        owner = _pipe_owner_sid(handle)
+        if not _pipe_owner_trusted(owner, expected, _user_sid):
+            raise FileNotFoundError(errno.ENOENT, f'pipe is owned by {owner}, not the engine owner', endpoint)
+        fd = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, 'r+b')
+
+
 def _open(endpoint: str) -> BinaryIO:
     if sys.platform == 'win32':
         deadline = time.monotonic() + _BUSY_RETRY_SECS
         while True:
             try:
-                return open(endpoint, 'r+b')
+                return _open_owned_pipe(endpoint)
             except FileNotFoundError:
                 raise
             except OSError:

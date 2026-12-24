@@ -71,6 +71,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -145,7 +146,7 @@ def test_scanner_sees_a_planted_control_byte(tmp_path):
     repo.mkdir()
 
     def git(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args],
             cwd=str(repo),
             capture_output=True,

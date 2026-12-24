@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 ENGINE = Path(__file__).resolve().parents[3]
 SLOW_ONLY = "import pytest\n\n\n@pytest.mark.slow\ndef test_slow():\n    assert True\n"
@@ -24,9 +25,9 @@ def fixture_repo(tmp_path_factory) -> Path:
     (root / "tests" / "test_slow.py").write_text(SLOW_ONLY, encoding="utf-8")
     (root / "tests" / "test_mixed.py").write_text(MIXED, encoding="utf-8")
     (root / "tests" / "test_empty.py").write_text("VALUE = 1\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "pytest.ini", "tests"], cwd=root, check=True)
-    subprocess.run([*GIT, "commit", "-qm", "init"], cwd=root, check=True)
+    init_repo_from_template(root)
+    subprocess.run(["git", "add", "pytest.ini", "tests"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run([*GIT, "commit", "-qm", "init"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root
 
 
@@ -35,7 +36,7 @@ def _leg(repo: Path, outside: Path, *args: str, target: str) -> dict:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(ENGINE), os.environ.get("PYTHONPATH", "")]))}
     subprocess.run([sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(repo),
                     "--out", str(out), *args, "--", target], cwd=outside, env=env, capture_output=True, check=False,
-                   timeout=300)
+                   timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(out.read_text(encoding="utf-8"))
 
 

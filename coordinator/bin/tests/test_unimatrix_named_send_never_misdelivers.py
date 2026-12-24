@@ -173,7 +173,7 @@ def test_default_reply_reaches_recovered_codex_with_same_name_on_another_box(tmp
     assert (target, source) == (SID_X, sender)
     assert reply in body
     assert relayed == []
-    assert "application consumed the reply" in capsys.readouterr().out
+    assert capsys.readouterr().out == f"sent to {alias}\n"  # a Codex final answer is never forwarded
 
 
 def test_cross_box_inbound_keeps_qualified_return_separate_from_display(tmp_path, monkeypatch):
@@ -496,7 +496,7 @@ def test_a_null_target_stand_in_whose_far_pid_now_holds_only_the_sibling_is_refu
     rows = default_rows(world)
     rows[X]["farPid"] = PID_MUX
     run = send(tmp_path, monkeypatch, relay, bridge, world, rows, X)
-    assert_refused(run, world, "target mismatch")
+    assert_refused(run, world, f"name gone: {X}")
 
 
 def test_a_stale_row_whose_pid_now_holds_the_sibling_on_another_endpoint_is_refused(tmp_path, far, relay, bridge, monkeypatch):
@@ -504,7 +504,7 @@ def test_a_stale_row_whose_pid_now_holds_the_sibling_on_another_endpoint_is_refu
     world.registry = [(PID_X, world.entry(Y, SID_Y), "y.key")]
     world.served = {world.ep[X]: PID_X, world.ep[Y]: PID_X}
     run = send(tmp_path, monkeypatch, relay, bridge, world, default_rows(world), X)
-    assert_refused(run, world, "target mismatch")
+    assert_refused(run, world, f"name gone: {X}")
 
 
 def test_a_stale_row_whose_recycled_pid_now_serves_the_sibling_on_the_same_endpoint_is_refused(tmp_path, far, relay, bridge, monkeypatch):
@@ -512,7 +512,7 @@ def test_a_stale_row_whose_recycled_pid_now_serves_the_sibling_on_the_same_endpo
     world.registry = [(PID_X, world.entry(Y, SID_Y, endpoint=world.ep[X]), "y.key")]
     world.owner[world.ep[X]] = Y
     run = send(tmp_path, monkeypatch, relay, bridge, world, default_rows(world), X)
-    assert_refused(run, world, "target mismatch")
+    assert_refused(run, world, f"name gone: {X}")
 
 
 def test_an_endpoint_for_x_served_by_the_siblings_process_is_refused(tmp_path, far, relay, bridge, monkeypatch):

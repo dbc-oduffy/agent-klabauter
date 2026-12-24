@@ -98,6 +98,7 @@ from coordinator_core.git.run import run_git
 from coordinator_core.locked_write import held_lock
 from coordinator_core.win_portability import is_executable, no_console_creationflags
 from coordinator_core.install._shared import (
+    ENGINE_MACHINE_LOCAL_PY,
     RequireHomeError,
     atomic_write_bytes,
     env_overlay,
@@ -1441,9 +1442,9 @@ _STATIC_FAMILY_ALREADY_SERVED = _StaticFamilyAlreadyServed()
 
 class _NoLauncherForThisName:
     """Return marker from `_write_native_door_forwarder` /
-    `_cut_over_to_native_door`: `launcher_is_installable` is false for this
-    name, so NO launcher of any kind is to be written -- not the native
-    image, and not the Python forwarder either.
+    `_cut_over_to_native_door`: NO launcher of any kind is to be written -- not
+    the native image, and not the Python forwarder either. A publish-excluded
+    name everywhere; a publish-renamed name on Windows only.
 
     THE THIRD MEANING `None` WAS CARRYING. `_write_native_door_forwarder`'s
     `launcher_is_installable`-false branch states its own intent in the
@@ -1669,14 +1670,21 @@ def _write_native_door_forwarder(
         )
         return None
 
+    # A RENAMED name is carried, but the door dials `<name>.py`, so it gets no
+    # native image: on POSIX the caller writes a Python forwarder naming the
+    # published script. Windows cannot run an extensionless file by bare name.
+    if door_install.renamed_script(engine_root, name) is not None:
+        if not check_only:
+            door_install.remove_stale_named_forwarder(bin_dst, name)
+        return _NO_LAUNCHER_FOR_THIS_NAME if sys.platform == "win32" else None
+
     # NO LAUNCHER FOR A NAME THE ENGINE CANNOT SERVE (PM ruling 2026-08-29,
     # on `publish`: "we shouldn't need a publish.exe nor a publish.cmd").
     #
     # These are the repo-side tools -- the publisher chain that produces the
     # mirror (`publish`, `percolate-push`, `percolate-round`,
-    # `coordinator-publish`), agent-klabauter's own migrations and probes, and the
-    # names the publish-time substitution renames. They are deliberately not
-    # carried into the published engine, so `_resolve_entrypoint_script` has
+    # `coordinator-publish`) and agent-klabauter's own migrations. They are deliberately
+    # not carried into the published engine, so `_resolve_entrypoint_script` has
     # nothing to resolve for them and neither leg of the door works: warm
     # raises a plain `ValueError` (-32603) which the door will not re-run,
     # and `door.c :: fall_through` spawns the same absent path. They are run
@@ -1703,8 +1711,7 @@ def _write_native_door_forwarder(
         print(
             f"[install-substrate] {name}: no launcher installed -- "
             f"{engine_root} carries no coordinator/bin/{name}.py. This is a "
-            f"repo-side tool (not carried into the published engine, or "
-            f"renamed by the publish-time substitution); run it from its own "
+            f"repo-side tool (not carried into the published engine); run it from its own "
             f"checkout as `python coordinator/bin/{name}.py`.",
             file=sys.stderr,
         )
@@ -4161,6 +4168,16 @@ def _write_agent_helper_forwarders(
                     )
                     agent_helper_resolved.append(WriteSurfaceEntry(kind="file-path", path=str(py_dst)))
                     continue
+                if engine_root is not None:
+                    published = door_install.renamed_script(engine_root, f)
+                    if published is not None:
+                        if sys.platform == "win32":
+                            if not check_only:
+                                _retire_door_images(bin_dst, {f})
+                                door_install.remove_stale_named_forwarder(bin_dst, f)
+                                _unlink_bare_leftover(bin_dst, f)
+                            continue
+                        target = published
                 native_dst = _cut_over_to_native_door(
                     f, bin_dst, check_only, engine_root=cutover_root,
                     static_family_names=static_family_names, source=door_source,
@@ -4610,6 +4627,22 @@ def _install_live_source_tree_forwarders(
         for name, target in live_map.items()
         if name not in agent_helper_target_map
     }
+    from coordinator_core.install import door_install
+
+    # The live resolver runs these against the published engine, so a renamed
+    # name's forwarder must name the published script.
+    for name in list(only_live):
+        published = door_install.renamed_script(agent_klabauter_root_resolved, name)
+        if published is None:
+            continue
+        if sys.platform != "win32":
+            only_live[name] = published
+            continue
+        del only_live[name]
+        if not check_only:
+            _retire_door_images(bin_dst, {name})
+            door_install.remove_stale_named_forwarder(bin_dst, name)
+            _unlink_bare_leftover(bin_dst, name)
     if not only_live:
         return protected
 
@@ -4722,7 +4755,7 @@ def _install_bin_resolvers(
     def ml_family(dst_dir: Path, prefix: str) -> "list[WriteSurfaceEntry]":
         resolved: "list[WriteSurfaceEntry]" = []
         for entry in bin_manifest.ml_family:
-            src = ml_bin / entry.name
+            src = ENGINE_MACHINE_LOCAL_PY if entry.name == ENGINE_MACHINE_LOCAL_PY.name else ml_bin / entry.name
             dst = dst_dir / entry.name
             _install_one(
                 src, dst, entry.exec_bit, prefix, check_only, force_overwrite=True,
@@ -4803,6 +4836,11 @@ def _install_bin_resolvers(
     agent_cmd_dest_map = _resolve_agent_cmd_dest_collisions(agent_helper_target_map)
 
     resolver_module = rm_family(bin_dst, "resolve-agent-klabauter")
+    if not check_only:
+        resolution_journal.record_resolution(
+            _WRITER_ID, _CLAUSE_RM_FAMILY,
+            [WriteSurfaceEntry(kind="file-path", path=str(bin_dst / f"{resolver_module}.py"))],
+        )
     door_leg_target_map = _door_leg_target_map(agent_helper_target_map, agent_klabauter_root_resolved)
     engine_root = _door_engine_root()
     static_family_names = _static_bin_family_names(agent_klabauter_root_resolved)
@@ -5828,6 +5866,7 @@ _CLAUSE_SETUP_HOOK_FILES = 5  # clause 6
 _CLAUSE_ML_FAMILY = 6  # clause 7
 _CLAUSE_ML_EXPLICIT = 7  # clause 8
 _CLAUSE_PLATFORM_LOCALIZE = 8  # clause 9
+_CLAUSE_RM_FAMILY = 10  # clause 11
 _CLAUSE_ORPHAN_SWEEP = 12  # clause 13
 _CLAUSE_PRUNE_ORPHANED_STATIC = 13  # clause 14
 _CLAUSE_CAREFUL_BACKUP = 14  # clause 15

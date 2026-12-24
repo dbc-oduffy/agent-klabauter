@@ -4769,12 +4769,12 @@ static const char *const pr_record_homes[] = {
     "capabilities", "completion-receipts", "cross-repo", "cross-repo-commitments", "cross-repo-declarations",
     "cross-repo-outbound", "debt-backlog", "delivery-verdicts", "fact-contract-gate", "falsifiers",
     "generator-provenance", "goals", "handoffs", "health", "improvement-queue", "initiatives", "lessons",
-    "measurements", "memos", "mise-inventory", "parked", "pending-patches", "plan-blitz", "pm-flags", "pm-rulings",
-    "post-run", "problems", "queue-grind", "records", "recovery", "red-baseline-2026-07-20", "review-claims",
-    "review-findings", "review-sidecars", "review-slices", "reviews", "roadmap", "rulings", "run-evidence",
-    "run-watermarks", "sizings", "spawn-deletions", "stand-downs", "strategic", "superseding-reviews",
-    "symbol-knowledge", "tasks", "test-red", "test-tiers", "tests", "warm", "warp", "wave-maps", "week-changelog",
-    "workstreams", NULL };
+    "measurements", "memos", "mise-inventory", "owed-legs", "parked", "pending-patches", "plan-blitz", "pm-flags",
+    "pm-rulings", "post-run", "problems", "queue-grind", "records", "recovery", "red-baseline-2026-07-20", "research",
+    "review-claims", "review-findings", "review-sidecars", "review-slices", "reviews", "roadmap", "rulings",
+    "run-evidence", "run-watermarks", "sizings", "spawn-deletions", "spend", "stand-downs", "strategic",
+    "superseding-reviews", "symbol-knowledge", "tasks", "test-red", "test-tiers", "tests", "warm", "warp",
+    "wave-maps", "week-changelog", "workstreams", NULL };
 static const char *const pr_disposable_state[] = { "mise-workflows", "scratch", "cache", NULL };
 static const char *const pr_cache_dirs[] = { "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", NULL };
 /* The engine asks git's ignore rules which folders of `docs` are built. Here every folder counts as built: only what

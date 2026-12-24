@@ -96,10 +96,14 @@ body
 """
 
 
-def test_refused_plan_flip_carries_its_reason_at_top_level(tmp_path, monkeypatch):
+def test_refused_plan_flip_carries_its_reason_at_top_level(tmp_path, monkeypatch) -> None:
     import coordinator_core.archive_stamp as archive_stamp
+    from coordinator_core.ops.dispatch_emit import completion_gate
 
-    (tmp_path / "plan.md").write_text(_MET_PLAN, encoding="utf-8", newline="\n")
+    # The falsifier gate is not under test: the refusal that must surface is the stamp's own.
+    monkeypatch.setattr(completion_gate, "completion_blockers", lambda **_k: [])
+    plan = _MET_PLAN.replace("    status: met\n", "    status: met\n    falsifier:\n      verdict: pass\n      output: ran\n      command: check\n      exit_code: 0\n")
+    (tmp_path / "plan.md").write_text(plan, encoding="utf-8", newline="\n")
 
     def refuse(*_a, **_k) -> int:
         print("open spine rows: C2", file=sys.stderr)
@@ -249,7 +253,7 @@ def test_terminal_commit_at_defaults_codes_a_run_whose_done_rows_all_match_head(
 
     params = {
         "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": EMPTY_WAVE,
-        "session_id": _SID, "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]},
+        "session_id": _SID, "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]},
     }
     out = terminal_commit._handler(params, repo_root=repo / ".git")
 

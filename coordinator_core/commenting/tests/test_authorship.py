@@ -5,14 +5,16 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.commenting import authorship
+from coordinator_core.testing import git_setup
 from coordinator_core.commenting.added_types import AddedComment
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=Human Name", "-c", "user.email=h@example.com",
          "-c", "commit.gpgsign=false", *args],
         cwd=root, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 

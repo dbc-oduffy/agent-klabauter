@@ -7,8 +7,11 @@ import time
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import landing_integrity, peer_hunk_gate, run_token
+from coordinator_core.ops.dispatch_emit import land_run, landing_integrity, peer_hunk_gate, run_token
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
+from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
 
@@ -24,6 +27,11 @@ M_NEW = M_BASE + "\n\ndef note_ids():\n    return []\n"
 U_BASE = "def run():\n    return 1\n"
 U_NEW = "def run():\n    from pk import m\n\n    return m.note_ids()\n"
 PEER = f"ask-{time.strftime('%Y%m%dT%H%M%S', time.gmtime(time.time() - 60))}-7cc61e"
+
+
+def _author(root, rel: str, text: str) -> None:
+    journaled_write(root, prod.RUN, rel, text)
+    prod._author(root, rel, text)
 
 
 def _land(root, **extra) -> dict:
@@ -65,8 +73,8 @@ def test_a_path_a_live_peer_holds_unsplit_stays_at_its_head_blob_and_is_named_wi
     """A: the peer's hunks on PATH cannot be split off, so the commit carries no blob of it."""
     _commit_seed(repo, {PATH: "base = 0\n"})
     _live_peer(repo, PATH)
-    prod._author(repo, PATH, "base = 0\nmine = 1\n")
-    prod._author(repo, OTHER, "own = 1\n")
+    _author(repo, PATH, "base = 0\nmine = 1\n")
+    _author(repo, OTHER, "own = 1\n")
     prod._declare(repo, PATH, OTHER)
     prod._record_dir(repo)
 
@@ -81,21 +89,29 @@ def test_a_path_a_live_peer_holds_unsplit_stays_at_its_head_blob_and_is_named_wi
     assert out["withheld"][PATH] == f"withheld by {PEER}", out
 
 
-def test_b_hunks_that_split_cleanly_commit_only_the_landing_runs_own(repo):
+def test_b_hunks_that_split_cleanly_commit_only_the_landing_runs_own(repo, monkeypatch):
     """B: both runs append to a per-run artifact; the peer's baseline is HEAD plus this run's lines."""
     head = "head\n"
     mine = "mine1\nmine2\n"
     theirs = "theirs1\n"
     _commit_seed(repo, {DELIVERY: head})
     peer = _live_peer(repo, DELIVERY)
-    prod._write(repo, f"state/warp/{prod.RUN}/manifest.json", json.dumps({
-        "rows": [{"id": "C1", "writes": [DELIVERY]}], "write_baseline": {DELIVERY: _hash(repo, head)},
-    }))
+    # Trap: only a manifest run lands a split blob; a plain script must equal the whole worktree file.
+    marker = f"{RUN_DIR_ROOT}/{prod.RUN}/commit-request.txt"
+    manifest_rel = f"state/warp/{prod.RUN}/manifest.json"
+    prod._write(repo, manifest_rel, json.dumps(StageManifest(
+        run_dir=f"{RUN_DIR_ROOT}/{prod.RUN}", rows=(), review_declared_paths=(DELIVERY,), marker_path=marker,
+        write_baseline={DELIVERY: _hash(repo, head)},
+    ).to_json()))
+    monkeypatch.setattr(land_run, "_ledger_gate", lambda *a, **k: (None, None, []))
     prod._write(repo, f"state/warp/{peer}/manifest.json", json.dumps({
         "rows": [{"id": "C1", "writes": [DELIVERY]}], "write_baseline": {DELIVERY: _hash(repo, head + mine)},
     }))
+    journaled_write(repo, prod.RUN, DELIVERY, head + mine)
     prod._author(repo, DELIVERY, head + mine + theirs)
-    prod._declare(repo, DELIVERY)
+    request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=(DELIVERY,)),), plan_path=prod.PLAN)
+    prod._write(repo, marker, render_marker(request) + "\n")
+    prod._write(repo, prod.SCRIPT, f"{ASK_MANIFEST_MARKER}{manifest_rel}\n")
     prod._record_dir(repo)
 
     out = _land(repo)
@@ -121,9 +137,9 @@ def _seed_pair(root) -> None:
 
 
 def _land_importer(root, **extra) -> dict:
-    prod._author(root, IMPORTER, U_NEW)
+    _author(root, IMPORTER, U_NEW)
     prod._declare(root, IMPORTER, OTHER)
-    prod._author(root, OTHER, "own = 1\n")
+    _author(root, OTHER, "own = 1\n")
     prod._record_dir(root)
     return _land(root, **extra)
 

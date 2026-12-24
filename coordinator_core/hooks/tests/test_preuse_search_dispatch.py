@@ -21,6 +21,15 @@ def _ctx(envelope: dict) -> str:
     return (envelope.get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
+def test_a_marked_worker_gets_no_example_retrieval_repo_advice(indexed_repo, monkeypatch) -> None:
+    from coordinator_core.hooks import guard_engine_corpus_only as guard
+
+    sid = str(uuid.uuid4())
+    monkeypatch.setattr(guard, "is_marked", lambda payload: payload.get("agent_id") == "marked")
+    assert "project_symbol" not in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="marked")))
+    assert "project_symbol" in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="other")))
+
+
 @pytest.fixture
 def indexed_repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
@@ -371,8 +380,8 @@ def test_a_steady_grep_io_does_not_grow_with_the_session_dir(indexed_repo) -> No
 
 
 _SCOPE_DENY = (
-    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. Use the project index (`project_symbol`, `project_semantic_search`) for "
-    "discovery or supply a scoped file or subpath. A file-type glob does not lift this denial."
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. Instead: `project_symbol`, `project_semantic_search`, "
+    "or a scoped file or subpath; a file-type glob does not count."
 )
 
 

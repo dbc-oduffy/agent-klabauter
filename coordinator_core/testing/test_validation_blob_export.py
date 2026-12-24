@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.testing import validation_blob_export as vbe
 
 pytestmark = [pytest.mark.spawns_process]
@@ -16,7 +17,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
         cwd=repo, check=True, capture_output=True, text=True, **_NO_CONSOLE,
     ).stdout.strip()

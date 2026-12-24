@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Optional
 
 from coordinator_core.ask_spool import notice, record
+from coordinator_core.atomic_append import append_line
 from coordinator_core.ops.workflow_fire import native_route
 
 STALE_CLAIM_S = 300.0
@@ -96,6 +97,9 @@ _NO_RUN_DIR = "has no run dir"
 MINTED_CHILD_NO_RUN_DIR = "minted child has no run dir"
 #: The idle tick indexes owed fires and follow deliveries without reading `.minted` history.
 FIRE_RETRY_SUFFIX = ".fireretry"
+#: Seconds `held_tick` leaves a repo's pass unread when every file it read is unchanged: it bounds the state no file shows
+#: (a run's owner process, a quiet window, a due retry the drain left alone).
+HELD_REVALIDATE_S = 300.0
 FIRE_RETRY_FIRST_S = 30.0
 FIRE_RETRY_MAX_S = 300.0
 PREDECESSOR_HOLD_CAP = 15
@@ -797,6 +801,8 @@ def _as_run_owner(root: Path, header: dict, payload: dict) -> dict:
     An engine-written refire that records no cwd takes the spool's own repo: without one the cross-repo check reads the
     engine process's directory and refuses the repo against an unrelated one."""
     engine_written = header.get("session_id") in _REFIRE_SESSIONS
+    if engine_written and not payload.get("cwd"):
+        payload = {**payload, "cwd": str(root)}
     try:
         from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
 
@@ -1156,11 +1162,10 @@ def _notify(root: str, header: dict, fields: dict) -> bool:
     directory = os.path.join(record.spool_dir(root), NOTICES_DIR)
     os.makedirs(directory, mode=record.DIR_MODE, exist_ok=True)
     line = json.dumps({"spool_id": header["spool_id"], "at": time.time(), **fields}, separators=(",", ":")) + "\n"
-    fd = os.open(os.path.join(directory, session + ".jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, record.FILE_MODE)
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
+    append_line(
+        os.path.join(directory, session + ".jsonl"), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
+    )
     return True
 
 
@@ -2255,6 +2260,7 @@ def _fire_minted(
     for sid in names:
         if sid in handled:
             continue
+        read_header: Optional[dict] = None
         try:
             path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
             try:
@@ -2262,6 +2268,7 @@ def _fire_minted(
             except FileNotFoundError:
                 _clear_owed_fire(repo_root, sid)
                 raise
+            read_header = header
             run_id = header.get("run_id")
             queued = bool(header.get("queued"))
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else None
@@ -2349,8 +2356,29 @@ def _fire_minted(
             if header.get("fired"):
                 _clear_owed_fire(repo_root, sid)
                 _revoke_grant(header)
-        except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
+        except Exception as exc:  # noqa: BLE001 - one unreadable entry never blocks the rest
+            _stamp_fire_failed(repo_root, sid, read_header, exc, now)
             continue
+
+
+def _stamp_fire_failed(repo_root: str, sid: str, read_header: Optional[dict], exc: BaseException, now: float) -> None:
+    """Stamp a typed `fire_failed` on a minted entry `_fire_minted` could not settle, and owe its retry. Never raises.
+
+    Only an engine-fired entry (`minted_here`) with no `fired` is stamped; the entry is re-read so a header another
+    writer settled since is never overwritten."""
+    if not (isinstance(read_header, dict) and read_header.get("minted_here")) or read_header.get("fired"):
+        return
+    try:
+        path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
+        header, payload = record.read_entry(path)
+        if header.get("fired") or header.get("recovery_retired") or header.get("fire_indeterminate"):
+            return
+        attempts = int(header.get("fire_attempts") or 0) + 1
+        due = now + _backoff(attempts)
+        _rewrite(path, {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc), "next_attempt_at": due}, payload)
+        _owe_fire(repo_root, sid, due)
+    except Exception as stamp_exc:  # noqa: BLE001 - the entry stays owed and the next drain retries
+        logging.getLogger(__name__).warning("fire_failed stamp not written for %s (%s)", sid, stamp_exc)
 
 
 def _fire_resume_child(
@@ -3289,7 +3317,10 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             age = now - float(header.get("minted_at") or 0)
             if not (isinstance(run_id, str) and _SAFE_NAME.match(run_id)) or age < MINTED_DISPATCH_DEADLINE_SECONDS:
                 continue
-            if header.get("follow_notice") or os.path.exists(_retry_path(repo_root, sid)):
+            owed_open = os.path.exists(_retry_path(repo_root, sid)) and (
+                header.get("queued") or header.get("fire_failed") or header.get("fire_attempts")
+            )
+            if header.get("follow_notice") or owed_open:
                 continue
             if notice.run_disposition(repo_root, run_id, sid) != "minted":
                 continue
@@ -3298,11 +3329,22 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             if _chained_child_active(root, run_id, now, MINTED_DISPATCH_DEADLINE_SECONDS):
                 continue
             failed = header.get("fire_failed")
-            cause = (
-                f"the engine fired the run {int(header.get('fire_attempts') or 0)} time(s) and it never started: {failed}. "
-                "Instead: re-fire the ask, or start the run's workflow script."
-            ) if failed else None
+            if failed:
+                cause = (
+                    f"the engine fired the run {int(header.get('fire_attempts') or 0)} time(s) and it never started: {failed}. "
+                    "Instead: re-fire the ask, or start the run's workflow script."
+                )
+            elif header.get("minted_here"):
+                cause = (
+                    f"never dispatched: minted {int(age)}s ago (bound {int(MINTED_DISPATCH_DEADLINE_SECONDS)}s) and still at "
+                    "stage minted; fire_never_attempted: the engine minted the run, owed its fire, and recorded no attempt "
+                    "(no fire_failed). The workflow script may be absent or never startable. "
+                    "Instead: re-fire the ask, or start the run's workflow script."
+                )
+            else:
+                cause = None
             _halt_minted_without_dispatch(root, run_id, header.get("session_id"), age, cause=cause)
+            _clear_owed_fire(repo_root, sid)
         except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
             continue
 
@@ -3946,7 +3988,11 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     """One idle-tick pass over each served repo's held and fire-owed entries; True while any exists (a dead-blocker hold excepted).
 
     Spawns nothing in-thread and writes only a PM flag for a newly dead blocker set; the `commit_landed` cache is refreshed on a background thread. `kick(repo)` is called once per repo
-    holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises."""
+    holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises.
+
+    Contract: a repo whose pass read only unchanged files is not read again before `HELD_REVALIDATE_S` have passed, even
+    when its answer rests on state no file shows (a run's owner, an unjudged commit); a changed file runs it at the next
+    tick, and so does an owed fire held by a quiet window, whose lapse nothing records."""
     from coordinator_core.ask_spool import held
     from coordinator_core.warm import idle_watch
     from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
@@ -3954,6 +4000,16 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     moment = time.time() if now is None else now
 
     def one_repo(root: str) -> bool:
+        from coordinator_core.ops.dispatch_emit.stranded_wait import _reading
+
+        pinned: list = []
+        with _reading() as reading:
+            busy = scan_repo(root, pinned)
+        if not pinned:
+            idle_watch.bound_unknown(reading.paths, moment + HELD_REVALIDATE_S)
+        return busy
+
+    def scan_repo(root: str, pinned: list) -> bool:
         busy = False
         entries = [(sid, hd) for sid, hd in held.held_entries(root) if not _foreign_header(root, hd)]
         if held.watch_commits(root, entries):
@@ -3978,8 +4034,11 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
             if at > moment:
                 idle_watch.note_due(at)
                 continue
-            idle_watch.note_unknown()  # the quiet window is no file this leg can watch
-            due = due or not _owed_waits(root, sid)
+            if _owed_waits(root, sid):
+                idle_watch.note_unknown()  # the quiet window is no file this leg can watch
+                pinned.append(sid)
+            else:
+                due = True
         if due:
             kick(Path(root))
             idle_watch.note_unknown()  # the drain may refuse
@@ -4355,13 +4414,13 @@ def _run(
                 launcher = None if minted_now or "recovery_event" in header else _parent_launcher(root, header, run_id)
                 if launcher:
                     stamped["script_path"] = launcher
-                if header.get("queued"):
+                if stamped.get("queued") or _minted_script(root, stamped, run_id).is_file():
                     _owe_fire(repo_root, sid, 0.0)
         if coalesced:
             stamped["coalesced_into"] = run_id
             if _orphaned_door_run(root, sid, header, run_id):
                 stamped["minted_here"] = True  # the spooler holds no launcher for its own coalesced run: the engine fires it
-                if header.get("queued"):
+                if stamped.get("queued") or _minted_script(root, stamped, run_id).is_file():
                     _owe_fire(repo_root, sid, 0.0)
         else:
             taken.add(run_id)

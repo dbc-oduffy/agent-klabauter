@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import approval_body_sha
 from coordinator_core.frontmatter.schema_validate import compute_grouping_digest
 from coordinator_core.ops import plan_narrow_criterion as mod
@@ -57,7 +58,7 @@ def _plan(statement=OLD, status: str = "approved", utterance: str = "yes spun of
 
 
 def _git(root, *a) -> None:
-    subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

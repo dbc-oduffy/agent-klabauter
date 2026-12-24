@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 N = 809
 PROCESS_BUDGET_S = 0.5
@@ -22,7 +23,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         env={**os.environ, **_GIT_ENV}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

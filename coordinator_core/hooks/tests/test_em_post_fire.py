@@ -1,4 +1,4 @@
-"""Pins the shared post-fire predicate: fired(), is_product_path(), and the floor-guard deny."""
+"""Pins the shared post-fire predicate: fired(), is_product_path(), and the post-fire advisory."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import deny_registry
 from coordinator_core import machine_profile as mp
 from coordinator_core.hooks import _em_post_fire as pf
 from coordinator_core.hooks import flag_em_poll_in_flight
@@ -83,6 +84,7 @@ def test_scan_past_the_time_budget_stops_and_fails_open(monkeypatch: pytest.Monk
 def test_guard_name_is_not_a_floor_guard() -> None:
     assert pf.GUARD_NAME == "block-em-post-fire-product-write"
     assert pf.GUARD_NAME not in mp.FLOOR_GUARDS
+    assert pf.GUARD_NAME in deny_registry.ADVISORY_BY_RULING
 
 
 def test_fired_true_with_a_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -133,10 +135,12 @@ def test_post_fire_deny_gates_the_engine_route_on_a_live_run(monkeypatch: pytest
     _record_dirs(tmp_path, "run-1")
     _runs(monkeypatch, [])
     assert mod._post_fire_deny("s1", path, root) is None
+    _record_dirs(tmp_path, "run-1")
     _runs(monkeypatch, ["run-1"])
+    _record_dirs(tmp_path, "run-1")
     assert mod._post_fire_deny("s1", path, "") is None
     env = mod._post_fire_deny("s1", path, root)
-    assert "workflow.revise" in _text(env)
+    assert pf._POST_FIRE_DENY in _advisory(env)
     monkeypatch.setattr(wrd, "_halted", lambda r, rid: True)
     pf._VERDICTS.clear()
     assert mod._post_fire_deny("s1", path, root) is None
@@ -186,14 +190,11 @@ def test_empty_inputs_are_not_product() -> None:
 
 
 @pytest.mark.parametrize("level", ["warn", "off", "strict"])
-def test_deny_envelope_never_denies_at_any_level(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, level) -> None:
-    reg = tmp_path / "registry.toml"
-    reg.write_text('"coordinator.guard_level" = "%s"\n' % level)
+def test_deny_envelope_never_denies_at_any_level(monkeypatch: pytest.MonkeyPatch, level) -> None:
     monkeypatch.setattr(mp, "guard_level", lambda name: level)
     result = pf.deny_envelope()
-    assert result is not None
-    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "workflow.revise" in _text(result)
+    assert result["guardLevel"] == "log"
+    assert pf._POST_FIRE_DENY in _advisory(result)
 
 
 @pytest.mark.parametrize("rel", ["a.yaml", "a.YML", "cfg/a.json", "a.toml", "notes/a.txt"])
@@ -213,7 +214,7 @@ def _text(env):
 
 def _advisory(env):
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert env["guardLevel"] == "floor"
+    assert env["guardLevel"] == "log"
     return _text(env)
 
 
@@ -459,7 +460,8 @@ def _post_fire_advised(result) -> bool:
     if not result:
         return False
     out = result["hookSpecificOutput"]
-    return out.get("permissionDecision") != "deny" and "A live engine run owns this path" in out.get("additionalContext", "")
+    assert out.get("permissionDecision") != "deny"
+    return pf._POST_FIRE_DENY in out.get("additionalContext", "")
 
 
 @pytest.mark.parametrize("rel", ["scripts/retire_scratch_junctions.py", "scripts/test_retire_scratch_junctions.py"])
@@ -469,11 +471,27 @@ def test_landed_only_session_may_write_unowned_xs_paths(owned_repo, rel) -> None
     assert not _post_fire_advised(mod.op(_edit(owned_repo, rel)))
 
 
+def _declare(repo: Path, run_id: str, rel: str) -> None:
+    _record_dirs(repo, run_id)
+    manifest = {"rows": [{"id": "S1", "writes": [rel]}], "doc_writes": []}
+    (repo / "state" / "warp" / run_id / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_a_live_runs_declared_path_draws_the_post_fire_advisory(owned_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import nudge_em_code_dispatch as mod
+
+    _declare(owned_repo, "live-run", "scripts/owned.py")
+    _runs(monkeypatch, ["live-run"])
+    assert _post_fire_advised(mod.op(_edit(owned_repo, "scripts/owned.py")))
+
+
 def test_halted_runs_withheld_path_owns_nothing(owned_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _runs(monkeypatch, ["landed-run", "halted-run"])
     from coordinator_core.hooks import nudge_em_code_dispatch as mod
     from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 
+    _declare(owned_repo, "halted-run", "scripts/withheld.py")
+    _marked(owned_repo, "halted-run", "halted")
     idx.add_run(owned_repo, "halted-run", ["scripts/withheld.py"])
     assert not _post_fire_advised(mod.op(_edit(owned_repo, "scripts/withheld.py")))
 

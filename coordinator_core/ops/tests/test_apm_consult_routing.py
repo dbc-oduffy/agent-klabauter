@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc, run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ops import apm_consult
 from coordinator_core.ops import plan_signoff as signoff_mod
@@ -28,7 +29,7 @@ SYNTH = "7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2910"
 
 def _git_repo(path):
     path.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True, **no_console_creationflags())
     return path
 
 
@@ -47,7 +48,7 @@ def foreign(tmp_path, monkeypatch):
         stdout.write(json.dumps({"is_error": False, "structured_output": {
             "verdict": VERDICT, "rationale": "because"}}).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -122,7 +123,7 @@ def warm_codex(tmp_path, monkeypatch):
         stdout.write(json.dumps({"is_error": False, "structured_output": {
             "verdict": VERDICT, "rationale": "because"}}).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

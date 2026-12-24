@@ -64,5 +64,8 @@ def test_a_live_staged_revise_names_the_row_missing_from_the_staged_ledger_and_s
 
 
 def test_a_live_run_with_no_staged_manifest_names_no_missing_ledger_row(repo):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(repo, RUN)
     out = rl._handler({"run_id": RUN, "verbatim": NOTE}, repo_root=repo)
     assert out["run_live"] is True and out["item"] and "not_in_staged_ledger" not in out

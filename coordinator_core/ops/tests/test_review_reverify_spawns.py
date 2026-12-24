@@ -21,6 +21,7 @@ from coordinator_core.ops.tests.test_review_reverify import (
     _sha,
     world,  # noqa: F401  (fixture)
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -29,7 +30,7 @@ def _commit_seed(root, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", _REAL_POPEN)
     for argv in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
                  ["add", "pkg", "tests"], ["commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", "-C", str(root), *argv], check=True, capture_output=True, creationflags=_NOWIN)
+        git_setup.run(["git", "-C", str(root), *argv], check=True, capture_output=True, creationflags=_NOWIN)
     return subprocess.run(
         ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, creationflags=_NOWIN
     ).stdout.strip()

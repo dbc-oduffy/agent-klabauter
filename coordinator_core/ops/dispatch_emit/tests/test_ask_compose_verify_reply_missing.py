@@ -32,6 +32,7 @@ def _drive(script: str, *, throws: list[str | None]) -> dict:
         "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _logs = [];\n"
         "const log = (m) => _logs.push(m); const _verdictReports = [{ path: 'scratch/judge.md', text: '' }];\n"
         "let _verify = null; let _verifyTest = null; const _testWanted = false; const _runAcceptance = async () => {};\n"
+        "const _fhDeferred = null; const _lateViaOp = true; const _lateFoldTake = () => {};\n"
         + _usage_limit_helper_js()
         + f"\nconst _throws = {json.dumps(throws)}; const _nudges = []; let _calls = 0; let _vNudge = ''; let _vRe = false;\n"
         "const _vAsk = async () => { _nudges.push(_vNudge); const t = _throws[_calls++];"

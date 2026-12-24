@@ -497,6 +497,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.guard_agent_route_admission": OpClass.MUTATING,
     "hooks.guard_ue_specialist_advisory": OpClass.MUTATING,
     "hooks.guard_brief_prescribed_method": OpClass.MUTATING,
+    "hooks.guard_engine_corpus_only": OpClass.MUTATING,
     "hooks.guard_editor_python_direct": OpClass.MUTATING,
     "hooks.block_workflow_unmodeled_agent": OpClass.MUTATING,
     "hooks.allow_emitted_workflow_fire": OpClass.MUTATING,
@@ -2187,7 +2188,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Persistent state changes observable across process boundaries?     YES.
     #      Backfill files are read by subsequent sessions, the changelog render, and git log.
     # DR-216 D2 five-bound affirmed (changelog in-place-mutation sub-category):
-    #   D2(i) (per-record idempotent): same date → _has_daily_file guard → skip if present.
+    #   D2(i) (per-record idempotent): same date → missed_days rule → skip if present.
     #   D2(ii) (git-reversible): new files; git rm recovers individually.
     #   D2(iii) (content-additive): creates new per-gap files; does not rewrite existing ones.
     #   D2(iv) (confined noun): writes only state/week-changelog/ (DR-216-ratified noun).
@@ -2591,6 +2592,17 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.xs_verify_verdict — COMPUTE_ONLY: derives the XS review-waiver and verify fast-path verdicts from its
     # params; writes no file and spawns no process (ops/dispatch_emit/xs_verify_verdict.py).
     "dispatch.xs_verify_verdict": OpClass.COMPUTE_ONLY,
+    # dispatch.record_falsifier — MUTATING: runs the caller's falsifier command and writes falsifier.json once
+    # into the run's record dir (ops/dispatch_emit/engine_falsifier.py).
+    # DR-208 five-question affirmation (citing dispatch.record_falsifier handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES. One record file.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES. falsifier.json, create-only.
+    #   4. Mutates shared mutable state outside its own module?                YES. The run record dir; the
+    #      recorded command itself is arbitrary.
+    #   5. Persistent state changes observable across process boundaries?     YES. The record the close reads.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.record_falsifier": OpClass.MUTATING,
     # dispatch.reap_abandoned_runs — MUTATING: commits the state/warp/<run_id>/ record files of runs with no
     # live token and their orphaned sizings in one ceremony.commit_v2 call (ops/dispatch_emit/abandoned_runs.py).
     # DR-208 five-question affirmation (citing dispatch.reap_abandoned_runs handler):
@@ -3683,24 +3695,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # symptom) is read-only and prints only, but the op as a whole must classify at
     # the level of its most-privileged mode.
     "plugin_health.sentinel": OpClass.MUTATING,
-    # cartography.tree — COMPUTE_ONLY: thin RPC wrapper over
-    # coordinator_core.cartography.tree.build_tree (ops/cartography_tree.py).
-    # DR-208 five-question affirmation:
-    #   1. Does the handler open any file for write (including append)?          No.
-    #      build_tree -> list_tracked_files (git ls-files, read query) and
-    #      _loc_for -> Path.read_bytes() (read-only). No open(..., "w") anywhere.
-    #   2. Does the handler call any git write command?                         No.
-    #      Sole git invocation is `git ls-files` — a read-only query, the same
-    #      precedent DR-208's own table cites for coverage.gate ("all subprocess
-    #      calls are read-only git queries").
-    #   3. Does the handler enqueue any state mutation (queue/backlog/etc.)?     No.
-    #   4. Does the handler invoke any subprocess that may do any of the above?  No.
-    #      The sole subprocess call is `git ls-files` (read-only; see #2).
-    #   5. Is the handler's I/O behavior conditional (reads under some paths,
-    #      writes under others)?                                                No.
-    #      Every code path is a read; no branch opens a file for write.
-    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2
-    "cartography.tree": OpClass.COMPUTE_ONLY,
+    # cartography.edges / tree / op_edges — GRAVESTONED
+    # 2026-12-22: no classification rows, surviving only as SUSPENDED_OPS names.
     # cartography.file_index — COMPUTE_ONLY: thin RPC wrapper over
     # coordinator_core.cartography.file_index.build_file_index (ops/cartography_file_index.py).
     # DR-208 five-question affirmation:
@@ -3782,56 +3778,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C4
     #       docs/plans/2026-08-20-symbols-emits-its-own-artifact.md § C1
     "cartography.symbols": OpClass.MUTATING,
-    # cartography.edges — COMPUTE_ONLY: thin RPC wrapper over
-    # coordinator_core.cartography.edges.build_edges (ops/cartography_edges.py) — static
-    # import + intra-module call graph. Self-describes its known incompleteness in-band
-    # (static_only: true / excludes: ["register_op_dynamic_dispatch"]) so no consumer
-    # mistakes the static graph for complete (AC7).
-    # DR-208 five-question affirmation (citing this handler):
-    #   1. Writes, deletes, or reorders any state file, queue, or git object?    No.
-    #      Only reads *.py source text (Path.read_text, mode 'r') and returns a
-    #      computed dict; no file is opened for write, no git object is touched.
-    #   2. Writes into rag's relational store?                                   No.
-    #      Returns a structured dict to the caller; no rag interaction of any kind.
-    #   3. Opens any file for write (including sentinel creation)?               No.
-    #      Every file touched is opened read-only; no tempfile, no sentinel, no
-    #      os.replace.
-    #   4. Mutates shared mutable state outside its own module?                  No.
-    #      ast.parse/ast.walk operate on an in-memory string/tree; no shared/global
-    #      state write.
-    #   5. Persistent state changes observable across process boundaries?       No.
-    #      Nothing is written to disk; the only observable effect is the return value.
-    #   Git-shelling-is-read-only precedent: this handler shells out to nothing — pure-
-    #   Python ast.parse/ast.walk over already-read source text, a strictly narrower
-    #   profile than coverage.gate's affirmed-COMPUTE_ONLY git subprocess reads (DR-208's
-    #   own table: "all subprocess calls are read-only git queries"). No subprocess call
-    #   is made here at all.
-    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C4, AC7
-    "cartography.edges": OpClass.COMPUTE_ONLY,
-    # cartography.op_edges — COMPUTE_ONLY: thin RPC wrapper over
-    # coordinator_core.cartography.op_edges.build_op_edges (ops/cartography_op_edges.py)
-    # — registry-dispatch producer(register_op site)/consumer(get_op_handler /
-    # dispatch_message literal site) edge graph, the one edge class
-    # cartography.edges' own excludes marker names as categorically absent.
-    # DR-208 five-question affirmation (citing this handler):
-    #   1. Writes, deletes, or reorders any state file, queue, or git object?    No.
-    #      Only reads *.py source text (Path.read_text, mode 'r') and returns a
-    #      computed dict; no file is opened for write, no git object is touched.
-    #   2. Writes into rag's relational store?                                   No.
-    #      Returns a structured dict to the caller; no rag interaction of any kind.
-    #   3. Opens any file for write (including sentinel creation)?               No.
-    #      Every file touched is opened read-only; no tempfile, no sentinel, no
-    #      os.replace.
-    #   4. Mutates shared mutable state outside its own module?                  No.
-    #      ast.parse/ast.walk operate on an in-memory string/tree; no shared/global
-    #      state write.
-    #   5. Persistent state changes observable across process boundaries?       No.
-    #      Nothing is written to disk; the only observable effect is the return value.
-    #   Git-shelling-is-read-only precedent: this handler shells out to nothing — pure-
-    #   Python ast.parse/ast.walk over already-read source text, the same profile as
-    #   cartography.edges' own affirmed-COMPUTE_ONLY posture.
-    # Spec: cross-repo memo, 2026-08-06 architecture survey.
-    "cartography.op_edges": OpClass.COMPUTE_ONLY,
     # workflow.validate — COMPUTE_ONLY: thin RPC wrapper over
     # coordinator_core.ops._workflow_contract.run_checks (ops/workflow_validate.py) —
     # regex/line-based correctness-contract lint over a fleet Workflow `.mjs` script.
@@ -3935,25 +3881,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   queries").
     # Spec: docs/plans/2026-07-12-distill-ceremony-mechanical-substrate-joint-design.md § C5
     "memo.triage": OpClass.COMPUTE_ONLY,
-    # ---------------------------------------------------------------------------
-    # memo.fate_backfill (2026-08-06, cross-repo ask item 1(a)) — COMPUTE_ONLY.
-    # DR-208 five-question affirmation (citing coordinator_core/ops/memo_fate_backfill.py):
-    #   1. Writes, deletes, or reorders any state file, queue, or git object? NO.
-    #      No _atomic_write_json, no register_op write path — the handler reads
-    #      cross-repo/archive/*.md and returns a derived-fate report only. Never
-    #      calls memo.transition or any other mutating op.
-    #   2. Any subprocess call? Only `git cat-file -e`/`git rev-parse` via
-    #      `delete_guard.resolve_realized_by` reuse — read-only git object
-    #      existence checks, same profile coverage.gate's affirmed-COMPUTE_ONLY
-    #      git reads use (DR-208's own table).
-    #   3. Any network/external I/O? NO.
-    #   4. Any side effect observable outside the return value? NO — nothing is
-    #      written to disk; the only observable effect is the returned
-    #      backfill_fates outcome dict.
-    #   5. Idempotent, safe to re-run without operator review? YES — pure
-    #      derivation over on-disk frontmatter, same corpus each call.
-    # Spec: cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-fate-coverage-and-legacy-log-reader.md § 1(a)
-    "memo.fate_backfill": OpClass.COMPUTE_ONLY,
     # ---------------------------------------------------------------------------
     # distill.scope — MUTATING: DR-228 § D6 scratch-tier writer (one of the six
     # ops DR-228 admits under coordinator_core/ipc.py's substrate negative-spec).
@@ -5084,10 +5011,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #     read via subprocess.run, no write.
     #   bug_sweep.verify_fix_files_changed — ops/verify_fix_files_changed.py:
     #     `git diff` file-list read via subprocess.run, no write.
-    #   cartography.count_references — ops/cartography_edges.py: pure in-memory
-    #     reference counting, no I/O primitive at all.
-    #   cartography.stack — ops/cartography_stack.py: pure in-memory stack
-    #     derivation, no I/O primitive at all.
     #   ceremony.init_anchor_injection_state — ops/init_anchor_injection_state.py:
     #     module docstring/negative-spec is explicit — "Does NOT write any file
     #     — this is a pure in-memory resolve/init step."
@@ -5167,8 +5090,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "baton.resolve_path_and_repo": OpClass.COMPUTE_ONLY,
     "baton.resolve_swept_in_archive": OpClass.COMPUTE_ONLY,
     "bug_sweep.verify_fix_files_changed": OpClass.COMPUTE_ONLY,
-    "cartography.count_references": OpClass.COMPUTE_ONLY,
-    "cartography.stack": OpClass.COMPUTE_ONLY,
     "ceremony.init_anchor_injection_state": OpClass.COMPUTE_ONLY,
     "cli.parse_date_flags": OpClass.COMPUTE_ONLY,
     "cli.parse_flag": OpClass.COMPUTE_ONLY,
@@ -5470,9 +5391,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # research block to tier/pipelines; no I/O.
     "research.shape": OpClass.COMPUTE_ONLY,
 
-    # requirement_register.stall_report — COMPUTE_ONLY: reads state/sizings and the plans their
-    # registers claim; writes nothing.
-    "requirement_register.stall_report": OpClass.COMPUTE_ONLY,
+    # requirement_register.stall_report — MUTATING under DR-208's cache-write rule: reads sizings
+    # and plans, writes the gitignored .coordinator-local/register-stall-index.json.
+    "requirement_register.stall_report": OpClass.MUTATING,
     # C17 (docs/plans/2026-08-20-a-refusal-cannot-exit-zero.md) — the 14
     # registered-but-unclassified ops closing the OP_CLASSIFICATION gap
     # against ipc._REGISTRY (measure after `import coordinator_core.ops`,

@@ -312,7 +312,9 @@ def verify(
         argv += tests
         env = {**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": ""}
         from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn
+        from coordinator_core.testing.nested_session_guard import guarded_child_env
 
+        env = guarded_child_env(env, tree)
         workers_run = int(argv[argv.index("-n") + 1]) if "-n" in argv else 1
         admission = admit_before_spawn("landed-tree-test-verify-pytest", 0.5 + workers_run * 150 / 1024)
         if not admission.admitted:

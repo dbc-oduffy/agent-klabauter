@@ -6,7 +6,8 @@ One fresh child interpreter per repeat (`sys.executable`) runs
 are never shared between repeats. The parent prints one JSON object:
 `{run_id, process_s: [...], max_process_s, spawns, reads, unread}`.
 
-`unread` is the own-delta index's flag for the run (`own_delta_index.read(record_dir).unread`); it is true when
+`unread` is the own-delta index's flag for the run (`own_delta_index.read(record_dir).unread`), sampled before the
+measured call (which seeds a missing index); it is true when
 the index module is absent or the run's index is missing, so a run predating the index never passes as fast.
 `--enforce-bar` exits 2 when `max_process_s` reaches `BAR_S` or `unread` is true.
 
@@ -77,7 +78,11 @@ def _run_child(root: str, run_id: str) -> dict:
         real_init(self, *a, **k)
 
     rp = Path(root)
+    # trap: `own_delta_detail` seeds a missing index, so a later read never reports it unread.
+    unread = _index_unread(rp, run_id)
     seed = test_leg_run._declared_writes(rp, run_id)
+    # invariant: read before the call, which seeds a missing index.
+    unread = _index_unread(rp, run_id)
     setattr(call_io_scope, "read_bytes", counted_read)
     setattr(subprocess.Popen, "__init__", counted_init)
     t0 = time.process_time()
@@ -91,7 +96,7 @@ def _run_child(root: str, run_id: str) -> dict:
         "process_s": round(process_s, 4),
         "spawns": counts["spawns"],
         "reads": counts["reads"],
-        "unread": _index_unread(rp, run_id),
+        "unread": unread,
         "paths": len(out[0]),
     }
 
@@ -147,4 +152,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # The child inherits the declaration, and must import coordinator_core from its target root first.
+    if _CHILD_FLAG not in sys.argv:
+        sys.path.append(str(Path(__file__).resolve().parents[2]))
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

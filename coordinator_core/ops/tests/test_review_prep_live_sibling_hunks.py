@@ -214,14 +214,15 @@ def test_withholding_the_refused_file_lets_the_rest_of_the_run_be_reviewed(repo:
     assert [path for review_slice in reply["slices"] for path in review_slice["files"]] == [OTHER], reply
 
 
-def test_a_run_that_withheld_every_path_is_refused_by_that_cause(repo: Path) -> None:
+def test_a_run_that_withheld_every_path_gets_the_empty_diff_verdict(repo: Path) -> None:
     _stage_three_hunks(repo)
     _withhold_shared(repo)
 
     reply = _prep(repo)
 
-    assert not reply.get("slices"), reply
-    assert "every path is withheld from the run" in (reply.get("error") or ""), reply
+    assert not reply.get("slices") and not reply.get("error"), reply
+    assert reply["verdict"] == rp.EMPTY_DIFF_VERDICT, reply
+    assert reply["review_skip"] == {"kind": rp.EMPTY_DIFF_VERDICT, "paths": [SHARED]}, reply
 
 
 def test_a_sibling_declared_file_in_the_measured_set_is_not_the_runs_to_review(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

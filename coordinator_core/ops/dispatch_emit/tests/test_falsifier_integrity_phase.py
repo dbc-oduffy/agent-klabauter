@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 from pathlib import Path
 
@@ -437,7 +438,7 @@ def _run_return_js(reply: dict) -> dict:
         f"const out = (() => {{ {body} }})();"
         "console.log(JSON.stringify({out, reports: _verdictReports}));"
     )
-    done = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=60)
+    done = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(done.stdout)
 
 

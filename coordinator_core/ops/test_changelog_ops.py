@@ -10,7 +10,7 @@ root resolution from $PWD, stdout JSON shape, exit codes).
 
 Op-level per-day filename-collapse coverage (PM ruling 2026-07-19, AC7/AC8):
 the `TestPerDayFilenameCollapse` class below covers `append_day` multi-machine
-upsert onto ONE {date}.md and `_has_daily_file`'s collapsed-vs-legacy sacred-file
+upsert onto ONE {date}.md and `missed_days`' collapsed-vs-legacy filename
 detection — narrower op-level scope than the byte-parity harness in
 `tests/test_changelog_parity.py`, added here per dispatch brief.
 
@@ -28,10 +28,10 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops import changelog_ops
 from coordinator_core.ops.changelog_ops import (
     _as_of_sha,
     _compose_block,
-    _has_daily_file,
     _plan_status,
     _plans_touched,
     BACKFILL_MACHINE,
@@ -41,6 +41,7 @@ from coordinator_core.ops.changelog_ops import (
     main,
     upsert_reviewed,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 # Declared, not excused: this file spawns a real git process because `main()`
@@ -59,9 +60,9 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def _init_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
     return repo
 
 
@@ -107,8 +108,8 @@ def test_main_positive_backfills_gap(tmp_path: Path, monkeypatch, capsys) -> Non
         f"**Week starting:** {today}\n\n## Week summary\n\n(test)\n"
     )
     (repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", "init commit"], check=True,
         **no_console_passthrough_kwargs(),
     )
@@ -162,8 +163,8 @@ def test_main_help_does_not_run_backfill(tmp_path: Path, monkeypatch, capsys) ->
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     (week_changelog / "HEADER.md").write_text(f"**Week starting:** {today}\n")
     (repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(repo)
 
     rc = main(["--help"])
@@ -183,8 +184,8 @@ def test_main_dry_run_reports_without_writing(tmp_path: Path, monkeypatch, capsy
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     (week_changelog / "HEADER.md").write_text(f"**Week starting:** {today}\n")
     (repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(repo)
 
     rc = main(["--dry-run"])
@@ -209,8 +210,8 @@ def test_main_names_written_files_on_stderr(tmp_path: Path, monkeypatch, capsys)
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     (week_changelog / "HEADER.md").write_text(f"**Week starting:** {today}\n")
     (repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(repo)
 
     rc = main([])
@@ -233,8 +234,8 @@ def test_main_host_resolves_via_compute_machine(tmp_path: Path, monkeypatch, cap
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     (week_changelog / "HEADER.md").write_text(f"**Week starting:** {today}\n")
     (repo / "README.md").write_text("hello\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(repo)
     # compute_machine() lowercases via machine_slug() (coordinator_core.ops.emit._slug):
     # "MixedCaseSlug" -> "mixedcaseslug".
@@ -253,7 +254,7 @@ class TestPerDayFilenameCollapse:
     """Op-level coverage for the per-day filename collapse (PM ruling 2026-07-19).
 
     append_day now writes state/week-changelog/{date}.md (was {date}-{machine}.md);
-    _has_daily_file now covers {date}.md OR the legacy {date}-*.md glob.
+    missed_days counts {date}.md and the legacy {date}-*.md as covering a day.
 
     Spec backlink: docs/decisions/DR-216-changelog-completion-reviewtrail-write-carveout.md
     """
@@ -366,35 +367,30 @@ class TestPerDayFilenameCollapse:
             "host1's previously-updated section must remain untouched by host10's re-append"
         )
 
-    def test_has_daily_file_true_for_collapsed_date_file(self, tmp_path: Path) -> None:
-        """AC8: _has_daily_file(date) is True when {date}.md exists (collapsed form)."""
+    @pytest.mark.parametrize("name", ["2026-02-01.md", "2026-02-01-legacy-machine.md"])
+    def test_either_filename_shape_covers_its_day(
+        self, tmp_path: Path, monkeypatch, name: str
+    ) -> None:
+        """AC8: the collapsed {date}.md and legacy {date}-{machine}.md both cover a day."""
         week_dir = tmp_path / "state" / "week-changelog"
         week_dir.mkdir(parents=True)
-        (week_dir / "2026-02-01.md").write_text("stub\n", encoding="utf-8")
+        (week_dir / name).write_text("stub\n", encoding="utf-8")
+        monkeypatch.setattr(
+            changelog_ops,
+            "_collect_week_commits",
+            lambda *a: {"2026-02-01": [object()], "2026-02-02": [object()]},
+        )
 
-        assert _has_daily_file(
-            "2026-02-01", today="2026-02-02", host="host-x", week_changelog_dir=week_dir
-        ) is True
-
-    def test_has_daily_file_true_for_legacy_machine_suffixed_file(self, tmp_path: Path) -> None:
-        """AC8: _has_daily_file(date) is True for a day covered only by a legacy
-        {date}-{machine}.md file (pre-collapse filename shape)."""
-        week_dir = tmp_path / "state" / "week-changelog"
-        week_dir.mkdir(parents=True)
-        (week_dir / "2026-02-01-legacy-machine.md").write_text("stub\n", encoding="utf-8")
-
-        assert _has_daily_file(
-            "2026-02-01", today="2026-02-02", host="host-x", week_changelog_dir=week_dir
-        ) is True
+        assert list(changelog_ops.missed_days(tmp_path, today="2026-02-02")) == ["2026-02-02"]
 
     def test_backfill_gaps_skips_day_with_collapsed_daily_file(self, tmp_path: Path) -> None:
         """AC8: backfill_gaps does NOT synthesize a spurious backfill file when
         {date}.md already exists — the existing per-day changelog is sacred."""
         repo = tmp_path / "repo"
         repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
 
         today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         week_dir = repo / "state" / "week-changelog"
@@ -407,8 +403,8 @@ class TestPerDayFilenameCollapse:
         existing_file.write_text(existing_content, encoding="utf-8")
 
         (repo / "README.md").write_text("hello\n")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init commit"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init commit"], check=True, **no_console_passthrough_kwargs())
 
         result = backfill_gaps(repo_root=repo / ".git", host="backfill-host", today_override=today)
 
@@ -425,9 +421,9 @@ class TestPerDayFilenameCollapse:
         {date}.md exists — only the {date}.md path is newly sacred."""
         repo = tmp_path / "repo"
         repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "init", "-q", str(repo)], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "config", "user.email", "t@t.com"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, **no_console_passthrough_kwargs())
 
         today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         week_dir = repo / "state" / "week-changelog"
@@ -439,8 +435,8 @@ class TestPerDayFilenameCollapse:
         own_backfill.write_text("stale content\n", encoding="utf-8")
 
         (repo / "README.md").write_text("hello\n")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init commit"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "init commit"], check=True, **no_console_passthrough_kwargs())
 
         result = backfill_gaps(repo_root=repo / ".git", host="myhost", today_override=today)
 
@@ -558,8 +554,8 @@ def _commit_plan(repo: Path, rel: str, body: str) -> None:
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"plan: {rel}"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "--", rel], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", f"plan: {rel}"], check=True, **no_console_passthrough_kwargs())
 
 
 def _plans_touched_all(repo: Path) -> str:
@@ -606,7 +602,7 @@ def test_plans_touched_dangling_path_renders_removed(tmp_path: Path) -> None:
         ["git", "-C", str(repo), "rm", "-q", "--", "docs/plans/2026-07-14-doomed.md"], check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "drop plan"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "drop plan"], check=True, **no_console_passthrough_kwargs())
 
     assert _plans_touched_all(repo) == "docs/plans/2026-07-14-doomed.md (status: removed)"
 
@@ -696,8 +692,8 @@ def _commit_plan_dated(repo: Path, rel: str, body: str, when: str, msg: str) -> 
     env = dict(os.environ)
     env["GIT_AUTHOR_DATE"] = when
     env["GIT_COMMITTER_DATE"] = when
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", msg], check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", "--", rel], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", msg], check=True, env=env, **no_console_passthrough_kwargs())
     return subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
@@ -767,7 +763,7 @@ def test_plans_touched_plan_deleted_later_still_reports_its_status_then(tmp_path
         ["git", "-C", str(repo), "rm", "-q", "--", "docs/plans/2026-07-15-doomed.md"], check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "drop"], check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "drop"], check=True, env=env, **no_console_passthrough_kwargs())
 
     assert _plans_touched(repo, "2026-07-15") == (
         "docs/plans/2026-07-15-doomed.md (status: implemented)"
@@ -1112,9 +1108,9 @@ def test_a_live_block_is_never_absorbed(tmp_path):
 
 def _commit_on(repo, date, name):
     (repo / name).write_text(name, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", name], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(repo), "add", name], check=True, **no_console_passthrough_kwargs())
     env = dict(os.environ, GIT_AUTHOR_DATE=f"{date}T12:00:00", GIT_COMMITTER_DATE=f"{date}T12:00:00")
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", name], check=True, env=env,
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", name], check=True, env=env,
                    **no_console_passthrough_kwargs())
     out = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
                          capture_output=True, text=True, **no_console_creationflags())
@@ -1164,7 +1160,7 @@ def _note_repo(tmp_path: Path) -> tuple[Path, str]:
     env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "2026-07-15T10:00:00+0000"
 
     def git(*a: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(repo), *a], check=True, capture_output=True, text=True, env=env,
             **no_console_creationflags(),
         ).stdout.strip()
@@ -1191,26 +1187,28 @@ def test_collect_commits_renders_the_corrected_subject_from_a_note(tmp_path: Pat
     assert _collect_commits(repo, "2026-07-15") == [(sha, "damaged subject")]
 
 
-def test_git_log_for_date_renders_the_corrected_subject_and_ignores_free_form_notes(tmp_path: Path) -> None:
+def test_backfill_commits_render_the_corrected_subject_and_ignore_free_form_notes(tmp_path: Path) -> None:
     from coordinator_core.git.correction_note import format_note
-    from coordinator_core.ops.changelog_ops import _git_log_for_date
 
     repo, sha = _note_repo(tmp_path)
-    short = sha[:7]
-    plain = _git_log_for_date(str(repo), "2026-07-15", "2026-07-16")
-    assert plain.endswith(" dmaged subject") and plain.split(" ", 1)[0] == plain.split(" ")[0]
+
+    def read() -> list:
+        by_day = changelog_ops._collect_week_commits(repo, "2026-07-14", "2026-07-16")
+        return [c for commits in by_day.values() for c in commits]
+
+    plain = read()
+    assert [c.subject for c in plain] == ["dmaged subject"]
+    assert plain[0].sha == sha and sha.startswith(plain[0].short)
     subprocess.run(
         ["git", "-C", str(repo), "notes", "add", "-f", "-m", "just a remark", sha],
         check=True, capture_output=True, **no_console_creationflags(),
     )
-    assert _git_log_for_date(str(repo), "2026-07-15", "2026-07-16") == plain
+    assert read() == plain
     subprocess.run(
         ["git", "-C", str(repo), "notes", "add", "-f", "-m", format_note("damaged subject"), sha],
         check=True, capture_output=True, **no_console_creationflags(),
     )
-    corrected = _git_log_for_date(str(repo), "2026-07-15", "2026-07-16")
-    assert corrected == plain.replace("dmaged", "damaged")
-    assert corrected.startswith(plain.split(" ", 1)[0]) and short[:4] in corrected
+    assert read() == [plain[0]._replace(subject="damaged subject")]
 
 
 def _completion_entries(repo: Path, day: str, n: int) -> None:

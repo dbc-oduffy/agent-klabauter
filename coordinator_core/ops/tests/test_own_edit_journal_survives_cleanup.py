@@ -23,7 +23,7 @@ from coordinator_core.ipc import dispatch_message, get_op_handler
 from coordinator_core.ops import cache_caps, cruft_sweep, prune_claude_temp
 from coordinator_core.ops import repo_byproduct_prune, retention_run, state_run_prune
 from coordinator_core.ops.dispatch_emit import run_clearable
-from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -97,7 +97,7 @@ def _repo(tmp_path: Path, *, bad_line: bool = False, blobs: bool = False) -> "tu
         _write(run / "halted.json", marker)
         _write(run / "run-outcome.json", {})
         # warp.consumed_cleanup ends a halted-marker run only on its tracked outcome.
-        _write(root / outcome_rel(run_id), {"state": "landed"})
+        _write(root / outcome_locate(root, run_id), {"state": "landed"})
         if blobs:
             evicted, data = f"src/{run_id}-evicted.py", f"{run_id} evicted\n"
             sha = hashlib.sha1(b"blob %d\0" % len(data) + data.encode()).hexdigest()

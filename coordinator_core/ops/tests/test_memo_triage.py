@@ -62,6 +62,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.memo_corpus import memo_corpus_root
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.memo_triage import (
     MemoTriageContradictionError,
     _already_captured,
@@ -778,7 +779,7 @@ def test_dispatch_message_smoke_with_origin_worktree(golden_corpus, monkeypatch)
     # dispatch_message's routing-key resolution shells out to `git
     # rev-parse --git-common-dir` under _origin_worktree — make the fixture
     # root a real (throwaway) git repo so that resolution succeeds.
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=golden_corpus, check=True, **no_console_passthrough_kwargs()
     )
 

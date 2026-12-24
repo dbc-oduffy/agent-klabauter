@@ -53,12 +53,16 @@ def test_a_spent_token_whose_landing_is_on_head_answers_already_landed(repo):
     assert _git(["rev-parse", "HEAD"], repo).strip() == head
 
 
-def test_a_spent_token_still_refuses_a_wrong_token_and_an_off_head_sha(repo):
+def test_an_off_head_landing_admits_the_runs_own_spent_token_and_no_other(repo):
+    from coordinator_core.ops.dispatch_emit.grind_commit_contract import ALREADY_LANDED_KEY
+
     _write_record(repo, RUN)
     token = _spend(repo, "f" * 40)
 
-    assert _call(repo, run_token=token)["refused"] == "run-token"
     assert _call(repo, run_token="0" * 32)["refused"] == "run-token"
+    out = _call(repo, run_token=token)
+    assert "refused" not in out and ALREADY_LANDED_KEY not in out, out
+    assert out["sha"] != "f" * 40, out
 
 
 def test_a_foreign_held_review_literal_is_not_staged(repo, monkeypatch):

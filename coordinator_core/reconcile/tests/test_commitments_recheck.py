@@ -35,6 +35,7 @@ from typing import List
 import pytest
 
 from coordinator_core.reconcile import commitments_recheck
+from coordinator_core.testing import git_setup
 from coordinator_core.reconcile.commitments_recheck import recheck_commitments
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -52,7 +53,7 @@ pytestmark = [
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + args,
         cwd=str(cwd),
         capture_output=True,

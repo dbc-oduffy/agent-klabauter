@@ -152,8 +152,9 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Iterable, NamedTuple, Optional
+from typing import Callable, Iterable, Mapping, NamedTuple, Optional
 
+from coordinator_core import pyresolve
 from coordinator_core._settings_home import (
     FORBID_REAL_SETTINGS_HOME_ENV,
     LEGACY_SETTINGS_DIR_NAME,
@@ -179,6 +180,7 @@ __all__ = [
     "rebuild_and_verify_prebuilt",
     "committed_prebuilt_source_drift",
     "rebuild_door_for_mirror",
+    "restamp_prebuilt_provenance",
     "MirrorDoorRebuildError",
     "MirrorDoorCompileTimeout",
     "named_forwarder_path",
@@ -722,14 +724,104 @@ def rebuild_door_for_mirror(
 
 
 def _load_mirror_build(build_py: Path) -> object:
-    import importlib.util
+    """`build_py` executed as a throwaway module. Compiled in memory so no
+    `__pycache__` lands beside it in a publish tree."""
+    import types
 
-    spec = importlib.util.spec_from_file_location("_mirror_door_build", build_py)
-    if spec is None or spec.loader is None:
-        raise MirrorDoorRebuildError(f"door rebuild: cannot load {build_py}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = types.ModuleType("_mirror_door_build")
+    module.__file__ = str(build_py)
+    exec(compile(build_py.read_bytes(), str(build_py), "exec", dont_inherit=True), module.__dict__)
     return module
+
+
+def _expected_door_inputs(mirror_build, kind: str, engine_root: Optional[Path]) -> dict:
+    """The provenance fields a build of `mirror_build`'s sources with a `kind`
+    compiler records that need neither a compiler nor Windows to derive."""
+    rendered = mirror_build._render(mirror_build._SOURCE.read_text(encoding="utf-8"), engine_root)
+    return {
+        "sources": {p.name: mirror_build.source_sha256(p) for p in mirror_build.SOURCES},
+        "door_c_sha256": mirror_build.source_sha256(mirror_build._SOURCE),
+        "rendered_source_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+        "compiler": kind,
+        "require_warm": False,
+    }
+
+
+def _expected_compile_flags(mirror_build, kind: str, windowless: bool) -> "list[str]":
+    return [mirror_build._portable_flag(flag) for flag in mirror_build._compile_flags(kind, windowless)]
+
+
+def _differing_input(recorded: dict, image: bytes, expected: dict) -> Optional[str]:
+    """The first provenance field of `recorded` that is absent or disagrees
+    with the image bytes or with `expected`; None when all agree."""
+    if recorded.get("image_sha256") != hashlib.sha256(image).hexdigest():
+        return "image_sha256"
+    for key, value in expected.items():
+        if key not in recorded or recorded[key] != value:
+            return key
+    return None
+
+
+def restamp_prebuilt_provenance(
+    build_py: Path, pair: "Mapping[str, bytes]", engine_stamp: str
+) -> "dict[str, bytes]":
+    """A supplied `door.exe`/`door-w.exe` pair, keyed by file name, with each
+    provenance carrying `engine_stamp`; images and already-current provenance
+    are returned byte for byte. Writes nothing and needs no compiler.
+
+    Raises `DoorInstallError` naming the differing source file, else the image
+    or provenance file and field, when the pair's recorded build inputs differ
+    from what `build_py`'s sources would record now. `compiler_version` and
+    `python_bin` cannot be derived here: each must be recorded and equal across
+    the pair."""
+    images = (("door.exe", False), (WINDOWLESS_IMAGE_NAME, True))
+    records: "dict[str, dict]" = {}
+    for name, _ in images:
+        prov_name = f"{name}.provenance.json"
+        try:
+            record = json.loads(pair[prov_name])
+        except (KeyError, ValueError) as exc:
+            raise DoorInstallError(f"{prov_name}: missing or unreadable ({exc})") from exc
+        if not isinstance(record, dict):
+            raise DoorInstallError(f"{prov_name}: not a provenance object")
+        if not isinstance(record.get("engine_stamp"), str) or not record["engine_stamp"]:
+            raise DoorInstallError(f"{prov_name}: field engine_stamp is missing")
+        if record.get("compiler") not in ("clang", "cl"):
+            raise DoorInstallError(f"{prov_name}: field compiler is missing or not clang/cl")
+        for field in ("compiler_version", "python_bin"):
+            if not isinstance(record.get(field), str) or not record[field]:
+                raise DoorInstallError(f"{prov_name}: field {field} is missing")
+            if records and record[field] != records["door.exe"][field]:
+                raise DoorInstallError(f"{prov_name}: field {field} differs from door.exe.provenance.json")
+        if name not in pair:
+            raise DoorInstallError(f"{name}: image is missing")
+        records[name] = record
+
+    restamped = dict(pair)
+    try:
+        mirror_build = _load_mirror_build(build_py)
+        for name, windowless in images:
+            record = records[name]
+            prov_name = f"{name}.provenance.json"
+            kind = record["compiler"]
+            expected = _expected_door_inputs(mirror_build, kind, None)
+            expected["compile_flags"] = _expected_compile_flags(mirror_build, kind, windowless)
+            field = _differing_input(record, pair[name], expected)
+            if field == "sources" and isinstance(record.get("sources"), dict):
+                recorded, current = record["sources"], expected["sources"]
+                differing = sorted(
+                    s for s in recorded.keys() | current.keys() if recorded.get(s) != current.get(s)
+                )
+                raise DoorInstallError(f"transformed door source mismatch: {', '.join(differing)} ({prov_name})")
+            if field == "image_sha256" and field in record:
+                raise DoorInstallError(f"{name}: image differs from the image_sha256 in {prov_name}")
+            if field is not None:
+                raise DoorInstallError(f"{prov_name}: field {field} differs from this round's build inputs or is missing")
+            if record["engine_stamp"] != engine_stamp:
+                restamped[prov_name] = _provenance_bytes({**record, "engine_stamp": engine_stamp})
+    except (SystemExit, OSError, ValueError, TypeError, AttributeError, ImportError, SyntaxError) as exc:
+        raise DoorInstallError(f"{build_py.name}: cannot derive this round's build inputs: {exc}") from exc
+    return restamped
 
 
 def _restamped_provenance(
@@ -740,14 +832,11 @@ def _restamped_provenance(
     prov_path = image.parent / (image.name + mirror_build._PROVENANCE_SUFFIX)
     try:
         recorded = json.loads(prov_path.read_text(encoding="utf-8"))
-        image_sha = hashlib.sha256(image.read_bytes()).hexdigest()
+        image_bytes = image.read_bytes()
     except (OSError, ValueError):
         return None
-    if not isinstance(recorded, dict) or recorded.get("image_sha256") != image_sha:
+    if not isinstance(recorded, dict) or _differing_input(recorded, image_bytes, expected) is not None:
         return None
-    for key, value in expected.items():
-        if key not in recorded or recorded[key] != value:
-            return None
     if "engine_stamp" not in recorded:
         return None
     updated = dict(recorded)
@@ -755,14 +844,16 @@ def _restamped_provenance(
     return updated
 
 
+def _provenance_bytes(record: dict) -> bytes:
+    return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _write_json_replacing(path: Path, record: dict) -> None:
     """Atomic rewrite through a sibling temp file; `os.replace` gives `path` a
     new inode, so a hardlink to the old one is never written through."""
     tmp = path.parent / (path.name + f".restamp-{os.getpid()}.tmp")
     try:
-        tmp.write_text(
-            json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
-        )
+        tmp.write_bytes(_provenance_bytes(record))
         os.replace(tmp, path)
     finally:
         if tmp.exists():
@@ -800,31 +891,19 @@ def restamp_mirror_door(
     try:
         mirror_build = _load_mirror_build(build_py)
         kind, compiler_path = mirror_build._find_compiler(compiler)
-        rendered = mirror_build._render(
-            mirror_build._SOURCE.read_text(encoding="utf-8"), Path(engine_root)
-        )
-        common = {
-            "require_warm": False,
-            "python_bin": mirror_build.portable_python_bin(Path(python_bin or sys.executable)),
-            "rendered_source_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
-            "door_c_sha256": mirror_build.source_sha256(mirror_build._SOURCE),
-            "sources": {p.name: mirror_build.source_sha256(p) for p in mirror_build.SOURCES},
-            "compiler": kind,
-            "compiler_version": mirror_build._compiler_version(kind, compiler_path),
-        }
+        common = _expected_door_inputs(mirror_build, kind, Path(engine_root))
+        common["python_bin"] = mirror_build.portable_python_bin(Path(python_bin or sys.executable))
+        common["compiler_version"] = mirror_build._compiler_version(kind, compiler_path)
         targets = []
         for name, gui in (("door.exe", False), (WINDOWLESS_IMAGE_NAME, True)):
             expected = dict(common)
-            expected["compile_flags"] = [
-                mirror_build._portable_flag(flag)
-                for flag in mirror_build._compile_flags(kind, gui)
-            ]
+            expected["compile_flags"] = _expected_compile_flags(mirror_build, kind, gui)
             image = door_dir / name
             updated = _restamped_provenance(mirror_build, image, expected, engine_stamp)
             if updated is None:
                 return False
             targets.append((door_dir / (name + mirror_build._PROVENANCE_SUFFIX), updated))
-    except (SystemExit, OSError, ValueError, AttributeError, ImportError, SyntaxError, MirrorDoorRebuildError):
+    except (SystemExit, OSError, ValueError, AttributeError, ImportError, SyntaxError):
         return False
     for path, updated in targets:
         _write_json_replacing(path, updated)
@@ -944,7 +1023,8 @@ def verify_installed_provenance(bin_dst: Path) -> ProvenanceVerdict:
         installed binary's actual sha256. `detail` names both hashes and
         both paths, so a reader never has to re-derive either by hand.
       - `"stale"` -- sidecar and binary agree with EACH OTHER, but the
-        binary is not the build this tree ships at `_PREBUILT_DOOR_EXE`.
+        binary is not the build this tree ships at `_PREBUILT_DOOR_EXE`, or
+        an interpreter pin is set and the door does not launch it.
       - `"unverifiable"` -- sidecar and binary agree, and the currency
         question could not be ASKED: no readable prebuilt in this checkout
         (a platform this tree ships no `door`/`door.exe` for). Distinct
@@ -973,6 +1053,66 @@ def verify_installed_provenance(bin_dst: Path) -> ProvenanceVerdict:
     every box whose platform ships no prebuilt would fail the fleet rather
     than the defect.
     """
+    verdict = _image_provenance(bin_dst)
+    if verdict.status not in ("ok", "unrecorded", "unverifiable"):
+        return verdict
+    why = _pin_mismatch(Path(bin_dst))
+    return verdict if why is None else ProvenanceVerdict("stale", why)
+
+
+def _interpreter_mismatch(bin_dst: Path, interpreter: str) -> Optional[str]:
+    """Why the installed door does not launch `interpreter` (an absolute path),
+    or None when it does: `door.python.txt` names it and, off Windows, the image
+    bakes it."""
+    sidecar = bin_dst / door_build.PYTHON_SIDECAR_FILENAME
+    try:
+        recorded = sidecar.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        recorded = ""
+    if not recorded or os.path.normcase(os.path.abspath(recorded)) != os.path.normcase(interpreter):
+        return f"{sidecar} records {recorded or 'no interpreter'}"
+    if sys.platform != "win32":
+        from coordinator_core.warm.door import build_posix
+
+        try:
+            image = (bin_dst / DOOR_INSTALLED_NAME).read_bytes()
+        except OSError as exc:
+            return f"the door image is unreadable: {exc}"
+        if not build_posix.image_bakes_interpreter(image, interpreter):
+            return f"{sidecar} records {recorded} but the door image was built for another interpreter"
+    return None
+
+
+def running_interpreter_mismatch(running: str) -> Optional[str]:
+    """Why a process running under `running` is not on the pinned interpreter,
+    or None when it is, or when no pin is set. Symlinks and a Windows windowless
+    sibling count as the same interpreter."""
+    pin = pyresolve.pinned_python_bin()
+    if pin is None:
+        return None
+    expected, actual = (pyresolve.normalised_interpreter(p) for p in (pin, running))
+    if os.path.normcase(os.path.realpath(expected)) == os.path.normcase(os.path.realpath(actual)):
+        return None
+    return f"running under {actual}, not the pinned interpreter {expected}"
+
+
+def _pin_mismatch(bin_dst: Path) -> Optional[str]:
+    """The stale detail when a pin is set and the installed door does not launch it."""
+    pin = pyresolve.pinned_python_bin()
+    if pin is None:
+        return None
+    interpreter = pyresolve.normalised_interpreter(pin)
+    why = _interpreter_mismatch(bin_dst, interpreter)
+    if why is None:
+        return None
+    return (
+        f"installed door does not launch the pinned interpreter {interpreter}: {why} "
+        "-- re-run scripts/setup.py (fix the pin first if it cannot run 'import sys')"
+    )
+
+
+def _image_provenance(bin_dst: Path) -> ProvenanceVerdict:
+    """`verify_installed_provenance` without the interpreter-pin comparison."""
     bin_dst = Path(bin_dst)
     dest_exe = bin_dst / DOOR_INSTALLED_NAME
     if not dest_exe.exists():
@@ -1493,6 +1633,9 @@ def _raise_if_installed_images_stale(bin_dst: Path, dest_exe: Path) -> None:
             f"{installed.name} {hashlib.sha256(actual).hexdigest()[:12]} != committed "
             f"{prebuilt.name} {hashlib.sha256(expected).hexdigest()[:12]}"
         )
+    why = _pin_mismatch(bin_dst)
+    if why is not None:
+        stale.append(why)
     if stale:
         raise DoorInstallError(
             "door_install: check failed -- STALE: " + "; ".join(stale) + f" (in {bin_dst}; would reinstall)"
@@ -1592,6 +1735,7 @@ def install_door(
         )
 
     _refuse_live_bin_under_test(bin_dst)
+    interpreter, pin_broken = pyresolve.door_interpreter()
     bin_dst.mkdir(parents=True, exist_ok=True)
 
     dest_provenance = installed_provenance_path(bin_dst)
@@ -1688,7 +1832,7 @@ def install_door(
 
                 with managed_temp_dir("door-build-") as tmp:
                     fresh = tmp / "door.exe"
-                    door_build.build(engine_root, output=fresh)
+                    door_build.build(engine_root, python_bin=interpreter, output=fresh)
                     _gate_on_launch(fresh)
                     _replace_possibly_running_image(fresh, dest_exe)
                     shutil.copy2(fresh.parent / (fresh.name + ".provenance.json"), dest_provenance)
@@ -1710,10 +1854,16 @@ def install_door(
             _land_record(_PREBUILT_PROVENANCE, dest_provenance)
             _install_windowless_image(bin_dst, _PREBUILT_WINDOWLESS_EXE, _WINDOWLESS_PREBUILT_PROVENANCE)
         else:
-            door_build.build(engine_root, output=dest_exe)
+            door_build.build(engine_root, python_bin=interpreter, output=dest_exe)
             _gate_on_launch(dest_exe)
             print(f"[door-install] no prebuilt found -- compiled fresh at {dest_exe}")
-    elif verify_installed_provenance(bin_dst).status == "ok" and not launcher_engine_stamp_drift(bin_dst, engine_root):
+    elif (
+        # A broken pin keeps the public verdict stale forever; skip on the image
+        # checks alone once the door already launches the fallback.
+        _image_provenance(bin_dst).status == "ok" and _interpreter_mismatch(bin_dst, str(interpreter)) is None
+        if pin_broken
+        else verify_installed_provenance(bin_dst).status == "ok"
+    ) and not launcher_engine_stamp_drift(bin_dst, engine_root):
         # A CURRENT POSIX DOOR IS NOT REBUILT, BECAUSE THE POSIX BUILD IS NOT
         # BYTE-REPRODUCIBLE. Windows gets `/Brepro` (see the linker paragraph
         # above); the POSIX image bakes an absolute interpreter path and build
@@ -1756,7 +1906,7 @@ def install_door(
         # catch.
         from coordinator_core.install.door_install_posix_build import build_or_advise
 
-        result = build_or_advise(engine_root, output=dest_exe)
+        result = build_or_advise(engine_root, python_bin=interpreter, output=dest_exe)
         if not result.built:
             raise DoorInstallError(result.advisory)
         print(f"[door-install] POSIX build: wrote {dest_exe}")
@@ -1778,7 +1928,7 @@ def install_door(
     # (last writer wins, and both writers agree on the same content for
     # the same `engine_root`).
     door_build.write_sidecar(dest_exe, engine_root)
-    door_build.write_python_sidecar(dest_exe)
+    door_build.write_python_sidecar(dest_exe, interpreter)
 
     relinked = _relink_names_stranded_on(bin_dst, dest_exe, prior_identity)
     if sys.platform == "win32" and windowless_dest.exists():
@@ -2348,9 +2498,51 @@ def name_gets_door_image(name: str) -> bool:
     return name not in _EXEC_SHAPED_NAMES
 
 
+#: The tree this module runs from; it carries the publish rename table when it is
+#: a source checkout.
+_SOURCE_TREE_ROOT = Path(__file__).resolve().parents[2]
+
+_RENAME_PAIR_RE = re.compile(r'-\s+src:\s*"([^"/]+\.py)"\s+dst:\s*"([^"/]+\.py)"')
+
+
+def publish_rename_table() -> "dict[str, str]":
+    """Source `.py` basename -> published basename, as declared by the publish
+    rename table of this tree or of the registered source checkout. Empty when
+    neither carries the table (a consumer install). Text-scanned, not
+    YAML-parsed: it runs on the session-boot self-heal path."""
+    from coordinator_core.engine_root import engine_source_root
+
+    for root in (_SOURCE_TREE_ROOT, engine_source_root()):
+        if not root:
+            continue
+        try:
+            text = (Path(root) / "setup" / "percolate-hooks" / "percolate-store.yaml").read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            continue
+        return dict(_RENAME_PAIR_RE.findall(text))
+    return {}
+
+
+def renamed_script(engine_root: Path, name: str) -> Optional[str]:
+    """The published filename `engine_root` carries `name`'s CLI under, when it
+    carries it only under a renamed spelling; None otherwise (carried as asked,
+    or carried under no name). Answered from the engine's files, never from its
+    `published-name-map.json`."""
+    if engine_carries_entrypoint_script(engine_root, name):
+        return None
+    published = publish_rename_table().get(f"{name}.py")
+    if published and (Path(engine_root) / "coordinator" / "bin" / published).is_file():
+        return published
+    return None
+
+
 def launcher_is_installable(engine_root: Path, name: str) -> bool:
-    """False only for a name that HAS a `.py` CLI here and does NOT have one in
-    `engine_root` -- the publish-excluded and publish-renamed set.
+    """False for a name that HAS a `.py` CLI here and does NOT have one in
+    `engine_root` under that spelling -- the publish-excluded and
+    publish-renamed set. A renamed name (`renamed_script`) still gets a Python
+    forwarder on POSIX; False here only denies it the native image.
 
     NARROWER THAN `engine_carries_entrypoint_script`, and the narrowing is the
     correction that matters. "The engine cannot resolve this name" is true of
@@ -2360,10 +2552,9 @@ def launcher_is_installable(engine_root: Path, name: str) -> bool:
          and not in the engine -- the publisher chain that produces the mirror
          (`publish`, `percolate-push`, `percolate-round`,
          `coordinator-publish`), agent-klabauter's own migrations and probes, and the
-         names `percolate-store.yaml`'s `substitute` section rewrites. These
-         get no launcher: they are repo-side tools, run from their own
-         checkout, and PM-ruled 2026-08-29 ("we shouldn't need a publish.exe
-         nor a publish.cmd").
+         names publish renames. None gets a native image. An excluded name
+         gets no launcher at all (PM-ruled 2026-08-29: "we shouldn't need a
+         publish.exe nor a publish.cmd").
       2. THE EXTENSIONLESS TWELVE. `chunk-commits`, `static-check`,
          `with-suite-mutex`, `coordinator-precommit-foreign-platform-check`
          and their siblings exist as extensionless files with NO `.py` twin in
@@ -2633,7 +2824,8 @@ def main(argv: Optional[list] = None) -> int:
         "--python", type=Path, default=None,
         help=(
             "Interpreter to bake into the REBUILD that --verify-reproducible "
-            "hash-compares against (default: this interpreter). The committed "
+            "hash-compares against (default: the configured pin, else this "
+            "interpreter). The committed "
             "binary bakes an absolute interpreter path, so a rebuild that bakes "
             "a different one differs in bytes for that reason alone -- pass the "
             "path the prebuilt was built with to compare like with like."

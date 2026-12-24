@@ -53,7 +53,7 @@ def test_no_exclusion_sentence_keeps_every_write(tmp_path: Path) -> None:
 def test_a_footprint_wholly_excluded_is_kept_and_reported_as_a_conflict(tmp_path: Path) -> None:
     _sizing(tmp_path)
     m = stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=["lib/dep.py"])
-    assert _x1_writes(m) == ["lib/dep.py"]
+    assert _x1_writes(m) == ["lib/dep.py", "lib/test_dep.py"]
     assert [(d["path"], d["status"]) for d in m.dropped_writes] == [("lib/dep.py", "conflict")]
     assert m.dropped_writes[0]["sentence"].startswith("Do not touch the uncommitted peer edits")
 
@@ -61,7 +61,7 @@ def test_a_footprint_wholly_excluded_is_kept_and_reported_as_a_conflict(tmp_path
 def test_a_partially_excluded_footprint_drops_only_the_excluded_path_without_a_conflict(tmp_path: Path) -> None:
     _sizing(tmp_path)
     m = stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=["pkg/a.py", "lib/dep.py"])
-    assert _x1_writes(m) == ["pkg/a.py"]
+    assert _x1_writes(m) == ["pkg/a.py", "pkg/test_a.py"]
     assert [d["path"] for d in m.dropped_writes] == ["lib/dep.py"]
     assert all("status" not in d for d in m.dropped_writes)
 

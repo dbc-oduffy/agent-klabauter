@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.git.repo_root import show_toplevel
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
@@ -44,7 +45,7 @@ _SESSION = "sid-cross-repo"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 

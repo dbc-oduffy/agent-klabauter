@@ -65,6 +65,8 @@ from coordinator_core.ops.dispatch_emit.run_record_dir import (  # noqa: F401  r
     RUN_RECORD_FILES,
     RUN_STAGE_FILE,
     SPINE_SUFFIX,
+    _contained_child,
+    _maybe_junction,
     _record_dir,
 )
 
@@ -215,7 +217,7 @@ def park_discharged(halt: Mapping[str, Any]) -> bool:
 #: Halt-record field of a parked halt: the blocker run ids a stage-wait park waits on (a list), or
 #: `{stop_after: plan}` for a PM-requested stop that nothing resumes by itself.
 HALT_WAITS_ON_FIELD = "waits_on"
-_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire for the owner session's hook to launch). Until a fire is live, dispatch.stage_wait_status reads 'wake spooled, not started'; start it with dispatch.minted_run start."
+_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire for the owner session's hook to launch). Check: dispatch.stage_wait_status {check}; while it reads 'wake spooled, not started', run the start_call it prints; without one, start with dispatch.resume_paused {check}, then Workflow with the script_path and fire_args it returns."
 
 
 def parked_waits_on_reason(waits_on: object) -> str:
@@ -225,10 +227,13 @@ def parked_waits_on_reason(waits_on: object) -> str:
     return "parked after plan: stop_after=plan"
 
 
-def parked_waits_on_detail(waits_on: object, plan_rel: str | None) -> str:
-    """The human `detail` of a parked refire envelope: a stage-wait names its blockers, a stop-after park names the plan."""
+def parked_waits_on_detail(waits_on: object, plan_rel: str | None, run_id: str) -> str:
+    """The human `detail` of a parked refire envelope: a stage-wait names its blockers and the call that starts
+    `run_id`, a stop-after park names the plan.
+    `run_id` is the parked run the status check names."""
     if isinstance(waits_on, list) and waits_on:
-        return _STAGE_WAIT_DETAIL.format(blockers=", ".join(str(b) for b in waits_on))
+        check = json.dumps({"run_id": run_id})
+        return _STAGE_WAIT_DETAIL.format(blockers=", ".join(str(b) for b in waits_on), check=check)
     return parked_next_action(plan_rel)
 
 
@@ -2288,6 +2293,8 @@ def write_run_stage_at(
         data[WALL_START_FIELD] = stamp
         data.pop("fire_id", None)
         data.pop("registration_generation", None)
+        if data.get(PHASE_FIELD) in _TAIL_PHASES:
+            data[PHASE_FIELD] = "executing"
     stage = _stage_after_mint_stamp(stage, prior)
     data["stage"] = stage
     data["last_activity_at"] = stamp
@@ -2308,7 +2315,9 @@ def write_run_stage_at(
 HEARTBEAT_MIN_S = 60.0
 _HEARTBEAT_TERMINAL = frozenset({"halted", "complete", "landed"})
 
-RUN_PHASES = ("executing", "plan-author", "review")
+RUN_PHASES = ("executing", "plan-author", "review", "testing", "verifying", "committing")
+#: Steps past execution; a resume drops them back to `executing`.
+_TAIL_PHASES = frozenset({"testing", "verifying", "committing"})
 
 
 @_locks_run_stage(best_effort=True)
@@ -2366,9 +2375,15 @@ def stamp_run_resumed_at(record_path: Path, *, now: str | None = None) -> bool:
     return True
 
 
+@_locks_run_stage()
 def stamp_agent_dispatch_at(record_path: Path, phase: str = "") -> bool:
-    """An agent dispatch of the run: `stamp_run_phase_at` for a labelled `phase`, else (no phase, or the phase already set) a `touch_run_activity` heartbeat, so a dispatch always advances `last_activity_at` within the throttle. True when it wrote; never raises."""
+    """An agent dispatch of the run: `stamp_run_phase_at` for a labelled `phase`, else (no phase, or the phase already set) a `touch_run_activity` heartbeat, so a dispatch always advances `last_activity_at` within the throttle. A `minted` run takes only the heartbeat for an execution-side `phase`. True when it wrote; never raises."""
     try:
+        # invariant: the drain sweep reads `minted` plus `executing` as a stalled launcher child.
+        if phase == "executing" or phase in _TAIL_PHASES:
+            data = _read_json_object(Path(record_path) / RUN_STAGE_FILE)
+            if data and data.get("stage") == "minted":
+                phase = ""
         if phase and stamp_run_phase_at(record_path, phase):
             return True
         return touch_run_activity(record_path)

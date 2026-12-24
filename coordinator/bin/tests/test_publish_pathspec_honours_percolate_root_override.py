@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -45,7 +46,7 @@ def _clear_state():
 
 
 def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

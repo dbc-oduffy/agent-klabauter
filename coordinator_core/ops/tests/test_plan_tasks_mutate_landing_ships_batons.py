@@ -134,15 +134,15 @@ def test_normalise_depends_on_wraps_strings_and_refuses_other_shapes() -> None:
 
 def test_live_peer_claims_refuses_live_claimant_and_admits_terminal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.ops.dispatch_emit import path_holders
     from coordinator_core.ops.plan_tasks_mutate import _live_peer_claims
 
-    task = {"writes": ["a.py", "b.py"]}
+    writes = ["a.py", "b.py"]
+    monkeypatch.setattr(path_holders, "held_by", lambda *_a, **_k: {"a.py": ("run-x",), "b.py": ("run-y",)})
     monkeypatch.setattr(
         hrc, "claimant_runs",
         lambda _wt, _own, _w: {"a.py": {"run-x": "executing"}, "b.py": {"run-y": "landed"}},
     )
-    refusal = _live_peer_claims(tmp_path, "run-me", task)
-    assert refusal is not None
-    assert list(refusal["owners"]) == ["a.py"]
+    assert _live_peer_claims(tmp_path, "run-me", writes) == {"a.py": {"run-x": "executing"}}
     monkeypatch.setattr(hrc, "claimant_runs", lambda _wt, _own, _w: {"b.py": {"run-y": "halted"}})
-    assert _live_peer_claims(tmp_path, "run-me", task) is None
+    assert _live_peer_claims(tmp_path, "run-me", writes) == {}

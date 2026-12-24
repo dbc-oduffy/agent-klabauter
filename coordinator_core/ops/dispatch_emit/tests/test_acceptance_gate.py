@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import acceptance_gate as ag
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit.clean_overlay_verify import EXPORT_INFRA_LINE
+from coordinator_core.ops.dispatch_emit.prompt_pointer import POINTER_TAIL, strip_glued_pointers
 from coordinator_core.win_portability import no_console_creationflags
 
 C1_ACCEPTANCE = (
@@ -290,3 +291,92 @@ def test_export_run_failure_prints_typed_line_the_gate_classifies(monkeypatch, t
 )
 def test_js_twin_matches_python(name, results):
     assert _node_demote(_items(), results) == ag.demote_red(_items(), results)
+
+
+_POINTER = (
+    "Read D:/agent-klabauter/state/warp/warp-2026-12-23-disk-budget-caps-machine-key-5982bd-20261223T062851-6e1371"
+    "/prompts/p-4eb09a10.md in full and follow it as the rest of this brief.\n"
+)
+_GLUED = "python -m pytest coordinator_core/test_machine_resolver.py" + _POINTER
+_CLEAN_ARGV = ["python", "-m", "pytest", "coordinator_core/test_machine_resolver.py"]
+
+
+@pytest.mark.parametrize("acceptance, tail", [
+    (_GLUED, []),
+    (f"`{_GLUED}` exits 0", []),
+    ("python -m pytest coordinator_core/test_machine_resolver.py -q" + _POINTER, ["-q"]),
+])
+def test_glued_prompt_pointer_never_reaches_acceptance_argv(acceptance, tail):
+    [(_, _, argv)] = ag.acceptance_test_command_rows([{"id": "C1", "acceptance": acceptance}])
+    assert argv == _CLEAN_ARGV + tail
+
+
+@pytest.mark.parametrize("directory", [
+    "/home/u/repo/state/warp/r", "D:\\repo\\state\\warp\\r", "D:/...", "D:/My Repo/state/warp/r",
+])
+def test_pointer_cleaner_accepts_every_directory_form_and_keeps_what_follows(directory):
+    pointer = f"Read {directory}/prompts/p-4eb09a10{POINTER_TAIL}"
+    assert strip_glued_pointers(f"pytest a.py{pointer}::test_one") == "pytest a.py::test_one"
+    assert strip_glued_pointers(f"pytest a.py{pointer}\n -- tail") == "pytest a.py -- tail"
+    assert strip_glued_pointers(f"pytest a.py{pointer}\nnext") == "pytest a.py\nnext"
+
+
+@pytest.mark.parametrize("text", [
+    _POINTER,
+    "Do this first.\n" + _POINTER,
+    "see " + _POINTER,
+    "pytest tests/test_ReadMe.py pkg/Read.py",
+])
+def test_text_without_a_glued_pointer_is_unchanged(text):
+    assert strip_glued_pointers(text) == text
+
+
+def test_cleaner_wording_matches_both_producers(tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_compose, ask_staged_prompts
+
+    assert ask_staged_prompts._PROMPT_TAIL == POINTER_TAIL + "\n"
+    assert ask_compose._RESIDUAL_POINTER_MARK == POINTER_TAIL
+    literal = ask_staged_prompts.stage("p-1", "body", {}, record_dir=tmp_path.as_posix())
+    pointer = literal[1:-1].replace("\\n", "\n")
+    assert strip_glued_pointers("pytest a.py" + pointer) == "pytest a.py"
+
+
+@pytest.mark.parametrize("acceptance", [f"`{_GLUED}` on the slot", f"slot run `{_GLUED}`"])
+def test_glued_prompt_pointer_never_reaches_the_em_run_half(acceptance):
+    from coordinator_core.ops.dispatch_emit.em_only_act import em_run_acceptance_half
+
+    raw = {"id": "C1", "change_kind": "code", "writes": ["a.py"], "needs_slot": True, "acceptance": acceptance}
+    assert em_run_acceptance_half(raw) == " ".join(_CLEAN_ARGV)
+
+
+def test_glued_prompt_pointer_never_reaches_the_live_leg():
+    from coordinator_core.ops.dispatch_emit.live_leg import classify_live_leg
+
+    leg = classify_live_leg({
+        "id": "C1", "em_run": True, "body": "Restart the serve daemon.",
+        "acceptance": f"measure with `{_GLUED}`",
+    })
+    assert leg is not None
+    assert leg.measure_command == " ".join(_CLEAN_ARGV)
+    assert POINTER_TAIL not in leg.acceptance
+
+
+def test_glued_prompt_pointer_never_reaches_a_post_landing_recheck():
+    from coordinator_core.ops.dispatch_emit import land_run, requirements_ledger
+
+    body = json.dumps([{
+        "id": "C1", "title": "t", "em_run": True, "register_rows": ["R1"],
+        "acceptance": f"{_GLUED}on the installed build",
+    }])
+    plan = f"## Tasks\n\n```yaml plan-tasks\n{body}\n```\n"
+    expected = " ".join(_CLEAN_ARGV)
+    [proof] = requirements_ledger.proof_rows(plan)
+    assert proof["recheck"].startswith(expected) and POINTER_TAIL not in proof["recheck"]
+    [owed] = land_run.owed_post_landing(plan, "abc123")
+    assert owed["command"] == proof["recheck"]
+
+
+@pytest.mark.parametrize("word", ["a/testRead b.py and then", "tests/ThreadRead x.py -k y"])
+def test_a_word_ending_in_read_does_not_start_a_cut(word):
+    text = f"pytest {word} Read /r/prompts/p-1{POINTER_TAIL}"
+    assert strip_glued_pointers(text) == text

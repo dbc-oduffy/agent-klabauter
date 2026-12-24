@@ -874,7 +874,7 @@ def write(record_dir: Union[str, Path], record: dict) -> Path:
     record_dir.mkdir(parents=True, exist_ok=True)
     record = dict(record)
     _stamp_launch_identity(target, record)
-    atomic_write_bytes(target, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+    atomic_write_bytes(target, (json.dumps(record) + "\n").encode("utf-8"))
     return target
 
 
@@ -1117,3 +1117,54 @@ def bounded_json_state(
     except (UnicodeDecodeError, ValueError):
         return MALFORMED
     return got if isinstance(got, dict) else MALFORMED
+
+
+HANDOUT_DIR = ".coordinator-local/start-handouts"
+# trap: a shorter window re-offers a start still on its way; over state/warp (2026-12-23) hand-out to first stamp took 2-62 s at the median and 398-713 s at the 90th percentile.
+HANDOUT_WINDOW_S = 900.0
+
+
+def handout_path(rd: Path) -> Path:
+    """Where the last hand-out of the run's start call is recorded: outside its record dir, where a start writes nothing."""
+    rd = Path(rd)
+    return rd.parents[2] / HANDOUT_DIR / f"{rd.name}.json"
+
+
+def open_handout(rd: Path) -> Optional[dict]:
+    """`{at, session}` of a hand-out made within the last `HANDOUT_WINDOW_S`, else None; anything unreadable, or dated
+    in the future, is no hand-out."""
+    try:
+        data = json.loads(handout_path(rd).read_text(encoding="utf-8"))
+        at, session = float(data["at"]), str(data.get("session") or "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {"at": at, "session": session} if 0 <= time.time() - at < HANDOUT_WINDOW_S else None
+
+
+def handout_utc(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def hand_out(reply: dict, rd: Path, session: str) -> dict:
+    """`reply`, which carries the run's start call, with this hand-out recorded for `session`. An earlier open one is
+    named in `earlier_handout` and the note. The start goes out whether or not the record can be written."""
+    earlier = open_handout(rd)
+    if earlier is not None:
+        at, who = handout_utc(earlier["at"]), earlier["session"] or "an unnamed session"
+        reply["earlier_handout"] = {"at": at, "session": earlier["session"], "age_s": round(time.time() - earlier["at"])}
+        note = f"this run was already handed out at {at} to {who}; if that start is alive, don't launch a second"
+        reply["note"] = "; ".join(filter(None, (reply.get("note"), note)))
+    path = handout_path(rd)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(path, json.dumps({"at": time.time(), "session": session}).encode("utf-8"))
+    except OSError:
+        pass
+    return reply
+
+
+def drop_handout(rd: Path) -> None:
+    try:
+        handout_path(rd).unlink()
+    except OSError:
+        pass

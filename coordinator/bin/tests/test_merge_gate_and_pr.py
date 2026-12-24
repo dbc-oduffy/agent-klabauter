@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -130,7 +131,7 @@ def test_pr_body_absent_sections_render_guidance_and_drop_demo_path(monkeypatch,
     assert out.startswith("**Ship verdict:** Ship — every hard gate reported.\n")
     assert _h2_headings(out) == [h for h in _TEMPLATE_HEADINGS if h != "Demo path"]
     assert "Release v1.0.0." in out
-    assert "<!-- 1–3 bullets: what changed, and why it was needed. -->" in out
+    assert "_Replace with one to three bullets on what changed and why._" in out
     assert "Closes #N" in out
 
 
@@ -237,7 +238,7 @@ def test_active_branch_guard_git_log_fallback_reads_real_repo(tmp_path, monkeypa
                  ["config", "user.name", "t"], ["config", "commit.gpgsign", "false"],
                  ["commit", "-q", "--allow-empty", "-m", "c"],
                  ["update-ref", "refs/pull/123/head", "HEAD"]):
-        subprocess.run(["git", *args], cwd=repo, check=True, env=env, capture_output=True)
+        git_setup.run(["git", *args], cwd=repo, check=True, env=env, capture_output=True)
     monkeypatch.setattr(_mod, "_gh_pr_view_json", lambda pr, f: (1, ""))
     token = _mod._REPO_ROOT.set(str(repo))
     assert _mod._git_log_last_commit_iso("999") == ""

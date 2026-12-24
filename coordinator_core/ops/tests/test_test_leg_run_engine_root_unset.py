@@ -1,4 +1,4 @@
-"""The reverify test leg resolves the engine root from the stamped install when COORDINATOR_ENGINE_ROOT is unset."""
+"""The reverify test leg names an engine root to its pytest child when COORDINATOR_ENGINE_ROOT is unset."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import engine_root
+from coordinator_core import pyresolve
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 
@@ -22,47 +22,56 @@ def _no_ambient_engine_root(monkeypatch):
     monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
 
-def _stamped(monkeypatch, root: str | None) -> list[int]:
-    calls: list[int] = []
-    monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
+def _registered(monkeypatch, tmp_path: Path, root: str | None) -> list[str]:
+    """Only the registry entry `root` can answer: the running checkout is pointed at a directory with no engine."""
+    calls: list[str] = []
+    monkeypatch.setattr(pyresolve, "__file__", str(tmp_path / "no-checkout" / "coordinator_core" / "pyresolve.py"))
 
-    def fake():
-        calls.append(1)
-        return root, ("resolved-engine" if root else "unresolved")
+    def fake(key: str) -> str | None:
+        calls.append(key)
+        return root
 
-    monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", fake)
+    monkeypatch.setattr(pyresolve, "_machine_local_get", fake)
     return calls
 
 
+def _engine(path: Path) -> Path:
+    (path / "coordinator_core").mkdir(parents=True)
+    return path
+
+
 @pytest.mark.parametrize("shape", ["forward", "native"])
-def test_an_unset_variable_is_filled_from_the_stamped_install_on_both_path_shapes(monkeypatch, tmp_path, shape):
-    root = tmp_path / "engine"
+def test_an_unset_variable_is_filled_from_the_registry_on_both_path_shapes(monkeypatch, tmp_path, shape):
+    root = _engine(tmp_path / "engine")
     answer = root.as_posix() if shape == "forward" else str(root)
-    _stamped(monkeypatch, answer)
-    env = tlr._leg_env(tmp_path)
-    assert env[tlr.ENGINE_ROOT_ENV] == str(Path(answer))
+    calls = _registered(monkeypatch, tmp_path, answer)
+    assert pyresolve.with_engine_root({})[tlr.ENGINE_ROOT_ENV] == answer
+    assert calls == ["repos.agent_klabauter"]
 
 
-def test_an_ambient_variable_wins_and_the_stamped_install_is_not_consulted(monkeypatch, tmp_path):
-    calls = _stamped(monkeypatch, str(tmp_path / "stamped"))
-    monkeypatch.setenv(tlr.ENGINE_ROOT_ENV, str(tmp_path / "ambient"))
-    assert tlr._leg_env(tmp_path)[tlr.ENGINE_ROOT_ENV] == str(tmp_path / "ambient")
+def test_an_ambient_variable_wins_and_the_registry_is_not_consulted(monkeypatch, tmp_path):
+    calls = _registered(monkeypatch, tmp_path, str(_engine(tmp_path / "registered")))
+    ambient = str(_engine(tmp_path / "ambient"))
+    assert pyresolve.with_engine_root({tlr.ENGINE_ROOT_ENV: ambient})[tlr.ENGINE_ROOT_ENV] == ambient
     assert calls == []
 
 
-def test_with_no_stamped_install_the_checkout_the_engine_runs_from_answers(monkeypatch, tmp_path):
-    _stamped(monkeypatch, None)
-    checkout = tmp_path / "self"
-    (checkout / "coordinator_core").mkdir(parents=True)
-    (checkout / "pyproject.toml").write_text("", encoding="utf-8")
-    monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", checkout)
-    assert tlr._leg_env(tmp_path)[tlr.ENGINE_ROOT_ENV] == str(checkout)
+def test_with_nothing_registered_the_checkout_the_engine_runs_from_answers(monkeypatch, tmp_path):
+    _registered(monkeypatch, tmp_path, None)
+    checkout = _engine(tmp_path / "self")
+    monkeypatch.setattr(pyresolve, "__file__", str(checkout / "coordinator_core" / "pyresolve.py"))
+    assert pyresolve.with_engine_root({})[tlr.ENGINE_ROOT_ENV] == str(checkout.resolve())
 
 
-def test_an_unresolved_stamped_install_is_refused_naming_the_registry_key(monkeypatch, tmp_path):
-    _stamped(monkeypatch, None)
-    with pytest.raises(tlr.EngineRootUnresolved) as err:
-        tlr._leg_env(tmp_path)
+def test_the_checkout_the_engine_runs_from_answers_before_the_registry():
+    running = str(Path(pyresolve.__file__).resolve().parent.parent)
+    assert pyresolve.with_engine_root({})[tlr.ENGINE_ROOT_ENV] == running
+
+
+def test_an_unresolved_engine_root_is_refused_naming_the_registry_key(monkeypatch, tmp_path):
+    _registered(monkeypatch, tmp_path, None)
+    with pytest.raises(RuntimeError) as err:
+        pyresolve.with_engine_root({})
     assert "repos.agent_klabauter" in str(err.value) and tlr.ENGINE_ROOT_ENV in str(err.value)
 
 
@@ -102,12 +111,11 @@ def _main(repo: Path, out: Path) -> dict:
 
 
 @pytest.mark.spawns_process
-def test_the_default_entry_runs_the_targeted_tests_against_the_stamped_engine_root(
+def test_the_default_entry_runs_the_targeted_tests_against_the_registered_engine_root(
     repo, tmp_path, monkeypatch, session_temp
 ):
-    stamped = tmp_path / "stamped-engine"
-    stamped.mkdir()
-    _stamped(monkeypatch, str(stamped))
+    stamped = _engine(tmp_path / "registered-engine")
+    _registered(monkeypatch, tmp_path, str(stamped))
     monkeypatch.setenv("EXPECTED_ENGINE_ROOT", str(stamped))
     data = _main(repo, tmp_path / "o.json")
     assert data["tests_run"] > 0 and data["status"] == "pass", data
@@ -117,7 +125,7 @@ def test_the_default_entry_runs_the_targeted_tests_against_the_stamped_engine_ro
 def test_an_unresolvable_engine_root_is_a_typed_zero_collected_fail_naming_argv_cwd_and_interpreter(
     repo, tmp_path, monkeypatch, session_temp
 ):
-    _stamped(monkeypatch, None)
+    _registered(monkeypatch, tmp_path, None)
     data = _main(repo, tmp_path / "o.json")
     assert data["tests_run"] == 0 and data["status_after"] == "fail", data
     assert ltt.is_zero_collected(data)

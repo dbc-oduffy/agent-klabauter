@@ -326,7 +326,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if _authoring_path() is None or not _is_dev_install():
         return None
 
-    what = "The derived global-doctrine copy is re-derived from its authoring copy, so this edit may be overwritten."
+    what = "The derived global-doctrine copy: this edit may be overwritten."
     if surface == "CLAUDE.md" or surface.startswith(_LIVE_SURFACE_PREFIX):
         what += f" Author it at global-doctrine/{_authoring_name(registry_get('repos.content_root'))}."
     else:

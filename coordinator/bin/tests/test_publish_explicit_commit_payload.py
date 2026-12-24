@@ -96,8 +96,8 @@ class World:
         self.engine_repo = tmp_path / "agent-klabauter"
         self.routed = self.engine_repo / "coordinator"
         self.dest = tmp_path / "dest-repo"
-        _init_repo(self.default_repo, self_origin=False)
-        _init_repo(self.engine_repo, self_origin=False)
+        _init_repo(self.default_repo, self_origin=True)
+        _init_repo(self.engine_repo, self_origin=True)
         _init_repo(self.dest, self_origin=True)
         with (self.dest / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(".percolate/\n")
@@ -134,9 +134,7 @@ class World:
         publish._bootstrap_engine()
         from percolate import publish_sync as real_publish_sync
 
-        engine_root = publish._ENGINE_ROOT
         monkeypatch.setattr(publish, "_seed_published_engine_pin", lambda *a, **k: None)
-        monkeypatch.setattr(publish, "_export_engine_at_ref", lambda repo_root, ref: engine_root)
         monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
         monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")

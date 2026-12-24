@@ -148,6 +148,12 @@ def rig(tmp_path, monkeypatch):
     autolink = load("unimatrix-autolink")
     monkeypatch.setattr(mux, "machine_local_value", edges.read)
 
+    def read_key(_roster, name) -> "tuple[int, str, str]":
+        value = edges.read(name)
+        return (0, value, "") if value else (1, "", "")
+
+    monkeypatch.setattr(autolink, "_read_key", read_key)
+
     spawner = Spawner()
     monkeypatch.setattr(roster, "pid_alive", lambda pid: pid in spawner.pids)
     monkeypatch.setattr(roster, "proc_start", lambda pid, platform=None: f"start-{pid}")
@@ -346,6 +352,7 @@ def test_every_supervisor_leg_picks_the_remote_under_its_own_key(rig) -> None:
     for module in (bridge, mirror, inbox):
         rig.monkeypatch.setattr(module._roster(), "pick_remote", pick)
     cfg = types.SimpleNamespace(remote=ALIAS, tunnel_remote=TUNNEL, key=own)
+    rig.sdir.mkdir(parents=True, exist_ok=True)
     bridge.cfg = cfg
     bridge._ssh_relay("capabilities", b"")
     mirror._send_stale_mark(cfg, "mirror-stale x")

@@ -47,7 +47,7 @@ def test_executor_proves_local_behavior_and_em_owns_delivery(tmp_path: Path, cri
     assert "Report the observed result on your working tree" in brief
     assert "The EM owns final verification on the delivered revision" in brief
     assert "this row is DONE only when this holds" not in row.body
-    assert list(row.writes) == ["records.py"]
+    assert list(row.writes) == ["records.py", "test_records.py"]
 
 
 def test_plan_body_beside_code_routes_to_sidecar_and_body_says_so(tmp_path: Path) -> None:
@@ -59,7 +59,7 @@ def test_plan_body_beside_code_routes_to_sidecar_and_body_says_so(tmp_path: Path
     )
     path.write_text(text, encoding="utf-8", newline="\n")
     row = read_spine(path)[0]
-    assert list(row.writes) == ["src/x.py", "docs/plans/2026-10-14-p.evidence.yaml"]
+    assert list(row.writes) == ["src/x.py", "docs/plans/2026-10-14-p.evidence.yaml", "src/test_x.py"]
     assert (
         "docs/plans/2026-10-14-p.md is routed to docs/plans/2026-10-14-p.evidence.yaml: "
         "record plan evidence with coordinator-invoke plan.tasks.mutate evidence-append"
@@ -71,7 +71,7 @@ def test_problems_body_and_plans_only_sets_are_left_as_declared(tmp_path: Path) 
         SIZING, sizing_rel=SIZING_REL, writes=["src/x.py", "docs/problems/2026-10-14-q.md"], out_dir=tmp_path
     )
     path.write_text(text, encoding="utf-8", newline="\n")
-    assert list(read_spine(path)[0].writes) == ["src/x.py", "docs/problems/2026-10-14-q.md"]
+    assert list(read_spine(path)[0].writes) == ["src/x.py", "docs/problems/2026-10-14-q.md", "src/test_x.py"]
     text, path = mint_xs_spine(
         SIZING, sizing_rel=SIZING_REL, writes=["docs/plans/2026-10-14-p.md"], out_dir=tmp_path
     )
@@ -90,7 +90,7 @@ def test_frontmatter_cites_sizing_and_statement(tmp_path: Path) -> None:
 def test_deliverable_id_omitted_when_absent(tmp_path: Path) -> None:
     sizing = {k: v for k, v in SIZING.items() if k != "deliverable_id"}
     text, _ = mint_xs_spine(sizing, sizing_rel=SIZING_REL, writes=["a.py"], out_dir=tmp_path)
-    assert "deliverable_id" not in text
+    assert "\ndeliverable_id:" not in text
 
 
 def test_glob_writes_refused(tmp_path: Path) -> None:
@@ -239,7 +239,7 @@ def test_criterion_naming_no_receiver_still_refuses(tmp_path: Path) -> None:
 
 def test_backslash_memo_path_splits_identically(tmp_path: Path) -> None:
     rows, _ = _spine_rows(tmp_path, MEMO_SIZING, ["a.py", MEMO.replace("/", "\\")])
-    assert {r.id: list(r.writes) for r in rows} == {"X1": ["a.py"], "M1": [MEMO]}
+    assert {r.id: list(r.writes) for r in rows} == {"X1": ["a.py", "test_a.py"], "M1": [MEMO]}
 
 
 def test_sent_receipt_is_not_a_draft(tmp_path: Path) -> None:
@@ -279,7 +279,7 @@ def test_ledger_plan_body_and_claude_md_split_into_x1_and_em_row(tmp_path: Path)
     repo = _repo_with(tmp_path / "repo", "docs/plans/p.md", "CLAUDE.md", "src/x.py")
     sizing = _ledger_sizing(("strip the banner in docs/plans/p.md and edit CLAUDE.md", "open"))
     _, rows = _rows_by_id(tmp_path, sizing, ["src/x.py"], repo)
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
     assert rows["P1"]["writes"] == ["docs/plans/p.md"]
     assert rows["E1"]["performer"] == "em"
     assert rows["E1"]["writes"] == ["CLAUDE.md"]
@@ -290,7 +290,7 @@ def test_deferred_and_waived_rows_add_no_path(tmp_path: Path) -> None:
     sizing = _ledger_sizing(("docs/plans/p.md", "deferred"), ("CLAUDE.md", "waived"))
     _, rows = _rows_by_id(tmp_path, sizing, ["src/x.py"], repo)
     assert list(rows) == ["X1"]
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
 
 
 def test_no_repo_root_leaves_mint_unchanged(tmp_path: Path) -> None:
@@ -310,7 +310,7 @@ def test_plan_body_named_by_writes_and_register_stays_as_itself(tmp_path: Path) 
     text, rows = _rows_by_id(
         tmp_path, _ledger_sizing(("edit docs/plans/p.md", "open")), ["src/x.py", "docs/plans/p.md"], repo
     )
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
     assert rows["P1"]["writes"] == ["docs/plans/p.md"]
     assert "evidence.yaml" not in text
 
@@ -318,7 +318,7 @@ def test_plan_body_named_by_writes_and_register_stays_as_itself(tmp_path: Path) 
 def test_path_named_only_as_provenance_is_not_a_write(tmp_path: Path) -> None:
     repo = _repo_with(tmp_path / "repo", "docs/x.md", "src/x.py")
     _, rows = _rows_by_id(tmp_path, _ledger_sizing(("provenance: see docs/x.md", "open")), ["src/x.py"], repo)
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
 
 
 def test_path_governed_by_an_edit_verb_is_kept(tmp_path: Path) -> None:
@@ -331,14 +331,14 @@ def test_provenance_sentence_in_a_row_with_a_verb_elsewhere_is_not_a_write(tmp_p
     repo = _repo_with(tmp_path / "repo", "docs/x.md", "src/x.py")
     sizing = _ledger_sizing(("Fix the parser. Provenance: docs/x.md.", "open"))
     _, rows = _rows_by_id(tmp_path, sizing, ["src/x.py"], repo)
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
 
 
 def test_provenance_line_after_a_newline_is_not_a_write(tmp_path: Path) -> None:
     repo = _repo_with(tmp_path / "repo", "docs/x.md", "src/x.py")
     sizing = _ledger_sizing(("Fix the parser\nprovenance: docs/x.md", "open"))
     _, rows = _rows_by_id(tmp_path, sizing, ["src/x.py"], repo)
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
 
 
 def test_case_variant_of_existing_file_mints_the_tracked_spelling(tmp_path: Path) -> None:
@@ -386,7 +386,7 @@ def test_ask_excluded_supplied_write_is_reported_as_a_conflict(tmp_path: Path) -
         {"path": "global-doctrine/CLAUDE.md", "sentence": "ask excludes: global-doctrine", "status": "conflict"}
     ]
     _, rows = _rows_by_id(tmp_path, sizing, ["a/b.py"], repo)
-    assert rows["X1"]["writes"] == ["a/b.py"]
+    assert rows["X1"]["writes"] == ["a/b.py", "a/test_b.py"]
 
 
 def test_conditional_wait_reports_no_conflict(tmp_path: Path) -> None:
@@ -421,7 +421,7 @@ def test_node_id_in_deferred_row_or_missing_file_adds_nothing(tmp_path: Path) ->
         ("nodir/test_gone.py::test_two is red", "open"),
     )
     _, rows = _rows_by_id(tmp_path, sizing, ["src/x.py"], repo)
-    assert rows["X1"]["writes"] == ["src/x.py"]
+    assert rows["X1"]["writes"] == ["src/x.py", "src/test_x.py"]
 
 
 def test_ledger_named_test_files_drops_excluded(tmp_path: Path) -> None:

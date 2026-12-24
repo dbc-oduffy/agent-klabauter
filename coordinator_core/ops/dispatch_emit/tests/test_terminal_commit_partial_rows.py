@@ -104,7 +104,7 @@ def test_blocked_or_never_started_row_stays_stranded(repo, report):
 
 
 def test_empty_subject_is_refused_before_any_commit(repo, monkeypatch):
-    monkeypatch.setattr(terminal_commit, "_subject", lambda contributing, fallback: ":")
+    monkeypatch.setattr(terminal_commit, "_subject", lambda contributing, fallback, **_: ":")
     head = _git(["rev-parse", "HEAD"], repo)
     out = _call(repo, _run(repo, "DONE: x\n"))
     assert out["committed"] is False

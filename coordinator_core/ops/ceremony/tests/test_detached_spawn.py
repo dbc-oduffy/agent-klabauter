@@ -53,12 +53,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from coordinator_core import machine_resolver, pyresolve
 from coordinator_core.ops.ceremony import detached_spawn
 
 
@@ -176,7 +178,7 @@ def test_low_priority_child_runs_niced_without_stderr(tmp_path: Path) -> None:
     script = tmp_path / "probe.py"
     out = tmp_path / "nice.txt"
     script.write_text(
-        "import os, sys\nopen(sys.argv[1], 'w').write(str(os.nice(0)))\n", encoding="utf-8"
+        "import os, sys\nopen(sys.argv[1], 'w').write(str(os.getpriority(os.PRIO_PROCESS, 0)))\n", encoding="utf-8"
     )
     err = tmp_path / "err.txt"
     base = os.nice(0)
@@ -184,10 +186,12 @@ def test_low_priority_child_runs_niced_without_stderr(tmp_path: Path) -> None:
         str(tmp_path), str(script), [str(out)], stderr_path=err, low_priority=True
     ) is True
     deadline = time.time() + 20
-    while time.time() < deadline and not out.exists():
+    # The child creates `out` before it fills it.
+    while time.time() < deadline and not (out.exists() and out.read_text()):
         time.sleep(0.1)
     time.sleep(0.2)
-    assert int(out.read_text()) == min(base + 10, 19)
+    ceiling = 19 if sys.platform.startswith("linux") else 20
+    assert int(out.read_text()) == min(base + 10, ceiling)
     assert err.read_text() == ""
 
 
@@ -499,6 +503,177 @@ def test_failure_is_logged(repo_root: str, existing_script: str) -> None:
     assert "OSError: boom" in line
 
 
+def _spawned_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: "str | None", *, warm: bool = True,
+    pin: "str | None" = None, env_pin: "str | None" = None, **kwargs
+) -> str:
+    """argv[0] of a default spawn, with the settings home's `bin/door.python.txt` holding `sidecar`
+    and machine-local `coordinator.python` holding `pin`."""
+    monkeypatch.delenv("COORDINATOR_PYTHON", raising=False)
+    if env_pin is not None:
+        monkeypatch.setenv("COORDINATOR_PYTHON", env_pin)
+    monkeypatch.setattr(
+        machine_resolver, "registry_get", lambda key, **_kw: pin if key == "coordinator.python" else None
+    )
+    settings = tmp_path / "settings"
+    (settings / "bin").mkdir(parents=True, exist_ok=True)
+    if sidecar is not None:
+        (settings / "bin" / "door.python.txt").write_text(sidecar + "\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+    monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: False)
+    script = tmp_path / "coordinator_core" / ("warm" if warm else "ops") / "server.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("# placeholder\n", encoding="utf-8")
+    with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(str(tmp_path), str(script), **kwargs) is True
+    return mock_popen.call_args[0][0][0]
+
+
+def _fake_interpreter(tmp_path: Path, name: str = "python.exe") -> str:
+    path = tmp_path / "recorded" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_warm_script_starts_under_the_recorded_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded) == recorded
+
+
+@pytest.mark.parametrize("sidecar", [None, "relative/python", "missing"])
+def test_warm_script_falls_back_without_a_usable_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: "str | None"
+) -> None:
+    if sidecar == "missing":
+        sidecar = str(tmp_path / "no-such-python")
+    if sidecar == "relative/python":
+        (tmp_path / "relative").mkdir()
+        (tmp_path / "relative" / "python").write_text("", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, sidecar) == detached_spawn.sys.executable
+
+
+def test_non_warm_script_starts_under_this_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, warm=False) == detached_spawn.sys.executable
+
+
+def test_site_free_warm_spawn_keeps_this_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, site_free=True) == detached_spawn.sys.executable
+
+
+def test_pythonw_parent_uses_the_recorded_windowless_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+    windowless = _fake_interpreter(tmp_path, "pythonw.exe")
+    monkeypatch.setattr(detached_spawn.sys, "executable", str(tmp_path / "parent" / "pythonw.exe"))
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded) == windowless
+
+
+def test_warm_script_starts_under_the_configured_pin_over_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = _fake_interpreter(tmp_path)
+    pin = _fake_interpreter(tmp_path, "pinned-python")
+    started: list = []
+    monkeypatch.setattr(detached_spawn.subprocess, "run", lambda *a, **_k: started.append(a))
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, pin=pin) == pin
+    assert started == []
+
+
+def test_env_pin_beats_the_registry_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_pin = _fake_interpreter(tmp_path, "env-python")
+    ml_pin = _fake_interpreter(tmp_path, "ml-python")
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, None, pin=ml_pin, env_pin=env_pin) == env_pin
+
+
+@pytest.mark.parametrize("pin", ["python3", "missing"])
+def test_warm_script_ignores_a_pin_that_names_no_absolute_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
+) -> None:
+    recorded = _fake_interpreter(tmp_path)
+    if pin == "missing":
+        pin = str(tmp_path / "no-such-python")
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, pin=pin) == recorded
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no execute bit")
+def test_warm_script_ignores_a_pin_that_is_not_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+    pin = _fake_interpreter(tmp_path, "pinned-python")
+    Path(pin).chmod(0o644)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, pin=pin) == recorded
+
+
+@pytest.mark.parametrize("base_exists", [True, False])
+def test_warm_script_ignores_a_venv_pin_whose_base_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_exists: bool
+) -> None:
+    recorded = _fake_interpreter(tmp_path)
+    base = tmp_path / "base"
+    if base_exists:
+        base.mkdir()
+    pin = tmp_path / "venv" / "bin" / "python"
+    pin.parent.mkdir(parents=True)
+    pin.write_text("", encoding="utf-8")
+    pin.chmod(0o755)
+    (tmp_path / "venv" / "pyvenv.cfg").write_text(f"home = {base}\nversion = 3.14\n", encoding="utf-8")
+
+    expected = str(pin) if base_exists else recorded
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded, pin=str(pin)) == expected
+
+
+def test_unreadable_registry_falls_back_to_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _fake_interpreter(tmp_path)
+
+    def _boom():
+        raise ValueError("malformed registry")
+
+    monkeypatch.setattr(detached_spawn, "_configured_python", _boom)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, recorded) == recorded
+
+
+@pytest.mark.parametrize("kwargs", [{"warm": False}, {"site_free": True}])
+def test_non_warm_and_site_free_spawns_ignore_the_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict
+) -> None:
+    pin = _fake_interpreter(tmp_path, "pinned-python")
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, None, pin=pin, **kwargs) == detached_spawn.sys.executable
+
+
+def test_pythonw_parent_uses_the_pinned_windowless_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pin = _fake_interpreter(tmp_path)
+    windowless = _fake_interpreter(tmp_path, "pythonw.exe")
+    monkeypatch.setattr(detached_spawn.sys, "executable", str(tmp_path / "parent" / "pythonw.exe"))
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, None, pin=pin) == windowless
+
+
+def test_windowless_pin_under_a_console_parent_uses_the_console_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    console = _fake_interpreter(tmp_path)
+    windowless = _fake_interpreter(tmp_path, "pythonw.exe")
+    monkeypatch.setattr(detached_spawn.sys, "platform", "win32")
+    monkeypatch.setattr(pyresolve, "_console_sibling", lambda _path: console)
+
+    assert _spawned_interpreter(tmp_path, monkeypatch, None, pin=windowless) == console
+
+
 def test_no_interpreter_resolvable(repo_root: str) -> None:
     with mock.patch.object(detached_spawn.sys, "executable", ""), \
          mock.patch.object(detached_spawn.shutil, "which", return_value=None), \
@@ -568,6 +743,29 @@ def test_record_owner_records_the_child_and_reap_owner_terminates_it(
         assert not engine_children._alive(pids[0])
     finally:
         _kill_pids(pids)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group reap")
+def test_reap_reports_a_live_child_it_may_not_signal_as_skipped(
+    children_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops import engine_children
+
+    def refuse(pgid, sig):
+        if sig == engine_children.signal.SIGKILL:
+            raise PermissionError(1, "Operation not permitted")
+
+    pid = os.getpid()
+    monkeypatch.setattr(engine_children.os, "killpg", refuse)
+    engine_children._append_line(
+        engine_children.ledger_path("own-eperm"),
+        {"pid": pid, "birth": engine_children.process_birth(pid), "pgid": pid},
+    )
+
+    result = engine_children.reap_owner("own-eperm")
+
+    assert result["reaped"] == []
+    assert [s["pid"] for s in result["skipped"]] == [pid]
 
 
 def test_a_ledger_refusal_still_spawns_and_logs_the_unrecorded_child(

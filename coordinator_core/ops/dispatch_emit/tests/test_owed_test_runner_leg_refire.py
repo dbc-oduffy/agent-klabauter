@@ -133,7 +133,8 @@ def test_owed_test_scope_is_the_rows_own_declared_test_file():
 
 def test_row_runner_books_the_pytest_denial_through_the_owed_helper():
     helper = emit._run_row_helper_js()
-    assert "_gateOwedOrPytestOf(_text)" in helper
+    assert "const _hd = _headOf(_text);" in helper and "_gateOwedBookedOf(_hd, id)" in helper
+    assert "_laterOwned(_gateOwedOrPytestOf(t), selfId)" in helper
     assert "guard-denied: pytest owed to coordinator:test-runner" in helper
 
 

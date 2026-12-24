@@ -1,17 +1,20 @@
 """Disk-only detector and plan for registering the fleet's repos with example-retrieval-repo.
 
-Registration, indexing and the extractor install run through example-retrieval-repo's own CLI
-under its pinned interpreter; this module only reads: machine-local `repos.*`,
-Example-retrieval-repo's `projects.json`, and a depth-capped extension census. It never writes
-rag's store. `detect_example_retrieval_repo()` returning None means the caller stays silent.
+Registration and indexing run through example-retrieval-repo's own CLI under its pinned
+interpreter. The extractor install targets that interpreter and `coordinator.python`.
+This module only reads (machine-local keys, example-retrieval-repo's `projects.json`, a
+depth-capped extension census) and starts no process; it never writes rag's store.
+`detect_example_retrieval_repo()` returning None means the caller stays silent.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from coordinator_core._settings_home import settings_home
 
 #: Structural producers needing no SCIP build and no embed model.
 LITE_PRODUCERS = (
@@ -96,7 +99,9 @@ def _registry_path() -> Path:
     override = os.environ.get("PROJECT_RAG_REGISTRY_PATH")
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".project-rag" / "projects.json"
+    data_home = os.environ.get("PROJECT_RAG_DATA_HOME", "").strip()
+    base = Path(data_home) if data_home else settings_home() / "project-rag"
+    return base / "projects.json"
 
 
 def registered_roots(rag: RagInstall) -> set[Path]:
@@ -146,27 +151,44 @@ def fleet_languages(roots) -> set[str]:
     return found
 
 
-def _symbol_extract_importable() -> bool:
+def _configured_coordinator_python() -> str | None:
+    """`COORDINATOR_PYTHON`, else machine-local `coordinator.python`, read in-process."""
     try:
-        return importlib.util.find_spec("symbol_extract") is not None
-    except (ImportError, ValueError):
-        return False
+        from coordinator_core import pyresolve
 
-
-def extractor_install_argv(rag: RagInstall, languages: set[str] | None = None) -> list[str] | None:
-    """`[pin, -m, pip, install, <rag>/packaging/symbol-extract[tree-sitter]]`, or None when
-    `symbol_extract` is importable or no fleet language needs it."""
-    if _symbol_extract_importable():
+        return pyresolve.pinned_python_bin_in_process()
+    except Exception:  # noqa: BLE001 -- an unreadable registry means no configured pin
         return None
+
+
+def _extractor_targets(rag: RagInstall) -> list[str]:
+    """Distinct target interpreters, compared by absolute path: a venv's python is a
+    symlink to its base yet holds different packages, so symlinks are not resolved."""
+    targets: dict[str, str] = {}
+    for pin in (rag.interpreter, _configured_coordinator_python()):
+        if not pin:
+            continue
+        path = os.path.expanduser(pin)
+        if os.path.basename(path) == path:
+            path = shutil.which(path) or path
+        targets.setdefault(os.path.normcase(os.path.abspath(path)), path)
+    return list(targets.values())
+
+
+def extractor_install_argv(rag: RagInstall, languages: set[str] | None = None) -> list[list[str]] | None:
+    """One `[target, -m, pip, install, <rag>/packaging/symbol-extract[tree-sitter]]` per target
+    interpreter, or None when no fleet language needs it. The worker probes each target and
+    runs only the installs for those lacking `symbol_extract`."""
     langs = fleet_languages(fleet_repo_roots().values()) if languages is None else languages
     if not langs & set(_EXTRACTOR_LANGUAGES.values()):
         return None
-    return [rag.interpreter, "-m", "pip", "install", f"{rag.root / EXTRACTOR_PACKAGE_REL}[tree-sitter]"]
+    package = f"{rag.root / EXTRACTOR_PACKAGE_REL}[tree-sitter]"
+    return [[target, "-m", "pip", "install", package] for target in _extractor_targets(rag)]
 
 
 def registration_plan(rag: RagInstall) -> dict:
     """JSON-serialisable plan for the detached worker: roots, register/index argv per root,
-    and the extractor argv (or None)."""
+    and the per-interpreter extractor argvs (or None)."""
     roots = fleet_repo_roots()
     cli = [rag.interpreter, str(rag.root / "project_rag_cli.py"), "index"]
     return {
@@ -185,7 +207,7 @@ def registration_plan(rag: RagInstall) -> dict:
         "index_needs_kind": True,
         "index_host": is_index_host(),
         "module_prefix": "project_rag",
-        "extractor_argv": extractor_install_argv(rag, fleet_languages(roots.values())),
+        "extractor_argvs": extractor_install_argv(rag, fleet_languages(roots.values())),
     }
 
 

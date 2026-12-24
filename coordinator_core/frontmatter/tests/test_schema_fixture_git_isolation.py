@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.tests import test_schema_validate as tsv
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -20,7 +21,7 @@ _GIT_VARS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')
 
 
 def _raw(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ['git', '-C', str(repo), *args],
         check=True, capture_output=True, text=True, timeout=30,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

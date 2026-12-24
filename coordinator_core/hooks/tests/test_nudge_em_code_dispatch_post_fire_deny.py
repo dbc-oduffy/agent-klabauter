@@ -1,5 +1,6 @@
-"""Post-fire deny of `nudge_em_code_dispatch.op`: only a path a live run owns is denied with the
-engine route; a halted or landed run owns nothing, and a subagent is unaffected."""
+"""Post-fire verdict of `nudge_em_code_dispatch.op`: only a path a live run owns draws the engine
+route, as an advisory and never a deny; a halted or landed run owns nothing, and a subagent is
+unaffected."""
 
 from __future__ import annotations
 
@@ -69,6 +70,7 @@ def test_live_run_owned_path_is_advised_with_the_engine_route(root, monkeypatch:
     _declare(root)
     result = mod.op(_payload(root, tool, OWNED))
     assert _advised(result)
+    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
 @pytest.mark.parametrize("extra", [{"agent_id": "a1"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "worker"}}])
@@ -117,7 +119,8 @@ def test_live_runs_plan_writes_are_advised(root, monkeypatch: pytest.MonkeyPatch
     (root / "docs" / "plans").mkdir()
     (root / "docs" / "plans" / "p.md").write_text("- id: C1\n  writes:\n    - pkg/live.py\n")
     assert _advised(mod.op(_payload(root, "Edit", "pkg/live.py")))
-    assert not _advised(mod.op(_payload(root, "Edit", "pkg/other.py")))
+    other = mod.op(_payload(root, "Edit", "pkg/other.py"))
+    assert not _advised(other) and not _is_deny(other)
 
 
 @pytest.mark.parametrize("marker", ["halted", "landed"])
@@ -156,7 +159,8 @@ def test_path_outside_the_repo_is_not_advised(root, monkeypatch: pytest.MonkeyPa
     _declare(root)
     payload = _payload(root, "Edit", OWNED)
     payload["tool_input"]["file_path"] = str(tmp_path / "elsewhere" / "mod.py")
-    assert not _advised(mod.op(payload))
+    result = mod.op(payload)
+    assert not _advised(result) and not _is_deny(result)
 
 
 def test_subagent_is_unaffected(root, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,7 +174,7 @@ def test_subagent_is_unaffected(root, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unfired_session_gets_no_post_fire_record(root, monkeypatch: pytest.MonkeyPatch) -> None:
     _fire(monkeypatch, [])
     result = mod.op(_payload(root, "Edit", OWNED))
-    assert not _advised(result)
+    assert not _advised(result) and not _is_deny(result)
 
 
 def test_post_fire_record_decides_on_liveness(root, monkeypatch: pytest.MonkeyPatch) -> None:

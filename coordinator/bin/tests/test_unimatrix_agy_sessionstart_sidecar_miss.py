@@ -38,6 +38,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
     monkeypatch.setattr(sess, "load_sibling", lambda name: side if name == "unimatrix-agy-sidecar" else load(name))
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    monkeypatch.setattr(sess, "_child_session", lambda payload, engine_root=None: False)
     return tmp_path
 
 

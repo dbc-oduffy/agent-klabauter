@@ -57,6 +57,10 @@ def test_flag_is_set_true_where_xs_empties_the_wave_and_on_the_no_paths_line(xs)
 def test_digest_inline_review_has_the_bookkeeping_fallback_when_flag_and_empty_wave(xs):
     script = _compose(writes=["a.py"])
     assert f"typeof {INTEGRATION_NOT_RUN_VAR} !== 'undefined' && {INTEGRATION_NOT_RUN_VAR}" in script
-    assert "inline_review: (_reviewIntegration ?" in script
+    head = "inline_review: ((_irRec) => (_reviewIntegration ?"
+    assert head in script
+    expr = script[script.index(head) :].split("(() => ({", 1)[0]
     # The owed case still composes a null arm: the fallback is conditional, never unconditional.
-    assert ": null)" in script[script.index("inline_review: (_reviewIntegration ?") :][:2000]
+    guard = f" : ((typeof {INTEGRATION_NOT_RUN_VAR} !== 'undefined' && {INTEGRATION_NOT_RUN_VAR} && _reviewWave) ? "
+    assert guard in expr
+    assert expr.endswith(" } : null) : null)))")

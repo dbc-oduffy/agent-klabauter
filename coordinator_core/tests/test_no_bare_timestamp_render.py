@@ -57,6 +57,10 @@ pytestmark = pytest.mark.complete
 _ENGINE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 EXEMPT: dict[tuple[str, str], str] = {
+    ("distill/run_shell.py", "shelled_at"): (
+        "machine-read and persisted: `requirements_ledger._append_after_shell` "
+        "parses this line"
+    ),
     ("completion_receipts/model.py", "concluded_at"): (
         "rejects a malformed stamp; quoting it verbatim is the point"
     ),

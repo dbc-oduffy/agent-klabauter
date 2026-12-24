@@ -19,6 +19,7 @@ from typing import Any, Mapping, Optional
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit import objective_contract as oc
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 from coordinator_core.win_portability import no_console_creationflags
 
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
@@ -36,6 +37,7 @@ def _argv_for(command: str, root: Optional[Path] = None) -> Optional[list]:
     A `python -m pytest` command for a foreign `root` runs under that root's pinned interpreter; an
     unresolved pin raises `InterpreterPinDefect`. Any other python command keeps the engine interpreter.
     """
+    command = strip_glued_pointers(command)
     match = _BACKTICK_RE.search(command)
     try:
         argv = shlex.split(match.group(1) if match else command)

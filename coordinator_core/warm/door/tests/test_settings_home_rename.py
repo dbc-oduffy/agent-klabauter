@@ -63,6 +63,7 @@ def binaries(tmp_path_factory):
             ["cc", "-I", str(_DOOR_DIR), "-o", str(exe), str(src), *extra],
             capture_output=True,
             text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert proc.returncode == 0, proc.stderr
         out[name] = exe
@@ -70,7 +71,7 @@ def binaries(tmp_path_factory):
 
 
 def _run_door(exe: Path, env: dict) -> str:
-    proc = subprocess.run([str(exe)], env=env, capture_output=True, text=True, check=True)
+    proc = subprocess.run([str(exe)], env=env, capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return proc.stdout.strip()
 
 

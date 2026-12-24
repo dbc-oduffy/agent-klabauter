@@ -66,6 +66,15 @@ from types import ModuleType
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _path_with_settings_bin(env: dict) -> str:
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core._settings_home import settings_home
+    from coordinator_core.ambient_tool_path import augmented_path
+
+    return augmented_path(env, candidates=[str(settings_home() / "bin")])
+
+
 def _no_console_passthrough_kw() -> dict:
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
@@ -518,6 +527,8 @@ def main(argv: "list | None" = None) -> int:
         return 3
 
     child_env["COORDINATOR_SUBSESSION_FIDELITY"] = "1"
+    # trap: the plugin's hooks name `hook-run` bare; without this directory the child runs unguarded, silently.
+    child_env["PATH"] = _path_with_settings_bin(child_env)
 
     claude_bin = os.environ.get("CLAUDE_BIN") or shutil.which("claude")
     if not claude_bin:

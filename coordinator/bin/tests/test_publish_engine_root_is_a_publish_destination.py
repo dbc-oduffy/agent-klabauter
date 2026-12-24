@@ -49,6 +49,10 @@ def _make_engine_root(tmp_path: Path, *, with_percolate: bool) -> Path:
     return root
 
 
+def _engine_log(tmp_path) -> str:
+    return (tmp_path / "settings-home" / "state" / "engine-unreachable.log").read_text(encoding="utf-8")
+
+
 class TestDescribeEngineImportFailure:
     def test_root_without_percolate_engine_is_named_a_publish_destination(self, tmp_path):
         root = _make_engine_root(tmp_path, with_percolate=False)
@@ -74,16 +78,20 @@ class TestDescribeEngineImportFailure:
 
         assert "AGENT_KLABAUTER_ROOT" not in message
 
-    def test_root_with_percolate_engine_keeps_the_generic_cause(self, tmp_path):
+    def test_root_with_percolate_engine_keeps_the_generic_cause(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
         root = _make_engine_root(tmp_path, with_percolate=True)
 
         message = publish._describe_engine_import_failure(str(root), ImportError("boom"))
 
         assert "publish destination" not in message
-        assert "boom" in message
+        assert "broken or too old" in message
+        assert "boom" in _engine_log(tmp_path)
 
-    def test_unresolved_root_keeps_the_generic_cause(self):
+    def test_unresolved_root_keeps_the_generic_cause(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
         message = publish._describe_engine_import_failure(None, ImportError("boom"))
 
         assert "publish destination" not in message
-        assert "boom" in message
+        assert "broken or too old" in message
+        assert "boom" in _engine_log(tmp_path)

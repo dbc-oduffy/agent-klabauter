@@ -322,9 +322,9 @@ def _superseding_commits(root: Path, rel: str, tokens: list[str]) -> dict[str, l
     if proc.returncode != 0:
         return {}
     out: dict[str, list[dict[str, str]]] = {}
-    for chunk in proc.stdout.split("")[1:]:
-        sha, _, message = chunk.partition("")
-        subject = message.split("", 1)[0].strip()
+    for chunk in proc.stdout.split("\x01")[1:]:
+        sha, _, message = chunk.partition("\x02")
+        subject = message.split("\x02", 1)[0].strip()
         for t in tokens:
             if t in message and len(out.setdefault(t, [])) < _MAX_SUPERSEDING:
                 out[t].append({"sha": sha[:12], "subject": subject})

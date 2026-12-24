@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.process_time import batched_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -58,7 +59,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
         cwd=root, capture_output=True, text=True, **no_console_creationflags(),
     )

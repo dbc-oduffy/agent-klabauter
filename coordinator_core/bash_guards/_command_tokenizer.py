@@ -163,6 +163,53 @@ _AMP_REDIRECT_SENTINEL = ""
 _BACKSLASH_SENTINEL = ""
 
 
+_QUOTED_SEPARATOR_MASK = {";": "\ue010", "&": "\ue011", "|": "\ue012"}
+
+
+class _QuotedWord(str):
+    """A token spelled only of quoted or escaped `;`/`&`/`|`: an argument, not a
+    separator unless its segment re-parses its arguments (`_REPARSING_COMMANDS`)."""
+
+
+#: Commands that hand their arguments to a shell again, so `eval a \; b` runs `b`.
+_REPARSING_COMMANDS = frozenset({"eval", "ssh", "watch"})
+
+
+def _mask_quoted_separators(cmd_text: str) -> str:
+    """Replace each quoted or escaped `;`/`&`/`|` with its sentinel, tracking quotes as `shlex` does."""
+    masked: List[str] = []
+    quote = ""
+    i = 0
+    total = len(cmd_text)
+    while i < total:
+        char = cmd_text[i]
+        if char == "\\" and quote != "'" and i + 1 < total:
+            nxt = cmd_text[i + 1]
+            escaped_separator = not quote and nxt in _QUOTED_SEPARATOR_MASK
+            masked.append(_QUOTED_SEPARATOR_MASK[nxt] if escaped_separator else char + nxt)
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                char = _QUOTED_SEPARATOR_MASK.get(char, char)
+        elif char in ("'", '"'):
+            quote = char
+        masked.append(char)
+        i += 1
+    return "".join(masked)
+
+
+def _unmask_quoted_separators(token: str) -> str:
+    plain = token
+    for char, sentinel in _QUOTED_SEPARATOR_MASK.items():
+        plain = plain.replace(sentinel, char)
+    if plain != token and _SEPARATOR_TOKEN_RE.match(plain):
+        return _QuotedWord(plain)
+    return plain
+
+
 def normalize_executable_basename(token: str) -> str:
     """Return `token`'s basename normalized for exact-identity comparison:
     strip trailing `/`/`\\` separator noise (a raw pre-tokenization token can
@@ -238,6 +285,10 @@ def normalize_executable_basename(token: str) -> str:
     return base.lower()
 
 
+#: Characters after which an unquoted `#` starts a comment.
+_COMMENT_LEADERS = frozenset(" \t;&|()")
+
+
 def split_unquoted_newlines(cmd_text: str) -> str:
     """Convert every UNQUOTED newline in `cmd_text` into `;` -- the
     multi-line-Bash-command bypass fix (2026-07-30). `shlex.shlex` with
@@ -291,6 +342,9 @@ def split_unquoted_newlines(cmd_text: str) -> str:
       - quote-escaping backslashes are tracked throughout (an escaped quote
         character does not toggle quote state) so the state above stays
         correct across the whole walk;
+      - an unquoted word-start `#` comment is removed up to its newline, so a
+        quote inside it opens no quote state and the next line stays its own
+        command;
       - `\r\n` behaves as `\n` -- the trailing `\r` is dropped as part of
         consuming the pair, so this does not depend on a caller having
         already CRLF-stripped its input.
@@ -334,6 +388,15 @@ def split_unquoted_newlines(cmd_text: str) -> str:
             quote = c
             out.append(c)
             i += 1
+            continue
+        # `#>` after a `<#` is kept: it closes a PowerShell block comment, and code can follow it.
+        if (
+            c == "#"
+            and (not out or out[-1] in _COMMENT_LEADERS)
+            and not (cmd_text[i + 1:i + 2] == ">" and "<#" in cmd_text[:i])
+        ):
+            end = cmd_text.find("\n", i)
+            i = n if end == -1 else end
             continue
         if c == "\r" and i + 1 < n and cmd_text[i + 1] == "\n":
             out.append(";")
@@ -469,7 +532,7 @@ def _tokenize_full_command_uncached(
     if exceeds_tokenizable_ceiling(cmd_text):
         return None
     cmd_text = split_unquoted_newlines(cmd_text)
-    masked = _mask_adjacent_ampersand_redirects(cmd_text)
+    masked = _mask_quoted_separators(_mask_adjacent_ampersand_redirects(cmd_text))
     if preserve_windows_backslashes:
         masked = _mask_unquoted_backslashes(masked)
     lex = shlex.shlex(
@@ -478,9 +541,13 @@ def _tokenize_full_command_uncached(
         punctuation_chars=";&|",
     )
     lex.whitespace_split = True
+    # `split_unquoted_newlines` already dropped the comments; a `#` left here is literal.
+    lex.commenters = ""
     try:
         tokens = [
-            token.replace(_AMP_REDIRECT_SENTINEL, "&").replace(_BACKSLASH_SENTINEL, "\\")
+            _unmask_quoted_separators(
+                token.replace(_AMP_REDIRECT_SENTINEL, "&").replace(_BACKSLASH_SENTINEL, "\\")
+            )
             for token in lex
         ]
     except ValueError:
@@ -698,7 +765,7 @@ def join_redirection_operator_tokens(tokens: List[str]) -> List[str]:
     total = len(tokens)
     while i < total:
         token = tokens[i]
-        if token == "&" and joined and _REDIRECT_DUP_LHS_RE.match(joined[-1]):
+        if token == "&" and not isinstance(token, _QuotedWord) and joined and _REDIRECT_DUP_LHS_RE.match(joined[-1]):
             merged = joined[-1] + "&"
             i += 1
             if i < total and _REDIRECT_DUP_RHS_RE.match(tokens[i]):
@@ -718,7 +785,10 @@ def segments_from_tokens_with_pipe_flag(
     current: List[str] = []
     pipe_before = False
     for tok in tokens:
-        if _SEPARATOR_TOKEN_RE.match(tok):
+        if _SEPARATOR_TOKEN_RE.match(tok) and (
+            not isinstance(tok, _QuotedWord)
+            or any(normalize_executable_basename(word) in _REPARSING_COMMANDS for word in current)
+        ):
             if current:
                 segments.append((current, pipe_before))
             current = []

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import commit_paths
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -18,7 +19,7 @@ _MSG = "m\n\nSession-Id: 22222222-2222-4222-8222-222222222222"
 
 def _run(repo: Path, args: list[str], data: bytes | None = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, input=data, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -52,7 +53,8 @@ def test_landing_converges_untouched_and_spares_edited_in_each_target_repo(
     repo = _make_repo(tmp_path, "target", marker)
     new_a = _run(repo, ["hash-object", "-w", "--stdin"], b"a1\n")
     new_b = _run(repo, ["hash-object", "-w", "--stdin"], b"b1\n")
-    (repo / "b.txt").write_bytes(b"b0\nedited meanwhile\n")
+    # Must collide with b1: the landing's 3-way sync merges a merely adjacent edit.
+    (repo / "b.txt").write_bytes(b"edited meanwhile\n")
 
     outcome = commit_paths(
         repo, ["a.txt", "b.txt"], _MSG, supplied_blobs={"a.txt": new_a, "b.txt": new_b}
@@ -64,5 +66,5 @@ def test_landing_converges_untouched_and_spares_edited_in_each_target_repo(
     assert _run(repo, ["hash-object", "a.txt"]) == new_a
     assert _run(repo, ["rev-parse", "HEAD:a.txt"]) == new_a
     assert _run(repo, ["status", "--porcelain", "--", "a.txt"]) == ""
-    assert (repo / "b.txt").read_bytes() == b"b0\nedited meanwhile\n"
+    assert (repo / "b.txt").read_bytes() == b"edited meanwhile\n"
     assert _run(repo, ["rev-parse", "HEAD:b.txt"]) == new_b

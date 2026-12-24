@@ -284,7 +284,7 @@ def test_a_typed_non_test_runner_subagent_stays_refused_on_the_engine_export_run
     assert _denied(suite.check(payload))
 
 
-def _overlay_command(repo, shell, tool, targets):
+def _overlay_command(repo, shell, tool, targets, *, registered=True):
     """The wrapper plus the exact argv `clean_overlay_verify._pytest_argv` builds, marker expression quoted."""
     import shlex
 
@@ -294,6 +294,9 @@ def _overlay_command(repo, shell, tool, targets):
     wrapper = engine_module_command(
         OVERLAY_VERIFY_MODULE, str(repo), "--export-run --run-id r1 --repo-root %s --" % repo.as_posix(), shell=shell,
     )
+    if registered:
+        markers = "".join(f"    {m}: tier\n" for m in leg.TIER_EXCLUDED)
+        (repo / "pytest.ini").write_text(f"[pytest]\nmarkers =\n{markers}", encoding="utf-8")
     argv = leg._pytest_argv(repo, repo / "mirror", repo / "bt", targets)
     quote = (lambda t: "'" + t.replace("'", "''") + "'") if tool == "PowerShell" else shlex.quote
     return f"{wrapper} {' '.join(quote(t) for t in argv)}"
@@ -322,6 +325,10 @@ def test_the_exact_overlay_argv_is_admitted_while_the_box_is_held_and_below_the_
     payload["tool_name"] = tool
     assert not _denied(suite.check(payload))
     assert not _denied(heavy.check(payload))
+
+
+def test_the_overlay_argv_names_no_marker_a_repo_does_not_register(tmp_path):
+    assert "not cadence" not in _overlay_command(tmp_path, "bash", "Bash", [TARGET], registered=False)
 
 
 def test_the_ceiling_still_refuses_a_non_export_scoped_run_while_the_box_is_held(tmp_path, monkeypatch):

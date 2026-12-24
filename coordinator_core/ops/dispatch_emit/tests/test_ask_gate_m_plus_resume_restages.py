@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, ask_stage
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL, _plan
@@ -19,7 +20,7 @@ _ACT = {"stage_act": True, "run_id": "r1", "cross_repo_approved": False, "gated"
 
 def _git_init(repo) -> None:
     for argv in (["init", "-q"], ["config", "user.email", "t@t.example"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _close(repo, monkeypatch: pytest.MonkeyPatch, params: dict, verdict: dict) -> tuple[dict, list]:

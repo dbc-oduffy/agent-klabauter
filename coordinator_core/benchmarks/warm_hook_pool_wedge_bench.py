@@ -40,12 +40,14 @@ PROBE_PROCESS_BAR_MS = 500.0
 _WEDGE_WAIT_SECS = 30.0
 
 
-def _wedge_worker_init(stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False) -> None:
+def _wedge_worker_init(
+    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False
+) -> None:
     """Pool-worker initializer: the engine's own init, the boot delay once the load marker exists, then a body
     wrapper that parks a `HOLD_FLAG` frame and stamps each op's worker CPU ms and spawn count into its reply."""
     from coordinator_core.warm import server
 
-    server._worker_process_init(stderr_dir, stall_dir, forward_queue, prewarm_emit)
+    server._worker_process_init(stderr_dir, stall_dir, forward_queue, prewarm_emit, hook_lane)
     from coordinator_core import ipc
 
     ipc.allow_unstamped_dispatch()
@@ -102,7 +104,7 @@ def _probe_message(rig: Any, request_id: int) -> dict:
         "tool_name": "SendMessage",
         "tool_input": {"to": "peer", "message": "hello"},
     }
-    return {"jsonrpc": "2.0", "id": request_id, "method": SEND_OP, "params": {"payload": payload}}
+    return {"jsonrpc": "2.0", "id": request_id, "method": SEND_OP, "params": {"payload": payload}, **rig._origin()}
 
 
 def _probe_outcome(resp: Any) -> str:
@@ -264,4 +266,7 @@ def main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage, emit, prompt_fragments, reply_sidecar
+from coordinator_core.ops.dispatch_emit import (
+    ask_compose, ask_stage, emit, prompt_fragments, reply_sidecar, script_minify, script_rename,
+)
 from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE
 from coordinator_core.ops.dispatch_emit.lane_agent_opts import HEAVY_AGENT_TYPES, LEAN_EDITOR_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.run_end_validation import landed_line
@@ -33,7 +35,34 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_xs_plan_less_stage_e2e im
 XS_SIZE_PROMPT_BUDGET = 14783
 XS_ROW_PROMPT_BUDGET = 20139
 
-_XS_VERIFY_BRANCH = re.compile(r"if \(_xsFast\) \{ try \{.*?_verify = _xv\.verify; \}", re.S)
+_XS_VERIFY_BRANCH = re.compile(r"if \(_xsFast\) \{ try \{.*?_verify=_x\}", re.S)
+
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Composed scripts stay formatted text, as the tests below read their anchors out of it."""
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+
+
+def _keep_source_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose unhoisted and unminified, so a pin can read a script by its source names."""
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+    monkeypatch.setattr(ask_compose, "_alias_code_idioms", lambda script: script)
+
+
+def _function_slice(script: str) -> str:
+    """The text of `function _runEndValidation() {...}`, found by brace matching."""
+    start = script.index("function _runEndValidation()")
+    code = script_rename._split(script)[0]
+    depth = 0
+    for i in range(code.index("{", start), len(code)):
+        depth += {"{": 1, "}": -1}.get(code[i], 0)
+        if depth == 0:
+            return script[start : i + 1]
+    raise AssertionError("_runEndValidation has no closing brace")
 
 
 def _first_staged_exprs(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> dict[str, str]:
@@ -64,7 +93,24 @@ def xs_row_prompt_bytes(script_prompts: dict[str, str], brief_text: str) -> int:
 def _xs_prompts(monkeypatch: pytest.MonkeyPatch, _production_inputs) -> dict[str, str]:
     """The raw-ask script composed as production does (staged, both stage prompts stubbed); its size and row prompt expressions."""
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
-    seen = _first_staged_exprs(monkeypatch, ("scout", "row-prompt"))
+    seen = _first_staged_exprs(monkeypatch, ("scout",))
+    real = ask_compose._xs_row_prompt_expr
+
+    def record(**kwargs) -> str:
+        expr = real(**kwargs)
+        literals = ask_compose._XS_ROW_LITERALS.get()
+        placement = ask_compose._XS_PLACEMENT_RULE
+        for n, text in enumerate(literals):
+            # The placement rule is measured apart: this budget never counted the `_placeLeg` prefix.
+            if text in placement:
+                placement = placement.replace(text, "", 1)
+                text = ""
+            expr = expr.replace(f"__XSROW{n}__", emit._js_string_literal(text)[1:-1])
+        assert "__XSROW" not in expr and not placement
+        seen["row-prompt"] = expr
+        return expr
+
+    monkeypatch.setattr(ask_compose, "_xs_row_prompt_expr", record)
     script = _size_budget_compose(_PIN_ROOT, "raw", staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP)
     assert re.search(r"label: ?'size'", script), "the raw ask no longer composes a size leg; the size measure has nothing to cover"
     assert set(seen) == {"scout", "row-prompt"}, sorted(seen)
@@ -89,14 +135,16 @@ def _xs_brief(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
 
 def test_the_xs_minimal_script_dispatches_the_lean_editor_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _minimal._compose(monkeypatch, "xs")
-    (site,) = AGENT_CALL_RE.finditer(script)
-    dispatched = _minimal._DISPATCHED_TYPE_RE.search(script, site.end())
+    assert len(list(AGENT_CALL_RE.finditer(script))) == _minimal._XS_SITES
+    launch = next(ln for ln in script.splitlines() if "_placeLeg('executor'" in ln)
+    dispatched = _minimal._DISPATCHED_TYPE_RE.search(launch, launch.index("_placeLeg('executor'"))
     assert dispatched is not None and dispatched.group(2) == LEAN_EDITOR_AGENT_TYPE
     assert dispatched.group(2) not in HEAVY_AGENT_TYPES
     assert "label: 'verify'" not in script and "label: 'size'" not in script
 
 
 def test_the_xs_zero_doc_verify_branch_spawns_no_agent_and_the_test_leg_is_haiku(monkeypatch: pytest.MonkeyPatch) -> None:
+    _keep_source_spelling(monkeypatch)
     script = _full._compose(monkeypatch, in_run_commit=True)
     branch = _XS_VERIFY_BRANCH.search(script)
     assert branch is not None, "the XS zero-doc verdict branch moved; re-anchor this pin"
@@ -114,6 +162,8 @@ def test_the_xs_completion_reply_carries_one_landed_line_with_the_full_sha_and_t
     sha = "0123456789abcdef0123456789abcdef01234567"
     targets = ["tests/test_a.py", "tests/test_b.py::test_x"]
     landed = landed_line(sha, targets, "pass", 3)
+    _keep_source_spelling(monkeypatch)
+    monkeypatch.setattr(_run_end, "_slice", _function_slice)
     block = _run_end._validation(
         monkeypatch,
         f"_commit = {{ committed: true, sha: {json.dumps(sha)}, landed: {json.dumps(landed)} }}; "

@@ -112,6 +112,7 @@ _CLI_SESSION_ID = "sizing-assemble-cli"
 
 def _fleet_interaction_mode() -> tuple[str, str]:
     """`(mode, "fleet" | "default")` from the real resolver; never a copy of its precedence."""
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     from coordinator_core.session.fleet_mode import read_fleet_mode
     from coordinator_core.session.mode_resolution import resolve_mode
 

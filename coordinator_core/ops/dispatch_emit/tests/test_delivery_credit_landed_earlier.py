@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import delivery_credit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.ops.dispatch_emit import plan_row_coding
 from coordinator_core.ops.dispatch_emit.delivery_credit import (
@@ -23,7 +24,7 @@ _NOOP = NOOP_DETAIL_PREFIX + " the row's files carry no change from this run"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

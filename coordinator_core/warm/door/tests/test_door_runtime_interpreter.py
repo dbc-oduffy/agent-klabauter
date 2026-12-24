@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import pyresolve
 from coordinator_core.warm.door import build as door_build
 from coordinator_core.warm.door.tests.test_warm_zero_door_runs_cold import (
     _install_invoke_door,
@@ -44,13 +45,31 @@ def test_the_interpreter_sidecar_records_the_given_interpreter_as_one_line(tmp_p
     assert written.read_bytes() == (os.path.abspath(interpreter) + "\n").encode("utf-8")
 
 
-def test_the_interpreter_sidecar_defaults_to_the_running_interpreter(tmp_path: Path) -> None:
+@pytest.fixture
+def _no_pin(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("COORDINATOR_PYTHON", raising=False)
+    monkeypatch.setattr(pyresolve, "_machine_local_get", lambda _key: None)
+
+
+def test_the_interpreter_sidecar_defaults_to_the_running_interpreter(tmp_path: Path, _no_pin) -> None:
     written = door_build.write_python_sidecar(tmp_path / "door.exe")
     assert written.read_text(encoding="utf-8").strip() == os.path.abspath(sys.executable)
 
 
-def test_an_unchanged_interpreter_sidecar_is_not_rewritten(
+def test_the_interpreter_sidecar_defaults_to_the_configured_interpreter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = str(tmp_path / "pinned" / "python3")
+    monkeypatch.setenv("COORDINATOR_PYTHON", pin)
+    monkeypatch.setattr(pyresolve, "_validate_interpreter", lambda _path: True)
+
+    written = door_build.write_python_sidecar(tmp_path / "door.exe")
+
+    assert written.read_text(encoding="utf-8").strip() == os.path.abspath(pin)
+
+
+def test_an_unchanged_interpreter_sidecar_is_not_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_pin
 ) -> None:
     exe = tmp_path / "door.exe"
     door_build.write_python_sidecar(exe)

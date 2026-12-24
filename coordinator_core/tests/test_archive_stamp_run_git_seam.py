@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import archive_stamp
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -19,7 +20,7 @@ _TIMED_OUT = GitResult(returncode=-1, stdout="", stderr="", timed_out=True)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture()

@@ -1,6 +1,6 @@
 """`--export-run` ends every non-green leg fast, with stderr naming the command and its exit or kill.
 
-The pre-spawn budget env is `cov.EXPORT_RUN_PRESPAWN_ENV`; that case runs `main` in a child interpreter,
+`cov.EXPORT_TIMEOUT_ENV` narrows the pre-spawn budget; that case runs `main` in a child interpreter,
 because the budget expiry ends the process (`os._exit(2)`)."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
 pytestmark = [pytest.mark.spawns_process]
 
-PRESPAWN_ENV = cov.EXPORT_RUN_PRESPAWN_ENV
+PRESPAWN_ENV = cov.EXPORT_TIMEOUT_ENV
 WITHIN_BUDGET_S = 10.0
 
 
@@ -47,11 +47,17 @@ def _drive(monkeypatch, tmp_path: Path, capsys, child: str) -> tuple:
     return code, time.monotonic() - started, capsys.readouterr()
 
 
+def _only_scan_report(err: str) -> bool:
+    """Stderr holds the leg's one `scan_report` line and nothing else."""
+    lines = err.splitlines()
+    return len(lines) == 1 and lines[0].startswith("clean-overlay-verify: scanned=")
+
+
 def test_a_child_that_exits_silently_with_a_status_passes_it_through(monkeypatch, tmp_path: Path, capsys) -> None:
     code, _, seen = _drive(monkeypatch, tmp_path, capsys, "import sys; sys.exit(3)")
 
     assert code == 3
-    assert seen.err == ""
+    assert _only_scan_report(seen.err)
 
 
 def test_a_child_killed_by_a_signal_is_named_with_the_signal(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -71,7 +77,7 @@ def test_a_child_that_prints_keeps_its_own_returncode(monkeypatch, tmp_path: Pat
 def test_a_silent_child_that_exits_zero_stays_green(monkeypatch, tmp_path: Path, capsys) -> None:
     code, _, seen = _drive(monkeypatch, tmp_path, capsys, "pass")
 
-    assert code == 0 and seen.err == ""
+    assert code == 0 and _only_scan_report(seen.err)
 
 
 def test_a_hung_child_is_killed_and_named_within_the_budget(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -104,6 +110,7 @@ def test_a_hang_before_the_spawn_is_named_with_its_phase_within_the_budget(monke
         done = subprocess.run(
             [sys.executable, "-c", _PRE_SPAWN_HANG, str(tmp_path)],
             cwd=str(repo), env=env, capture_output=True, text=True, timeout=WITHIN_BUDGET_S,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"the leg was still hung before its spawn after {WITHIN_BUDGET_S:g}s")

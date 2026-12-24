@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -20,7 +21,7 @@ PLAN = "docs/plans/2026-12/2026-12-08-hnd-other-slug-abc123.md"
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def _git_init(repo) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
 
 
 def _baton(repo, sizing_rel: str = REL) -> None:
@@ -89,8 +90,7 @@ def test_draft_plan_is_not_bound(repo) -> None:  # noqa: F811
     _arrange(repo)
     _plan_naming(repo, REL, status="draft")
     v = gate(repo, REL)
-    assert v.halt is None and v.arm == "m_plus" and v.resume_plan is None
-    assert v.baton["path"].startswith("state/handoffs/")
+    assert v.halt["kind"] == "refusal" and v.halt["plan"] == PLAN and v.resume_plan is None
     assert _plans(repo) == [PLAN]
     assert "plan" not in yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
 
@@ -101,8 +101,7 @@ def test_plan_naming_another_sizing_is_not_bound(repo) -> None:  # noqa: F811
     _arrange(repo)
     _plan_naming(repo, "state/sizings/2026-10-01-other.yaml")
     v = gate(repo, REL)
-    assert v.halt is None and v.arm == "m_plus" and v.resume_plan is None
-    assert v.baton["path"].startswith("state/handoffs/")
+    assert v.halt["kind"] == "refusal" and v.halt["plan"] == PLAN and v.resume_plan is None
     assert _plans(repo) == [PLAN]
     assert "plan" not in yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
 

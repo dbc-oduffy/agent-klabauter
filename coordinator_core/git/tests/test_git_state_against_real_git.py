@@ -15,6 +15,7 @@ from coordinator_core.git.git_state import (  # noqa: E402
     read_index,
     read_tree_spine,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -73,12 +74,13 @@ def test_head_blobs_admits_gitlink_160000(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     kwargs = dict(cwd=str(repo), check=True, capture_output=True, text=True, **no_console_creationflags())
-    subprocess.run(["git", "init", "-q"], **kwargs)
-    subprocess.run(["git", "config", "user.email", "t@t.example"], **kwargs)
-    subprocess.run(["git", "config", "user.name", "t"], **kwargs)
+    git_setup.run(["git", "init", "-q"], **kwargs)
+    git_setup.run(["git", "config", "user.email", "t@t.example"], **kwargs)
+    git_setup.run(["git", "config", "user.name", "t"], **kwargs)
     (repo / "README.md").write_text("x", encoding="utf-8")
-    subprocess.run(["git", "add", "--", "README.md"], **kwargs)
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], **kwargs)
+    index_oracle = "git's own index and object bytes are under test"
+    git_setup.real_git(["git", "add", "--", "README.md"], reason=index_oracle, **kwargs)
+    git_setup.real_git(["git", "commit", "-q", "-m", "seed"], reason=index_oracle, **kwargs)
     head_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], **kwargs
     ).stdout.strip()
@@ -86,7 +88,7 @@ def test_head_blobs_admits_gitlink_160000(tmp_path):
         ["git", "update-index", "--add", "--cacheinfo", f"160000,{head_sha},vendor/sub"],
         **kwargs,
     )
-    subprocess.run(["git", "commit", "-q", "-m", "add gitlink"], **kwargs)
+    git_setup.real_git(["git", "commit", "-q", "-m", "add gitlink"], reason=index_oracle, **kwargs)
 
     result = head_blobs(str(repo), ["vendor/sub"])
 
@@ -98,7 +100,7 @@ def test_head_blobs_admits_gitlink_160000(tmp_path):
 
 def _git(args, *, cwd):
     kwargs = dict(cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
-    return subprocess.run(["git", *args], **kwargs)
+    return git_setup.real_git(["git", *args], reason="git's own index and object bytes are under test", **kwargs)
 
 
 def _init_repo(repo: Path) -> None:

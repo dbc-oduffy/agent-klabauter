@@ -88,6 +88,9 @@ def test_parked_run_resumes_when_the_predecessor_lands_and_restages_the_held_row
     _land(repo, pred)
     run_token.consume(repo, pred)
 
+    woken = _status(repo)
+    assert (woken["status"], woken["note"], woken["resumed_by"]) == ("waiting", "wake spooled, not started", None)
+    _go_live(repo)
     resumed = _status(repo)
     assert (resumed["status"], resumed["resumed_by"], resumed["session"]) == ("resumed", "engine", None)
     assert stage_wait.read(repo, RUN)["typed_blockers"] == []
@@ -98,6 +101,12 @@ def test_parked_run_resumes_when_the_predecessor_lands_and_restages_the_held_row
     assert "error" not in restaged and PARKED_REPLY_KEY not in restaged
     assert {r["id"] for r in restaged["rows"]} == {"A", "B", "T"}
     assert _staging_drops(repo) == 0
+
+
+def _go_live(repo: Path) -> None:
+    rdir = record_dir(repo, RUN)
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "halted.json").write_text('{"status": "running"}', encoding="utf-8")
 
 
 def test_predecessor_ending_without_a_landed_marker_does_not_resume(repo: Path) -> None:
@@ -122,6 +131,8 @@ def test_a_stage_wait_park_on_a_live_co_tenant_resumes_with_no_em_call(repo: Pat
 
     run_token.consume(repo, owner)
 
+    assert _status(repo)["status"] == "waiting"
+    _go_live(repo)
     resumed = _status(repo)
     assert (resumed["status"], resumed["resumed_by"], resumed["session"]) == ("resumed", "engine", None)
     assert [a[RESUME_RUN_ID_ARG] for a in _spooled(repo)] == [RUN]

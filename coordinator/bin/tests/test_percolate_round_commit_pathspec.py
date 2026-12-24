@@ -228,11 +228,13 @@ def test_check_ignore_result_subset_of_rel_paths_does_not_raise(tmp_path, monkey
 
 import subprocess as _subprocess
 
+from coordinator_core.testing import git_setup
+
 _NO_WINDOW = {"creationflags": getattr(_subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git_run(args, **kwargs):
-    return _subprocess.run(args, capture_output=True, text=True, **_NO_WINDOW, **kwargs)
+    return git_setup.run(args, capture_output=True, text=True, **_NO_WINDOW, **kwargs)
 
 
 def _init_real_repo(repo_root: Path) -> None:

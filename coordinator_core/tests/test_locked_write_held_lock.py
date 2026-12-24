@@ -79,6 +79,7 @@ from coordinator_core.locked_write import (  # noqa: E402
     LockTimeout,
     held_lock,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.lifecycle import git_common_dir  # noqa: E402
 from coordinator_core.locked_write import _lock_dir_path  # noqa: E402
 
@@ -87,7 +88,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

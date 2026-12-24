@@ -302,10 +302,7 @@ def _while_read_generic_example() -> str:
 #: LABEL_OR_EXIT_ECHO -- advisory text leads with the alternative. `echo` is
 #: a shell builtin, so no spawn saving is claimed: the cost is output that
 #: carries no information the tool result lacks.
-_LABEL_ECHO_GENERIC_SUMMARY = (
-    "the Read/Grep tools (no shell at all), or one python3 process that "
-    "prints the labelled facts in-process"
-)
+_LABEL_ECHO_GENERIC_SUMMARY = "Read/Grep, or one `python3 -c` process"
 _LABEL_ECHO_APPENDED_LINE = (
     "Echo cost: the label/exit-code echo adds output, not information -- the "
     "tool result already reports exit status. Read/Grep, or one python3 "
@@ -314,10 +311,7 @@ _LABEL_ECHO_APPENDED_LINE = (
 
 
 def _label_echo_generic_example() -> str:
-    return (
-        "%s -c 'import os; print(\"cwd:\", os.getcwd())'  # labelled facts "
-        "in-process; the exit code is already in the tool result" % _pl_python3_invocation()
-    )
+    return "%s -c 'import os; print(\"cwd:\", os.getcwd())'" % _pl_python3_invocation()
 
 
 def _verdict_label_echo(
@@ -330,7 +324,8 @@ def _verdict_label_echo(
         cmd,
         _LABEL_ECHO_GENERIC_SUMMARY,
         _label_echo_generic_example(),
-        finding="prints a label or exit code the tool result already carries",
+        finding="echoes what the tool result already carries",
+        quote_example=True,
     )
 
 
@@ -416,6 +411,7 @@ def _generic_advisory(
     summary: str,
     example: str,
     finding: str = "forks per iteration/pipe stage",
+    quote_example: bool = False,
 ) -> AlternativeRecord:
     # The fragment sits after the "Use instead" cue so the dedupe key, which
     # strips from that cue on, stays per-shape rather than per-command.
@@ -425,7 +421,7 @@ def _generic_advisory(
         _matched_fragment(cmd),
         summary,
     )
-    legacy = head + _inline_example(example)
+    legacy = head + _inline_example("`%s`" % example if quote_example else example)
     return shape_advisory_record(
         head,
         example,

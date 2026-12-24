@@ -121,7 +121,9 @@ def test_session_root_locates_the_turn_log_of_another_repo(repo, tmp_path_factor
     _seed(repo)
     out, _ = _emit(other, ask=TURN, ask_source="pm", session_root=str(repo))
     assert out["pm_verification"] == "matched"
-    out, _ = _emit(other, ask=TURN, ask_source="pm")
+    bare = tmp_path_factory.mktemp("bare")  # a second target: the same ask at `other` would dedupe onto its run
+    _git_skeleton(bare)
+    out, _ = _emit(bare, ask=TURN, ask_source="pm")
     assert out["pm_verification"] == "unverifiable"
 
 

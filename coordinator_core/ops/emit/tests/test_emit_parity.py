@@ -84,6 +84,7 @@ from coordinator_core.ops.emit.normalizers import (  # noqa: E402
     _normalize,
     _relativize_abs_fixture_path,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.emit.resolvers import resolve_coordinator_root  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
@@ -305,6 +306,19 @@ def _neutralize_pre_fix_rollup_review_legs(records: list) -> list:
             record["deterministic_facts"] = facts
         out.append(record)
     return out
+
+
+@pytest.fixture(autouse=True)
+def _pin_arch_audit_verdict(monkeypatch) -> None:
+    """``arch-audit`` reads the live checkout's health ledger; pin the verdict the golden was captured
+    under so its ``overdue`` derivation stays compared."""
+    from coordinator_core.ops.emit.sections import routine_signals
+
+    def _stale(argv) -> int:
+        print("STALE")
+        return 0
+
+    monkeypatch.setattr(routine_signals, "_arch_staleness_main", _stale)
 
 
 def _neutralize_live_coordinator_state_routine_signals(records: list) -> list:
@@ -718,7 +732,7 @@ def test_map_covers_every_envelope_array_and_malformed_bucket():
 # § C3/C4, AC3, AC4, AC5.
 
 def _run_git_or_raise(repo_root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
         text=True,

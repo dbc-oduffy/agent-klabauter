@@ -10,6 +10,7 @@ import unittest.mock as mock
 import pytest
 
 from coordinator_core.bash_guards import check_test_suite_invocation as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.session import suite_authority, tier_u_gate
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
@@ -20,7 +21,7 @@ _FAST = "pytest coordinator_core/sub/test_x.py"
 
 
 def _repo(tmp_path, *, fast=None, full=None):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
     (tmp_path / "pyproject.toml").write_text(
         '[tool.pytest.ini_options]\ntestpaths = ["coordinator_core"]\n'
     )

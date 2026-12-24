@@ -8,7 +8,6 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_compose import (
-    XS_EXECUTOR_JUDGEMENT_JS,
     _s_plan_author_model,
     compose_ask_script,
 )
@@ -80,5 +79,4 @@ def test_a_green_small_diff_still_reviews(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_the_xs_executor_row_prompt_asks_for_its_judgement_in_the_done_line(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _compose(monkeypatch, "xs")
-    assert "make it and state it in your DONE line" in XS_EXECUTOR_JUDGEMENT_JS
     assert "make it and state it in your DONE line" in script

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import re
+
 import pytest
 import yaml
 
@@ -59,28 +61,29 @@ def _status(repo: Path, rid: str) -> str:
 def test_out_of_scope_on_a_pm_row_with_no_ruling_is_refused_naming_row_and_missing_ruling(repo: Path) -> None:
     out = _revise(repo, RULING, ["R1"])
     assert not out.get("ok")
-    assert "R1" in str(out) and "no PM verbatim ruling" in str(out)
+    assert "R1" in str(out) and rr.PM_DISPOSITION_REASON in str(out)
     assert _status(repo, "R1") != rr.STATUS_DEFERRED
 
 
 def test_another_pm_requirement_row_is_not_a_ruling(repo: Path) -> None:
     out = _revise(repo, TURN_TWO, ["R1"])
-    assert not out.get("ok") and "no PM verbatim ruling" in str(out)
+    assert not out.get("ok") and rr.PM_DISPOSITION_REASON in str(out)
     assert _status(repo, "R1") != rr.STATUS_DEFERRED
 
 
-def test_a_recorded_pm_ruling_row_verbatim_accepts_the_out_of_scope(repo: Path) -> None:
+def test_a_recorded_pm_ruling_row_verbatim_still_cannot_drop_a_pm_row(repo: Path) -> None:
     rl._mutate_register(repo, REL, lambda rows: [*rows, _ruling_row()])
     out = _revise(repo, RULING, ["R1"])
-    assert out["ok"] and out["withheld"] == ["R1"]
-    assert _status(repo, "R1") == rr.STATUS_DEFERRED
+    assert not out.get("ok") and rr.PM_DISPOSITION_REASON in str(out)
+    assert _status(repo, "R1") != rr.STATUS_DEFERRED
 
 
 def test_a_ruling_stamped_by_a_prior_out_of_scope_does_not_rule_out_another_row(repo: Path) -> None:
     stamped = f"{rl.REVISE_REF}:{RUN}:{rl.OUT_OF_SCOPE_REF}"
     rl._mutate_register(repo, REL, lambda rows: [*rows, _ruling_row(ref=stamped)])
     out = _revise(repo, RULING, ["R1"])
-    assert not out.get("ok") and "no PM verbatim ruling" in str(out)
+    assert not out.get("ok") and rr.PM_DISPOSITION_REASON in str(out)
+    assert _status(repo, "R1") != rr.STATUS_DEFERRED
 
 
 def test_pm_rows_without_a_ruling_are_the_unruled_ids_the_remedy_withholds_out_of_scope_from(repo: Path) -> None:
@@ -95,8 +98,8 @@ def _halt_text(monkeypatch: pytest.MonkeyPatch) -> str:
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs", **REVIEW_KW,
     )
-    start = script.index("halted: 'ledger-check'")
-    return script[start : script.index("}; }", start)]
+    halts = [script[m.start() : script.index("}; }", m.start())] for m in re.finditer("halted: 'ledger-check'", script)]
+    return next(halt for halt in halts if "_blkRulable" in halt)
 
 
 def test_the_halt_remedy_leads_with_delivery_for_a_pm_row_and_never_names_out_of_scope_for_it(

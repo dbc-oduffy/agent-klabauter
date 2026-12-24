@@ -303,6 +303,12 @@ def _park_in_place(root: Optional[Path], run_id: str, src: Path, reason: str, no
             _log(root, run_id, "held", None, "%s release-failed=%s" % (reason, type(exc).__name__))
 
 
+#: queue directory -> its mtime_ns when a scan found it empty; an unchanged mtime means still empty.
+_EMPTY_SCANNED: dict = {}
+#: An empty scan is cached only once the directory mtime is this old, so a same-tick add is never missed.
+_EMPTY_SETTLE_SECS = 2.0
+
+
 def next_due(root: Optional[Path], now: float) -> Optional[Path]:
     """Claim the oldest pending entry and return its claimed path; None when none is due.
 
@@ -313,10 +319,19 @@ def next_due(root: Optional[Path], now: float) -> Optional[Path]:
     The empty-queue cost is one failed `listdir`. A claim is a rename, so only one drainer wins an entry."""
     directory = queue_dir(root)
     try:
-        _reclaim_stale(root, directory, now)
-        names = sorted(n for n in os.listdir(directory) if n.endswith(PENDING_SUFFIX))
+        mtime_ns = os.stat(directory).st_mtime_ns
     except OSError:
         return None
+    if _EMPTY_SCANNED.get(directory) == mtime_ns:
+        return None
+    try:
+        _reclaim_stale(root, directory, now)
+        listing = os.listdir(directory)
+        names = sorted(n for n in listing if n.endswith(PENDING_SUFFIX))
+    except OSError:
+        return None
+    if not listing and now - mtime_ns / 1e9 > _EMPTY_SETTLE_SECS:
+        _EMPTY_SCANNED[directory] = mtime_ns
     roots: dict = {}
     for name in names:
         run_id = name[: -len(PENDING_SUFFIX)]

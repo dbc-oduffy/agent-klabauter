@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_resolver
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops import sibling_repo_provision as op
 from coordinator_core.ops.fleet import _memo_resolver
@@ -39,7 +40,7 @@ def _manifest(extra: str = "", source: str = "templates/README.md") -> str:
 
 
 def _run(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
@@ -73,7 +74,7 @@ def _build_home_template() -> Path:
     env = {**os.environ, "GIT_CONFIG_GLOBAL": str(root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
     for args in (["init", "-q", str(home)], ["-C", str(home), "add", "-A", "-f"],
                  ["-C", str(home), *_IDENT, "commit", "-q", "-m", "x"]):
-        subprocess.run(["git", *args], env=env, capture_output=True, check=True,
+        git_setup.run(["git", *args], env=env, capture_output=True, check=True,
                        **no_console_creationflags())
     return home
 

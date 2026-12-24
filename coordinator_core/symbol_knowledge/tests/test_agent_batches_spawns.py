@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.symbol_knowledge import agent_batches, sidecar
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -16,7 +17,7 @@ SHA = "a" * 40
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,

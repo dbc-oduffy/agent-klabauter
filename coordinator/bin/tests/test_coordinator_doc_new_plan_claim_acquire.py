@@ -29,6 +29,7 @@ import importlib.machinery
 import importlib.util
 import os
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import subprocess
 import sys
 import tempfile
@@ -69,8 +70,8 @@ _cli = _load_cli_module()
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
+    git_setup.run(
         [
             "git", "-C", str(root), "-c", "user.email=test@test", "-c", "user.name=Test",
             "commit", "-q", "--allow-empty", "-m", "init",

@@ -113,7 +113,8 @@ def test_an_enqueue_with_no_client_id_leaves_the_plain_row_shape(tmp_path, monke
         r, home = _router(adapter, tmp_path, monkeypatch)
         await asyncio.wait_for(_send(r, "probe"), BOUND_S)
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
-        assert all(set(row) == {"at", "peer", "msg_id", "event"} for row in _rows(home))
+        assert all("client_message_id" not in row for row in _rows(home))
+        assert all(set(row) - {"outcome", "forwarded"} == {"at", "peer", "msg_id", "event"} for row in _rows(home))
 
     asyncio.run(go())
 

@@ -41,7 +41,7 @@ def test_payload_is_two_lines_under_cap(env):
 
 def test_payload_has_exactly_one_pointer_line_naming_the_role_doc(env):
     out = _payload()
-    assert sum("docs/wiki/em-resources.md" in line for line in out.splitlines()) == 1
+    assert sum("docs/wiki/em-operating-model.md" in line for line in out.splitlines()) == 1
     assert "agent-role-em.md" not in out
 
 

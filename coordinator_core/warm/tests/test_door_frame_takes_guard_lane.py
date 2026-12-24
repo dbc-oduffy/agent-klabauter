@@ -23,6 +23,12 @@ _HOLD_SECS = 2.0
 _BAR_SECS = 0.5
 
 
+@pytest.fixture(autouse=True)
+def _engine_tree_unmoved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A temporary `engine_root` reads as a swapped engine tree, which evicts and `os._exit`s this process."""
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
+
+
 def _door_frame(argv: list, request_id: int = 1, entrypoint: str | None = None) -> dict:
     params: dict = {"argv": argv, "cwd": "/repo"}
     if entrypoint is not None:
@@ -97,6 +103,8 @@ def _saturated_ctx(tmp_path, monkeypatch, release, served_on):
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"ok": 1}}
 
     monkeypatch.setattr(server, "_pool_dispatch_worker_body", _body)
+    # tmp_path is not the imported tree: unpatched, the landing check evicts and os._exit(0)s pytest.
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
     monkeypatch.setattr(telemetry, "flush_requests", lambda *_a, **_k: None)
     telemetry._REQUESTS.clear()
     ctx = server._ServerContext(

@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 import pytest
 
 from coordinator_core.bash_guards import dispatch
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -29,7 +30,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
@@ -42,7 +43,7 @@ def example_game_repo_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
     repo = tmp_path / "claude-unreal-holodeck"
     (repo / "docs").mkdir(parents=True)
     (repo / "Source").mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=_NO_WINDOW)
     _git(repo, "config", "user.email", "t@example.invalid")
     _git(repo, "config", "user.name", "t")
     _git(repo, "config", "commit.gpgsign", "false")

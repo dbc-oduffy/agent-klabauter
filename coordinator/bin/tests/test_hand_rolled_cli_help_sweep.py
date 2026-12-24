@@ -146,7 +146,17 @@ _SWEPT_HELP_ENTRYPOINTS = (
     "bug-backlog-reap.py",
     "update-docs-bookkeeping.py",
     "gem-inbox-apply.py",
-    "update-docs-bookkeeping.py",
+    "cadence-push-job.py",
+    "check-agent-klabauter-doctor-sentinel.sh",
+    "coordinator-host-session.py",
+    "coordinator-untrack-restore.py",
+    "learn-lessons-reconcile-candidates-batch.py",
+    "probe-cwd-example-retrieval-repo-relevance.py",
+    "sibling-own-edit-drill.py",
+    "unimatrix-codex-held-drain.py",
+    "unimatrix-codex-hook-mcp.py",
+    "unimatrix-grok-session-claim.py",
+    "walk-leg.py",
 )
 
 
@@ -460,10 +470,26 @@ _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
     # Arrived with the 787c239ef586 other-box absorb; none answers --help with exit 0.
     "agy-coordinator.py",  # strips coordinator args, forwards the rest to the agy CLI
     "grok-coordinator.py",  # strips coordinator args, forwards the rest to the grok CLI
+    "running-job-custody.py",  # takes no arguments; --help is refused (test_running_job_custody.py)
+    "coordinator-agy.py",  # trap: runs agy-coordinator.py, so --help execs the installed CLI; box-dependent
+    "coordinator-grok.py",  # trap: runs grok-coordinator.py, so --help execs the installed CLI; box-dependent
+    "coordinator-vibe.py",  # trap: runs vibe-coordinator.py, so --help execs the installed CLI; box-dependent
     "gem-save-box.py",  # staged for deletion by a peer
     "model-for-role.py",  # --help prints usage, exits 2
     "unimatrix-grok-listen.py",  # only --session-id <id>; anything else is a usage exit
     "unimatrix-grok-stop.py",  # Stop hook: reads a JSON payload on stdin, no --help surface
+    "cadence-push-job.py",  # no --help surface: detached entry for the push job; never spawn it from a test
+    "check-agent-klabauter-doctor-sentinel.sh",  # --help runs the sentinel check and exits 0, no usage text
+    "coordinator-agy.py",  # runs agy-coordinator.py, which forwards --help to the agy CLI
+    "coordinator-grok.py",  # runs grok-coordinator.py, which forwards --help to the grok CLI
+    "coordinator-untrack-restore.py",  # git-hook body: --help is passed to the restore op
+    "coordinator-vibe.py",  # runs vibe-coordinator.py, which execs the installed vibe CLI
+    "probe-cwd-example-retrieval-repo-relevance.py",  # --help exits 0 with no stdout
+    "running-job-custody.py",  # takes no arguments: any argument is a usage exit 1
+    "sibling-own-edit-drill.py",  # ignores argv and runs the drill
+    "unimatrix-codex-held-drain.py",  # PostToolUse hook: reads a JSON payload on stdin, no --help surface
+    "unimatrix-codex-hook-mcp.py",  # stdio MCP server: serves stdin, no --help surface
+    "unimatrix-grok-session-claim.py",  # SessionStart hook: ignores argv, no --help surface
 })
 
 
@@ -565,6 +591,20 @@ class TestHandRolledCliHelpSweep(unittest.TestCase):
         self.assertEqual(
             failures, [], f"{len(failures)} entrypoint(s) still fail on -h: {failures}"
         )
+
+    def test_hook_and_probe_help_prints_usage_not_hook_output(self):
+        # These exit 0 with stdout even when run as their real job, so the
+        # sweep above cannot tell a usage answer from a hook answer.
+        for rel_path in (
+            "check-agent-klabauter-doctor-sentinel.sh",
+            "coordinator-untrack-restore.py",
+            "probe-cwd-example-retrieval-repo-relevance.py",
+            "sibling-own-edit-drill.py",
+            "unimatrix-codex-held-drain.py",
+            "unimatrix-codex-hook-mcp.py",
+            "unimatrix-grok-session-claim.py",
+        ):
+            self.assertIn("usage", _run_help(rel_path).stdout.lower(), rel_path)
 
     def test_coordinator_safe_commit_help_exits_zero(self):
         result = subprocess.run(

@@ -109,6 +109,7 @@ _LIB_DIR = os.path.join(_BIN_DIR, "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 from coordinator_data_root import data_root  # noqa: E402
+from coordinator_core.testing import git_setup
 
 _HARVEST_CLI = os.path.join(_BIN_DIR, "coordinator-harvest-deferrals.py")
 # schemas/ is DoE-resident post-2026-07-22 executable-surface migration (this
@@ -202,7 +203,7 @@ def _run_harvest_in_isolated_repo(
     SAME tmpdir before it goes out of scope.
     """
     tmpdir = tempfile.mkdtemp(prefix="harvest-test-")
-    subprocess.run(["git", "init", "-q"], cwd=tmpdir, capture_output=True, text=True, timeout=10)
+    git_setup.run(["git", "init", "-q"], cwd=tmpdir, capture_output=True, text=True, timeout=10)
 
     plan_path = os.path.join(tmpdir, "plan.md")
     with open(plan_path, "w", encoding="utf-8") as fh:
@@ -600,7 +601,7 @@ def test_harvest_call_site_second_run_is_idempotent(stamped_engine_env: str) -> 
     name = "test_harvest_call_site_second_run_is_idempotent"
     tmpdir = tempfile.mkdtemp(prefix="harvest-idem-test-")
     try:
-        subprocess.run(["git", "init", "-q"], cwd=tmpdir, capture_output=True, text=True, timeout=10)
+        git_setup.run(["git", "init", "-q"], cwd=tmpdir, capture_output=True, text=True, timeout=10)
         plan_path = os.path.join(tmpdir, "plan.md")
         with open(plan_path, "w", encoding="utf-8") as fh:
             fh.write(_read(_FIXTURE_VALID))

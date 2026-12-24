@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.tests.conftest import idiom_decls
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
 
@@ -33,6 +34,7 @@ def _run_chain(engine_op_js: str) -> dict:
         + "const _captureWork=(i,r)=>r,_headOf=(t)=>t,_trVerdictOf=()=>'',log=()=>{};\n"
         "const _depBlocker=async(deps,res,id)=>{res=await Promise.all(deps);for(const r of res){if(typeof r==='string'&&r.startsWith('BLOCKED'))return 'dep';}return null;};\n"
         "const ops=[];const calls=[];\n"
+        + idiom_decls(script) + "\n"
         + engine_op_js
         + helper + runner
         + "const mk=(id)=>async()=>{calls.push(id);return 'DONE: '+id;};\n"

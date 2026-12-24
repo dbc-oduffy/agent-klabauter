@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import release_index, release_tagging
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.release_index import write_release_index
 from coordinator_core.session import declared_writes
 
@@ -17,7 +18,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
         cwd=root,
         check=True,

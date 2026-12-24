@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import git_hook_install as ghi  # noqa: E402
 from git_hook_install import _append_block, _ml_get, _shim_body  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _make_tool_bindir(tmp_path: Path, tools: dict) -> str:
@@ -375,10 +376,10 @@ def _make_worktree(tmp_path: Path, name: str = "wt") -> Path:
     main_repo.mkdir()
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([git, "init", "-q", str(main_repo)], check=True, env=env, creationflags=no_window)
+    git_setup.run([git, "init", "-q", str(main_repo)], check=True, env=env, creationflags=no_window)
     (main_repo / "f.txt").write_text("x", encoding="utf-8")
-    subprocess.run([git, "-C", str(main_repo), "add", "f.txt"], check=True, env=env, creationflags=no_window)
-    subprocess.run(
+    git_setup.run([git, "-C", str(main_repo), "add", "f.txt"], check=True, env=env, creationflags=no_window)
+    git_setup.run(
         [git, "-C", str(main_repo), "commit", "-q", "-m", "init"], check=True, env=env, creationflags=no_window
     )
     wt_root = tmp_path / name
@@ -1117,22 +1118,22 @@ def test_pair_fixture_goes_red_without_the_native_probe(tmp_path: Path, monkeypa
 
 def _real_clone(tmp_path: Path) -> Path:
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
     clone = tmp_path / "clone"
     subprocess.run(
         ["git", "clone", str(bare), str(clone)], check=True, capture_output=True
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(clone), "config", "user.email", "t@example.com"],
         check=True, capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(clone), "config", "user.name", "t"],
         check=True, capture_output=True,
     )
     (clone / "f.txt").write_text("x\n")
-    subprocess.run(["git", "-C", str(clone), "add", "f.txt"], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(clone), "add", "f.txt"], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(clone), "commit", "-m", "init"],
         check=True, capture_output=True,
     )

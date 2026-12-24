@@ -164,7 +164,7 @@
             "value": "mine"
           }
         ],
-        "evidence": "coordinator_core.ops.dirty_tree_gate's porcelain read found 1 dirty path(s) matching this session's own touch record: README.md. 3 additional dirty path(s) are NOT in this session's touch record (unattributed residue -- not this ask; see coordinator_core.ops.dirty_tree_gate for that classification).",
+        "evidence": "coordinator_core.ops.dirty_tree_gate's porcelain read found 1 dirty path(s) matching this session's own touch record: README.md. 1 additional dirty path(s) are NOT in this session's touch record (unattributed residue -- not this ask; see coordinator_core.ops.dirty_tree_gate for that classification).",
         "id": "j-dirty-tree-case-c",
         "question": "Dirty-tree case-c: are the uncommitted changes this baton's own, or a sibling session's?",
         "reason": "insufficient-evidence",

@@ -366,7 +366,7 @@ class TestCheck2SpawningBodyOverBlocksProseInSameBody:
             "python3 - <<'PY'\n"
             "import subprocess\n"
             "subprocess.run(['ls'])\n"
-            "open('a.md', 'w').write('...git push origin main --force...')\n"
+            "open('a.md', 'w').write('... git push origin main --force ...')\n"
             "PY"
         )
         result = _enveloped(check_destructive_git_orphan)(cmd)

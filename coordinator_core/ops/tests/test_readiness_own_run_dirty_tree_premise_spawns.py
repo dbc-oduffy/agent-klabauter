@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import _anchor_premise as ap
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.tests.test_readiness_own_run_withheld_premise import RUN, SIZING
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -29,7 +30,7 @@ def _resumed(root: Path, withheld: dict, base: str = "") -> None:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

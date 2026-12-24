@@ -39,7 +39,7 @@ def product_repo(tmp_path, monkeypatch):
 
 def _parked(reply: dict, step: str, refused: str = land_deadline.REFUSED) -> None:
     assert reply["status"] == "not-started" and reply["parked"] is True, reply
-    assert reply["step"] == step and step in reply["error"], reply
+    assert reply["step"] == step and ("clean overlay re-verify" if step == cov.REVERIFY_STEP else step) in reply["error"], reply
     assert reply["committed"] is False and reply["sha"] is None
     assert reply["refused"] == refused
 
@@ -119,11 +119,9 @@ def test_a_reverify_that_never_answers_parks_at_the_reverify_step(halted, monkey
 def test_a_verdict_read_that_blocks_past_the_step_parks_at_the_reverify_step(halted, monkeypatch):  # noqa: F811
     _force_foreign_mismatch(monkeypatch, 0.3)
     real = cov.check_verdict
-    calls = []
 
     def slow(root, run_id, measured, git_root=None):
-        calls.append(1)
-        if len(calls) > 1:
+        if land_deadline._STEP.get() is not None:
             time.sleep(0.6)
             return cov.OverlayVerdict("missing", "still unwritten")
         return real(root, run_id, measured, git_root)

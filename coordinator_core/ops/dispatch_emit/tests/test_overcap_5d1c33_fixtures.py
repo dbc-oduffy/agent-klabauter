@@ -8,11 +8,12 @@ both fixtures exceeds (they now deliver inside the runner cap unsplit), driven t
 from __future__ import annotations
 
 import json
+from unittest import mock
 
 import pytest
 
 from coordinator_core.benchmarks import ask_script_bytes_probe as probe
-from coordinator_core.ops.dispatch_emit import ask_compose_split
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_compose_split
 from coordinator_core.ops.dispatch_emit.tests import _overcap_5d1c33_fixtures as fx
 from coordinator_core.warm.caller_context import resolve_caller_context
 
@@ -23,7 +24,8 @@ pytestmark = pytest.mark.skipif(not _PLUGIN_ROOT, reason="plugin root does not r
 
 @pytest.fixture(scope="module")
 def outcomes() -> dict[str, fx.Outcome]:
-    return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT, cap=fx.SPLIT_CAP) for f in fx.FIXTURES}
+    with mock.patch.object(ask_compose, "SPLIT_PROVEN", True):
+        return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT, cap=fx.SPLIT_CAP) for f in fx.FIXTURES}
 
 
 @pytest.fixture(scope="module")

@@ -53,7 +53,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CLAUDE_HOME", str(home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(settings_home / "machine-local"))
-    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(home / "X" / "DoE-claude" / "coordinator"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(home / "X" / "coordinator-content-repo" / "coordinator"))
     monkeypatch.setattr(uninstall_legs, "_load_install_receipt", _receipt)
     if sys.platform == "win32":
         monkeypatch.setattr(uninstall_legs, "uninstall_strip_cmd_autorun", lambda: True)
