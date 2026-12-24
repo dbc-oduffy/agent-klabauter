@@ -143,33 +143,34 @@ def _with_meta(transcript, agent_type):
 
 
 def test_executor_over_ceiling_gets_checkpoint_order_once(sh, tmp_path):
-    t = _transcript(tmp_path, 160000)
+    t = _transcript(tmp_path, 310000)
+    env = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"}
     _with_meta(t, "coordinator:executor")
-    first = _text(mod._handler(_payload(t)))
-    assert "150000-token ceiling" in first and "CHECKPOINT" in first
+    first = _text(mod._handler(_payload(t, env=env)))
+    assert "300000-token ceiling" in first and "CHECKPOINT" in first
     assert (sh / "state" / "compaction-warned" / f"{AGENT}.ceiling").exists()
-    second = _text(mod._handler(_payload(t)))
+    second = _text(mod._handler(_payload(t, env=env)))
     assert "ceiling" not in second  # band 1 still fires on its own marker
     assert "Compaction near" in second
-    assert not _text(mod._handler(_payload(t)))
+    assert not _text(mod._handler(_payload(t, env=env)))
 
 
 def test_executor_under_ceiling_gets_no_ceiling_order(sh, tmp_path):
-    t = _transcript(tmp_path, 149999)
+    t = _transcript(tmp_path, 299999)
     _with_meta(t, "coordinator:executor")
     assert "ceiling" not in _text(mod._handler(_payload(t)))
     assert not (sh / "state" / "compaction-warned" / f"{AGENT}.ceiling").exists()
 
 
 def test_non_executor_over_ceiling_unchanged(sh, tmp_path):
-    t = _transcript(tmp_path, 160000)
+    t = _transcript(tmp_path, 310000)
     _with_meta(t, "coordinator:reviewer")
-    assert "Compaction near" in _text(mod._handler(_payload(t)))
+    assert "Compaction near" in _text(mod._handler(_payload(t, env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})))
     assert not (sh / "state" / "compaction-warned" / f"{AGENT}.ceiling").exists()
 
 
 def test_missing_meta_is_not_an_executor(sh, tmp_path):
-    t = _transcript(tmp_path, 160000)
+    t = _transcript(tmp_path, 310000)
     assert "CHECKPOINT" not in _text(mod._handler(_payload(t)))
 
 

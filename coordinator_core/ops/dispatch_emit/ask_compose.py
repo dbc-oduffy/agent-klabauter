@@ -7626,8 +7626,9 @@ def _placed_leg_js(run_id: str, repo_root_abs: str, run_abs: str) -> str:
         "); do the brief below as written.\n\n----\n\n",
     )
     return (
-        "    const _placeLeg = async (leg, extra, localCall) => {\n"
-        "      if (typeof engineOp === 'function' && engineOp.directRun) return localCall('');\n"
+        "    const _placeLeg = async (leg, extra, localCall, again) => {\n"
+        # trap: the box command starts the brief over, so a continuation placed again would redo or replay the row.
+        "      if (again || (typeof engineOp === 'function' && engineOp.directRun)) return localCall('');\n"
         f"      const _out = {out_path};\n"
         f"      const _argv = ['--leg', leg, '--run-id', {_lit(run_id)}, '--repo-root', {_lit(repo_root_abs)}, '--out', _out, "
         "'--prompt-file', String(r.brief_path)].concat(r.model ? ['--model', String(r.model)] : [], "
@@ -11302,6 +11303,7 @@ def compose_ask_script(
         "js:r.brief_path",
         f" -- read it completely, then execute it as written.{skill_weight_clause}{ledger_clause_base}{notes_block}{session_tail}",
         "js:(_widenOf[r.id] ? _widenText(_widenOf[r.id]) : '')",
+        "js:(_contOf[r.id] ? _contText(_contOf[r.id], _contOf[r.id].path.replace(/\\d*\\.md$/, '')) : '')",
         "js:" + XS_EXECUTOR_TEST_JS,
         "js:" + XS_EXECUTOR_JUDGEMENT_JS,
         "js:" + _row_sidecar_js(run_id, _lit(build_work_label(''))),
@@ -11361,6 +11363,8 @@ def compose_ask_script(
     # row a revise or re-plan added meets the same reviewer, kept, route, family and group arms as an original row.
     b.append("  const _launchRow = (r) => {")
     b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from{' && false' if review_only else ''}) _execLaunched++;")
+    # A row with an agent of its own is continuable; a group's reply is shared and a routed or family row re-runs its attempts.
+    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.group && !r.kept_from && !r.route && !r.family) _contOf[r.id] = null;")
     b.append(_placed_leg_js(run_id, repo_root_abs, run_abs))
     if xs_min:
         b.append("    if (false) {}")
@@ -11370,10 +11374,10 @@ def compose_ask_script(
     kept_cond = "true" if review_only else "r.kept_from"
     b.append(
         f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
-        f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
+        f"{{ label: {work_label} + r.id + (_contOf[r.id] ? {_lit(_emit.CONTINUATION_SEP)} + _contOf[r.id].n : ''), phase: {exec_phase}, "
         + (_xs_executor_opts_js(repo_root, sizing_rel, writes, xs_default)
            if xs_min else f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}")
-        + f", stallMs: {_emit._EXECUTOR_STALL_MS} }}))), "
+        + f", stallMs: {_emit._EXECUTOR_STALL_MS} }}), _contOf[r.id])), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
     )
     b.append("  };")

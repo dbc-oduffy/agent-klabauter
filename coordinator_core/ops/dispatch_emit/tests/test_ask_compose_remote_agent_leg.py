@@ -181,7 +181,7 @@ def script() -> str:
 
 
 def test_the_composed_ask_defines_the_placer_inside_the_launcher_and_wraps_both_legs(script):
-    assert script.count("const _placeLeg = async (leg, extra, localCall) =>") == 1
+    assert script.count("const _placeLeg = async (leg, extra, localCall, again) =>") == 1
     assert script.index("const _launchRow =") < script.index("const _placeLeg =")
     assert "_placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r)," in script
     assert "_placeLeg('review', ['--schema-name', 'falsifier_integrity_result'], (_p) => agent(_p + " in script

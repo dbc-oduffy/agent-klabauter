@@ -9,7 +9,7 @@ from coordinator_core.ops.dispatch_emit import executor_economy as ee
 
 
 def test_values_pinned():
-    assert ee.CONTEXT_CEILING_TOKENS == 150_000
+    assert ee.CONTEXT_CEILING_TOKENS == 300_000
     assert ee.CHECKPOINT_STATUS == "CHECKPOINT"
     assert ee.MAX_CONTINUATIONS == 2
     assert ee.EXCERPT_HEADING == "## Row excerpts"
@@ -51,8 +51,8 @@ def test_ratchet_metrics_exclude_execute_share_and_match_baseline():
 
 def test_messages():
     assert "batch" in ee.BATCHING_CLAUSE.lower()
-    msg = ee.ceiling_message(160_000)
-    assert "160000" in msg and "150000" in msg
+    msg = ee.ceiling_message(310_000)
+    assert "310000" in msg and "300000" in msg
     assert "CHECKPOINT: <path>" in msg
 
 

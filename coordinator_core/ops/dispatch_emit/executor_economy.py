@@ -5,7 +5,9 @@ No I/O and no coordinator_core.ops imports, so every dependant can import it che
 
 from __future__ import annotations
 
-CONTEXT_CEILING_TOKENS = 150_000
+# invariant: below the 367k where a Sonnet 5.6 executor compacts, with room to write its checkpoint. A continuation
+# re-reads its brief and files, so the ceiling is for the few rows that need one.
+CONTEXT_CEILING_TOKENS = 300_000
 CHECKPOINT_STATUS = "CHECKPOINT"
 MAX_CONTINUATIONS = 2
 

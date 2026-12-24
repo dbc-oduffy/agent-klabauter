@@ -333,6 +333,32 @@ def refresh_installer_copies(checkout: Path, settings_home: Path) -> list:
     return module.upgrade_installer_copies(src, Path(settings_home) / UNIMATRIX_DEST_DIRNAME)
 
 
+def refresh_claude_author_copies(checkout: Path, settings_home: Path) -> Optional[list]:
+    """Bring each existing byte copy of `claude-author` level with `checkout`'s; never creates one. Returns the
+    replaced paths, or None when the box has no byte copy. The one in `~/.local/bin` comes first on PATH, so a
+    stale copy starts every session with the old plugin set. A symlink or a forwarder already runs `checkout`'s file."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    src = Path(checkout) / "coordinator" / "bin" / "claude-author.py"
+    if not src.is_file():
+        return None
+    body = src.read_bytes()
+    # invariant: `~` is the settings home's parent, so a sandboxed settings home never reaches the real one.
+    home = Path(settings_home)
+    copies = [
+        p for p in (home.parent / ".local" / "bin" / "claude-author", home / "bin" / "claude-author")
+        if p.is_file() and not p.is_symlink() and b"exec_cli(" not in p.read_bytes()
+    ]
+    if not copies:
+        return None
+    stale = [p for p in copies if p.read_bytes() != body]
+    for path in stale:
+        mode = path.stat().st_mode | 0o111
+        atomic_write_bytes(path, body)
+        os.chmod(path, mode)
+    return stale
+
+
 def _run_bin_shims(checkout: Path, settings_home: Path, engine_root: Optional[Path]) -> None:
     from coordinator_core.hooks.support import bin_impl_drift
 

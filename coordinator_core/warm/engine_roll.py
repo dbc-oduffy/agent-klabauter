@@ -145,7 +145,7 @@ def level_stamp(clone: Path) -> None:
 
 def refresh_installs(clone: Path) -> dict:
     """Bring the settings-home installs level with `clone`: the Unimatrix installed copy (router and relays),
-    the installer copy under the Vibe home, the `coordinator-invoke` launcher and the stored engine floor
+    the installer copy under the Vibe home, byte copies of `claude-author`, the `coordinator-invoke` launcher and the stored engine floor
     verdict. Each leg reports its own outcome; never raises."""
     out: dict = {}
     try:
@@ -178,6 +178,12 @@ def refresh_installs(clone: Path) -> dict:
         out["vibe"] = f"refreshed {len(upgraded)} installer copy(ies)" if upgraded else "current"
     except Exception as exc:  # noqa: BLE001
         out["vibe"] = f"error: {type(exc).__name__}: {exc}"
+    try:
+        replaced = klabauter_freshness_apply.refresh_claude_author_copies(clone, home)
+        if replaced is not None:
+            out["claude_author"] = "refreshed " + ", ".join(map(str, replaced)) if replaced else "current"
+    except Exception as exc:  # noqa: BLE001
+        out["claude_author"] = f"error: {type(exc).__name__}: {exc}"
     try:
         from coordinator_core.install import door_install
 

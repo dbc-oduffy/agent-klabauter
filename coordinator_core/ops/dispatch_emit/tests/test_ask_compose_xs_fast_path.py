@@ -97,7 +97,7 @@ def test_group_run_and_launch_row_effort_by_tshirt(monkeypatch, gate_tshirt, man
         "const agent = (prompt, opts) => { _calls.push(opts); return Promise.resolve('DONE: ok'); };\n"
         f"const _gate = {json.dumps({'tshirt': gate_tshirt} if gate_tshirt is not None else {})};\n"
         f"const _manifest = {{ tshirt: {json.dumps(manifest_tshirt)}, rows: [{{ id: 'R1', group: 'G1', writes: ['a.py'] }}] }};\n"
-        "const _groups = {}; const _rows = {}; let _execLaunched = 0;\n"
+        "const _groups = {}; const _rows = {}; const _contOf = {}; let _execLaunched = 0;\n"
         "const _rowPrompt = (r) => 'prompt ' + r.id;\n"
         "function _groupPrompt(g) { return 'group ' + g; }\n"
         "const _memberResult = (res, id) => res;\n"

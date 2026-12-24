@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import os
 import shutil
 from pathlib import Path
 
@@ -399,3 +400,60 @@ def test_a_roll_is_ok_only_once_the_front_door_answers(tmp_path, monkeypatch, an
     payload = engine_roll._run_roll(tmp_path, True)
     assert payload["ok"] is ok
     assert payload["outcome"] == ("rolled" if ok else "front_door_unanswered")
+
+
+def test_refresh_installs_levels_stale_claude_author_copies_and_only_those(tmp_path, monkeypatch):
+    """The copy in ~/.local/bin comes first on PATH: left stale, a release never reaches new sessions."""
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    home = tmp_path / "u" / ".agent-coordinator-settings"
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: home)
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
+    monkeypatch.setattr(kfa, "ensure_link_job", lambda co, home: None)
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+    clone = tmp_path / "clone"
+    src = clone / "coordinator" / "bin" / "claude-author.py"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"new\n")
+    first, second = tmp_path / "u" / ".local" / "bin" / "claude-author", home / "bin" / "claude-author"
+
+    assert "claude_author" not in engine_roll.refresh_installs(clone)
+    assert not first.exists() and not second.exists()
+
+    for copy in (first, second):
+        copy.parent.mkdir(parents=True)
+    first.write_bytes(b"old\n")
+    forwarder = b'exec_cli("claude-author.py")\n'
+    second.write_bytes(forwarder)
+    assert engine_roll.refresh_installs(clone)["claude_author"] == f"refreshed {first}"
+    assert first.read_bytes() == b"new\n" and second.read_bytes() == forwarder
+    if os.name != "nt":
+        assert os.access(first, os.X_OK)
+    assert engine_roll.refresh_installs(clone)["claude_author"] == "current"
+
+    second.write_bytes(b"old\n")
+    assert engine_roll.refresh_installs(clone)["claude_author"] == f"refreshed {second}"
+    assert second.read_bytes() == b"new\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_linked_claude_author_is_never_replaced(tmp_path):
+    from coordinator_core.install import klabauter_freshness_apply as kfa
+
+    home = tmp_path / "u" / ".agent-coordinator-settings"
+    src = tmp_path / "clone" / "coordinator" / "bin" / "claude-author.py"
+    link, body = tmp_path / "u" / ".local" / "bin" / "claude-author", home / "bin" / "claude-author"
+    for p in (src, link, body):
+        p.parent.mkdir(parents=True)
+    src.write_bytes(b"new\n")
+    body.write_bytes(b'exec_cli("claude-author.py")\n')
+    link.symlink_to(body)
+    assert kfa.refresh_claude_author_copies(tmp_path / "clone", home) is None
+    assert link.is_symlink() and body.read_bytes() == b'exec_cli("claude-author.py")\n'
+
+
+def test_the_shipped_claude_author_does_not_look_like_a_forwarder():
+    src = Path(engine_roll.__file__).resolve().parents[2] / "coordinator" / "bin" / "claude-author.py"
+    assert b"exec_cli(" not in src.read_bytes()
