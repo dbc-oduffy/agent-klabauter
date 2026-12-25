@@ -250,7 +250,7 @@ def test_resolve_scaffold_manifest_root_all_rungs_miss_stays_loud(tmp_path: Path
     from coordinator_core.ops.bootstrap_repo import _resolve_scaffold_manifest_root
 
     result = _resolve_scaffold_manifest_root(str(isolated_claude_home), str(empty_root))
-    assert result == os.path.join(str(isolated_claude_home), "plugins", "coordinator-claude", "coordinator")
+    assert result == os.path.join(str(isolated_claude_home), "plugins", "agent-coordinator", "coordinator")
 
     target = tmp_path / "target"
     target.mkdir()
@@ -839,5 +839,5 @@ def test_pointer_rung_skips_a_bare_directory_and_falls_through(tmp_path: Path, m
     monkeypatch.setattr("coordinator_core.ops.bootstrap_repo._registry_get", lambda key: None)
 
     assert _content_root_rungs_2_to_4(claude_home) == os.path.join(
-        claude_home, "plugins", "coordinator-claude", "coordinator"
+        claude_home, "plugins", "agent-coordinator", "coordinator"
     )

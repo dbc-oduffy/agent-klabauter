@@ -52,7 +52,7 @@ def tick(tmp_path, monkeypatch):
 def test_without_a_marker_the_persisted_roster_dispatches_both_repos(tick):
     held, sibling, run = tick
     swept, passed = run()
-    assert swept == [sibling]
+    assert set(swept) == {sibling, held}, "a waiter parked in a repo that sent no request must start too"
     assert held in passed and sibling in passed
 
 
@@ -68,7 +68,7 @@ def test_a_held_served_repo_is_not_swept(tick):
     held, sibling, run = tick
     _hold(sibling)
     swept, passed = run()
-    assert swept == [] and sibling not in passed and held in passed
+    assert swept == [held] and passed == [held]
 
 
 def test_removing_the_marker_makes_the_held_repo_eligible_again(tick):

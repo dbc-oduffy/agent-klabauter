@@ -19,8 +19,34 @@ from coordinator_core.host_hooks.contract import HOST_CODEX, HostEvent, Verdict,
 #: Pinned equal to `warm.hook_http.SERVED_EVENTS` by test; not imported (hook_http is not cold-start cheap).
 SERVED_EVENTS = frozenset({"PreToolUse"})
 
-# Codex's unified exec tool reaches the Claude-shaped bash guards as `Bash`.
-_TOOL_ALIASES = {"exec_command": "Bash", "shell": "Bash"}
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell", "exec_command", "shell"})
+#: external-constraint: Codex names every shell tool `Bash` in hook payloads and drops the call's `shell`
+#: argument (0.180.0, `exec_command.rs :: pre_tool_use_payload`), so the box's default shell names the tool.
+_DEFAULT_SHELL_TOOL = "PowerShell" if os.name == "nt" else "Bash"
+_SHELL_FIELD_TOOLS = {"powershell": "PowerShell", "pwsh": "PowerShell", "bash": "Bash", "sh": "Bash",
+                      "zsh": "Bash", "dash": "Bash", "ksh": "Bash"}
+
+
+def _named_shell(tool_input: Any) -> Optional[str]:
+    """The guard-facing tool name the input's own `shell` field gives, else None."""
+    shell = tool_input.get("shell") if isinstance(tool_input, Mapping) else None
+    if not isinstance(shell, str):
+        return None
+    base = shell.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return _SHELL_FIELD_TOOLS.get(base[:-4] if base.endswith(".exe") else base)
+
+
+def shell_tool_name(tool_name: str, tool_input: Any) -> str:
+    """The guard-facing name of a Codex tool: a shell tool by the shell that parses its command, any other unchanged."""
+    if tool_name not in _SHELL_TOOLS:
+        return tool_name
+    return _named_shell(tool_input) or _DEFAULT_SHELL_TOOL
+
+
+def _shell_is_a_guess(host_event: HostEvent) -> bool:
+    """True on Windows when nothing says which shell runs the command: Codex can run bash text there unannounced,
+    so the guards read it as PowerShell and as Bash, and the stricter answer counts."""
+    return host_event.tool_name == "PowerShell" and _named_shell(host_event.tool_input) is None
 
 
 def verdict_parts(verdict: Optional[Mapping[str, Any]]) -> Tuple[str, str]:
@@ -78,7 +104,7 @@ class CodexAdapter:
             host=HOST_CODEX,
             event=str(event or payload.get("hook_event_name") or ""),
             session_id=session_id,
-            tool_name=_TOOL_ALIASES.get(tool_name, tool_name),
+            tool_name=shell_tool_name(tool_name, tool_input),
             tool_input=dict(tool_input) if isinstance(tool_input, Mapping) else {},
             cwd=str(payload.get("cwd") or ""),
             metadata=metadata,
@@ -96,6 +122,7 @@ class CodexAdapter:
             "cwd": host_event.cwd or None,
             "tool_name": host_event.tool_name,
             "tool_input": dict(host_event.tool_input),
+            **({"shell_unnamed": True} if _shell_is_a_guess(host_event) else {}),
         }
 
     def render(self, host_event: HostEvent, verdict: Verdict) -> Dict[str, Any]:

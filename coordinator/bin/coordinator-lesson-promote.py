@@ -110,6 +110,8 @@ _WIKI_ROOT_ENV = "LESSON_PROMOTE_WIKI_ROOT"
 _EXIT_DOE_UNRESOLVABLE = 3
 
 _PUBLISH_MIRROR_MARKERS = (
+    os.path.join("plugins", "agent-coordinator"),
+    os.path.join("plugins", "cache", "agent-coordinator"),
     os.path.join("plugins", "coordinator-claude"),
     os.path.join("plugins", "cache", "coordinator-claude"),
 )

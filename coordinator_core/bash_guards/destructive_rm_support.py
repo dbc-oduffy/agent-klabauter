@@ -541,13 +541,14 @@ def _reason_by_name(canonical: str, contents: bool, session_cwd: str, memo: Dict
 
 
 def _protected_rm_target(
-    cmd: str, session_cwd: str, base: Optional[str] = _FROM_SESSION, depth: int = 0
+    cmd: str, session_cwd: str, base: Optional[str] = _FROM_SESSION, depth: int = 0,
+    *, indirect: Optional[List[Tuple[str, str, bool]]] = None, env: Optional[Dict[str, str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """`protected_target` under this guard's own judge, `_protected_reason`."""
     memo: Dict[str, Any] = {}
     return protected_target(
         cmd, session_cwd, lambda canonical, contents, _texts: _protected_reason(canonical, contents, session_cwd, memo),
-        base, depth,
+        base, depth, indirect=indirect if indirect is not None else [], env=env,
     )
 
 

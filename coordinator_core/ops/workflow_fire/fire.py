@@ -2383,6 +2383,9 @@ def fire_workflow(
     state = "exited" if exit_code is not None else "running"
     publish_lag_message = _publish_lag_message(resolved_cwd)
     launch_birth = _pid_birth(process.pid)
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    auto_resume_gate.bind(run_id or reservation.get("run_id"), process.pid, launch_birth)
     record = {
         "fire_id": fire_id,
         "pid": process.pid,

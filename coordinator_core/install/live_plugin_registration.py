@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.install import plugin_cache_sessions
+from coordinator_core.install.plugin_root_trust import RETIRED_PLUGIN_KEY
 
 _INSTALLED_PLUGINS_REL = ("plugins", "installed_plugins.json")
 
@@ -54,7 +55,8 @@ def installed_plugin_paths(claude_home: Path) -> dict[str, str]:
 
 def installed_plugin_install_paths(claude_home: Path) -> dict[str, list[str]]:
     """Every ``installPath`` the platform records per bare plugin name, in
-    record order, across every marketplace and scope.
+    record order, across every marketplace and scope except the retired
+    coordinator marketplace.
 
     Same best-effort contract as ``installed_plugin_paths``: an absent,
     unreadable, or malformed manifest yields ``{}``.
@@ -69,7 +71,7 @@ def installed_plugin_install_paths(claude_home: Path) -> dict[str, list[str]]:
         return {}
     found: dict[str, list[str]] = {}
     for key, records in plugins.items():
-        if not isinstance(key, str) or not isinstance(records, list):
+        if not isinstance(key, str) or not isinstance(records, list) or key == RETIRED_PLUGIN_KEY:
             continue
         name = key.split("@", 1)[0]
         if not name:

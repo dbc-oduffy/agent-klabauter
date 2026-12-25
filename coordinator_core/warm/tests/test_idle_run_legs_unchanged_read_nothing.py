@@ -105,7 +105,7 @@ def _sweeps(monkeypatch) -> list:
     monkeypatch.setattr(stranded_wait.recovery_roots, "eligible", lambda *a, **k: True)
     monkeypatch.setattr(stranded_wait, "automatic_recovery_held", lambda root: False)
     monkeypatch.setattr(stranded_wait, "_unlanded_pass", lambda repos, now: False)
-    monkeypatch.setattr(stranded_wait, "_roster", lambda served, registered: [])
+    monkeypatch.setattr(stranded_wait, "_roster", lambda served, registered: served)
     return calls
 
 

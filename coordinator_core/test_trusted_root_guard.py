@@ -525,7 +525,7 @@ def _write_plugin_mirror_registry(tmp_path, mirror_root, *, content_root=None):
     DIFFERENT authoring tree — the cloud shape, where the two diverge."""
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True, exist_ok=True)
-    lines = [f"\"plugin.mirrors.coordinator-claude.live_path\" = '{mirror_root}'"]
+    lines = [f"\"plugin.mirrors.agent-coordinator.live_path\" = '{mirror_root}'"]
     if content_root is not None:
         lines.append(f"\"repos.content_root\" = '{content_root}'")
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
@@ -587,5 +587,5 @@ def test_diagnostics_name_the_mirror_anchor_without_calling_its_absence_the_defe
         coordinator_trusted_root_guard(mode="fail-loud", root="/tmp/evil", env=env)
 
     err = capsys.readouterr().err
-    assert "plugin.mirrors.coordinator-claude.live_path" in err
+    assert "plugin.mirrors.agent-coordinator.live_path" in err
     assert "plugin mirror anchor" in err

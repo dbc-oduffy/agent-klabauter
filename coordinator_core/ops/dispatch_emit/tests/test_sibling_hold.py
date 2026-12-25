@@ -169,6 +169,7 @@ def test_landed_arm_holds_on_a_reader_gap(landed_repo, monkeypatch: pytest.Monke
     _write(root, "src/a.py", "a2\n")
     _commit_all(root, "land")
     monkeypatch.setattr("coordinator_core.git.scoped_changed.scoped_changed", lambda *a, **k: None)
+    monkeypatch.setattr("coordinator_core.git.git_objects.read_object", lambda *a, **k: None)  # nor can the contents be read
     assert sh.predecessor_closed(root, RUN) is None
 
 

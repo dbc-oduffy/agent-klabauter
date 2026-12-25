@@ -23,7 +23,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_run import (
     _sizing_binding, carry_sources, newest_run_for_sizing, pipeline_run_state, revision_entries, revisions_rel,
 )
 from coordinator_core.ops.dispatch_emit.tests import test_cli_research_route as route
-from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import repo, split  # noqa: F401
 
 pytestmark = pytest.mark.complete
 
@@ -87,6 +87,62 @@ def _revisions(repo: Path, run_id: str, *notes: tuple[str, str]) -> None:
 
 def _reemit(repo: Path, sizing: str) -> dict:
     return _dispatch_emit({"from_sizing": sizing, "target_root": str(repo), "session_id": "sess-1"})
+
+
+@pytest.mark.parametrize(
+    "destination, flag, custom, journal",
+    [(True, False, None, True), (False, True, "kept/job", True), (True, True, None, False)],
+)
+def test_local_rerun_keeps_all_segments_results_and_revisions(split, monkeypatch, destination, flag, custom, journal):
+    root, local = split
+    registry = root / "fires"
+    monkeypatch.setattr(rerun_op, "_fire_registry", lambda _root: registry)
+    sizing = route._write_sizing(
+        root, "--research-class", "corpus", "--research-source", "web",
+        "--research-source", "notebooklm", "--research-notebooklm-need", "youtube",
+        "--research-target", "notebooklm=A", *(["--research-destination", "local-only"] if destination else []),
+    )
+    params = {"from_sizing": sizing, "target_root": root.as_posix()}
+    if flag:
+        params["local_only"] = True
+    if custom:
+        params["scratch_dir"] = custom
+    first = _dispatch_emit(dict(params))
+    run = first["run_id"]
+    _hold(root, run)
+    _revisions(root, run, NOTE_1)
+    if journal:
+        _journal(registry, FIRE_OLD, run, params, 1000)
+    scratch = (local / (custom or f"runs/{run}")).resolve()
+    result = scratch / "web" / "result.md"
+    result.parent.mkdir(exist_ok=True)
+    result.write_bytes(b"already collected")
+    before = json.loads(Path(first["receipt"]).read_text(encoding="utf-8"))["segments"]
+    assert len(before) == 3
+
+    call = rerun_op._handler({"run_id": run}, root)
+    assert call["op"] == "dispatch.emit"
+    assert call["params"]["scratch_dir"] == scratch.as_posix()
+    assert call["params"]["local_only"] is True
+    again = _dispatch_emit(call["params"])
+    assert again["ok"] and again["run_id"] != run
+    assert Path(again["scratch_dir"]) == scratch
+    assert json.loads(Path(again["receipt"]).read_text(encoding="utf-8"))["segments"] == before
+    assert result.read_bytes() == b"already collected"
+    assert _stamped(revision_entries(root, again["run_id"])) == [("revision-1", run, *NOTE_1)]
+    assert first["next_action"]["params"]["rerun_emit"]["local_only"] is True
+
+
+def test_local_only_unsized_single_replays_the_ask_from_its_script(split, monkeypatch):
+    root, local = split
+    monkeypatch.setattr(rerun_op, "_fire_registry", lambda _root: root / "fires")
+    first = _dispatch_emit({"research": True, "ask": "How does X work?", "local_only": True,
+                            "target_root": root.as_posix(), "scratch_dir": (local / "custom").as_posix()})
+    pipeline_run.mark_halted(root, first["run_id"], "belt")
+    params = rerun_op._handler({"run_id": first["run_id"]}, root)["params"]
+    assert params == {"research": True, "ask": "How does X work?", "local_only": True,
+                      "target_root": root.as_posix(), "scratch_dir": (local / "custom").resolve().as_posix()}
+    assert _dispatch_emit(params)["ok"]
 
 
 def _new_run(reply: dict) -> str:

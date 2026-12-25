@@ -83,7 +83,7 @@ def test_resolve_plugin_root_reads_installed_plugins_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cloud or marketplace install records its real `installPath` outside
-    `plugins/coordinator-claude`; the registry rung must find it."""
+    `plugins/agent-coordinator`; the registry rung must find it."""
     plugin_root = _make_fixture_plugin_root(tmp_path)
     config_dir = tmp_path / "claude-config"
     (config_dir / "plugins").mkdir(parents=True)
@@ -93,7 +93,7 @@ def test_resolve_plugin_root_reads_installed_plugins_registry(
                 "version": 2,
                 "plugins": {
                     "other@elsewhere": [{"installPath": str(tmp_path / "nope")}],
-                    "coordinator@coordinator-claude": [{"installPath": str(plugin_root)}],
+                    "coordinator@agent-coordinator": [{"installPath": str(plugin_root)}],
                 },
             }
         ),

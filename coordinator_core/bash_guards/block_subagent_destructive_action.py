@@ -5877,7 +5877,7 @@ def _record_agent_launch(payload: Dict[str, Any], cmd: str) -> None:
     """Ledger the command of every subagent payload (raw `agent_id`) before any
     surface gate can exit; never raises."""
     raw_agent_id = payload.get("agent_id")
-    if not raw_agent_id:
+    if not raw_agent_id or _READ_AS_BASH.get():
         return
     try:
         from coordinator_core.bash_guards.agent_process_ownership import record_agent_command
@@ -6009,13 +6009,32 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         _SCRATCH_CTX.reset(token)
 
 
+#: `$x = ...` and `$x=@(...)` at a statement start, which Bash reads as a variable in command position.
+_PS_ASSIGN_HEAD_RE = re.compile(r"(^|[;\n&|{(])(\s*)\$([A-Za-z_]\w*)\s*=\s*@?(?=[^=\s])")
+_READ_AS_BASH: "contextvars.ContextVar[bool]" = contextvars.ContextVar("_READ_AS_BASH", default=False)
+
+
+def _check_read_as_bash(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The Bash leg's deny for text already read as PowerShell, when the host did not say which shell runs it
+    (`shell_unnamed`). A PowerShell assignment counts as a Bash one, and a variable in command position, which is
+    ordinary PowerShell, denies nothing here. Advisories are dropped."""
+    command = _PS_ASSIGN_HEAD_RE.sub(r"\1\2\3=", _extract_command(payload) or "")
+    token = _READ_AS_BASH.set(True)
+    try:
+        record = _check_unscoped({**payload, "tool_name": "Bash", "tool_input": {"command": command}})
+    finally:
+        _READ_AS_BASH.reset(token)
+    return record if getattr(record, "verdict_kind", None) == "deny" else None
+
+
 def _check_unscoped(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     tool_name = payload.get("tool_name") or ""
     dialect = dialect_from_tool_name(tool_name)
     if dialect is None:
         return None
     if dialect is Dialect.POWERSHELL:
-        return _check_powershell(payload)
+        record = _check_powershell(payload)
+        return record if record is not None or not payload.get("shell_unnamed") else _check_read_as_bash(payload)
 
     cmd = _extract_command(payload)
     if not cmd:
@@ -6233,6 +6252,9 @@ def _check_unscoped(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "it to the EM if the verb loses uncommitted work",
                 "the git command",
             )
+        return None
+
+    if _READ_AS_BASH.get() and _VAR_COMMAND_POSITION_KIND in deny_kind:
         return None
 
     cmd_safe = _sanitize_command(cmd)

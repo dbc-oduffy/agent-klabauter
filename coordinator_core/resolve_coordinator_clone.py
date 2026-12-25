@@ -82,7 +82,7 @@ Negative-spec (faithfully reproduced — do NOT "fix" mid-port):
       fallback for when ``machine-local get`` doesn't surface nested-table
       values. This port instead reads the same key via ``registry_get``
       (direct tomllib, no subprocess) first and only shells out to
-      ``machine-local get plugin.mirrors.coordinator-claude.live_path`` when
+      ``machine-local get plugin.mirrors.agent-coordinator.live_path`` when
       that fails to resolve — same two-rung shape ``_registry_content_root``
       above already uses for `repos.content_root`, not a second convention.
       (Originally ported as CLI-only; that was a hot-path spawn defect fixed
@@ -143,13 +143,10 @@ def _registry_content_root() -> Optional[str]:
 
 
 def _registry_live_path() -> Optional[str]:
-    value = registry_get("plugin.mirrors.coordinator-claude.live_path")
+    value = registry_get("plugin.mirrors.agent-coordinator.live_path")
     if value:
         return value
-    return _machine_local_get("plugin.mirrors.coordinator-claude.live_path")
-
-
-_CACHE_MARKETS = ("agent-coordinator", "coordinator-claude")
+    return _machine_local_get("plugin.mirrors.agent-coordinator.live_path")
 
 
 def _newest_cache_dir() -> Optional[str]:
@@ -158,27 +155,26 @@ def _newest_cache_dir() -> Optional[str]:
         return None
     best: Optional[Path] = None
     best_key = (-1, -1, -1)
-    for market in _CACHE_MARKETS:
-        cache_parent = Path(claude_home, "plugins", "cache", market, "coordinator")
-        if not cache_parent.is_dir():
+    cache_parent = Path(claude_home, "plugins", "cache", "agent-coordinator", "coordinator")
+    if not cache_parent.is_dir():
+        return None
+    for child in cache_parent.iterdir():
+        if not child.is_dir():
             continue
-        for child in cache_parent.iterdir():
-            if not child.is_dir():
-                continue
-            parts = child.name.split(".")
-            nums: List[int] = []
-            for part in (parts + ["0", "0", "0"])[:3]:
-                digits = ""
-                for ch in part:
-                    if ch.isdigit():
-                        digits += ch
-                    else:
-                        break
-                nums.append(int(digits) if digits else 0)
-            key = (nums[0], nums[1], nums[2])
-            if key > best_key:
-                best_key = key
-                best = child
+        parts = child.name.split(".")
+        nums: List[int] = []
+        for part in (parts + ["0", "0", "0"])[:3]:
+            digits = ""
+            for ch in part:
+                if ch.isdigit():
+                    digits += ch
+                else:
+                    break
+            nums.append(int(digits) if digits else 0)
+        key = (nums[0], nums[1], nums[2])
+        if key > best_key:
+            best_key = key
+            best = child
     return str(best) if best is not None else None
 
 
@@ -238,7 +234,7 @@ def _resolve_source_mode(verb: str) -> str:
         )
 
     claude_home = _claude_home_dir()
-    flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
+    flat = os.path.join(claude_home, "plugins", "agent-coordinator") if claude_home else None
     oss_present = bool(flat) and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json"))
 
     candidate = (
@@ -262,7 +258,7 @@ def _resolve_source_mode(verb: str) -> str:
             "resolve-coordinator-clone: ambiguous coordinator source — an unmarked "
             f'candidate clone was found at "{candidate}" (no .coordinator-dev-repo '
             f'marker) AND an OSS install was found at '
-            f'"{os.path.join(claude_home, "plugins", "coordinator-claude")}".\n'
+            f'"{os.path.join(claude_home, "plugins", "agent-coordinator")}".\n'
             "  Set COORDINATOR_SOURCE_MODE=dev or COORDINATOR_SOURCE_MODE=oss to disambiguate."
         )
 
@@ -289,18 +285,18 @@ def resolve_clone_root() -> str:
     dev / passthrough mode, in order:
       1. COORDINATOR_CLONE env var (must have `.git/`, else fail loud)
       2. registry: repos.content_root (canonical) then
-         plugin.mirrors.coordinator-claude.live_path (fallback) — gated on
+         plugin.mirrors.agent-coordinator.live_path (fallback) — gated on
          `.git/`; present-but-not-git-backed falls through, not a hard stop
       3. Content-root pointer (durable-then-legacy) -> that root itself,
          gated on `.git/`
-      4. Flat layout `<claude_home>/plugins/coordinator-claude`, gated on
+      4. Flat layout `<claude_home>/plugins/agent-coordinator`, gated on
          `.git/`
       5. Fail loud
     """
     mode = _resolve_source_mode("git-ops")
 
     claude_home = _claude_home_dir()
-    flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
+    flat = os.path.join(claude_home, "plugins", "agent-coordinator") if claude_home else None
 
     if mode == "oss":
         if flat and os.path.isdir(os.path.join(flat, ".git")):
@@ -334,8 +330,8 @@ def resolve_clone_root() -> str:
     raise ResolveCoordinatorCloneError(
         "resolve-coordinator-clone --for-git-ops: no git-backed coordinator clone found.\n"
         "  Tried: COORDINATOR_CLONE env, registry repos.content_root (canonical),\n"
-        "         registry plugin.mirrors.coordinator-claude.live_path (fallback),\n"
-        "         ~/.claude/.coordinator-content-root pointer, flat ~/.claude/plugins/coordinator-claude\n"
+        "         registry plugin.mirrors.agent-coordinator.live_path (fallback),\n"
+        "         ~/.claude/.coordinator-content-root pointer, flat ~/.claude/plugins/agent-coordinator\n"
         "  (no .git in any tried location)\n"
         "  Run: coordinator:install OR set COORDINATOR_CLONE to the clone path."
     )
@@ -359,8 +355,7 @@ def resolve_content_root(repo_root: object = None) -> str:
 
 
 _NO_CACHE_NOTE = (
-    "no cache found under plugins/cache/agent-coordinator/coordinator or "
-    "plugins/cache/coordinator-claude/coordinator (the content ladder scans only those two markets)"
+    "no cache found under plugins/cache/agent-coordinator/coordinator (the content ladder scans only that market)"
 )
 
 
@@ -397,7 +392,7 @@ def resolve_content_root_explained(repo_root: object = None) -> tuple[str, str, 
     repo = _caller_repo_root(repo_root)
 
     claude_home = _claude_home_dir()
-    flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
+    flat = os.path.join(claude_home, "plugins", "agent-coordinator") if claude_home else None
     rejected: List[str] = []
     no_cache = ""
 
@@ -480,7 +475,7 @@ def resolve_content_root_explained(repo_root: object = None) -> tuple[str, str, 
         "resolve-coordinator-clone --for-content: no readable coordinator content root found.\n"
         "  Tried: CLAUDE_PLUGIN_ROOT, COORDINATOR_ROOT, registry live_path,\n"
         "         versioned cache glob, ~/.claude/.coordinator-content-root pointer,\n"
-        "         flat ~/.claude/plugins/coordinator-claude\n"
+        "         flat ~/.claude/plugins/agent-coordinator\n"
         "  Run: coordinator:install OR set COORDINATOR_ROOT to the coordinator directory."
     )
 
@@ -490,7 +485,7 @@ def _registry_content_root_spawn_free(environ=None) -> Optional[str]:
 
 
 def _registry_live_path_spawn_free(environ=None) -> Optional[str]:
-    return registry_get("plugin.mirrors.coordinator-claude.live_path", environ=environ)
+    return registry_get("plugin.mirrors.agent-coordinator.live_path", environ=environ)
 
 
 def resolve_content_root_spawn_free(*, environ=None, repo_root: object = None) -> Optional[str]:
@@ -504,7 +499,7 @@ def resolve_content_root_spawn_free(*, environ=None, repo_root: object = None) -
     env = os.environ if environ is None else environ
     repo = _caller_repo_root(repo_root)
     claude_home = _claude_home_dir()
-    flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
+    flat = os.path.join(claude_home, "plugins", "agent-coordinator") if claude_home else None
     oss_present = bool(flat) and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json"))
 
     for env_key in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT"):

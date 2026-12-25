@@ -539,6 +539,23 @@ def _low_disk_never_messages_real_sessions(request: pytest.FixtureRequest, monke
 
 
 @pytest.fixture(autouse=True)
+def _auto_resume_date_and_memory_off(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fixture runs carry old dates, and the box's free memory changes while a suite runs. Tests marked `auto_resume_live`
+    judge both for real; the holds are never stubbed."""
+    if request.node.get_closest_marker("auto_resume_live"):
+        yield
+        return
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    # trap: asking for `monkeypatch` here undoes a test's own patches (os.name) only after the registry check at teardown.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(auto_resume_gate, "too_old", lambda *_: False)
+        patch.setattr(auto_resume_gate, "list_due", lambda now: False)
+        patch.setattr(auto_resume_gate, "admit", lambda run_id: None)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _forwarder_selfheal_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """`hooks.sweep_boot` self-heals `<settings-home>/bin` forwarders; a test that
     runs the handler must opt in (``monkeypatch.delenv``) rather than inherit a write."""

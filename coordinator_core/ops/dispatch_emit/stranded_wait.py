@@ -42,7 +42,7 @@ from coordinator_core.warm import idle_watch, recovery_roots
 # First-tick preload: loaded at import so the first idle tick pays no lazy-import cost.
 from coordinator_core.ask_spool import drain as _ask_spool_drain, record as _ask_spool_record  # noqa: F401
 from coordinator_core.git import git_state as _git_state  # noqa: F401
-from coordinator_core.ops.dispatch_emit import ask_contract, halt_pauses, halted_run, unlanded_ask  # noqa: F401
+from coordinator_core.ops.dispatch_emit import ask_contract, halt_pauses, halted_run, pause_resume, unlanded_ask  # noqa: F401
 from coordinator_core.ops.dispatch_emit import halt_remedy_class as _halt_remedy_class  # noqa: F401
 from coordinator_core.warm import live_runs as _live_runs  # noqa: F401
 
@@ -843,6 +843,14 @@ def _roster(served: list, registered: frozenset[Path]) -> list:
     })
 
 
+def swept_repos(served: Iterable[object], registered: frozenset[Path]) -> list:
+    """The repos whose waiters the tick starts and whose halted runs `unlanded_ask.tick` resumes: served plus recorded, without a repo on hold.
+
+    invariant: the idle tick drains the spool of every one of them; an entry written for a repo it does not drain waits
+    until some session there sends a request."""
+    return [repo for repo in _roster([Path(str(root)) for root in served], registered) if not automatic_recovery_held(repo)]
+
+
 def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
     """`unlanded_ask.tick` over `repos`; each call is guarded so one repo's failure stops no other."""
     from coordinator_core.ops.dispatch_emit import unlanded_ask
@@ -867,7 +875,7 @@ def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
 def on_idle_tick(
     repos: Iterable[object], now: Optional[float] = None, after_sweep: Optional[Callable[[], None]] = None
 ) -> bool:
-    """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
+    """Run `sweep`, then `unlanded_ask.tick`, over the served plus recorded repos (`swept_repos`); True when
     any wait was acted on or the tick acted. `after_sweep`, when given, is called between the two halves (a CPU
     booking hook; its failure is logged and ignored). Never raises."""
     registered = recovery_roots.registered_roots()
@@ -876,11 +884,17 @@ def on_idle_tick(
         if _eligible(root, registered) and not automatic_recovery_held(root)
     ]
     any_acted = False
-    from coordinator_core.ops.dispatch_emit import unlanded_ask
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate, unlanded_ask
 
-    kept = {str(repo) for repo in served}
+    auto_resume_gate.since()  # the first tick after the install is this box's switch-on
+    try:
+        swept = swept_repos(served, registered)
+    except Exception:  # noqa: BLE001 -- an unreadable record leaves the served repos
+        _log.warning("recorded-repo listing failed", exc_info=True)
+        swept = served
+    kept = {str(repo) for repo in swept}
     idle_watch.GATE.retain(lambda key: not (isinstance(key, tuple) and key[:1] == (_GATE_KEY,)) or key[1] in kept)
-    for repo in served:
+    for repo in swept:
         try:
             unlanded_ask.new_landed_window()
             if idle_watch.GATE.run((_GATE_KEY, str(repo)), lambda repo=repo: bool(sweep(Path(str(repo)), now)),
@@ -894,8 +908,7 @@ def on_idle_tick(
         except Exception:  # noqa: BLE001 -- a booking hook never stops the unlanded pass
             _log.warning("stranded-wait after-sweep hook failed", exc_info=True)
     try:
-        roster = [repo for repo in _roster(served, registered) if not automatic_recovery_held(repo)]
-        if _unlanded_pass(roster, now):
+        if _unlanded_pass(swept, now):
             any_acted = True
     except Exception:  # noqa: BLE001 -- no unlanded-ask failure may escape the idle tick
         _log.warning("unlanded-ask pass failed", exc_info=True)

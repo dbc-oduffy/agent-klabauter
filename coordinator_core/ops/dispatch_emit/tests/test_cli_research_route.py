@@ -85,7 +85,9 @@ def test_from_sizing_emits_a_chain_with_halts_and_brief(repo, capsys):
     assert receipt["tier"] == "corpus" and receipt["pipelines"] == reply["pipelines"]
     close = reply["next_action"]
     assert close["op"] == "research.close"
-    assert close["params"] == {
+    rerun = close["params"]["rerun_emit"]
+    rerun = {**rerun, "from_sizing": Path(rerun["from_sizing"]).as_posix()}
+    assert {**close["params"], "rerun_emit": rerun} == {
         "scratch_dir": (repo / reply["scratch_dir"]).as_posix(),
         "tier": "corpus",
         "run_id": reply["run_id"],
@@ -457,3 +459,25 @@ def test_a_local_only_sizing_runs_local_only_without_the_flag(split, capsys):
     assert code == cli_module.EXIT_OK, captured.err
     params = json.loads(captured.out)["next_action"]["params"]
     assert params["local_root"] == local.resolve().as_posix()
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_emit_refuses_nested_checkout_before_creating_local_scratch(split, link):
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
+
+    root, local = split
+    checkout = local / "nested"
+    checkout.mkdir()
+    (checkout / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    parent = checkout
+    if link:
+        parent = local / "alias"
+        try:
+            parent.symlink_to(checkout, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory symlinks unavailable")
+    with pytest.raises(PipelineEmitRefused, match="inside the git checkout"):
+        op_module._research_route_setup(
+            {"local_only": True, "scratch_dir": (parent / "new").as_posix()}, root, None, "What is X?"
+        )
+    assert not (checkout / "new").exists()

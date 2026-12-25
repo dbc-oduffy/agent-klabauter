@@ -61,7 +61,7 @@ def test_an_obstructed_refire_tells_the_owner_once_across_sweeps(repo, wakes, mo
 
 
 def test_a_held_refire_tells_the_owner_once_across_sweeps(repo, wakes, monkeypatch) -> None:
-    monkeypatch.setattr(run_token, "_run_held", lambda root, run_id: True)
+    monkeypatch.setattr(run_token, "_start_barred", lambda root, run_id: run_token.REFIRE_HELD)
     run_token._wake_stage_waiters(repo, "b1")
     run_token.sweep_terminal_waiters(repo)
     run_token.sweep_terminal_waiters(repo)
@@ -71,10 +71,10 @@ def test_a_held_refire_tells_the_owner_once_across_sweeps(repo, wakes, monkeypat
 
 
 def test_a_changed_outcome_is_told_again(repo, wakes, monkeypatch) -> None:
-    monkeypatch.setattr(run_token, "_run_held", lambda root, run_id: True)
+    monkeypatch.setattr(run_token, "_start_barred", lambda root, run_id: run_token.REFIRE_HELD)
     run_token._wake_stage_waiters(repo, "b1")
     assert len(wakes) == 1
-    monkeypatch.setattr(run_token, "_run_held", lambda root, run_id: False)
+    monkeypatch.setattr(run_token, "_start_barred", lambda root, run_id: None)
     _refuse_spool(monkeypatch)
     run_token.sweep_terminal_waiters(repo)
     assert len(wakes) == 2
@@ -110,3 +110,11 @@ def test_a_failed_delivery_stops_the_walk_and_a_raising_bridge_never_fails_the_w
     monkeypatch.setattr(unlanded_ask, "_wake", boom)
     stage_wait.reopen_start(repo, "waiter")
     run_token.sweep_terminal_waiters(repo)
+
+
+@pytest.mark.auto_resume_live
+def test_a_waiter_without_a_date_after_24_december_starts_nothing_and_its_owner_is_told_once(repo, wakes) -> None:
+    run_token._wake_stage_waiters(repo, "b1")
+    run_token.sweep_terminal_waiters(repo)
+    assert spool.list_pending(str(repo)) == []
+    assert len(wakes) == 1 and "does not restart it" in wakes[0][1]["line"]

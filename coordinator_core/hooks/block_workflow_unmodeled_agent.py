@@ -25,7 +25,7 @@ handler returns a silent `rewrite_input` (no additionalContext) with the full pi
 ADAPTATION, ONE PATH-RESOLUTION SITE: `_agents_dir` (source:
 `Path(__file__).resolve().parents[2] / "agents"`), a doctrine-plane asset this engine does not
 ship, resolved by `_resolve_doctrine_asset`: probe
-`<claude-config-dir>/plugins/coordinator-claude/coordinator/<rel>` and the marketplace-root
+`<claude-config-dir>/plugins/agent-coordinator/coordinator/<rel>` and the marketplace-root
 sibling shape, then the content-root rung for a dev-clone box. A miss is `None`: every agent
 then resolves to sonnet.
 
@@ -81,7 +81,7 @@ def _resolve_doctrine_asset(*rel_parts: str) -> Optional[Path]:
         return None
 
     rel = Path(*rel_parts)
-    plugin_base = claude_config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = claude_config_dir() / "plugins" / "agent-coordinator"
     for candidate_root in (plugin_base / "coordinator", plugin_base):
         candidate = candidate_root / rel
         if candidate.exists():

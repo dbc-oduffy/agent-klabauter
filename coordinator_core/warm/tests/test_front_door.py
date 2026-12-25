@@ -1850,7 +1850,12 @@ def test_an_unlabelled_arrival_is_never_filed_under_a_real_event(
         thread.join(timeout=5)
     assert errors == []
 
+    # trap: the handler thread writes the counter after the client has its answer.
+    deadline = time.monotonic() + 5.0
     record = front_door.read_dial_counter(None)
+    while (record is None or front_door.UNLABELLED_EVENT not in record["events"]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+        record = front_door.read_dial_counter(None)
     assert record is not None
     events = record["events"]
     assert front_door.UNLABELLED_EVENT in events

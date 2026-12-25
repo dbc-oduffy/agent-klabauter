@@ -285,7 +285,7 @@ class TestCoordinatorRoot(unittest.TestCase):
             os.environ.pop("CLAUDE_PLUGIN_ROOT", None)
             os.environ.pop("COORDINATOR_ROOT", None)
             result = coordinator_root()
-            expected = self.tmp_path / ".claude" / "plugins" / "coordinator-claude" / "coordinator"
+            expected = self.tmp_path / ".claude" / "plugins" / "agent-coordinator" / "coordinator"
             self.assertEqual(result, expected)
 
     def test_claude_plugin_root_beats_coordinator_root(self):

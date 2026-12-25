@@ -303,12 +303,13 @@ class TestTildeAndHomeVarTargets:
         _redirect_home(monkeypatch, str(home))
         assert _denied("rm -rf ${HOME}/checkout")
 
-    def test_unresolvable_var_target_still_skipped(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_unresolvable_var_target_needs_a_written_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         home = tmp_path / "home"
         home.mkdir()
         _make_repo(str(home / "checkout"))
         _redirect_home(monkeypatch, str(home))
-        assert not _denied("rm -rf $FOO/checkout")
+        monkeypatch.delenv("FOO", raising=False)
+        assert "write the path out" in _reason("rm -rf $FOO/checkout")
 
     @pytest.mark.parametrize("scratch", [True, False])
     def test_a_glob_over_a_repository_with_its_only_copy(

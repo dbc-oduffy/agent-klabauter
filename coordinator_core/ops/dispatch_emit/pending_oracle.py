@@ -217,6 +217,10 @@ def spool_refire(
         root = Path(main_worktree_root(Path(root))).resolve()
         if recovery_event is None or not safe_id(run_id) or not is_engine_served_root(root):
             return False
+        from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+        if auto_resume_gate.held(root, run_id) or auto_resume_gate.barred(root, run_id, recovery_event.get("clearing_witness")):
+            return False
         if critique_delivered(root, run_id):
             return False
         from coordinator_core.ops.workflow_fire.issued_deadline import issued_run_binding
@@ -258,8 +262,13 @@ def owner_withdrew(root: Path, sizing_rel: str) -> bool:
     return False
 
 
-def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> Optional[str]:
-    """Verify a recovery receipt and return its caller-independent key."""
+def recovery_identity(
+    root: Path, run_id: str, sizing_rel: str, event: dict, *, consumed: bool = False,
+) -> Optional[str]:
+    """Verify a recovery receipt and return its caller-independent key.
+
+    `consumed`: the caller proved that this recovery's own mint is what moved `run_id`'s marker off `halted`. A witness
+    bound to that halt was verified when the entry was written, so it stands without the `halted` marker."""
     from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halted_run, stage_wait, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -304,7 +313,8 @@ def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> 
         verified = quota.witness if quota and quota.witness == witness else None
     else:
         marker = halted_run.read_strict(record_dir(root, run_id)) or {}
-        verified = _verified_halt_witness(root, run_id, sizing, marker, witness)
+        halt_bound = ref == run_id and kind not in ("external_gate_cleared", "oracle_closed")
+        verified = witness if consumed and halt_bound else _verified_halt_witness(root, run_id, sizing, marker, witness)
     if not verified:
         return None
     if kind == "run_ended":

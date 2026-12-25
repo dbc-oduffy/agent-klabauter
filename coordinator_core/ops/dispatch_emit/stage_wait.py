@@ -481,10 +481,10 @@ def _start_cleared(root: Path, path: Path, record: dict, *, ended: Collection[st
     and not started, so the next `sweep_terminal` retries it. `notify` and `close_landed` waiters re-run no work
     and are never held. A halted waiter whose refire shared admission spooled is never returned, so its owner is told
     here, with the start call."""
-    from coordinator_core.ops.dispatch_emit import parked_overlap, run_hold
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate, parked_overlap
 
     if record.get("resume_action", "refire") == "refire":
-        if run_hold.blocks_launch(root, record["run_id"]):
+        if auto_resume_gate.held(root, record["run_id"]):
             return None
         unread: list = []
         holders = parked_overlap.held_by(root, record["run_id"], record, ended=ended, unread=unread)
@@ -501,7 +501,9 @@ def _start_cleared(root: Path, path: Path, record: dict, *, ended: Collection[st
         return None
     if not _claim_start(path, record):
         return None
-    if not record.get("notified"):
+    # invariant: no "started" for a refire the gate will bar; `_refire_stage_waiter` tells its owner why.
+    barred = record.get("resume_action", "refire") == "refire" and auto_resume_gate.barred(root, record["run_id"])
+    if not record.get("notified") and not barred:
         _notify_started(root, record)
         record["notified"] = True
     record["started"] = True

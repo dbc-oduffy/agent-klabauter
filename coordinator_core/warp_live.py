@@ -159,6 +159,16 @@ def record_submission(
     path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
+def _harness_call_id(submission: dict) -> object:
+    """The submission's `tool_use_id` when a harness call can have made it, else None.
+
+    trap: a resume the engine mints itself records its recovery identity (a JSON list,
+    `pending_oracle.recovery_identity`) in that field. The spool drain joins on it, but it names no
+    call, so it proves no runner."""
+    call = submission.get("tool_use_id")
+    return None if isinstance(call, str) and call.startswith("[") else call
+
+
 def _token_records(repo_root: Path) -> Iterator[dict]:
     yield from _run_token.live_records(repo_root)
 
@@ -454,20 +464,41 @@ def _own_launch_ids(
 
 
 def _tail(path: str) -> str:
+    """The last `_TRANSCRIPT_TAIL_BYTES` of a transcript, read once per `listing_scope`."""
+    scope = _LISTING_SCOPE.get()
+    key = ("transcript-tail", path)
+    if scope is not None and key in scope:
+        return scope[key]
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
             handle.seek(max(0, size - _TRANSCRIPT_TAIL_BYTES))
-            return handle.read().decode("utf-8", errors="replace")
+            text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
+    if scope is not None:
+        scope[key] = text
+    return text
+
+
+def _lines_naming(text: str, needle: str) -> list[str]:
+    """The lines of `text` holding `needle`, found by substring search. A transcript record is one line, so a
+    regex or a JSON parse over these alone sees what it would see in the whole tail; guards ask on every call."""
+    found = []
+    at = text.find(needle)
+    while at != -1:
+        end = text.find("\n", at)
+        end = len(text) if end == -1 else end
+        found.append(text[text.rfind("\n", 0, at) + 1:end])
+        at = text.find(needle, end)
+    return found
 
 
 def _task_ended(transcript_tail: str, task_id: str) -> bool:
     from coordinator_core.workflow_watch.terminal import _find_terminal_record
 
-    return _find_terminal_record(transcript_tail, task_id) is not None
+    return any(_find_terminal_record(line, task_id) is not None for line in _lines_naming(transcript_tail, task_id))
 
 
 def _owner_exited(session_id: str, minted_at: Optional[float]) -> bool:
@@ -639,7 +670,7 @@ def runner_unproven(
         minted_at = float(record["minted_at"])
         if (time.time() if now is None else now) - minted_at <= MINTED_RUNNER_GRACE_SECONDS:
             return False
-        tool_use_id = submission.get("tool_use_id")
+        tool_use_id = _harness_call_id(submission)
         if _own_launch_ids(session_id, script, _launch_dirs(tmpdir), tool_use_id, minted_at):
             return False
         # A submitted call or transcript is a runner this record-only check cannot disprove.
@@ -915,10 +946,8 @@ def _launch_task_id(transcript_tail: str, tool_use_id: str) -> Optional[str]:
 
 def _launch_result(transcript_tail: str, tool_use_id: str) -> Optional[dict]:
     """The `toolUseResult` dict of the lone `async_launched` tool_result for `tool_use_id`."""
-    if tool_use_id not in transcript_tail:
-        return None
-    for line in transcript_tail.split("\n"):
-        if tool_use_id not in line or '"tool_result"' not in line:
+    for line in _lines_naming(transcript_tail, tool_use_id):
+        if '"tool_result"' not in line:
             continue
         try:
             obj = json.loads(line)
@@ -1384,10 +1413,8 @@ def _call_refused(transcript_tail: str, tool_use_id: str) -> bool:
     """True only when the transcript holds a lone `tool_result` for `tool_use_id` that is not an
     `async_launched` launch. A call with no result yet, a launch, or a result line carrying
     several results (its `toolUseResult` is unattributable) is not refused."""
-    if tool_use_id not in transcript_tail:
-        return False
-    for line in transcript_tail.split("\n"):
-        if tool_use_id not in line or '"tool_result"' not in line:
+    for line in _lines_naming(transcript_tail, tool_use_id):
+        if '"tool_result"' not in line:
             continue
         try:
             obj = json.loads(line)

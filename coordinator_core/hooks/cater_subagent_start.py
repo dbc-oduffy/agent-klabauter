@@ -499,7 +499,7 @@ def _resolve_role_append_snippet_path() -> Optional[Path]:
 
     Mirrors `provision_report.resolve_plugin_root()`'s (C4) fleet-fixing
     THIRD rung ADDED to the two shapes this function already probed --
-    `<claude_config_dir>/plugins/coordinator-claude` in both known shapes
+    `<claude_config_dir>/plugins/agent-coordinator` in both known shapes
     (DoE dev-clone nested under `coordinator/`, marketplace/OSS-mirror at
     that root directly), then the fleet's own content-root pointer file (the
     rung this defect's fleet-box case needs: a plugin root whose live clone
@@ -536,7 +536,7 @@ def _resolve_role_append_snippet_path() -> Optional[Path]:
         candidate = root.joinpath(*_ROLE_APPEND_RELATIVE)
         return candidate if candidate.is_file() else None
 
-    plugin_base = claude_config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = claude_config_dir() / "plugins" / "agent-coordinator"
     for candidate_root in (plugin_base / "coordinator", plugin_base):
         found = _artifact_at(candidate_root)
         if found is not None:

@@ -99,7 +99,7 @@ def _home(tmp_path: Path, records: dict | None) -> Path:
 
 
 def _coordinator_record(home: Path, name: str = "coordinator") -> dict:
-    return {"version": 2, "plugins": {f"{name}@coordinator-claude": [
+    return {"version": 2, "plugins": {f"{name}@agent-coordinator": [
         {"scope": "user", "installPath": str(home / "plugins" / "cache" / name), "gitCommitSha": "abc"}
     ]}}
 
@@ -142,7 +142,7 @@ def test_sentinel_box_with_coordinator_record_reports_drift_and_writes_nothing(t
     lines = format_report(report)
     assert report["status"] == STATUS_DRIFT
     assert len(lines) == 1 and lines[0].startswith("WARN")
-    assert "coordinator@coordinator-claude" in lines[0] and "cache" in lines[0]
+    assert "coordinator@agent-coordinator" in lines[0] and "cache" in lines[0]
     assert _bytes(home) == before
 
 

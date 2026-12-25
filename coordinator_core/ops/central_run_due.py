@@ -92,8 +92,8 @@ def _resolve_doe_content_root(claude_home: str) -> str:
       1. COORDINATOR_ROOT / CLAUDE_PLUGIN_ROOT env override.
       2. `~/.claude/.coordinator-content-root` pointer file → the content root inside it (either
          layout: `<content-root>/coordinator`, or a flat published mirror root).
-      3. machine-local registry `plugin.mirrors.coordinator-claude.live_path`.
-      4. `<claude_home>/plugins/coordinator-claude/coordinator` (unconditional
+      3. machine-local registry `plugin.mirrors.agent-coordinator.live_path`.
+      4. `<claude_home>/plugins/agent-coordinator/coordinator` (unconditional
          fallback — used as-is even if it does not exist, matching the oracle).
     """
     override = os.environ.get("COORDINATOR_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT")
@@ -106,11 +106,11 @@ def _resolve_doe_content_root(claude_home: str) -> str:
         if content_root is not None:
             return str(content_root)
 
-    candidate = _registry_get("plugin.mirrors.coordinator-claude.live_path")
+    candidate = _registry_get("plugin.mirrors.agent-coordinator.live_path")
     if candidate and os.path.isdir(candidate):
         return candidate
 
-    return os.path.join(claude_home, "plugins", "coordinator-claude", "coordinator")
+    return os.path.join(claude_home, "plugins", "agent-coordinator", "coordinator")
 
 
 def _resolve_extract_script(doe_content_root: str) -> str:

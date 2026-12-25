@@ -676,7 +676,7 @@ def main(argv: List[str], script_path: Optional[str] = None) -> int:
         print(
             f"ERROR: {site} '{plugin_root}' outside trusted prefix — "
             "refusing to source; set CLAUDE_PLUGIN_ROOT to the installed plugin "
-            "(<home>/.claude/plugins/cache/coordinator-claude/coordinator/<version>) "
+            "(<home>/.claude/plugins/cache/agent-coordinator/coordinator/<version>) "
             "or set COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike",
             file=sys.stderr,
         )

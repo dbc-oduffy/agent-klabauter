@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
 import time
 
@@ -51,7 +52,7 @@ def test_engine_deny_is_rendered_for_codex(monkeypatch: pytest.MonkeyPatch, rows
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert seen[0]["method"] == "warm_guard.evaluate"
     assert seen[0]["params"]["payload"]["session_id"] == "sess-1"
-    assert seen[0]["params"]["payload"]["tool_name"] == "Bash"
+    assert seen[0]["params"]["payload"]["tool_name"] == ("PowerShell" if os.name == "nt" else "Bash")
     assert rows == []
 
 

@@ -119,7 +119,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 from coordinator_core import _settings_home
 from coordinator_core._repo_root_probe import (
@@ -345,6 +345,22 @@ def _registry_get_expanded(key: str, chain: tuple, environ: Optional[Mapping[str
     if not tail:
         return base
     return base.rstrip("/\\") + "/" + tail.lstrip("/\\")
+
+
+def expand_keyref(value: str, lookup: Callable[[str], Optional[object]]) -> str:
+    """`value` with a leading ``${other.key}`` replaced by `lookup(other.key)`, for a reader that holds the registry
+    file itself. "" when the reference is unset, a cycle or too deep; never the raw reference."""
+    tail = ""
+    for _ in range(_KEYREF_MAX_DEPTH):
+        m = _KEYREF_RE.match(value)
+        if m is None:
+            return value.rstrip("/\\") + tail if tail else value
+        if m.group(2):
+            tail = "/" + m.group(2).lstrip("/\\") + tail
+        value = str(lookup(m.group(1)) or "").strip()
+        if not value:
+            return ""
+    return ""
 
 
 class SettingsKeyMissing(LookupError):

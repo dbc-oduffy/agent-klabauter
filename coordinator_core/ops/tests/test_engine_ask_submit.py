@@ -45,6 +45,18 @@ def verified_caller(monkeypatch: pytest.MonkeyPatch, session_family) -> None:
 
 
 @pytest.fixture(autouse=True)
+def refused_asks_stay_out_of_the_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_dispatch` names the real checkout as worktree; a refused ask would be left in its spool."""
+    from coordinator_core.ops import engine_ask_submit
+
+    real = engine_ask_submit._spool_unresolved
+    monkeypatch.setattr(
+        engine_ask_submit, "_spool_unresolved",
+        lambda params, root, missing: real(params, tmp_path if root is not None else None, missing),
+    )
+
+
+@pytest.fixture(autouse=True)
 def session_family() -> dict:
     return {"family": "codex"}
 

@@ -117,6 +117,7 @@ def _write_missing(defaults: dict) -> dict:
         present = _values(mr._load_toml_strict("heavy_admission", root / "registry.toml"))
         present.update(_values(mr._parse_toml_text_strict(old)))
         written.clear()
+        old = old.replace("\r\n", "\n")  # trap: the line rewrite reads "\n" only; a CRLF file was refused whole
         for key, value in defaults.items():
             if key not in present:
                 old = mr._registry_set_text(old, key, str(value)) or old

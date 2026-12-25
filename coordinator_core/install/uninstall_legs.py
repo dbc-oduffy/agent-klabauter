@@ -1530,6 +1530,9 @@ def uninstall_remove_substrate(
 
     if os.path.isdir(ml_dir) or _which("machine-local"):
         for key in (
+            "plugin.mirrors.agent-coordinator.source_path",
+            "plugin.mirrors.agent-coordinator.live_path",
+            "plugin.mirrors.agent-coordinator.propagation_mode",
             "plugin.mirrors.coordinator-claude.source_path",
             "plugin.mirrors.coordinator-claude.live_path",
             "plugin.mirrors.coordinator-claude.propagation_mode",
@@ -1974,6 +1977,8 @@ def uninstall_set_plugin_endstate(
 
     if mode == "revert-to-marketplace" and (os.path.isdir(ml_dir) or _which("machine-local")):
         for key in (
+            "plugin.mirrors.agent-coordinator.live_path",
+            "plugin.mirrors.agent-coordinator.propagation_mode",
             "plugin.mirrors.coordinator-claude.live_path",
             "plugin.mirrors.coordinator-claude.propagation_mode",
         ):

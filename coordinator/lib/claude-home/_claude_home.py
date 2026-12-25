@@ -311,7 +311,7 @@ def coordinator_root() -> Path:
     Precedence (Python-accessible tiers only):
       1. CLAUDE_PLUGIN_ROOT env var — harness / test sandbox injection wins.
       2. COORDINATOR_ROOT env var — explicit content-root override.
-      3. Flat layout: ~/.claude/plugins/coordinator-claude/coordinator
+      3. Flat layout: ~/.claude/plugins/agent-coordinator/coordinator
 
     For full precedence (including registry live_path and versioned-cache glob),
     use: resolve-coordinator-clone.py --for-content
@@ -335,7 +335,7 @@ def coordinator_root() -> Path:
     if coordinator_root_env:
         return Path(coordinator_root_env)
 
-    return plugins_dir() / "coordinator-claude" / "coordinator"
+    return plugins_dir() / "agent-coordinator" / "coordinator"
 
 
 def _is_absent_or_empty_husk(path: Path) -> bool:
@@ -444,7 +444,7 @@ _USAGE = (
     "                   (delegates to settings_home() seam — WORKING ALIAS)\n"
     "  plugins          Absolute path to ~/.claude/plugins/\n"
     "  coordinator-root For-content coordinator root (CLAUDE_PLUGIN_ROOT > COORDINATOR_ROOT >\n"
-    "                   flat ~/.claude/plugins/coordinator-claude/coordinator).\n"
+    "                   flat ~/.claude/plugins/agent-coordinator/coordinator).\n"
     "                   For full precedence including registry/cache, use:\n"
     "                   resolve-coordinator-clone.sh --for-content\n"
     "  settings-home    Absolute path to the coordinator settings home\n"

@@ -81,7 +81,7 @@ def test_mode_explicit_invalid_value_does_not_carry_no_source_found_flag(isolate
 
 
 def test_mode_oss_present_alone_resolves_oss(isolated_home) -> None:
-    plugin_json = isolated_home / ".claude" / "plugins" / "coordinator-claude" / ".claude-plugin"
+    plugin_json = isolated_home / ".claude" / "plugins" / "agent-coordinator" / ".claude-plugin"
     plugin_json.mkdir(parents=True)
     (plugin_json / "plugin.json").write_text("{}")
     assert rcc._resolve_source_mode("git-ops") == "oss"
@@ -99,28 +99,28 @@ def test_mode_dev_marker_present_resolves_dev_even_with_oss(isolated_home, monke
     candidate.mkdir()
     (candidate / ".coordinator-dev-repo").write_text("")
     monkeypatch.setattr(rcc, "_read_content_root", lambda: str(candidate))
-    plugin_json = isolated_home / ".claude" / "plugins" / "coordinator-claude" / ".claude-plugin"
+    plugin_json = isolated_home / ".claude" / "plugins" / "agent-coordinator" / ".claude-plugin"
     plugin_json.mkdir(parents=True)
     (plugin_json / "plugin.json").write_text("{}")
     assert rcc._resolve_source_mode("git-ops") == "dev"
 
 
 def test_mode_flat_layout_unmarked_no_manifest_resolves_dev(isolated_home) -> None:
-    flat = isolated_home / ".claude" / "plugins" / "coordinator-claude"
+    flat = isolated_home / ".claude" / "plugins" / "agent-coordinator"
     (flat / "schemas").mkdir(parents=True)
     (flat / "schemas" / "coordinator-registry.manifest.json").write_text("{}")
     assert rcc._resolve_source_mode("git-ops") == "dev"
 
 
 def test_mode_flat_layout_bare_empty_dir_fails_loud(isolated_home) -> None:
-    flat = isolated_home / ".claude" / "plugins" / "coordinator-claude"
+    flat = isolated_home / ".claude" / "plugins" / "agent-coordinator"
     flat.mkdir(parents=True)
     with pytest.raises(rcc.ResolveCoordinatorCloneError, match="no coordinator source found"):
         rcc._resolve_source_mode("git-ops")
 
 
 def test_clone_root_flat_unmarked_no_manifest_resolves(isolated_home) -> None:
-    flat = isolated_home / ".claude" / "plugins" / "coordinator-claude"
+    flat = isolated_home / ".claude" / "plugins" / "agent-coordinator"
     (flat / ".git").mkdir(parents=True)
     assert rcc.resolve_clone_root() == str(flat)
 
@@ -141,7 +141,7 @@ def test_mode_unmarked_candidate_plus_oss_is_ambiguous(isolated_home, monkeypatc
     candidate = isolated_home.parent / "candidate-clone"
     candidate.mkdir()
     monkeypatch.setattr(rcc, "_read_content_root", lambda: str(candidate))
-    plugin_json = isolated_home / ".claude" / "plugins" / "coordinator-claude" / ".claude-plugin"
+    plugin_json = isolated_home / ".claude" / "plugins" / "agent-coordinator" / ".claude-plugin"
     plugin_json.mkdir(parents=True)
     (plugin_json / "plugin.json").write_text("{}")
     with pytest.raises(rcc.ResolveCoordinatorCloneError, match="ambiguous"):
@@ -155,7 +155,7 @@ def test_mode_ambiguous_does_not_carry_no_source_found_flag(isolated_home, monke
     candidate = isolated_home.parent / "candidate-clone"
     candidate.mkdir()
     monkeypatch.setattr(rcc, "_read_content_root", lambda: str(candidate))
-    plugin_json = isolated_home / ".claude" / "plugins" / "coordinator-claude" / ".claude-plugin"
+    plugin_json = isolated_home / ".claude" / "plugins" / "agent-coordinator" / ".claude-plugin"
     plugin_json.mkdir(parents=True)
     (plugin_json / "plugin.json").write_text("{}")
     with pytest.raises(rcc.ResolveCoordinatorCloneError) as exc_info:
@@ -192,7 +192,7 @@ def test_clone_root_oss_mode_requires_flat_git(isolated_home, monkeypatch: pytes
     monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "oss")
     with pytest.raises(rcc.ResolveCoordinatorCloneError, match="OSS mode selected"):
         rcc.resolve_clone_root()
-    flat = isolated_home / ".claude" / "plugins" / "coordinator-claude"
+    flat = isolated_home / ".claude" / "plugins" / "agent-coordinator"
     (flat / ".git").mkdir(parents=True)
     assert rcc.resolve_clone_root() == str(flat)
 
@@ -236,7 +236,7 @@ def test_content_root_dev_pointer_appends_coordinator_subdir(isolated_home, monk
 
 def test_content_root_oss_mode_uses_newest_cache(isolated_home, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "oss")
-    cache_parent = isolated_home / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache_parent = isolated_home / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     (cache_parent / "2.9.0").mkdir(parents=True)
     (cache_parent / "2.10.0").mkdir(parents=True)
     assert rcc.resolve_content_root() == str(cache_parent / "2.10.0")
@@ -251,7 +251,7 @@ def test_content_root_fail_loud_when_nothing_resolves(isolated_home, monkeypatch
 
 def test_newest_cache_numeric_not_lexicographic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
-    cache_parent = tmp_path / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache_parent = tmp_path / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     (cache_parent / "2.9.0").mkdir(parents=True)
     (cache_parent / "2.10.0").mkdir(parents=True)
     assert rcc._newest_cache_dir() == str(cache_parent / "2.10.0")
@@ -293,7 +293,7 @@ def test_pointer_empty_when_neither_present(isolated_home) -> None:
 # --- _registry_live_path: no-subprocess common path (2026-07-28 fix) ---------
 #
 # Spec backlink: hot-path-spawn defect — `_registry_live_path` was CLI-only
-# (`machine-local get plugin.mirrors.coordinator-claude.live_path`), so every
+# (`machine-local get plugin.mirrors.agent-coordinator.live_path`), so every
 # `resolve_content_root()` call on a machine with `machine-local` on PATH
 # spawned a subprocess (~80ms warm) on this rung even though it sits on the
 # COMMON path (rung 3 of 7 in `resolve_content_root`), not a last resort. See
@@ -303,7 +303,7 @@ def test_pointer_empty_when_neither_present(isolated_home) -> None:
 
 def test_registry_live_path_resolves_without_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        rcc, "registry_get", lambda key: "/from-registry-toml" if key == "plugin.mirrors.coordinator-claude.live_path" else None
+        rcc, "registry_get", lambda key: "/from-registry-toml" if key == "plugin.mirrors.agent-coordinator.live_path" else None
     )
 
     def _fail_if_called(*args, **kwargs):  # pragma: no cover - only reached on regression
@@ -331,7 +331,7 @@ def test_resolve_content_root_common_path_spawns_no_subprocess(monkeypatch: pyte
 
     live = tmp_path / "live-content-root"
     live.mkdir()
-    monkeypatch.setattr(rcc, "registry_get", lambda key: str(live) if key == "plugin.mirrors.coordinator-claude.live_path" else None)
+    monkeypatch.setattr(rcc, "registry_get", lambda key: str(live) if key == "plugin.mirrors.agent-coordinator.live_path" else None)
 
     def _fail_if_called(*args, **kwargs):  # pragma: no cover - only reached on regression
         raise AssertionError("resolve_content_root must not spawn a subprocess on the common path")
@@ -497,11 +497,12 @@ def test_newest_cache_finds_an_agent_coordinator_only_cache(monkeypatch: pytest.
     assert rcc._newest_cache_dir() == str(base / "0.1.14")
 
 
-def test_newest_cache_is_the_max_across_both_markets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_newest_cache_ignores_the_retired_market(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
-    _market_cache(tmp_path, "agent-coordinator", "0.1.14")
-    other = _market_cache(tmp_path, "coordinator-claude", "0.1.20")
-    assert rcc._newest_cache_dir() == str(other / "0.1.20")
+    _market_cache(tmp_path, "coordinator-claude", "4.6.26")
+    assert rcc._newest_cache_dir() is None
+    base = _market_cache(tmp_path, "agent-coordinator", "1.0.0")
+    assert rcc._newest_cache_dir() == str(base / "1.0.0")
 
 
 def test_registry_install_beats_a_newer_unregistered_cache(isolated_home, monkeypatch: pytest.MonkeyPatch) -> None:

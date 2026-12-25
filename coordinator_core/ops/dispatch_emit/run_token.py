@@ -2131,12 +2131,16 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
     elif action == "notify":
         done = _resume_notify(repo_root, waiter)
     else:
+        from coordinator_core.ops.dispatch_emit.auto_resume_gate import OWNER_TEXT
+
         action = "refire"
         outcome = _refire_stage_waiter(repo_root, waiter)
         if outcome in (REFIRE_OBSTRUCTED, REFIRE_HELD):
             from coordinator_core.ops.dispatch_emit import stage_wait
 
             stage_wait.reopen_start(repo_root, waiter["run_id"])
+            _notify_retryable_refire(repo_root, waiter, outcome)
+        elif outcome in OWNER_TEXT:
             _notify_retryable_refire(repo_root, waiter, outcome)
         elif outcome == REFIRE_NO_SIZING:
             _stamp_resume(repo_root, waiter["run_id"], {
@@ -2202,13 +2206,15 @@ def _wake_resume_owner(repo_root: Path, waiter: dict, entry: dict) -> Optional[s
 
 
 def _notify_retryable_refire(repo_root: Path, waiter: dict, outcome: str) -> None:
-    """Tell the waiter's owner once per (run id, outcome) that its refire is retryable (`obstructed`, `held`): a held
+    """Tell the waiter's owner once per (run id, outcome) that its refire is retryable (`obstructed`, `held`), or barred
+    for good (`auto_resume_gate.OWNER_TEXT`): a held
     waiter is reopened and re-picked every sweep, so the outcome is stamped `retry_notice` and a repeat is skipped.
     The line names the run and the outcome; its call is the run's resume command. Never raises."""
     import logging
 
     try:
         from coordinator_core.ops.dispatch_emit import halt_pauses, stage_wait
+        from coordinator_core.ops.dispatch_emit.auto_resume_gate import OWNER_TEXT
 
         run_id = waiter["run_id"]
         current = stage_wait.read(repo_root, run_id) or waiter
@@ -2216,7 +2222,8 @@ def _notify_retryable_refire(repo_root: Path, waiter: dict, outcome: str) -> Non
         if isinstance(stamped, dict) and stamped.get("outcome") == outcome:
             return
         entry = {
-            "line": f"stage-wait refire of run {run_id} is {outcome}; the engine retries on its next sweep",
+            "line": f"stage-wait refire of run {run_id}: {OWNER_TEXT[outcome]}" if outcome in OWNER_TEXT
+            else f"stage-wait refire of run {run_id} is {outcome}; the engine retries on its next sweep",
             "call": halt_pauses.resume_command_for(run_id),
         }
         target = _wake_resume_owner(repo_root, waiter, entry)
@@ -2232,14 +2239,6 @@ REFIRE_NO_SIZING = "no_sizing"
 REFIRE_OBSTRUCTED = "obstructed"
 REFIRE_HELD = "held"
 REFIRE_TERMINAL = "terminal"
-
-
-def _run_held(repo_root: Path, run_id: str) -> bool:
-    """True when the run has an active `run.hold` or a `held.json` that cannot be read; the stage-wait wake honors
-    both and retries on the next sweep. Only an absent file (or an unsafe run id) reads not held."""
-    from coordinator_core.ops.dispatch_emit import run_hold
-
-    return run_hold.blocks_launch(repo_root, run_id)
 
 
 def _stranded_minted(repo_root: Path, run_id: str) -> bool:
@@ -2279,11 +2278,20 @@ def _never_fired_minted(repo_root: Path, run_id: str) -> bool:
     )
 
 
+def _start_barred(repo_root: Path, run_id: str) -> Optional[str]:
+    """`REFIRE_HELD`, or the cause of `auto_resume_gate.barred`, when `auto_resume_gate` bars an automatic start of the waiter, else None."""
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    if auto_resume_gate.held(repo_root, run_id):
+        return REFIRE_HELD
+    return auto_resume_gate.barred(repo_root, run_id)
+
+
 def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes. A never-fired minted
     run (`_never_fired_minted`) keeps its token and spools its sizing alone, with no `resume_run_id`.
 
-    `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
+    A cause of `auto_resume_gate.barred` starts nothing, keeps the token and is told to the owner once. `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
     run's halt marker is superseded, closed or an accepted abandon) and `no_sizing` are terminal with no
     entry; `obstructed` (the spool write failed, or the token record stalled: untouched) and `held` (the run has an active `run.hold`; token and
     wait record untouched) are retryable.
@@ -2298,8 +2306,9 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
     run_id = waiter["run_id"]
-    if _run_held(repo_root, run_id):
-        return REFIRE_HELD
+    barred = _start_barred(Path(repo_root), run_id)
+    if barred:
+        return barred
     held = _read_rec(repo_root, run_id)
     if is_unreadable(held) or escrow_unknown(repo_root, run_id):
         return REFIRE_OBSTRUCTED

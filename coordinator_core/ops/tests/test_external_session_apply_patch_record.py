@@ -46,7 +46,7 @@ def test_a_failed_record_is_a_notice_not_an_error(repo, monkeypatch):
     async def broken(*_args, **_kw):
         raise OSError("disk full")
 
-    monkeypatch.setattr(track_touched_files, "_handler", broken)
+    monkeypatch.setattr(track_touched_files, "record_patched_file", broken)
     reply = op.handle({"event": "PostToolUse", "payload": _payload(repo), "env": {}, "caller_pid": 4242})
     assert reply == {"output": {}, "notices": ["apply_patch edit record unavailable: OSError: disk full"]}
 
@@ -56,3 +56,22 @@ def test_a_large_patch_names_all_its_files_and_a_relative_path_needs_a_cwd(tmp_p
     assert patch_targets(_payload(tmp_path, many)) == [str(tmp_path / f"f{i}.txt") for i in range(40)]
     assert patch_targets({**_payload(tmp_path), "cwd": ""}) == []
     assert patch_targets({"tool_input": None}) == []
+
+
+def test_a_patch_starts_no_process_for_files_that_are_gone_linked_or_not_ascii(repo, tmp_path, monkeypatch):
+    linked = tmp_path / "linked"
+    try:
+        linked.symlink_to(repo, target_is_directory=True)
+        (repo / "link.txt").symlink_to(repo / "new.txt")
+    except OSError as exc:  # external-constraint: Windows makes links only with a privilege
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    def started(*_args, **_kw):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+    names = ["gone.txt", "caf\u00e9.md", "link.txt", "sub/old.txt"]
+    patch = "*** Begin Patch\n" + "".join(f"*** Delete File: {name}\n" for name in names) + "*** End Patch"
+    reply = op.handle({"event": "PostToolUse", "payload": _payload(linked, patch), "env": {}, "caller_pid": 4242})
+    assert reply == {"output": {}, "notices": []}
+    assert _records(repo) == [(SID, name) for name in names]

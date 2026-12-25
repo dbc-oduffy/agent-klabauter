@@ -30,6 +30,10 @@ import pytest
 from coordinator_core import engine_root as mr
 
 _REAL_SELF_LOCATED = mr._self_located_root
+_KEY = "repos.agent_klabauter"
+# trap: the publisher renames the key and a spelled-out variable name differently, so derive both from the key.
+_REPO_ENV = "REPO_" + _KEY.partition(".")[2].upper()
+_MACHINE_LOCAL_ENV = "MACHINE_LOCAL_" + _KEY.upper().replace(".", "_")
 
 
 @pytest.fixture(autouse=True)
@@ -44,8 +48,8 @@ def _clear_root_memo(monkeypatch, tmp_path):
     monkeypatch.setattr(mr, "_self_located_root", lambda: None)
     # An empty registry, so the in-process read never sees this machine's.
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
-    monkeypatch.delenv("REPO_PROJECT_MAKIMA", raising=False)
-    monkeypatch.delenv("MACHINE_LOCAL_REPOS_AGENT_KLABAUTER_REPO", raising=False)
+    monkeypatch.delenv(_REPO_ENV, raising=False)
+    monkeypatch.delenv(_MACHINE_LOCAL_ENV, raising=False)
     yield
     mr._reset_root_memo()
 
@@ -150,7 +154,6 @@ def test_env_var_wins_over_rung2(monkeypatch, tmp_path):
     assert mr.coordinator_engine_root() == "/tmp/from-env-wins"
 
 
-_KEY = "repos.agent_klabauter"
 _PROGRAM = Path(__file__).resolve().parent.parent / "coordinator" / "templates" / "bin" / "_machine_local.py"
 
 
@@ -236,7 +239,7 @@ def test_disagreement_case_gives_the_program_answer(source, monkeypatch, tmp_pat
     if source != "registry_toml":
         _declare(registry, "registry.local.toml", str(local))
     if source == "repo_env":
-        monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(other))
+        monkeypatch.setenv(_REPO_ENV, str(other))
         expected = other.as_posix()
     elif source == "path_exceptions":
         (registry / "path-exceptions.toml").write_text(
@@ -244,7 +247,7 @@ def test_disagreement_case_gives_the_program_answer(source, monkeypatch, tmp_pat
         )
         expected = other.as_posix()
     elif source == "machine_local_env":
-        monkeypatch.setenv("MACHINE_LOCAL_REPOS_AGENT_KLABAUTER_REPO", str(other))
+        monkeypatch.setenv(_MACHINE_LOCAL_ENV, str(other))
     elif source == "registry_toml":
         _declare(registry, "registry.toml", str(other))
         expected = None

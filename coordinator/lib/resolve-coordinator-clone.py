@@ -28,10 +28,10 @@ rung bodies, since git-ops gates oss on .git while content gates oss on the
   --clone-root (dev/passthrough mode):
     1. COORDINATOR_CLONE env var (non-empty, must have .git/)
     2. registry repos.content_root (canonical), then
-       plugin.mirrors.coordinator-claude.live_path (fallback)
+       plugin.mirrors.agent-coordinator.live_path (fallback)
     3. Pointer file (settings-home durable, then ~/.claude, content-root name
        before the pre-rename name) -> content repo root, gated on -d <root>/.git
-    4. Flat layout: ~/.claude/plugins/coordinator-claude, gated on .git/
+    4. Flat layout: ~/.claude/plugins/agent-coordinator, gated on .git/
     5. FAIL-LOUD
 
   --clone-root (oss mode): ONLY the flat marketplace clone IF it has .git/;
@@ -41,13 +41,13 @@ rung bodies, since git-ops gates oss on .git while content gates oss on the
   --content-root (dev/passthrough mode):
     1. CLAUDE_PLUGIN_ROOT env var
     2. COORDINATOR_ROOT env var
-    3. registry plugin.mirrors.coordinator-claude.live_path
+    3. registry plugin.mirrors.agent-coordinator.live_path
     4. Versioned cache: newest semver dir under
-       ~/.claude/plugins/cache/coordinator-claude/coordinator/*/
+       ~/.claude/plugins/cache/agent-coordinator/coordinator/*/
     5. Pointer file -> the coordinator content root inside it, either
        layout (<root>/coordinator, else <root> itself when it carries
        .claude-plugin/plugin.json)
-    6. Flat layout: ~/.claude/plugins/coordinator-claude, gated on the
+    6. Flat layout: ~/.claude/plugins/agent-coordinator, gated on the
        .claude-plugin/plugin.json manifest marker
     7. FAIL-LOUD
 
@@ -243,8 +243,21 @@ def _registry_content_root() -> str:
     return result.stdout.strip()
 
 
+def _expand_keyref(value: str, data: dict) -> str:
+    """`${repos.x}/tail` resolved from this registry file, then the settings-home registry; "" when unresolvable."""
+    if not value.startswith("${"):
+        return value
+    registry_get = _import_registry_get()
+    if registry_get is None:
+        return ""
+    from coordinator_core.machine_resolver import _flatten, expand_keyref
+
+    flat = _flatten(data)
+    return expand_keyref(value, lambda key: flat.get(key) or registry_get(key))
+
+
 def _registry_live_path() -> str:
-    """coordinator-claude live_path, preferring the `claude-home`-resolved
+    """The coordinator plugin's live_path, preferring the `claude-home`-resolved
     registry.local.toml (test-fixture-parity rung, see `_registry_path`),
     falling through to the canonical settings-home registry
     (`coordinator_core.machine_resolver.registry_get` — registry.local.toml
@@ -257,21 +270,21 @@ def _registry_live_path() -> str:
         except Exception:
             data = None
         if data is not None:
-            nested = data.get("plugin", {}).get("mirrors", {}).get("coordinator-claude", {})
+            nested = data.get("plugin", {}).get("mirrors", {}).get("agent-coordinator", {})
             if isinstance(nested, dict):
-                live = nested.get("live_path", "")
+                live = _expand_keyref(str(nested.get("live_path") or ""), data)
                 if live:
                     return live
 
-            key = "plugin.mirrors.coordinator-claude.live_path"
-            val = data.get(key, "")
+            key = "plugin.mirrors.agent-coordinator.live_path"
+            val = _expand_keyref(str(data.get(key) or ""), data)
             if val:
                 return val
 
     registry_get = _import_registry_get()
     if registry_get is None:
         return ""
-    return registry_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    return registry_get("plugin.mirrors.agent-coordinator.live_path") or ""
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +338,7 @@ def _newest_cache() -> str:
     claude_home = _claude_home_dir()
     if not claude_home:
         return ""
-    cache_parent = Path(claude_home) / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache_parent = Path(claude_home) / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     if not cache_parent.is_dir():
         return ""
 
@@ -372,7 +385,7 @@ def _resolve_source_mode(verb: str) -> str:
 
     claude_home = _claude_home_dir()
     oss_present = bool(claude_home) and (
-        Path(claude_home) / "plugins" / "coordinator-claude" / ".claude-plugin" / "plugin.json"
+        Path(claude_home) / "plugins" / "agent-coordinator" / ".claude-plugin" / "plugin.json"
     ).is_file()
 
     if dev_marker_present:
@@ -382,7 +395,7 @@ def _resolve_source_mode(verb: str) -> str:
         raise ResolutionError(
             f'resolve-coordinator-clone: ambiguous coordinator source — an unmarked candidate clone '
             f'was found at "{candidate}" (no .coordinator-dev-repo marker) AND an OSS install was '
-            f'found at "{Path(claude_home) / "plugins" / "coordinator-claude"}".\n'
+            f'found at "{Path(claude_home) / "plugins" / "agent-coordinator"}".\n'
             "  Set COORDINATOR_SOURCE_MODE=dev or COORDINATOR_SOURCE_MODE=oss to disambiguate."
         )
 
@@ -408,7 +421,7 @@ def resolve_git_ops() -> str:
     if mode == "oss":
         claude_home = _claude_home_dir()
         if claude_home:
-            flat = Path(claude_home) / "plugins" / "coordinator-claude"
+            flat = Path(claude_home) / "plugins" / "agent-coordinator"
             if (flat / ".git").is_dir():
                 return str(flat)
         raise ResolutionError(
@@ -437,15 +450,15 @@ def resolve_git_ops() -> str:
 
     claude_home = _claude_home_dir()
     if claude_home:
-        flat = Path(claude_home) / "plugins" / "coordinator-claude"
+        flat = Path(claude_home) / "plugins" / "agent-coordinator"
         if (flat / ".git").is_dir():
             return str(flat)
 
     raise ResolutionError(
         "resolve-coordinator-clone --for-git-ops: no git-backed coordinator clone found.\n"
         "  Tried: COORDINATOR_CLONE env, registry repos.content_root (canonical),\n"
-        "         registry plugin.mirrors.coordinator-claude.live_path (fallback),\n"
-        "         durable content-root pointer, flat ~/.claude/plugins/coordinator-claude\n"
+        "         registry plugin.mirrors.agent-coordinator.live_path (fallback),\n"
+        "         durable content-root pointer, flat ~/.claude/plugins/agent-coordinator\n"
         "  (no .git in any tried location)\n"
         "  Run: coordinator:install OR set COORDINATOR_CLONE to the clone path."
     )
@@ -464,7 +477,7 @@ def resolve_content() -> str:
             return newest
         claude_home = _claude_home_dir()
         if claude_home:
-            flat = Path(claude_home) / "plugins" / "coordinator-claude"
+            flat = Path(claude_home) / "plugins" / "agent-coordinator"
             if (flat / ".claude-plugin" / "plugin.json").is_file():
                 return str(flat)
         raise ResolutionError(
@@ -511,7 +524,7 @@ def resolve_content() -> str:
 
     claude_home = _claude_home_dir()
     if claude_home:
-        flat = Path(claude_home) / "plugins" / "coordinator-claude"
+        flat = Path(claude_home) / "plugins" / "agent-coordinator"
         if (flat / ".claude-plugin" / "plugin.json").is_file():
             return str(flat)
 
@@ -519,7 +532,7 @@ def resolve_content() -> str:
         "resolve-coordinator-clone --for-content: no readable coordinator content root found.\n"
         "  Tried: CLAUDE_PLUGIN_ROOT, COORDINATOR_ROOT, registry live_path,\n"
         "         versioned cache glob, durable content-root pointer,\n"
-        "         flat ~/.claude/plugins/coordinator-claude\n"
+        "         flat ~/.claude/plugins/agent-coordinator\n"
         "  Run: coordinator:install OR set COORDINATOR_ROOT to the coordinator directory."
     )
 

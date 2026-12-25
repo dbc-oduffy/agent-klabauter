@@ -120,6 +120,7 @@ import yaml
 
 from coordinator_core._hook_envelope import deny, no_advisory, payload_of
 from coordinator_core.content_root import read_content_root
+from coordinator_core.install.plugin_root_trust import RETIRED_MARKET, RETIRED_PLUGIN_KEY
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 
@@ -457,6 +458,8 @@ def _repo_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]":
             if len(rel_parts) < 2 or rel_parts[-2] != "agents":
                 continue
             namespace = top.name if len(rel_parts) == 2 else rel_parts[-3]
+            if f"{namespace}@{top.name}" == RETIRED_PLUGIN_KEY:
+                continue
             pairs.append((f"{namespace}:{md_path.stem}", md_path))
     return pairs
 
@@ -498,7 +501,7 @@ def _cache_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]":
         except ValueError:
             continue  # path not under cache_root; skip it
         # (marketplace, plugin, version, "agents", stem.md)
-        if len(parts) != 5 or parts[3] != "agents":
+        if len(parts) != 5 or parts[3] != "agents" or f"{parts[1]}@{parts[0]}" == RETIRED_PLUGIN_KEY:
             continue
         namespace = parts[1]
         pairs.append((f"{namespace}:{md_path.stem}", md_path))
@@ -530,6 +533,8 @@ def _marketplace_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path
             continue  # path not under marketplaces_root; skip it
         # (marketplace, "plugins", plugin, "agents", stem.md)
         if len(parts) != 5 or parts[1] != "plugins" or parts[3] != "agents":
+            continue
+        if f"{parts[2]}@{parts[0]}" == RETIRED_PLUGIN_KEY:
             continue
         namespace = parts[2]
         pairs.append((f"{namespace}:{md_path.stem}", md_path))
@@ -596,7 +601,7 @@ def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]"
         return pairs
 
     for manifest_key, entries in plugins_section.items():
-        if not isinstance(manifest_key, str) or "@" not in manifest_key:
+        if not isinstance(manifest_key, str) or "@" not in manifest_key or manifest_key == RETIRED_PLUGIN_KEY:
             continue
         namespace = manifest_key.split("@", 1)[0]
         if not namespace or not isinstance(entries, list):
@@ -767,7 +772,7 @@ def resolve_roster(
             "the content root is unresolved -- checked registry "
             "repos.content_root, <settings-home>/machine-local/.coordinator-content-root, "
             "${CLAUDE_HOME:-$HOME}/.claude/.coordinator-content-root, and the installed "
-            "plugin under ~/.claude/plugins/coordinator-claude. Sources (a) "
+            "plugin under ~/.claude/plugins/agent-coordinator. Sources (a) "
             "coordinator/subagent-sandbox-policy.yaml and (b) "
             "coordinator/agents/*.md cannot be read without it."
         )
@@ -922,7 +927,7 @@ def resolve_model_pins(
             "the content root is unresolved -- checked registry "
             "repos.content_root, <settings-home>/machine-local/.coordinator-content-root, "
             "${CLAUDE_HOME:-$HOME}/.claude/.coordinator-content-root, and the installed "
-            "plugin under ~/.claude/plugins/coordinator-claude. Source (b) "
+            "plugin under ~/.claude/plugins/agent-coordinator. Source (b) "
             "coordinator/agents/*.md cannot be read without it."
         )
 
@@ -1059,7 +1064,9 @@ def _directory_marketplace_candidates(plugins_root: Path, plugin: str, stem: str
             entry = known.get(marketplace)
             source = entry.get("source") if isinstance(entry, dict) else None
             location = entry.get("installLocation") if isinstance(entry, dict) else None
-            if name != plugin or not isinstance(source, dict) or source.get("source") != "directory":
+            if name != plugin or key == RETIRED_PLUGIN_KEY:
+                continue
+            if not isinstance(source, dict) or source.get("source") != "directory":
                 continue
             if isinstance(location, str) and location:
                 for root in _install_roots(str(key), location):
@@ -1084,6 +1091,8 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
         for key, entries in section.items():
             if not (isinstance(key, str) and key.split("@", 1)[0] == plugin and isinstance(entries, list)):
                 continue
+            if key == RETIRED_PLUGIN_KEY:
+                continue
             for entry in entries:
                 install = entry.get("installPath") if isinstance(entry, dict) else None
                 if isinstance(install, str) and install:
@@ -1101,6 +1110,13 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
         found.append(plugins_root / plugin / "agents" / f"{stem}.md")
     except OSError:
         pass
+    if plugin == "coordinator":
+        retired = [
+            plugins_root / "cache" / RETIRED_MARKET,
+            plugins_root / "marketplaces" / RETIRED_MARKET,
+            plugins_root / RETIRED_MARKET,
+        ]
+        found = [p for p in found if not any(p.is_relative_to(r) for r in retired)]
     return found
 
 

@@ -158,7 +158,7 @@ TRUST_ANCHOR_KEYS: dict[str, str] = {
 #: records — so registering it under the content key makes every doctrine read
 #: resolve against a tree that does not carry the content, silently.
 #: Same key-split reasoning as `PUBLISH_MIRROR_KEYS` below, for the same reason.
-PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.coordinator-claude.live_path"
+PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.agent-coordinator.live_path"
 
 #: The fleet-wide dev-vs-OSS discriminant, per coordinator-content-repo's own `CLAUDE.md`. Its
 #: presence at a checkout's ROOT is what makes that checkout the authoring tree;
@@ -1024,7 +1024,7 @@ def seed_trust_anchor_keys(report: Report) -> None:
 
     TWO KEYS, NOT ONE, for the coordinator clone. `repos.content_root` names where
     schemas, wikis and decision records are READ from.
-    `plugin.mirrors.coordinator-claude.live_path` names the tree a session RUNS.
+    `plugin.mirrors.agent-coordinator.live_path` names the tree a session RUNS.
     On a workstation those are one directory and the
     distinction never surfaces; here they diverge, because what runs is the flat
     published mirror and the mirror publishes none of the authoring content. Writing

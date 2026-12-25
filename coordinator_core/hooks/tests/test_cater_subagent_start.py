@@ -294,7 +294,7 @@ def test_role_framing_present_for_off_roster_and_built_in_types(
     reaches -- unconditional across `subagent_type`, no `contract_blocks`
     row required."""
     claude_dir = tmp_path / "role-claude-config"
-    snippet_dir = claude_dir / "plugins" / "coordinator-claude" / "coordinator" / "snippets"
+    snippet_dir = claude_dir / "plugins" / "agent-coordinator" / "coordinator" / "snippets"
     snippet_dir.mkdir(parents=True)
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
@@ -307,7 +307,7 @@ def test_role_framing_present_for_off_roster_and_built_in_types(
 
 def test_role_framing_lands_last(git_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     claude_dir = tmp_path / "role-claude-config-2"
-    snippet_dir = claude_dir / "plugins" / "coordinator-claude" / "coordinator" / "snippets"
+    snippet_dir = claude_dir / "plugins" / "agent-coordinator" / "coordinator" / "snippets"
     snippet_dir.mkdir(parents=True)
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
@@ -403,7 +403,7 @@ def test_composed_output_is_wholly_accounted_for_by_the_three_declared_legs(
     `_marker_rel_path`'s own callers.
     """
     claude_dir = tmp_path / f"role-claude-config-exhaustive-{blocks_shape}-{sidecar_variant}-{blocks_spilled}"
-    snippet_dir = claude_dir / "plugins" / "coordinator-claude" / "coordinator" / "snippets"
+    snippet_dir = claude_dir / "plugins" / "agent-coordinator" / "coordinator" / "snippets"
     snippet_dir.mkdir(parents=True)
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
@@ -1814,7 +1814,7 @@ def test_worker_on_an_unserved_repo_gets_no_rag_line(
 def test_rag_line_lands_before_role_framing(
     git_repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    snippet_dir = tmp_path / "plugins" / "coordinator-claude" / "coordinator" / "snippets"
+    snippet_dir = tmp_path / "plugins" / "agent-coordinator" / "coordinator" / "snippets"
     snippet_dir.mkdir(parents=True)
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))

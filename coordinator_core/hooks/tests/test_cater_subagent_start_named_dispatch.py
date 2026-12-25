@@ -171,7 +171,7 @@ def test_mapping_shape_legitimately_absent_row_no_diagnostic(
 ) -> None:
     role_canary = "INJECTION-ONLY-CANARY-ROLE: role framing text exists nowhere else."
     claude_dir = tmp_path / "role-claude-config"
-    snippet_dir = claude_dir / "plugins" / "coordinator-claude" / "coordinator" / "snippets"
+    snippet_dir = claude_dir / "plugins" / "agent-coordinator" / "coordinator" / "snippets"
     snippet_dir.mkdir(parents=True)
     (snippet_dir / "agent-role-dispatched.md").write_text(role_canary, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))

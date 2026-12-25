@@ -10,7 +10,7 @@ Resolution order, first non-empty wins:
     3. `<claude-home>/.claude/.coordinator-content-root`
     4. legacy registry key and legacy pointer files (compat fallback, below)
     5. the installed plugin root: `CLAUDE_PLUGIN_ROOT`, then
-       `<claude-config-dir>/plugins/coordinator-claude` -- no hand-set key needed
+       `<claude-config-dir>/plugins/agent-coordinator` -- no hand-set key needed
 
 Read-only; never raises. Returns "" when nothing resolves. The returned path is
 not validated beyond the rung-5 content probe.
@@ -77,7 +77,7 @@ def installed_plugin_root() -> str:
     if env_root and _has_content(Path(env_root)):
         return env_root
     try:
-        base = claude_config_dir() / "plugins" / "coordinator-claude"
+        base = claude_config_dir() / "plugins" / "agent-coordinator"
     except Exception:
         return ""
     for candidate in (base / "coordinator", base):

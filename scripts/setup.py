@@ -2276,7 +2276,7 @@ def report_content_root_stale() -> None:
 
 #: Registry keys naming the content SOURCE checkout, tried in order, when the
 #: sibling-dir default turns out to be a registered publish mirror.
-_PLUGIN_SOURCE_PATH_KEY = "plugin.mirrors.coordinator-claude.source_path"
+_PLUGIN_SOURCE_PATH_KEY = "plugin.mirrors.agent-coordinator.source_path"
 _CONTENT_SOURCE_REGISTRY_KEYS = (
     "engine.working_repos.content_root",
     _PLUGIN_SOURCE_PATH_KEY,
@@ -2639,7 +2639,7 @@ def check_coordinator_claude_dep(repo_root: Path, args: Args) -> None:
         print(file=sys.stderr)
         print("  Remedy: register the source checkout in the machine-local registry --", file=sys.stderr)
         print("    engine.working_repos.content_root (checked first), or", file=sys.stderr)
-        print("    plugin.mirrors.coordinator-claude.source_path (the mirror entry's source checkout).", file=sys.stderr)
+        print("    plugin.mirrors.agent-coordinator.source_path (the mirror entry's source checkout).", file=sys.stderr)
         print("  Or point --coordinator-root / $COORDINATOR_CLAUDE_ROOT at the actual working checkout", file=sys.stderr)
         print("  (an OSS source clone not registered under publish.mirrors.*.path, or a DoE-style", file=sys.stderr)
         print("  dev clone with the coordinator/ dev-clone markers -- see _looks_like_coordinator_claude_source).", file=sys.stderr)

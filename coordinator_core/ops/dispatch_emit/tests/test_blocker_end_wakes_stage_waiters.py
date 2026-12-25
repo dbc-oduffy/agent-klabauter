@@ -104,7 +104,7 @@ def _escrowed_waiter(monkeypatch: pytest.MonkeyPatch, stranded: bool) -> list:
 
     writes: list = []
     monkeypatch.setattr(run_token, "escrowed", lambda root, rid: "tok")
-    monkeypatch.setattr(run_token, "_run_held", lambda root, rid: False)
+    monkeypatch.setattr(run_token, "_start_barred", lambda root, rid: None)
     monkeypatch.setattr(run_token, "discard", lambda *a, **k: None)
     monkeypatch.setattr(warp_live, "minted_only_stranded", lambda root, rid, **k: stranded)
     monkeypatch.setattr(spool, "spool_ask", lambda *a, **k: writes.append(k.get("tool_use_id")))

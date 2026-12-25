@@ -652,6 +652,15 @@ def router_generation_problems(autolink, installed):
             "remedy: run unimatrix-autolink.py restart in a maintenance window"]
 
 
+def native_routing_problems(autolink, roster, installed) -> list:
+    """A problem line when the native engine's server routes a box that was not handed to it."""
+    if not autolink.router_lock_held(installed) or not autolink.native_server_routes(roster, installed):
+        return []
+    record, _ = _json_object(installed / "router" / "router.pid.json")
+    return [f"the native engine's server (pid {(record or {}).get('pid')}) routes this box in place of "
+            "unimatrix-peer-router.py, and it dials other addresses; remedy: run unimatrix-autolink.py restart"]
+
+
 def _router_list_reply(ctx, home) -> tuple:
     """`(reply, note)` for the router's `list` op: `ctx["router_list"]()` when injected, else a live read only while a router holds this box's lease; reply is None with the reason in `note` when it cannot be read."""
     fetch = ctx.get("router_list")
@@ -908,6 +917,7 @@ def diagnose(ctx) -> tuple:
         probs.extend(relay_session_problems((ctx["relay_ps"] or sessions.ps_snapshot)(), roster.pid_alive, sessions,
                                             script_dir=installed if installed.is_dir() else HERE))
     probs.extend(router_generation_problems(al, home / "unimatrix"))
+    probs.extend(native_routing_problems(al, roster, home / "unimatrix"))
     probs.extend(interpreter_split_problems(ctx))
     probs.extend(python_pin_problems(ctx))
     probs.extend(agy_sidecar_problems(ctx))

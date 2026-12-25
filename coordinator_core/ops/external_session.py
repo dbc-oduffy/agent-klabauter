@@ -3,6 +3,8 @@
 The caller supplies everything process-local: its environment and its own pid. The engine's
 environment and process ancestry describe the server, never the Codex host.
 """
+from pathlib import Path
+
 from coordinator_core.ipc import register_op, CallerFacingValidationError
 
 EVENTS = ("SessionStart", "SessionEnd", "SubagentStart", "UserPromptSubmit", "PostToolUse",
@@ -35,16 +37,16 @@ def _observed_launch(caller_pid: int) -> dict:
 def _record_patch_edits(payload: dict) -> list:
     """Record each file of a successful apply_patch call as this session's edit; returns failure notices."""
     import asyncio
-    from coordinator_core.git.repo_root import show_toplevel
-    from coordinator_core.hooks.track_touched_files import _handler
+    from coordinator_core.hooks.track_touched_files import record_patched_file
     from coordinator_core.host_hooks.codex_tools import patch_targets
+    from coordinator_core.warm.fail_open_friction import find_repo_root
 
     async def record() -> None:
         # trap: this op has scope "none", so dispatch hands it no repo_root and the recorder drops a touch without one.
         cwd = str(payload.get("cwd") or "")
-        root = show_toplevel(cwd) or cwd
-        for path in patch_targets(payload):
-            await _handler({**payload, "tool_name": "Edit", "file_path": path}, repo_root=root)
+        root = str(find_repo_root(Path(cwd).resolve()) or cwd) if cwd else cwd
+        for path in patch_targets(payload) if payload.get("session_id") else ():
+            await record_patched_file(str(payload.get("session_id") or ""), str(payload.get("agent_id") or ""), path, root)
 
     try:
         asyncio.run(record())

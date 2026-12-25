@@ -11,6 +11,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
     segments_from_tokens_with_pipe_flag as _bt_segments_from_tokens_with_pipe_flag,
     token_matches_binary as _bt_token_matches_binary,
 )
+from coordinator_core.bash_guards._dialect import Dialect, dialect_from_tool_name
 from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
     _shell_c_unwrap_payloads,
@@ -86,6 +87,8 @@ def check_find_exec_rewrite(
 
 
 _BARE_PY_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+#: PowerShell text that arrives under the `Bash` name (a host that names every shell so).
+_PS_ASSIGN_RE = re.compile(r"\$[A-Za-z_][\w:]*=")
 _BARE_PY_KEYWORDS = frozenset(("!", "if", "then", "elif", "else", "while", "until", "do", "time"))
 _BARE_PY_WORD_STOPS = " \t\r\n|&;<>()"
 
@@ -116,20 +119,64 @@ def _bare_py_word_end(cmd: str, i: int) -> int:
     return min(j, n)
 
 
+def _bare_py_past_paren(cmd: str, i: int) -> int:
+    """Index after the unquoted `)` that closes the list opened just before ``i``, or the end."""
+    n, depth = len(cmd), 1
+    while i < n and depth:
+        c = cmd[i]
+        if c in "()":
+            depth += 1 if c == "(" else -1
+        if c in _BARE_PY_WORD_STOPS:
+            i += 1
+        else:
+            i = max(_bare_py_word_end(cmd, i), i + 1)
+    return i
+
+
+def _bare_py_past_pattern(cmd: str, i: int) -> int:
+    """Index after a `case` pattern and its `)`; after `esac`, when no further pattern follows."""
+    n = len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == ")":
+            return i + 1
+        if c in _BARE_PY_WORD_STOPS:
+            i += 1
+            continue
+        end = max(_bare_py_word_end(cmd, i), i + 1)
+        if cmd[i:end] == "esac":
+            return end
+        i = end
+    return n
+
+
 def _bare_py_insert_points(cmd: str) -> List[int]:
     """Offsets of every command word that is a bare ``*.py`` path (no
     interpreter ahead of it). Text scan only: a heredoc command is declined
-    whole, since a body line is not a command."""
+    whole, since a body line is not a command. Array elements (`a=(x.py)`) and
+    `case` patterns (`x.py)`) are words, not commands."""
     if "<<" in cmd:
         return []
     n = len(cmd)
     points: List[int] = []
     cmd_pos = True
     skip_word = False
+    awaits_in = False
+    cases = 0
     i = 0
     while i < n:
         c = cmd[i]
-        if c in " \t\r":
+        if cases and c == ";" and cmd[i + 1 : i + 2] in (";", "&"):
+            i = _bare_py_past_pattern(cmd, i + 2 + (cmd[i + 2 : i + 3] == "&"))
+            if cmd[i - 1 : i] != ")":
+                cases -= 1
+                cmd_pos = False
+            else:
+                cmd_pos = True
+        elif c == "(" and i and cmd[i - 1] in "=@":
+            i = _bare_py_past_paren(cmd, i + 1)
+            cmd_pos = False
+        elif c in " \t\r":
             i += 1
         elif c == "\\" and i + 1 < n and cmd[i + 1] == "\n":
             i += 2
@@ -154,8 +201,17 @@ def _bare_py_insert_points(cmd: str) -> List[int]:
             word = cmd[i:end]
             if skip_word:
                 skip_word = False
+            elif awaits_in and word == "in":
+                awaits_in = False
+                cases += 1
+                end = _bare_py_past_pattern(cmd, end)
+                cmd_pos = True
+            elif cmd_pos and word == "case":
+                awaits_in, cmd_pos = True, False
             elif cmd_pos:
-                if _BARE_PY_ENV_ASSIGN_RE.match(word) or word in _BARE_PY_KEYWORDS or word == "{":
+                if _PS_ASSIGN_RE.match(word):
+                    cmd_pos = False
+                elif _BARE_PY_ENV_ASSIGN_RE.match(word) or word in _BARE_PY_KEYWORDS or word == "{":
                     pass
                 else:
                     cmd_pos = False
@@ -173,7 +229,11 @@ def _bare_py_command_word_rewrite(
     makes bash take the ENOEXEC fallback and read the Python as shell text,
     which under the Claude bash wrapper re-invokes itself without bound.
     Advisory-only (allow + updatedInput), spawns nothing, never denies; a
-    segment already led by an interpreter or wrapper word is left alone."""
+    segment already led by an interpreter or wrapper word is left alone, and so
+    is all PowerShell text: no ENOEXEC fallback there, and a leading `'x.py'` or
+    `$s='x.py'` is a value."""
+    if dialect_from_tool_name((payload or {}).get("tool_name")) is Dialect.POWERSHELL:
+        return None
     points = _bare_py_insert_points(cmd)
     if not points:
         return None

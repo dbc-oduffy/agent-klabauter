@@ -237,7 +237,7 @@ def _mp_repo_root_from_plugin_root_candidate(candidate: str, *, allow_unchanged_
 
 
 def _mp_flat_layout_probe_rung() -> str:
-    """Codename-free rung: the flat `~/.claude/plugins/coordinator-claude`
+    """Codename-free rung: the flat `~/.claude/plugins/agent-coordinator`
     marketplace-clone layout, gated on the `.claude-plugin/plugin.json`
     marker (same marker `resolve_coordinator_clone.py::_resolve_source_mode`
     gates its OSS-install check on). Implemented inline rather than importing
@@ -260,7 +260,7 @@ def _mp_flat_layout_probe_rung() -> str:
     _home = _mlir_claude_home()
     if not _home:
         return ""
-    _candidate = os.path.join(_home, "plugins", "coordinator-claude")
+    _candidate = os.path.join(_home, "plugins", "agent-coordinator")
     _marker = os.path.join(_candidate, ".claude-plugin", "plugin.json")
     return _candidate if os.path.isfile(_marker) else ""
 
@@ -313,7 +313,7 @@ def _mp_marketplace_cache_rung() -> str:
 
 def _mp_live_path_rung() -> str:
     """The plugin mirror's live path, read in-process; the CLI spawn runs only under an explicit MACHINE_LOCAL_IMPL."""
-    _key = "plugin.mirrors.coordinator-claude.live_path"
+    _key = "plugin.mirrors.agent-coordinator.live_path"
     if (os.environ.get(_REGISTRY_MACHINE_LOCAL_IMPL_ENV) or "").strip():
         return _registry_machine_local_get(_key) or ""
     return _mlir_registry_get(_key) or ""
@@ -607,7 +607,7 @@ def content_root() -> str:
       5.  Claude Code's real marketplace-cache install location — see
           _mp_marketplace_cache_rung() (Review: staff-eng BLOCKER-1).
           Resolves to the repo root directly, same contract as rung 6.
-      6.  Flat `~/.claude/plugins/coordinator-claude` marketplace-clone layout
+      6.  Flat `~/.claude/plugins/agent-coordinator` marketplace-clone layout
           — see _mp_flat_layout_probe_rung(). resolve_coordinator_clone.py
           treats this same path as the repo/clone root directly (its
           resolve_clone_root() rung 4), so it is used as-is here too. Gated
@@ -624,7 +624,7 @@ def content_root() -> str:
           routinely a DIFFERENT plugin than coordinator; passing it through
           unchanged let an unrelated repo win over an explicit correct
           override). Also gated on `<cand>/state` being a directory.
-      8.  machine-local `plugin.mirrors.coordinator-claude.live_path` —
+      8.  machine-local `plugin.mirrors.agent-coordinator.live_path` —
           This is the SAME class of value as
           CLAUDE_PLUGIN_ROOT (a content root in the private/dev layout,
           `<repo_root>/coordinator`) and is now routed through the same
@@ -681,7 +681,7 @@ def content_root() -> str:
         if _dr_normalized and os.path.isdir(_dr_normalized) and os.path.isdir(os.path.join(_dr_normalized, "state")):
             return _dr_normalized
 
-    _dr_live_path = _registry_machine_local_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    _dr_live_path = _registry_machine_local_get("plugin.mirrors.agent-coordinator.live_path") or ""
     if _dr_live_path:
         _dr_live_normalized = _mp_repo_root_from_plugin_root_candidate(_dr_live_path, allow_unchanged_fallback=False)
         if (

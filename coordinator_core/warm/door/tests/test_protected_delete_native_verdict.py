@@ -65,7 +65,7 @@ _OTHER_REPO = [
 #: Same place; the guard's repository-root leg does not read these as a removal of `{repo}`, so nothing here may refuse.
 _ENGINE_ALLOWS = [
     "if [ -d {repo} ]; then rm -rf {repo}; fi", "for i in 1; do rm -rf {repo}; done", "echo | xargs rm -rf {repo}",
-    "ls | xargs -n 1 rm -rf {repo}", "builtin rm -rf {repo}", "doas rm -rf {repo}", "cd sub && cd .. && rm -rf ../{name}",
+    "ls build | xargs -n 1 rm -rf {repo}", "builtin rm -rf {repo}", "doas rm -rf {repo}", "cd sub && cd .. && rm -rf ../{name}",
     "ls; Remove-Item -Recurse -Force {repo} & wait", "test -d x && $x = 1; Remove-Item -Recurse {repo}",
     "if Get-Item x | Remove-Item -Recurse {repo}; then ls; fi", "case x in x) bash -c 'rm -rf {repo}';; esac",
 ]
@@ -78,12 +78,12 @@ _ALLOW = [
     (B, "rm -rf build"), (B, "rm -rf node_modules"), (B, "rm -rf ./some-folder/cache"),
     (B, "rm -rf ~/some-ordinary-folder"), (B, "rm -rf {home}/some-ordinary-folder/*"), (B, "rm -f ~/some-file.txt"),
     (B, "rm -f ./some-file.txt"), (B, "rm -rf /tmp/some-scratch-folder"), (B, "cd some-folder && rm -rf ./*"),
-    (B, 'rm -rf "$DIR"/*'), (B, "rm -rf $DIR"), (B, 'rm -rf "$TMPDIR/x"'), (B, "rm -rf -- some-folder"),
+    (B, 'DIR=build; rm -rf "$DIR"/*'), (B, "DIR=build; rm -rf $DIR"), (B, 'rm -rf "$TMPDIR/x"'), (B, "rm -rf -- some-folder"),
     (B, "echo 'rm -rf /'"), (B, "echo hi # ; rm -rf /"), (B, 'git commit -m "rm -rf /"'), (B, "rm {home}"),
     (B, "(cd / && ls); rm -rf some-folder"), (B, "grep -r / ."), (B, "ls -R ~"), (B, "rm -rf {repo}/some-folder"),
     (P, "Remove-Item -Recurse -Force .\\build"), (P, "Remove-Item $HOME\\some-file.txt"),
     (P, "Remove-Item -Recurse -Force $env:TEMP\\some-scratch-folder"), (P, "rd /s /q build"),
-    (P, "Remove-Item -Recurse -Force $dir"), (P, "Remove-Item -Recurse -Force ~ -WhatIf"),
+    (P, "$dir='build'; Remove-Item -Recurse -Force $dir"), (P, "Remove-Item -Recurse -Force ~ -WhatIf"),
     (P, "Remove-Item -Recurse:$false ~"), (P, "Remove-Item -Recurse ~\\* -Include *.tmp"),
     (P, "Get-ChildItem -Recurse ~"), (P, "Write-Output 'Remove-Item -Recurse ~'"),
     (P, "Remove-Item -Recurse some-folder,other-folder"),
@@ -105,7 +105,11 @@ _REFUSE += [
     (B, "cd /Volumes/X && rm -rf ./*"), (B, "cd /Volumes && rm -rf X"),
 ]
 _ALLOW += [(B, f"rm -rf {name}/{rest}") for name in _SETTINGS_NAMES
-           for rest in ("state/some/deep/folder", "cache/old", "cache/old/", "cache/old/*", "scratch/run-1")]
+           for rest in ("cache/old", "cache/old/", "cache/old/*", "scratch/run-1")]
+_ALLOW += [(B, f"rm -rf {name}/state/some/deep/folder") for name in _SETTINGS_NAMES[1:]]
+_PYTHON_ROOTS = [(B, "rm -rf {settings}/state/some/deep/folder")]
+_PYTHON_ROOTS += [(B, "find {settings}/state/old -delete"), (B, "rm -rf ~/.ssh/keys"),
+                  (P, "Remove-Item -Recurse ~/.claude/projects/chat"), (B, "rm -rf ~/.claude/tasks/*")]
 _ALLOW += [
     (B, "rm -rf ~/.agent-coordinator-settings-old/x"), (B, "rm -rf ~/.coordinator-claude-settings.retired-1"),
     (B, "rm -f ~/.agent-coordinator-settings/some.lock"), (B, "ls ~/.agent-coordinator-settings/state"),
@@ -154,7 +158,7 @@ _FIND_ALLOW = [
     "find build -delete", "find .  -name '*.pyc' -delete", "find {repo} -name '*.pyc' -delete", "find -name '*.pyc' -delete",
     "find . -type d -name __pycache__ -exec rm -rf {{}} +", "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete",
     "find . -name node_modules -prune -exec rm -rf {{}} +", "find . -path './build/*' -delete", "find . -regex '.*\\.pyc$' -delete",
-    "find . -iname '*.TMP' -print0 | xargs -0 rm -f", "find . ! -path './.git/*' -name '*.bak' -delete", "find {settings}/state/old -delete",
+    "find . -iname '*.TMP' -print0 | xargs -0 rm -f", "find . ! -path './.git/*' -name '*.bak' -delete",
     "find {settings}/state -name '*.log' -delete", "cd build && find . -delete", "find ~/some-folder -delete", "find /tmp/some-folder -delete",
     "find . -type d -empty -delete", "find {repo} -empty -type d -delete", "find . -mindepth 1 -type d -empty -exec rmdir {{}} +",
     "find . \\( -type d -empty -o -name '*.pyc' \\) -delete", "find . -type d -empty -print0 | xargs -0 rmdir",
@@ -640,6 +644,37 @@ def test_a_target_on_a_network_or_unknown_drive_is_never_looked_up(places, monke
 @pytest.mark.parametrize("tool,command", _KNOWN_GAPS)
 def test_a_known_gap_is_still_an_engine_refusal(places, tool, command):
     assert _engine_denies(_payload(tool, command, places))
+
+
+@pytest.mark.parametrize("tool,command", _PYTHON_ROOTS)
+def test_python_protects_builtin_roots_beyond_the_native_table(places, tool, command):
+    payload = _payload(tool, command, places)
+    assert protected_rm_target.native_refusal(payload)
+    assert _engine_denies(payload)
+
+
+def test_the_door_forwards_an_indirect_target_to_the_python_guard(door, places, tmp_path, monkeypatch):
+    # The launcher need not interpret variables. Prove the question reaches the guard with its original text.
+    monkeypatch.delenv("DIR", raising=False)
+    helper = f"""
+import json, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parents[4])!r})
+from coordinator_core.protected_rm_target import native_refusal
+question = json.load(sys.stdin)
+reason = native_refusal(question)
+print(json.dumps({{"hookSpecificOutput": {{"permissionDecision": "deny" if reason else "allow",
+                                          "permissionDecisionReason": "Python: " + str(reason)}}}}))
+"""
+    harness = _Harness(door, tmp_path, helper, monkeypatch)
+    try:
+        for tool, command in ((B, 'rm -rf "$DIR"/*'), (B, "rm -rf $DIR"), (P, "Remove-Item -Recurse -Force $dir"),
+                              (B, "ls | xargs rm -rf"), (P, "Get-Item ~ | Remove-Item -Recurse")):
+            payload = _payload(tool, command, places)
+            reason = protected_rm_target.native_refusal(payload)
+            assert reason and _engine_denies(payload)
+            assert _reason(_run_door(harness._exe, harness.root, payload)) == "Python: " + reason
+    finally:
+        harness.close()
 
 
 def test_the_door_agrees_with_the_fallback_on_the_whole_table_with_no_engine(door, places, tmp_path, monkeypatch):

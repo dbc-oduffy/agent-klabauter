@@ -271,6 +271,9 @@ def test_unidentified_em_has_no_queue_acceptance_or_launch(box, em):
     assert header["reason"] == "identity-unresolved" and not header.get("queued")
     box.tick()
     assert box.emits == 0 and box.fires == []
+    drain.run(str(box.root))
+    header, _ = record.read_entry(record.entry_path(str(box.root), result["spool_id"]))
+    assert not header.get("attempts"), "an entry no attempt can mint is not tried again and again"
 
 
 @pytest.mark.parametrize("backend", ["codex", "claude"])

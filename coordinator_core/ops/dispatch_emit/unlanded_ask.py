@@ -48,6 +48,7 @@ Negative-spec:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -60,7 +61,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.run import run_git
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, run_hold
+from coordinator_core.ops.dispatch_emit import auto_resume_gate, halt_pauses, halted_run, run_hold
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
 from coordinator_core.warm import idle_watch
@@ -125,7 +126,7 @@ TICK_CPU_BUDGET_S = 0.2
 REGISTRY_TTL_S = 90.0
 
 #: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
-_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped"})
+_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped", "resumed-once", "plan-moved-since-halt", "sizing-done-by-another-run"})
 
 #: Notice cause of a hand-landed halted run whose plan is not shown complete: neither closed nor refired by the engine.
 LANDED_ROWS_UNCLEAR_CAUSE = "landed-rows-unclear"
@@ -136,6 +137,10 @@ DIVERGED_REF_CAUSE = "diverged-ref"
 #: invariant: a held run is never settled, since a cleared hold makes it eligible again.
 HELD = "held"
 
+#: The one list of runs from before the switch-on: `{rows, sent: {owner: epoch}, tried, open}`.
+_BACKLOG_FILE = "auto-resume-backlog.json"
+_backlog_done: set = set()
+
 #: invariant: an unreadable `held.json` is never settled and never absent: the run keeps eligibility, launches
 #: nothing, and the next sweep re-reads it.
 HOLD_UNREADABLE = "hold-unreadable"
@@ -145,6 +150,9 @@ SILENT_REFIRE_CAUSE = "refire-silent"
 WITHDRAWN_REFIRE_CAUSE = "refire-withdrawn"
 RESTART_CAPPED_CAUSE = "restart-capped"
 SAME_HALT_REFIRE_CAP = 3
+RESUMED_ONCE_CAUSE = "resumed-once"
+#: Causes whose owner gets one notice and no reminder.
+_TOLD_ONCE = (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE, RESUMED_ONCE_CAUSE, *auto_resume_gate.OWNER_TEXT)
 
 #: Seconds a queued refire may go without a successor run before it is reported.
 SUCCESSOR_DEADLINE_S = 3600.0
@@ -191,6 +199,7 @@ def reset() -> None:
     _entry_cache.clear()
     _refire_entries.clear()
     _landed_cache.clear()
+    _backlog_done.clear()
     _sizing_landed_cache.clear()
     _close_refused.clear()
     new_landed_window()
@@ -1740,13 +1749,13 @@ def _limit_reset_at(main: Path, run_id: str) -> Optional[float]:
 
 
 def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict) -> int:
-    """Consecutive runs of the sizing (this one included) that halted for the same reason, digits ignored. Halts on
+    """Consecutive runs of the sizing (this one included) that halted for the same reason, numbers and ids ignored. Halts on
     red or unrun tests all count as one reason: the kind and the test names vary from run to run."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
 
     kind = summary.get("hk")
     retest = CAUSE_CLEARED.get(kind) == "retest-green"
-    signature = "retest-green" if retest else re.sub(r"\d+", "#", f"{kind}|{summary.get('hr')}")[:240]
+    signature = "retest-green" if retest else re.sub(r"\b[0-9a-f]{6,}\b|\d+", "#", f"{kind}|{summary.get('hr')}")[:240]
     streak = sstate.get("halt_streak")
     if not isinstance(streak, dict) or streak.get("sig") != signature:
         streak = {"sig": signature, "count": 1, "run": run_id}
@@ -1776,12 +1785,31 @@ def _report_restart_capped(
                         (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
 
 
+def _launched_and_halted_again(root: Path, run_id: str, summary: dict, queued_at: float) -> bool:
+    """True when the resume queued at `queued_at` really launched `run_id` (a bound line of its refire log) and the run's
+    halt marker was written after that launch."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    launched = halt_resume_record._latest_logged_launcher(record_dir(root, run_id)) or {}
+    at = launched.get("launched_at")
+    return isinstance(at, (int, float)) and queued_at <= at < float(summary.get("hat") or 0.0)
+
+
 def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, summary: dict, now: float) -> None:
     """Notice, once per attempt, a refire queued for `run_id` that has produced no successor run `SUCCESSOR_DEADLINE_S`
     after it was queued: the run is still the newest of its sizing, so no successor fire id exists."""
     published = sstate.get("published")
     queued_at = float(sstate.get("last_refire_at") or 0.0)
     if not (isinstance(published, list) and published and published[0] == run_id and queued_at):
+        return
+    if _launched_and_halted_again(repo.root, run_id, summary, queued_at):
+        line = (
+            f"ask {stem} run {run_id} halted again after the engine resumed it once, so the engine does not "
+            "resume it a second time. Instead: fix the cause, then resume it."
+        )
+        _enqueue_notice(repo, f"{stem}|{run_id}|{RESUMED_ONCE_CAUSE}", stem, run_id, RESUMED_ONCE_CAUSE,
+                        "unlanded_ask_resumed_once", line, summary)
         return
     attempt = int(sstate.get("attempts") or 0)
     withdrawn = halt_pauses.withdrawn_refire(repo.root, run_id, queued_at)
@@ -1823,6 +1851,119 @@ def _successor_live(repo: _Repo, main: Path, run_id: str, summary: dict, now: fl
     return False
 
 
+def sizing_overtaken(root: Path, run_id: str) -> Optional[str]:
+    """Another run of `run_id`'s sizing that landed or is live, else None. A run minted to resume `run_id` is not another.
+
+    Reads the scanned run summaries, then the stage record of each run of that sizing; spawns nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    main = main_worktree_root(Path(root))
+    known = _repos.get(str(main))
+    runs = dict(known.runs if known is not None else _read_json(main / STATE_DIR / _RUNS_FILE).get("runs") or {})
+    try:
+        sizing = (runs.get(run_id) or {}).get("sz") or _norm((halted_run._read(record_dir(main, run_id)) or {}).get("sizing_rel") or "")
+    except ValueError:
+        return None
+    if not sizing:
+        return None
+    name = Path(sizing).name
+    for rid, other in runs.items():
+        if rid == run_id or not other.get("sz") or Path(other["sz"]).name != name:
+            continue
+        if (_read_json(record_dir(main, rid) / "run.json")).get("resumed_from") == run_id:
+            continue
+        stage = (read_run_stage(main, rid) or {}).get("stage") or other.get("st")
+        if stage in _LANDED_STAGES or other.get("hs") == "landed":
+            return rid
+        if _ended_kind(other) is not None and (run_stage_live(main, rid) or run_owner_holds(main, rid)):
+            from coordinator_core.ask_spool.drain import own_unstarted_restart
+
+            if not own_unstarted_restart(main, rid, (run_id,)):
+                return rid
+    return None
+
+
+def _backlog_rows(repo: _Repo, main: Path, newest: dict) -> list:
+    """The halted runs of this box that stopped between `LISTED_SINCE` and the switch-on and still have work to do."""
+    rows = []
+    for run_id in newest.values():
+        summary = repo.runs[run_id]
+        if (
+            _ended_kind(summary) != "halted" or repo.settled.get(run_id) or not _own_halt(summary)
+            or float(summary.get("hat") or 0.0) < auto_resume_gate.LISTED_SINCE
+        ):
+            continue
+        stopped = auto_resume_gate.stopped_at(main, run_id)
+        if stopped is None or stopped < auto_resume_gate.LISTED_SINCE or not auto_resume_gate.too_old(main, run_id):
+            continue
+        sizing = summary.get("sz")
+        info = _sizing_info(main, sizing) if sizing else None
+        if (
+            info is None or info["status"] in _STOP_SIZINGS or not _ran_here(main, run_id) or _fresh_stop(main, run_id, summary)
+            or sizing_overtaken(main, run_id) or _refire_refused_as_landed(main, run_id)
+        ):
+            continue
+        rows.append({"run": run_id, "plan": info.get("plan") or "none", "stopped": stopped, "sizing": info["rel"],
+                     "owner": _submitter(repo, run_id)})
+    return sorted(rows, key=lambda row: -row["stopped"])
+
+
+def _backlog_text(main: Path, rows: list) -> str:
+    lines = [
+        f"{len(rows)} halted runs in {main} stopped before this box began to resume runs by itself; the engine starts none of "
+        "them. Runs that halt from now on resume by themselves. Resume: only what is still needed, with the call in its line."
+    ]
+    for row in rows:
+        when = datetime.fromtimestamp(row["stopped"], timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+        call = json.dumps({"sizing": row["sizing"]}, separators=(",", ":"))
+        lines.append(f"- {row['run']} | plan {row['plan']} | stopped {when} | coordinator-invoke engine_ask.submit '{call}'")
+    return "\n".join(lines)
+
+
+def _tell_backlog(repo: _Repo, main: Path, newest: dict, now: float) -> None:
+    """Send the runs from before the switch-on once: one list to each owner session that is live, and one per repo to the
+    Group EM for the owners that are gone. The list is fixed on disk before the first send; an undelivered part is tried
+    again after `REMIND_EVERY_S`."""
+    from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
+
+    path = repo.dir / _BACKLOG_FILE
+    if str(main) in _backlog_done or not auto_resume_gate.list_due(now):
+        return
+    held = _read_json(path)
+    if not isinstance(held.get("rows"), list):
+        held = {"rows": _backlog_rows(repo, main, newest), "sent": {}, "tried": 0.0}
+    elif now - float(held.get("tried") or 0.0) < REMIND_EVERY_S and held.get("open"):
+        return
+    sent = held["sent"]
+    gone = []
+    open_parts = 0
+    by_owner: dict = {}
+    for row in held["rows"]:
+        by_owner.setdefault(row.get("owner") or "", []).append(row)
+    held.update(tried=now, open=True)
+    atomic_write_bytes(path, json.dumps(held).encode("utf-8"), preserve_mode=False)
+    for owner, rows in by_owner.items():
+        if owner in sent:
+            continue
+        told = _wake(owner, {"line": _backlog_text(main, rows)}) if owner else False
+        if told:
+            sent[owner] = now
+        elif told is None:
+            open_parts += 1
+        else:
+            gone.extend(rows)
+    if gone:
+        if send_live_gem(main, _backlog_text(main, sorted(gone, key=lambda row: -row["stopped"]))):
+            sent.update({row.get("owner") or "": now for row in gone})
+        else:
+            open_parts += 1
+    held["open"] = bool(open_parts)
+    atomic_write_bytes(path, json.dumps(held).encode("utf-8"), preserve_mode=False)
+    if not open_parts:
+        _backlog_done.add(str(main))
+
+
 def _started_successor(root: Path, run_id: str, summary: dict) -> Optional[str]:
     """The warp run an `ask-*` run's own run-stage stamped as `warp_run`, when that run's run-stage `stage` is present
     and past `minted`; None for any other run, an absent or unsafe name, or a minted-only or unreadable successor."""
@@ -1858,7 +1999,7 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(
-        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE)),
+        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in _TOLD_ONCE),
         key=lambda kv: _last_reminder_check(kv[1]),
     )
     if due:
@@ -1966,6 +2107,10 @@ def _tick_body(root: Path, now: float) -> list:
     _settle_landed_stems(repo)
     newest, earlier = _group(repo)
 
+    try:
+        _tell_backlog(repo, main, newest, now)
+    except Exception:  # noqa: BLE001 -- a list that cannot go out never stops the tick
+        logging.getLogger(__name__).warning("auto-resume backlog list failed for %s", main, exc_info=True)
     cands = []
     for gkey, run_id in newest.items():
         summary = repo.runs[run_id]
@@ -2241,6 +2386,16 @@ def _tick_body(root: Path, now: float) -> list:
             continue
         if not _ran_here(main, run_id):
             continue
+        bar = auto_resume_gate.barred(main, run_id, witness)
+        if bar == auto_resume_gate.OLD_CAUSE:
+            continue
+        if bar:
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); {auto_resume_gate.OWNER_TEXT[bar]}. "
+                "Instead: resume it yourself, or close it."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|{bar}", stem, run_id, bar, "unlanded_ask_" + bar.replace("-", "_"), line, summary)
+            continue
         attempt = int(sstate.get("attempts") or 0) + 1
         witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,
                                "gates": sorted(set(required_gates))} if gate_cleared
@@ -2327,7 +2482,7 @@ def _note_settled(repo: _Repo, now: float, actions: list) -> None:
         if unsent:
             idle_watch.note_unknown()
             return
-        if cause in ("refired", RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE):
+        if cause == "refired" or cause in _TOLD_ONCE:
             continue
         if _due(entry, now):
             idle_watch.note_unknown()

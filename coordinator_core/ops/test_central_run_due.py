@@ -298,5 +298,5 @@ def test_content_root_pointer_rung_skips_a_bare_directory(tmp_path, monkeypatch)
     monkeypatch.setattr("coordinator_core.ops.central_run_due._registry_get", lambda key: None)
 
     assert _resolve_doe_content_root(claude_home) == os.path.join(
-        claude_home, "plugins", "coordinator-claude", "coordinator"
+        claude_home, "plugins", "agent-coordinator", "coordinator"
     )

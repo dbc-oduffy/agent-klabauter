@@ -65,7 +65,7 @@ def test_registered_warm_op_returns_path_and_rung(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("registry_answers, expected", [
-    (False, ["repos.content_root", "plugin.mirrors.coordinator-claude.live_path"]),
+    (False, ["repos.content_root", "plugin.mirrors.agent-coordinator.live_path"]),
     (True, []),
 ])
 def test_the_op_starts_machine_local_once_per_unresolved_key(
@@ -108,15 +108,15 @@ def test_the_op_starts_machine_local_once_per_unresolved_key(
 
 
 def _stale_cache_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """A box whose registry installs 0.1.13 under the coordinator-claude market, with a 0.1.10 cache and a live_path checkout."""
+    """A box whose registry installs 0.1.13 under the agent-coordinator market, with a 0.1.10 cache and a live_path checkout."""
     import json
 
     claude = tmp_path / "home" / ".claude"
-    cache = claude / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache = claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     roots = {"old": cache / "0.1.10", "new": cache / "0.1.13", "checkout": tmp_path / "checkout"}
     for root in roots.values():
         root.mkdir(parents=True)
-    registry = {"plugins": {"coordinator@coordinator-claude": [{"version": "0.1.13", "installPath": str(roots["new"])}]}}
+    registry = {"plugins": {"coordinator@agent-coordinator": [{"version": "0.1.13", "installPath": str(roots["new"])}]}}
     (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")

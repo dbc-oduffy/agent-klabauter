@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -22,7 +23,7 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 PLAIN_RUN = "ask-20261130T100000-000000"
-KINDS = ("pending_recovery", "minted_recovery", "plain_fire", "resume_launcher")
+KINDS = ("pending_recovery", "minted_recovery", "own_mint_recovery", "plain_fire", "resume_launcher")
 NOTICE_STATUSES = (notice.LANDED_NOT_REFIRED, "withdrawn")
 
 
@@ -104,6 +105,17 @@ def _build(kind: str, tmp_path: Path, mp: pytest.MonkeyPatch, *, declare: bool =
         base = _real_repo(root)
         _declare(root, replay.PREDECESSOR, base, "halted")
         return {"root": root, "run": replay.PREDECESSOR, "base": base, "fire": fx.fire, "evaluate": None,
+                "session": replay.OWNER_SESSION, "minted": lambda: 0, "fires": lambda: fx.fire.calls, "sid": fx.sid}
+    if kind == "own_mint_recovery":
+        root = replay.make_root(tmp_path / "repo", mp)
+        fx = replay.mint_entry(root, mp, witness_kind="run_landed")
+        base = _real_repo(root)
+        _declare(root, replay.RUN, base, "resumed")
+        path = record.entry_path(str(root), fx.sid, record.MINTED_SUFFIX)
+        header, payload = record.read_entry(path)
+        sealed = hashlib.sha256((record_dir(root, replay.RUN) / "halted.json").read_bytes()).hexdigest()
+        drain._rewrite(path, {**header, "recovery_resumed_sha256": sealed}, payload)
+        return {"root": root, "run": replay.RUN, "base": base, "fire": fx.fire, "evaluate": None,
                 "session": replay.OWNER_SESSION, "minted": lambda: 0, "fires": lambda: fx.fire.calls, "sid": fx.sid}
     root = tmp_path / "repo"
     root.mkdir()

@@ -1835,7 +1835,7 @@ def test_sibling_mirror_resolves_content_source_from_registry(setup_mod, monkeyp
     _add_source_evidence(source)
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"plugin.mirrors.coordinator-claude.source_path": str(source)},
+        {"plugin.mirrors.agent-coordinator.source_path": str(source)},
     )
     root, res = setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())
     assert root == source and root != mirror
@@ -1854,14 +1854,14 @@ def test_content_root_key_wins_over_source_path_and_mirror_is_never_chosen(setup
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(a),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == a
     # content_root naming the mirror itself is skipped; source_path is used instead
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(tmp_path / "X" / "agent-coordinator"),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
 
@@ -1872,7 +1872,7 @@ def test_sibling_mirror_without_registry_source_still_exits_90_naming_the_keys(s
         setup_mod.check_coordinator_claude_dep(repo, setup_mod.Args())
     assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
     err = capsys.readouterr().err
-    assert "plugin.mirrors.coordinator-claude.source_path" in err
+    assert "plugin.mirrors.agent-coordinator.source_path" in err
     assert "engine.working_repos.content_root" in err
     assert "--skip-dep-check" not in err
 
@@ -1885,7 +1885,7 @@ def test_dead_content_root_is_skipped_with_advisory_and_falls_through(setup_mod,
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(dead),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
     assert "engine.working_repos.content_root" in capsys.readouterr().err
@@ -4747,7 +4747,7 @@ def test_f20_evidence_collects_pointer_and_registry_keys(setup_mod, monkeypatch,
         monkeypatch,
         tmp_path,
         "[engine.working_repos]\ncontent_root = '/reg/content'\n"
-        "[plugin.mirrors.coordinator-claude]\nlive_path = '/reg/live'\n",
+        "[plugin.mirrors.agent-coordinator]\nlive_path = '/reg/live'\n",
         pointer="/ptr",
     )
     values = [v for v in setup_mod._doe_evidence_values() if v]
@@ -4949,7 +4949,7 @@ def test_plugin_root_source_path_resolves_to_clone_root(setup_mod, monkeypatch, 
     _add_source_evidence(plugin)
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"plugin.mirrors.coordinator-claude.source_path": str(plugin)},
+        {"plugin.mirrors.agent-coordinator.source_path": str(plugin)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == clone
 

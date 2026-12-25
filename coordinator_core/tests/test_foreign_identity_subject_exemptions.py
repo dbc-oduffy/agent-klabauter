@@ -86,11 +86,6 @@ _SUBJECT_SITES = [
     ("coordinator_core/state_root.py", "engine.source_root <path-to-live-agent-klabauter>"),
     ("coordinator_core/tracker_holder.py", "/path/to/agent-klabauter"),
     ("coordinator_core/trusted_root_guard.py", "python3 <agent-klabauter>/scripts/setup.py"),
-    ("coordinator_core/resolve_coordinator_clone.py", 'os.path.join(claude_home, "plugins", "coordinator-claude")'),
-    ("coordinator_core/resolve_coordinator_clone.py", "plugin.mirrors.coordinator-claude.live_path"),
-    # abs-path-ok: literal marker copied from the cited source file's own message text, not a
-    # path this test resolves or joins.
-    ("coordinator_core/resolve_coordinator_clone.py", "flat ~/.claude/plugins/coordinator-claude"),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo@{sha}"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo:{pair.artifact}"'),
 ]

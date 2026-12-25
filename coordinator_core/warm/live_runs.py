@@ -199,6 +199,39 @@ def _never_started(repo_root: Path, run_id: str) -> bool:
         return False
 
 
+def _rearmed_unlaunched(repo_root: Path, run_id: str, data: dict) -> bool:
+    """True when the run's newest activity is the engine's own re-arm and nothing launched it since.
+
+    trap: a re-arm stamps `staged`, `resumed_at` and `last_activity_at` before any launch, so a recovery
+    that is then voided or never fired reads as fresh work. Proof needs all of: no activity after
+    `resumed_at`, the runner grace passed, a parked `refire-pending.json` launch whose id is the engine's
+    recovery key and not a harness call, no live fire, no launch record since. Records only; any read
+    failure answers False."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    try:
+        resumed, active = _parse_ts(data.get("resumed_at")), _parse_ts(data.get("last_activity_at"))
+        if resumed is None or active is None or active > resumed:
+            return False
+        if time.time() - resumed.timestamp() <= warp_live.MINTED_RUNNER_GRACE_SECONDS:
+            return False
+        home = Path(record_homes.home_dir(str(repo_root), "warp")) / run_id
+        pending = warp_live._read_json(home / halt_resume_record.REFIRE_PENDING_FILE)
+        if not pending or not pending.get("tool_use_id") or warp_live._harness_call_id(pending) is not None:
+            return False
+        if warp_live._fire_hosts_run(Path(repo_root), run_id):
+            return False
+        session_id, script = data.get("session_id"), pending.get("script_path")
+        if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):
+            return False
+        return not warp_live._own_launch_ids(
+            session_id, script, warp_live._launch_dirs(None), None, resumed.timestamp()
+        )
+    except Exception:  # noqa: BLE001 - an unreadable record is unknown, never unlaunched
+        return False
+
+
 def _record_terminal(repo_root: Path, run_id: str, stage: str) -> bool:
     """True when the run dir shows the run ended or never started, whatever `run-stage.json` reads.
 
@@ -559,7 +592,7 @@ def find_session_driven_runs(
                 stage = data.get("stage") if data else None
                 if not isinstance(stage, str) or not stage or stage in _TERMINAL_STAGES:
                     continue
-                if _record_terminal(Path(root), run_id, stage):
+                if _record_terminal(Path(root), run_id, stage) or _rearmed_unlaunched(Path(root), run_id, data):
                     continue
                 if warp_starts is None:
                     warp_starts = {}

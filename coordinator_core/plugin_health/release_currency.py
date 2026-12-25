@@ -3,7 +3,7 @@ coordinator_core.plugin_health.release_currency — native release-currency prob
 
 Purpose: resolve the installed coordinator plugin version (via `version.txt`'s 40-hex
 SHA, or a git-worktree behind-count fallback when no `version.txt` is present) and
-compare it against the latest published `v*` git tag for the given owner/repo.
+compare it against the latest published `agent-coordinator-v*` git tag for the given owner/repo.
 Classifies the result as `current` / `behind <from> <to>` / `behind-clone <n> <ref>` /
 `differs <to>` / `offline` / `source_is_live`. Advisory-only: every expected failure
 mode (git absent, subprocess timeout, network unreachable) degrades to a status
@@ -38,6 +38,7 @@ Negative-spec:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -45,6 +46,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from coordinator_core._settings_home import machine_local_dir
+from coordinator_core.machine_resolver import expand_keyref, registry_get
 
 # Two named bounds, not eight literals — the shape hitlist G7 prescribes, kept
 # module-local until `coordinator_core/git/run.py` lands and both can migrate
@@ -66,7 +68,10 @@ _REMOTE_FETCH_TIMEOUT_SECS: float = 5.0
 
 _TAG_ALLOWLIST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+-]{0,127}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-_TAG_REF_RE = re.compile(r"refs/tags/(v[^^]*)$")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+")
+#: One published repo, one tag series; a bare `v*` tag there is not a plugin release.
+_TAG_PREFIX = "agent-coordinator-v"
+_TAG_REF_RE = re.compile(rf"refs/tags/({_TAG_PREFIX}[^^]*)$")
 
 
 def _load_tomllib():
@@ -81,7 +86,7 @@ def _load_tomllib():
 
 
 def _registry_live_path() -> str:
-    """Read `plugin.mirrors.coordinator-claude.live_path` from the machine-local
+    """Read `plugin.mirrors.agent-coordinator.live_path` from the machine-local
     registry TOMLs under settings-home, per-key precedence: registry.local.toml
     wins, registry.toml fills the gap when the local file is absent or does not
     declare the key (matches `machine_resolver.registry_get` — the `.local`-only
@@ -91,7 +96,7 @@ def _registry_live_path() -> str:
     Supports both the nested-table and flat dotted-key write forms."""
     ml = machine_local_dir()
     for fname in ("registry.local.toml", "registry.toml"):
-        live = _live_path_from_file(ml / fname)
+        live = expand_keyref(_live_path_from_file(ml / fname), registry_get)
         if live:
             return live
     return ""
@@ -123,12 +128,12 @@ def _live_path_from_file(reg: Path) -> str:
             data = tomllib.loads(raw.replace("\\", "\\\\"))
         except Exception:  # noqa: BLE001 — still unparsable, silent-degrade
             return ""
-    nested = data.get("plugin", {}).get("mirrors", {}).get("coordinator-claude", {})
+    nested = data.get("plugin", {}).get("mirrors", {}).get("agent-coordinator", {})
     if isinstance(nested, dict):
         live = nested.get("live_path", "")
         if live:
             return str(live)
-    val = data.get("plugin.mirrors.coordinator-claude.live_path", "")
+    val = data.get("plugin.mirrors.agent-coordinator.live_path", "")
     return str(val) if val else ""
 
 
@@ -179,6 +184,30 @@ def _resolve_version_txt(install_root_str: str) -> Optional[str]:
     return sha if _SHA_RE.match(sha) else None
 
 
+def _installed_version_tag(install_root_str: str) -> Optional[str]:
+    """The release tag naming the version in an install's own `plugin.json`, or None. A marketplace cache copy has
+    neither `version.txt` nor a `.git`, so its version is the only thing that says how old it is."""
+    try:
+        manifest = json.loads(Path(f"{install_root_str}/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return f"{_TAG_PREFIX}{version}" if isinstance(version, str) and _VERSION_RE.match(version) else None
+
+
+def _in_plugin_cache(install_root_str: str) -> bool:
+    return "/plugins/cache/" in install_root_str.replace("\\", "/")
+
+
+def _classify_by_version(local_tag: str, owner_repo: str, force_offline: bool) -> str:
+    latest_tag = _fetch_latest_release_tag(owner_repo, force_offline)
+    if latest_tag is None or not _TAG_ALLOWLIST_RE.match(latest_tag):
+        return "offline"
+    if local_tag != latest_tag and _select_highest_tag([local_tag, latest_tag]) == latest_tag:
+        return f"behind {local_tag} {latest_tag}"
+    return "current"
+
+
 def _awk_num(s: str) -> int:
     """Mirrors awk's string-to-number coercion (`a[i]+0`): parse a leading
     optionally-signed integer prefix, else 0."""
@@ -187,7 +216,7 @@ def _awk_num(s: str) -> int:
 
 
 def _select_highest_tag(tags) -> Optional[str]:
-    """Highest `v*` tag by zero-padded numeric major.minor.patch compare, lexical
+    """Highest `agent-coordinator-v*` tag by zero-padded numeric major.minor.patch compare, lexical
     tiebreak — mirrors the bash `awk '{split(...,a,/[.+-]/); printf "%010d..."}
     | sort | tail -1'` pipeline. Prerelease/build suffixes are stripped by the split
     and never consulted for ordering (the Staff Engineer F4 — do not use PEP440 semantics)."""
@@ -199,7 +228,7 @@ def _select_highest_tag(tags) -> Optional[str]:
         return None
 
     def key(tag: str):
-        t = tag[1:] if tag.startswith("v") else tag
+        t = tag.removeprefix(_TAG_PREFIX)
         parts = re.split(r"[.+-]", t)
 
         def num(i: int) -> int:
@@ -214,7 +243,7 @@ def _fetch_latest_release_tag(owner_repo: str, force_offline: bool) -> Optional[
     if force_offline:
         return None
     repo_url = f"https://github.com/{owner_repo}.git"
-    proc = _run(["git", "ls-remote", "--tags", repo_url, "refs/tags/v*"], timeout=_REMOTE_GIT_TIMEOUT_SECS)
+    proc = _run(["git", "ls-remote", "--tags", repo_url, f"refs/tags/{_TAG_PREFIX}*"], timeout=_REMOTE_GIT_TIMEOUT_SECS)
     if proc is None or proc.returncode != 0 or not (proc.stdout or "").strip():
         return None
     tags = []
@@ -357,6 +386,10 @@ def release_currency_probe(
         if live_path and live_path.rstrip("/") == root_str.rstrip("/"):
             return "source_is_live"
 
+        local_tag = _installed_version_tag(root_str)
+        if local_tag and _in_plugin_cache(root_str):
+            return _classify_by_version(local_tag, owner_repo, force_offline)
+
         is_worktree = _run(
             ["git", "-C", root_str, "rev-parse", "--is-inside-work-tree"], timeout=_LOCAL_GIT_TIMEOUT_SECS
         )
@@ -367,7 +400,9 @@ def release_currency_probe(
             count, ref = behind
             return f"behind-clone {count} {ref}" if count > 0 else "current"
 
-        # Not a git work-tree and no version.txt — genuinely no managed install.
+        if local_tag:
+            return _classify_by_version(local_tag, owner_repo, force_offline)
+        # Not a git work-tree, no version.txt and no plugin manifest — genuinely no managed install.
         return "source_is_live"
 
     # 3. Fetch latest published release tag.

@@ -1254,7 +1254,7 @@ def probe_p19(lib_dir: Optional[Path], coordinator_root: Optional[Path]) -> List
         return _absent
 
     root = str(coordinator_root) if coordinator_root else ""
-    plugin, repo = "coordinator", "dbc-oduffy/coordinator-claude"
+    plugin, repo = "coordinator", "dbc-oduffy/agent-coordinator"
     try:
         # Deferred import: an ImportError here (e.g. a corrupted/partial install)
         # maps to the existing _absent ProbeNote — the native "logic unavailable"

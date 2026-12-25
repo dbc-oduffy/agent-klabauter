@@ -136,7 +136,7 @@ def test_shim_body_missing_interpreter_and_missing_script_read_the_same_shape() 
 # rungs, and losing either must still be caught.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_BODY_SHAPE_CHECKSUM = "c1e52b32419854d7e7c4f58f21a78c3c2bf90e6d5b1f50c46c837b4a3b5aa5e3"
+_EXPECTED_BODY_SHAPE_CHECKSUM = "41d7505bd01d3f1ac1b424a6c6c35d5cfb07ecfddbd9196213a0dd154033f606"
 
 _BAKED_PY_PLACEHOLDER = "<BAKED-INTERPRETER>"
 
@@ -1210,7 +1210,7 @@ def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monk
     monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
-    cbin = home / ".claude/plugins/cache/coordinator-claude/coordinator/4.3.0/bin"
+    cbin = home / ".claude/plugins/cache/agent-coordinator/coordinator/4.3.0/bin"
     cbin.mkdir(parents=True)
     (cbin / "coordinator-prepare-commit-msg").write_text(
         "#!/usr/bin/env python3\nprint('cache-ran')\n", encoding="utf-8"
@@ -1239,7 +1239,7 @@ def test_shim_exits_zero_when_no_root_resolves(tmp_path: Path, monkeypatch: pyte
 
 
 def _plant_cache_script(home, name):
-    cbin = home / ".claude/plugins/cache/coordinator-claude/coordinator/4.3.0/bin"
+    cbin = home / ".claude/plugins/cache/agent-coordinator/coordinator/4.3.0/bin"
     cbin.mkdir(parents=True)
     (cbin / name).write_text("#!/usr/bin/env python3\nprint('cache-ran')\n", encoding="utf-8")
     return cbin / name

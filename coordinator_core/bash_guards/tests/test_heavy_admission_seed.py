@@ -102,6 +102,14 @@ def test_real_writer_preserves_overrides_and_reads_back_above_tables(registry, m
     assert seed.seed_if_absent() == {}
 
 
+def test_a_registry_with_windows_line_ends_is_seeded(registry) -> None:
+    from coordinator_core import machine_resolver as mr
+
+    registry.write_bytes(b'[existing]\r\nsetting = "present"\r\n')
+    assert set(seed.seed_if_absent()) == set(MACHINE_LOCAL_KEYS)
+    assert mr.merged_flat_registry()["existing.setting"] == "present"
+
+
 @pytest.mark.parametrize("source", ["registry.toml", "registry.local.toml"])
 @pytest.mark.parametrize("damage", ["toml", "unreadable", "encoding", "broken-link"])
 def test_damaged_registry_names_file_and_writes_nothing(registry, monkeypatch, source, damage):

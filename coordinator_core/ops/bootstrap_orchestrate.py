@@ -186,7 +186,7 @@ def _resolve_coordinator_root() -> str:
         or os.path.expanduser("~"),
         ".claude",
     )
-    return os.path.join(claude_home, "plugins", "coordinator-claude", "coordinator")
+    return os.path.join(claude_home, "plugins", "agent-coordinator", "coordinator")
 
 
 def _import_bootstrap_repo_main():

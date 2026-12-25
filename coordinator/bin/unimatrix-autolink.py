@@ -93,6 +93,7 @@ SSH_DEFAULT_IDENTITIES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed2
 SUPERVISORS = (("bridge", "unimatrix-roster.py"), ("inbox", "unimatrix-mirror-all.py"))
 ROUTER_SCRIPT = "unimatrix-peer-router.py"
 NO_ROUTER_ENV = "UNIMATRIX_AUTOLINK_NO_ROUTER"
+ROUTER_SETTLE_SECONDS = 5  # for a router just started to show who holds the lease
 BOOT_WINDOW_SECONDS = 600
 BOOT_POLL_SECONDS = 30
 LOGIN_AGENT_LABEL = "com.unimatrix.autolink"  # mirrors unimatrix-install.py; autolink does not import it
@@ -1313,6 +1314,27 @@ def _link_down_since(roster, remote) -> float | None:
         return 0.0
 
 
+def clear_orphan_down_marks(roster, sdir, say) -> list:
+    """Remove each member's `down` mark that nobody keeps while its link is up; the members cleared.
+
+    A pair that dials the box under another name marks that name. The native server, while it routes, marks the member's
+    own, and would leave a `down` there for good."""
+    cleared = []
+    for alias, path in record_files(sdir):
+        bridge = read_record(path).get("bridge") or {}
+        if not supervisor_live(roster, bridge):
+            continue
+        remote = read_record(Path(sdir) / f"supervisor-{bridge['pid']}.json").get("remote")
+        if not isinstance(remote, str) or roster.link_state_path(remote) == roster.link_state_path(alias):
+            continue
+        if _link_down_since(roster, alias) is None or _link_down_since(roster, remote) is not None:
+            continue
+        os.remove(roster.link_state_path(alias))
+        say(f"far box {alias}: linked as {remote}; a down mark that nobody keeps was removed")
+        cleared.append(alias)
+    return cleared
+
+
 def stop_stale_supervisors(roster, sdir, say, now) -> list:
     """Ask every record's live supervisors to exit when the link-state reads down past STALE_LINK_SECONDS; the aliases asked.
 
@@ -1658,11 +1680,43 @@ def router_lock_held(sdir):
     return False
 
 
-def supervise_router(roster, sdir, say, spawn=detached, lock_held_fn=None):
+def native_server_routes(roster, sdir, request=None) -> bool:
+    """True when the lease's live holder is the native engine's server on a box that was not handed to it.
+
+    It refuses `discovery-stats`, which Python's router answers. No answer is no proof. Trap: the endpoint is one per
+    system user, so nobody is asked unless this settings home records a live holder."""
+    if _core_module("paths").native_router(sdir) or not supervisor_live(roster, read_record(sdir / "router" / "router.pid.json")):
+        return False
+    try:
+        reply = (request or _router_request())({"op": "discovery-stats"})
+    except (OSError, ValueError):
+        return False
+    return reply.get("ok") is False and reply.get("error") == "unknown op"
+
+
+def _take_back(roster, sdir, say, request, lock_held_fn) -> bool:
+    """Ask the native server to hand routing back; True once the lease is free. The next pass tries again."""
+    pid = read_record(sdir / "router" / "router.pid.json").get("pid")
+    try:
+        obeys = (request or _router_request())({"op": "shutdown"}).get("ok") is True
+    except (OSError, ValueError):
+        obeys = False
+    deadline = time.monotonic() + (ROUTER_SETTLE_SECONDS if obeys else 0)
+    while lock_held_fn(sdir):
+        if time.monotonic() >= deadline:
+            say(f"the native server (pid {pid}) routes this box and did not hand it back; run unimatrix-autolink.py restart")
+            return False
+        time.sleep(0.05)
+    say(f"the native server (pid {pid}) routed this box; it handed routing back")
+    return True
+
+
+def supervise_router(roster, sdir, say, spawn=detached, lock_held_fn=None, request=None):
     """Start the box's one peer router when it is down. Independent of any far-box alias.
 
     Live means the recorded pid is the same process, else the router's own lease is held (a router
-    started by hand). A dead router is respawned under a per-box lock so two session starts never both spawn."""
+    started by hand). A dead router is respawned under a per-box lock so two session starts never both spawn.
+    The native engine's server, which takes a free lease, is asked to hand it back first."""
     if os.environ.get(NO_ROUTER_ENV) or _core_module("paths").native_router(sdir):
         return
     rec_path = sdir / "autolink-router.json"
@@ -1672,8 +1726,10 @@ def supervise_router(roster, sdir, say, spawn=detached, lock_held_fn=None):
     if not acquire_lock(lock):
         return
     try:
-        rec = read_record(rec_path)
-        if supervisor_live(roster, rec) or (lock_held_fn or router_lock_held)(sdir):
+        held = lock_held_fn or router_lock_held
+        if supervisor_live(roster, read_record(rec_path)):
+            return
+        if held(sdir) and not (native_server_routes(roster, sdir, request) and _take_back(roster, sdir, say, request, held)):
             return
         p = spawn([pinned_python(roster), str(HERE / ROUTER_SCRIPT)])
         try:
@@ -1774,6 +1830,23 @@ def _kickstart_and_wait(target, rec_path, launchctl, say, wait_seconds):
     return True
 
 
+def _lease_taker(roster, sdir, new_pid, old_pid):
+    """The pid of another live router that took the lease before `new_pid` did, else None.
+
+    trap: read the holder's record, never the lease: a probe takes it for a moment, and the new router then gives up."""
+    deadline = time.monotonic() + ROUTER_SETTLE_SECONDS
+    while True:
+        rec = read_record(sdir / "router" / "router.pid.json")
+        pid = rec.get("pid")
+        if pid == new_pid:
+            return None
+        if pid != old_pid and supervisor_live(roster, rec) and not (new_pid and roster.pid_alive(new_pid)):
+            return pid
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.05)
+
+
 def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, lock_held_fn=None, wait_seconds=10,
                    launchctl=None, platform=None, uid=None):
     """Replace the box's peer router with the installed one: {"stopped", "old_pid", "new_pid"}.
@@ -1783,6 +1856,8 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
 
     A live router is asked to `shutdown` over its control endpoint; one that predates the op, or does not
     answer, is tree-killed by a recorded pid whose process start still matches (that takes its faces with it).
+    The native engine's server waits for the lease and may take it in between: it is asked to `shutdown` too, which
+    makes it leave the lease alone for half a minute, and the router is started once more.
     Raises RouterRestartError when the old lease stays held or no new router record appears."""
     if _core_module("paths").native_router(sdir):
         say("the native engine routes for this box; its router is left alone")
@@ -1822,23 +1897,34 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
             if not lease_freed():
                 raise RouterRestartError(f"router pid {old_pid} still holds lease {lease} after {wait_seconds}s")
     rec_path = sdir / "autolink-router.json"
-    if stopped != "none" or not supervisor_live(roster, read_record(rec_path)):
+    for again in (False, True):
+        if again or stopped != "none" or not supervisor_live(roster, read_record(rec_path)):
+            try:
+                os.remove(rec_path)
+            except OSError:
+                pass
+        target = None
+        if not supervisor_live(roster, read_record(rec_path)) and not lock_held_fn(sdir):
+            target = launchd_agent_target(launchctl, platform, uid)
+        started_by_launchd = bool(target and _kickstart_and_wait(target, rec_path, launchctl or run_launchctl, say, wait_seconds))
+        if not started_by_launchd:
+            saved = os.environ.pop(NO_ROUTER_ENV, None)
+            try:
+                supervise_router(roster, sdir, say, spawn=spawn, lock_held_fn=lock_held_fn, request=request)
+            finally:
+                if saved is not None:
+                    os.environ[NO_ROUTER_ENV] = saved
+        new_pid = read_record(rec_path).get("pid")
+        taker = _lease_taker(roster, sdir, new_pid, old_pid)
+        if taker is None:
+            break
+        say(f"pid {taker} took the router lease first" + ("" if again else "; asking it to hand it over"))
         try:
-            os.remove(rec_path)
-        except OSError:
-            pass
-    target = None
-    if not supervisor_live(roster, read_record(rec_path)) and not lock_held_fn(sdir):
-        target = launchd_agent_target(launchctl, platform, uid)
-    started_by_launchd = bool(target and _kickstart_and_wait(target, rec_path, launchctl or run_launchctl, say, wait_seconds))
-    if not started_by_launchd:
-        saved = os.environ.pop(NO_ROUTER_ENV, None)
-        try:
-            supervise_router(roster, sdir, say, spawn=spawn, lock_held_fn=lock_held_fn)
-        finally:
-            if saved is not None:
-                os.environ[NO_ROUTER_ENV] = saved
-    new_pid = read_record(rec_path).get("pid")
+            reply = {} if again else (request or _router_request())({"op": "shutdown"})
+        except (OSError, ValueError):
+            reply = {}
+        if reply.get("ok") is not True or not lease_freed():
+            raise RouterRestartError(f"router lease {lease} went to pid {taker}, not to the installed router")
     if not isinstance(new_pid, int):
         raise RouterRestartError(f"no router was started: {rec_path} was not written")
     if not started_by_launchd:
@@ -1929,6 +2015,10 @@ def run(roster=None, boxes=None, spawn=detached, probe_fn=probe, key_fn=None, st
         reap_unrecorded(roster, sdir, say, kill, hosts)
     except Exception as ex:  # orphan cleanup must not stop the links or fail the session
         say(f"orphan supervisor cleanup failed: {type(ex).__name__}: {str(ex)[:120]}")
+    try:
+        clear_orphan_down_marks(roster, sdir, say)
+    except Exception as ex:  # a mark left behind must not stop the links or fail the session
+        say(f"down mark cleanup failed: {type(ex).__name__}: {str(ex)[:120]}")
     clock = time.time() if now is None else now
     try:  # a pair alive but deaf is asked to exit before the health short-circuit can pass it as live
         stale = stop_stale_supervisors(roster, sdir, say, clock)

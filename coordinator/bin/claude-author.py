@@ -65,7 +65,7 @@
 #      not itself validated as an error.
 #   1. REPO_CONTENT_ROOT env var (explicit operator override)
 #   2. machine-local get repos.content_root  (registry — CANONICAL)
-#   2.5. machine-local get plugin.mirrors.coordinator-claude.live_path
+#   2.5. machine-local get plugin.mirrors.agent-coordinator.live_path
 #        (registry — FALLBACK; plan C6/AC9 registry-namespace collision
 #        resolution, only fires when rung 2 returned nothing)
 #   3. Fallback: resolve-coordinator-clone --clone-root (EXTENSIONLESS python3
@@ -79,7 +79,7 @@
 # rungs 1-2 (env, repos.content_root registry key) are UNCHANGED.
 #
 # Registry-namespace collision resolution (plan C6/AC9, § C6): repos.content_root
-# and plugin.mirrors.coordinator-claude.live_path are RELATED but not identical
+# and plugin.mirrors.agent-coordinator.live_path are RELATED but not identical
 # facts — repos.content_root is the clone ROOT, while live_path is the live PLUGIN
 # dir one level below it (<clone>/coordinator). This is a non-destructive
 # READ-ORDER fix, not a schema restructure — repos.content_root stays canonical
@@ -332,7 +332,7 @@ def _resolve_home_for_clone_shim() -> str | None:
 
 
 def _clone_root_from_live_path(live_path: str) -> str:
-    """Normalize a plugin.mirrors.coordinator-claude.live_path value to the DoE
+    """Normalize a plugin.mirrors.agent-coordinator.live_path value to the DoE
     clone ROOT.
 
     live_path points at the live PLUGIN dir — the coordinator/ subdirectory
@@ -661,13 +661,13 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     if not ml_get_failed and resolved:
         return resolved
 
-    # Rung 2.5: fallback to plugin.mirrors.coordinator-claude.live_path (plan
+    # Rung 2.5: fallback to plugin.mirrors.agent-coordinator.live_path (plan
     # C6/AC9 registry-namespace collision resolution — see file header).
     # Only fires when rung 2 (repos.content_root, canonical) returned nothing.
     resolved_fallback = ""
     try:
         result_fb = subprocess.run(
-            [*ml_argv, "get", "plugin.mirrors.coordinator-claude.live_path"],
+            [*ml_argv, "get", "plugin.mirrors.agent-coordinator.live_path"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -741,7 +741,7 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
         sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or python3 <engine-clone>/scripts/setup.py\n")
     else:
         sys.stderr.write(
-            "claude-author: repos.content_root and plugin.mirrors.coordinator-claude.live_path "
+            "claude-author: repos.content_root and plugin.mirrors.agent-coordinator.live_path "
             "are both empty — DoE clone not registered\n"
         )
         sys.stderr.write("  Remediation: machine-local set repos.content_root <path>\n")

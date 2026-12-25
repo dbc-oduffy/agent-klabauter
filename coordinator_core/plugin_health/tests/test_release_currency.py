@@ -46,7 +46,7 @@ def _write_registry(tmp_path: Path, live_path: str) -> Path:
     ml = tmp_path / "machine-local"
     ml.mkdir(parents=True, exist_ok=True)
     (ml / "registry.local.toml").write_text(
-        '[plugin.mirrors.coordinator-claude]\n'
+        '[plugin.mirrors.agent-coordinator]\n'
         f'live_path = "{live_path}"\n',
         encoding="utf-8",
     )
@@ -174,9 +174,9 @@ def test_current_when_local_sha_matches_tag_sha(tmp_path, monkeypatch):
 
     def _fake_run(cmd, timeout):
         if cmd[:2] == ["git", "ls-remote"] and "--tags" in cmd:
-            return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/v1.0.0\n")
+            return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/agent-coordinator-v1.0.0\n")
         if cmd[:2] == ["git", "ls-remote"] and cmd[-1].endswith("^{}"):
-            return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/v1.0.0^{{}}\n")
+            return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/agent-coordinator-v1.0.0^{{}}\n")
         raise AssertionError(f"unexpected cmd {cmd!r}")
 
     monkeypatch.setattr(rc, "_run", _fake_run)
@@ -191,20 +191,20 @@ def test_behind_when_ancestor(tmp_path, monkeypatch):
 
     def _fake_run(cmd, timeout):
         if cmd[:2] == ["git", "ls-remote"] and "--tags" in cmd:
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0\n")
         if cmd[:2] == ["git", "ls-remote"] and cmd[-1].endswith("^{}"):
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0^{{}}\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0^{{}}\n")
         if cmd[3:6] == ["merge-base", "--is-ancestor", _SHA_LOCAL]:
             return _FakeProc(0, "")
         if cmd[3:6] == ["describe", "--tags", "--exact-match"]:
             return _FakeProc(1, "")
         if cmd[3:5] == ["describe", "--tags"]:
-            return _FakeProc(0, "v1.9.0-3-gabcdef1\n")
+            return _FakeProc(0, "agent-coordinator-v1.9.0-3-gabcdef1\n")
         raise AssertionError(f"unexpected cmd {cmd!r}")
 
     monkeypatch.setattr(rc, "_run", _fake_run)
     result = rc.release_currency_probe("coordinator", "o/r", install_root)
-    assert result == "behind v1.9.0-3-gabcdef1 v2.0.0"
+    assert result == "behind agent-coordinator-v1.9.0-3-gabcdef1 agent-coordinator-v2.0.0"
 
 
 def test_behind_from_label_falls_back_to_short_sha_when_describe_fails(tmp_path, monkeypatch):
@@ -214,9 +214,9 @@ def test_behind_from_label_falls_back_to_short_sha_when_describe_fails(tmp_path,
 
     def _fake_run(cmd, timeout):
         if cmd[:2] == ["git", "ls-remote"] and "--tags" in cmd:
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0\n")
         if cmd[:2] == ["git", "ls-remote"] and cmd[-1].endswith("^{}"):
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0^{{}}\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0^{{}}\n")
         if cmd[3:6] == ["merge-base", "--is-ancestor", _SHA_LOCAL]:
             return _FakeProc(0, "")
         if cmd[3:6] == ["describe", "--tags", "--exact-match"]:
@@ -227,7 +227,7 @@ def test_behind_from_label_falls_back_to_short_sha_when_describe_fails(tmp_path,
 
     monkeypatch.setattr(rc, "_run", _fake_run)
     result = rc.release_currency_probe("coordinator", "o/r", install_root)
-    assert result == f"behind {_SHA_LOCAL[:12]} v2.0.0"
+    assert result == f"behind {_SHA_LOCAL[:12]} agent-coordinator-v2.0.0"
 
 
 def test_differs_when_not_ancestor(tmp_path, monkeypatch):
@@ -237,16 +237,16 @@ def test_differs_when_not_ancestor(tmp_path, monkeypatch):
 
     def _fake_run(cmd, timeout):
         if cmd[:2] == ["git", "ls-remote"] and "--tags" in cmd:
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0\n")
         if cmd[:2] == ["git", "ls-remote"] and cmd[-1].endswith("^{}"):
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0^{{}}\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0^{{}}\n")
         if cmd[3:6] == ["merge-base", "--is-ancestor", _SHA_LOCAL]:
             return _FakeProc(1, "")
         raise AssertionError(f"unexpected cmd {cmd!r}")
 
     monkeypatch.setattr(rc, "_run", _fake_run)
     result = rc.release_currency_probe("coordinator", "o/r", install_root)
-    assert result == "differs v2.0.0"
+    assert result == "differs agent-coordinator-v2.0.0"
 
 
 def test_offline_when_ls_remote_returns_nothing(tmp_path, monkeypatch):
@@ -277,7 +277,7 @@ def test_offline_when_tag_sha_unresolvable(tmp_path, monkeypatch):
 
     def _fake_run(cmd, timeout):
         if cmd[:2] == ["git", "ls-remote"] and "--tags" in cmd:
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0\n")
         if cmd[:2] == ["git", "ls-remote"]:
             return _FakeProc(0, "")
         raise AssertionError(f"unexpected cmd {cmd!r}")
@@ -297,21 +297,21 @@ def test_force_offline_shim_short_circuits(tmp_path, monkeypatch):
 
 
 def test_highest_tag_picks_numeric_major_minor_patch():
-    assert rc._select_highest_tag(["v1.2.0", "v1.10.0", "v1.9.0"]) == "v1.10.0"
+    assert rc._select_highest_tag(["agent-coordinator-v1.2.0", "agent-coordinator-v1.10.0", "agent-coordinator-v1.9.0"]) == "agent-coordinator-v1.10.0"
 
 
 def test_highest_tag_prerelease_co_present_with_release_locks_lexical_tiebreak():
     # the Staff Engineer F4: numeric key ties (2,14,0) for both tags; the bash pipeline's
     # trailing `sort | tail -1` then breaks the tie LEXICALLY on the raw tag
-    # string, and "v2.14.0-rc1" (longer, shares the "v2.14.0" prefix) sorts
-    # after "v2.14.0" — so the prerelease wins the tie. PEP440 would order the
+    # string, and "agent-coordinator-v2.14.0-rc1" (longer, shares the "agent-coordinator-v2.14.0" prefix) sorts
+    # after "agent-coordinator-v2.14.0" — so the prerelease wins the tie. PEP440 would order the
     # release above its prerelease; this native port must NOT do that.
-    result = rc._select_highest_tag(["v2.14.0-rc1", "v2.14.0"])
-    assert result == "v2.14.0-rc1"
+    result = rc._select_highest_tag(["agent-coordinator-v2.14.0-rc1", "agent-coordinator-v2.14.0"])
+    assert result == "agent-coordinator-v2.14.0-rc1"
 
 
 def test_highest_tag_ignores_build_metadata_suffix():
-    assert rc._select_highest_tag(["v1.0.0+build.5", "v1.0.0"]) == "v1.0.0+build.5"
+    assert rc._select_highest_tag(["agent-coordinator-v1.0.0+build.5", "agent-coordinator-v1.0.0"]) == "agent-coordinator-v1.0.0+build.5"
 
 
 def test_highest_tag_empty_list_returns_none():
@@ -324,11 +324,11 @@ def test_resolve_tag_sha_prefers_peeled_annotated_sha(monkeypatch):
     def _fake_run(cmd, timeout):
         calls.append(cmd)
         if cmd[-1].endswith("^{}"):
-            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/v2.0.0^{{}}\n")
+            return _FakeProc(0, f"{_SHA_TAG}\trefs/tags/agent-coordinator-v2.0.0^{{}}\n")
         raise AssertionError("bare-ref query should not run when peel succeeds")
 
     monkeypatch.setattr(rc, "_run", _fake_run)
-    result = rc._resolve_tag_sha("o/r", "v2.0.0", force_offline=False)
+    result = rc._resolve_tag_sha("o/r", "agent-coordinator-v2.0.0", force_offline=False)
     assert result == _SHA_TAG
     assert len(calls) == 1
 
@@ -337,10 +337,10 @@ def test_resolve_tag_sha_falls_back_to_lightweight_ref(monkeypatch):
     def _fake_run(cmd, timeout):
         if cmd[-1].endswith("^{}"):
             return _FakeProc(0, "")
-        return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/v2.0.0\n")
+        return _FakeProc(0, f"{_SHA_LOCAL}\trefs/tags/agent-coordinator-v2.0.0\n")
 
     monkeypatch.setattr(rc, "_run", _fake_run)
-    result = rc._resolve_tag_sha("o/r", "v2.0.0", force_offline=False)
+    result = rc._resolve_tag_sha("o/r", "agent-coordinator-v2.0.0", force_offline=False)
     assert result == _SHA_LOCAL
 
 
@@ -357,10 +357,10 @@ def test_check_ancestry_true(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "tag,ok",
     [
-        ("v2.0.0", True),
-        ("v2.0.0-rc1", True),
+        ("agent-coordinator-v2.0.0", True),
+        ("agent-coordinator-v2.0.0-rc1", True),
         ("-evil", False),
-        ("v2.0.0; rm -rf /", False),
+        ("agent-coordinator-v2.0.0; rm -rf /", False),
         ("", False),
     ],
 )
@@ -468,7 +468,7 @@ def test_source_is_live_live_path_only_in_tracked_registry(tmp_path, monkeypatch
     ml.mkdir(parents=True, exist_ok=True)
     (ml / "registry.local.toml").write_text("schema = 1\n", encoding="utf-8")
     (ml / "registry.toml").write_text(
-        '[plugin.mirrors.coordinator-claude]\n'
+        '[plugin.mirrors.agent-coordinator]\n'
         f'live_path = "{install_root}"\n',
         encoding="utf-8",
     )

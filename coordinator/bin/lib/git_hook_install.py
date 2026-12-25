@@ -100,7 +100,7 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 
 GENERATES = []
 
-_MARKETPLACE_SUFFIX = ".claude/plugins/coordinator-claude/coordinator/bin"
+_MARKETPLACE_SUFFIX = ".claude/plugins/agent-coordinator/coordinator/bin"
 
 # invariant: shim bodies emit `_SETTINGS_HOME_SH_DEF` before any `$_ash` use; the rule is
 # override, else `$HOME/.agent-coordinator-settings`, else the legacy directory while only it exists.
@@ -229,6 +229,10 @@ def _registry_value(bin_dir: str, key: str, registry: Optional[Mapping[str, obje
         return _ml_get(_resolve_machine_local_bin(bin_dir), key)
     val = registry.get(key)
     s = ("" if val is None else str(val)).strip()
+    if s.startswith("${"):
+        from coordinator_core.machine_resolver import expand_keyref
+
+        s = expand_keyref(s, registry.get)
     return s or None
 
 
@@ -246,7 +250,7 @@ def _resolve_coord_bin(
     Post-2026-07 executable-surface migration (doctrine-repo commit b644d5a9), the
     coordinator-claude *executables* (`coordinator-auto-push`,
     `coordinator-prepare-commit-msg`, ...) live under the engine repo's
-    `coordinator/bin/`, while `plugin.mirrors.coordinator-claude.source_path`
+    `coordinator/bin/`, while `plugin.mirrors.agent-coordinator.source_path`
     (the doctrine repo) still correctly means "where is coordinator-claude SOURCE" —
     it is consumed by the OSS-publish target resolution and must NOT be
     repointed at the engine repo. Executable resolution is a genuinely separate
@@ -264,7 +268,7 @@ def _resolve_coord_bin(
     finds the survivor, so every rung fell through to the marketplace
     backstop even though a perfectly good `.py` helper sat right there.
 
-    Rung 1: `<bin_dir>/machine-local get plugin.mirrors.coordinator-claude.source_path`
+    Rung 1: `<bin_dir>/machine-local get plugin.mirrors.agent-coordinator.source_path`
             (or `machine-local` on PATH) → `<source_path>/bin/<script_name>`.
     Rung 2: content-root pointer, durable-first — settings-home
             (`$HOME/.agent-coordinator-settings/machine-local/.coordinator-content-root`, DR-072),
@@ -288,7 +292,7 @@ def _resolve_coord_bin(
             which defaults to the published mirror by ruling — see this
             function's own docstring, DR-326 axis note, below.
     Rung 5: marketplace path
-            `$HOME/.claude/plugins/coordinator-claude/coordinator/bin` —
+            `$HOME/.claude/plugins/agent-coordinator/coordinator/bin` —
             unconditional backstop, no isfile probe (matches prior behavior;
             this is the last resort, not a candidate to skip past).
 
@@ -329,7 +333,7 @@ def _resolve_coord_bin(
     home = os.path.expanduser("~")
 
     coord_src = _registry_value(
-        bin_dir, "plugin.mirrors.coordinator-claude.source_path", registry
+        bin_dir, "plugin.mirrors.agent-coordinator.source_path", registry
     )
     if coord_src:
         cand_bin = os.path.join(coord_src, "bin")
@@ -337,7 +341,7 @@ def _resolve_coord_bin(
             return cand_bin
         if not os.path.isdir(coord_src):
             print(
-                "[git_hook_install] WARNING: plugin.mirrors.coordinator-claude."
+                "[git_hook_install] WARNING: plugin.mirrors.agent-coordinator."
                 f"source_path='{coord_src}' is not a directory; using fallback",
                 file=sys.stderr,
             )
@@ -533,7 +537,10 @@ def _resolve_klabauter_bin_sh(script_name: str) -> Optional[str]:
 # Gen 22: prepare-commit-msg is advisory. A forwarder or interpreter that exits
 # non-zero no longer aborts the commit, and the index git names reaches the
 # hook as an argument because the warm engine does not inherit git's environment.
-_HOOK_GEN_STAMP = 22
+#
+# Gen 23: the plugin-cache rung reads only the agent-coordinator market and
+# compares versions as numbers; a gen-22 body reads the retired market.
+_HOOK_GEN_STAMP = 23
 
 
 def _hook_gen_stamp_line() -> str:
@@ -585,9 +592,19 @@ _NATIVE_PROBE_DEF = (
 _INDEX_ARG_SH = '${GIT_INDEX_FILE:+"--git-index-file=$GIT_INDEX_FILE"}'
 
 
+# Highest version wins, compared as numbers (0.1.10 beats 0.1.9). Builtins only: no spawn on the commit path.
 _CACHE_ROOT_PROBE = (
-    '_cb=""; for _d in "$HOME"/.claude/plugins/cache/coordinator-claude/coordinator/*/bin; '
-    'do [ -d "$_d" ] && _cb="$_d"; done\n'
+    '_cb=""; _ca=0; _ci=0; _cp=0\n'
+    'for _d in "$HOME"/.claude/plugins/cache/agent-coordinator/coordinator/*/bin; do\n'
+    '[ -d "$_d" ] || continue\n'
+    '_v="${_d%/bin}"; _v="${_v##*/}"\n'
+    'case "$_v" in ""|*[!0-9.]*|.*|*.|*..*|*.*.*.*) continue ;; esac\n'
+    '_a="${_v%%.*}"; _r="${_v#"$_a"}"; _r="${_r#.}"; _i="${_r%%.*}"; '
+    '_p="${_r#"$_i"}"; _p="${_p#.}"; _i="${_i:-0}"; _p="${_p:-0}"\n'
+    'if [ "$_a" -gt "$_ca" ] || { [ "$_a" -eq "$_ca" ] && { [ "$_i" -gt "$_ci" ] || '
+    '{ [ "$_i" -eq "$_ci" ] && [ "$_p" -ge "$_cp" ]; }; }; }; then '
+    '_cb="$_d"; _ca="$_a"; _ci="$_i"; _cp="$_p"; fi\n'
+    'done\n'
 )
 
 

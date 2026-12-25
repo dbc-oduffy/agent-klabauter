@@ -99,6 +99,51 @@ def test_halted_run_is_eligible(repo: Path) -> None:
     assert _call(repo)["params"]["from_sizing"] == SIZING
 
 
+@pytest.mark.parametrize("fault, reason", [
+    ("unset", "research.local_root is unset"), ("gone", "scratch_dir"),
+    ("repo", "inside the git checkout"), ("nested", "inside the git checkout"),
+    ("changed", "not under"),
+])
+def test_local_rerun_refuses_an_unavailable_original_folder_without_writes(repo, monkeypatch, fault, reason):
+    local = repo / "local"
+    original = local / "runs" / RUN
+    if fault != "gone":
+        original.mkdir(parents=True)
+    if fault == "unset":
+        monkeypatch.delenv("MACHINE_LOCAL_RESEARCH_LOCAL_ROOT", raising=False)
+        monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(repo / "empty"))
+    else:
+        active = repo / "other" if fault == "changed" else local
+        monkeypatch.setenv("MACHINE_LOCAL_RESEARCH_LOCAL_ROOT", str(active))
+    if fault == "repo":
+        (local / ".git").mkdir()
+    if fault == "nested":
+        (original / ".git").mkdir()
+    _emit_run(repo, RUN, baked=None, local_root=str(local), scratch_dir=str(original))
+    _hold(repo, RUN)
+    _journal(repo / "fires", "f1", RUN, {"from_sizing": SIZING, "local_only": True}, 1000)
+    before = set(repo.rglob("*"))
+    with pytest.raises(CallerFacingValidationError, match=reason) as refused:
+        _call(repo)
+    assert "\n" not in str(refused.value)
+    assert set(repo.rglob("*")) == before
+
+
+def test_a_legacy_sizing_alone_can_require_a_local_run(repo, monkeypatch):
+    local = repo / "local"
+    monkeypatch.setenv("MACHINE_LOCAL_RESEARCH_LOCAL_ROOT", str(local))
+    (repo / SIZING).parent.mkdir(parents=True)
+    (repo / SIZING).write_text("research:\n  destination: local-only\n", encoding="utf-8")
+    _emit_run(repo, RUN)
+    _hold(repo, RUN)
+    (local / "runs" / RUN).mkdir(parents=True)
+    _journal(repo / "fires", "f1", RUN, {"from_sizing": SIZING, "local_only": False}, 1000)
+    assert _call(repo)["params"] == {
+        "from_sizing": SIZING, "target_root": repo.as_posix(), "local_only": True,
+        "scratch_dir": (local / "runs" / RUN).resolve().as_posix(),
+    }
+
+
 def test_run_neither_halted_nor_held_is_refused_and_unemitted_is_refused(repo: Path) -> None:
     _emit_run(repo, RUN)
     _journal(repo / "fires", "f1", RUN, {"from_sizing": SIZING}, 1000)

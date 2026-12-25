@@ -21,7 +21,7 @@ import re
 import stat
 import sys
 import time
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 #: A final component that matches everything in its directory.
 _CONTENTS_GLOB_RE = re.compile(r"^(\*+|\.\*|\*\.\*|\.\[[!^]\.\]\*|\.\?\?\*|\.\.\?\*|\{\*,\.\*\}|\{\.\*,\*\})$")
@@ -59,11 +59,15 @@ _POPD_VERBS = frozenset({"popd", "pop-location"})
 _HERE_STRING_BODY_RE = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.DOTALL)
 
 
-def _quoted_segments(cmd: str, escapes: bool = True) -> List[List[str]]:
+def _quoted_segments(
+    cmd: str, escapes: bool = True, separators: Optional[List[Tuple[str, int]]] = None,
+) -> List[List[str]]:
     """`cmd` as segments of dequoted words. Separators, comments and quotes are
     read quote-aware, so text inside a quoted argument never becomes a command.
     Backslashes stay literal (Windows paths) except before a quote or a space."""
     segments: List[List[str]] = [[]]
+    if separators is not None:
+        separators[:] = [("", 0)]
     word: Optional[str] = None
     quote = ""
     i, n = 0, len(cmd)
@@ -74,6 +78,8 @@ def _quoted_segments(cmd: str, escapes: bool = True) -> List[List[str]]:
         if quote:
             if c == quote:
                 quote = ""
+            elif separators is not None and quote == "'" and c == "$":
+                word += "\x00$"  # a literal dollar, restored when a shell reads this word as a command
             elif escapes and quote == '"' and c == "\\" and nxt == '"' and prev != ":":
                 word += nxt
                 i += 1
@@ -97,11 +103,13 @@ def _quoted_segments(cmd: str, escapes: bool = True) -> List[List[str]]:
                 word = None
             if c in "\n;&|()":
                 segments.append([c] if c in "()" else [])
+                if separators is not None:
+                    separators.append((c * 2 if prev == c and c in "|&" else c, i + 1))
         else:
             word = (word or "") + c
         i += 1
     if quote and escapes:
-        return _quoted_segments(cmd, escapes=False)
+        return _quoted_segments(cmd, escapes=False, separators=separators)
     if word is not None:
         segments[-1].append(word)
     return segments
@@ -360,10 +368,15 @@ def _heads_a_shell(words: List[str]) -> bool:
     return False
 
 
+UNVERIFIED = "cannot verify the target"
+WRITE_OUT = "BLOCKED: cannot verify the recursive delete target. Please write the path out."
+
+
 def protected_target(
     cmd: str, session_cwd: str, judge: Callable[..., Optional[str]], base: Optional[str] = FROM_SESSION, depth: int = 0,
     askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (), finds: bool = False,
     lifted: Optional[Callable[..., Optional[str]]] = None,
+    indirect: Optional[List[Tuple[str, str, bool]]] = None, env: Optional[Mapping[str, str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """(operand as typed, reason) for the first recursive removal in `cmd` that
     names a protected directory or the contents of one, else None. Follows `cd`
@@ -378,7 +391,14 @@ def protected_target(
         base = _canonical(session_cwd)
     stack: List[Optional[str]] = []
     pushed: List[Optional[str]] = []
-    segments = _quoted_segments(_HERE_STRING_BODY_RE.sub(" ", cmd))
+    scope = None
+    if indirect is not None and ("$" in cmd or "|" in cmd):
+        from coordinator_core._rm_indirect import Bindings
+
+        scope = Bindings(env)
+    separators: List[Tuple[str, int]] = []
+    body = _HERE_STRING_BODY_RE.sub(" ", cmd)
+    segments = _quoted_segments(body, separators=separators if scope else None)
     for at, words in enumerate(segments):
         closed = False  # behind `case x)` the guard sees no shell at the head
         if words[:1] == ["("]:
@@ -388,6 +408,9 @@ def protected_target(
             base = stack.pop() if stack else base
             words = words[1:]
             closed = True
+        if scope:
+            separator, offset = separators[at]
+            scope.remember(words, segments, at, separator, body, offset)
         verb, args = _verb_and_args(words)
         # `env -C DIR` runs the rest elsewhere: its relative operands are not judged.
         here = None if "-C" in words[: len(words) - len(args)] or any(w.startswith("--chdir") for w in words) else base
@@ -400,15 +423,21 @@ def protected_target(
             dest = [a for a in args if not (a.startswith("-") and len(a) > 1) and a.lower() != "/d"]
             if not args:
                 dest = ["~"]
+            if scope and dest and "$" in dest[0]:
+                choices = scope.expand(dest[0], verb in ("set-location", "sl", "push-location"))
+                dest = choices if len(choices) == 1 and "\x00" not in choices[0] else []
             raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], dest[0]) if dest else "-"
             base = None if raw == "-" or re.search(r"[$%`*?]", raw) else _canonical(raw, base)
             base = base if base and len(base) < _MAX_PATH else None
             continue
         if verb in _POSIX_SHELLS or verb in _PS_HOSTS:
             nested = _nested_command(verb, args) if depth < 4 else None
+            if nested:
+                nested = nested.replace("\x00$", "$")
             found = protected_target(
                 nested, session_cwd, judge, here, depth + 1, askable,
                 texts + (nested,) if not closed and _heads_a_shell(words) else texts, finds, lifted,
+                indirect, env,
             ) if nested else None
             if found:
                 return found
@@ -420,10 +449,28 @@ def protected_target(
             operands = _recursive_operands(verb, args)
         else:
             continue
-        for operand in operands:
+        ps = verb != "rm" or any(a.lower().startswith("-rec") for a in args)
+        targets = [(o, o, False) for o in operands]
+        if scope:
+            via_pipe = separator == "|" and (
+                (ps and not operands) or "xargs" in words[:len(words) - len(args)]
+            )
+            feed = []
+            if via_pipe and _recursive_operands(verb, [*args, "."]):
+                feed = scope.source(segments[at - 1], ps)
+            targets = []
+            for word in operands:
+                # Direct command substitutions already have a dedicated guard.
+                substitution = "$(" in word or (word == "$" and at + 1 < len(segments) and segments[at + 1][:1] == ["("])
+                if "$" in word and not substitution:
+                    targets.extend((word, path, True) for path in scope.paths(word, ps))
+                else:
+                    targets.append((word, word, False))
+            targets.extend((word, path, True) for word in feed for path in scope.paths(word, ps))
+        for operand, value, resolved in targets:
             if finds and _FIND_ROOT_RE.fullmatch(operand):
                 return operand, _FIND_ROOT
-            shown = operand.rstrip("`")
+            shown = value.rstrip("`")
             if shown.count("}") > shown.count("{"):
                 shown = shown.rstrip("}")
             raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], shown)
@@ -444,8 +491,13 @@ def protected_target(
                 continue
             canonical = _canonical(target, here)
             if canonical is None:
+                if scope and resolved:
+                    scope.unknown = True
                 continue
-            reason = judge(canonical, contents or finds, texts)
+            if resolved and indirect is not None:
+                indirect.append((operand, canonical, contents))
+            # A resolved operand has already been read by the same walker in the engine.
+            reason = judge(canonical, contents or finds, () if resolved else texts)
             if finds:
                 reason = (lifted or _find_reason)(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
             # A link without a trailing slash is unlinked, never followed.
@@ -456,6 +508,8 @@ def protected_target(
                 continue
             if reason:
                 return operand, reason
+    if scope and scope.unknown:
+        return "", UNVERIFIED
     return None
 
 
@@ -907,9 +961,17 @@ def _holds_something(canonical: str) -> bool:
         return True
 
 
-class _Sets(NamedTuple):
-    """The registered roots as comparison keys."""
+_CLAUDE_WHOLE = ("file-history", "tasks", "jobs", "sessions", "skills", "plans", "agents", "commands")
+_SETTINGS_OPEN = ("cache", "logs", "scratch")  # throwaway folders of the settings home
+_BUILTIN = "protected session storage"
 
+
+class _Sets(NamedTuple):
+    """The built-in and registered roots as comparison keys."""
+
+    trees: set  # protect every descendant
+    whole: set  # protect the directory and a wildcard over it, not a named child
+    free: set  # within a tree, but not protected
     listed: set  # paths.protected_roots
     listed_deep: set  # those written with a trailing /*
     scratch: set
@@ -926,6 +988,12 @@ class StorageRoots:
 
     def __init__(self) -> None:
         self.by_name = _Sets(*(set() for _field in _Sets._fields))
+        homes = {home.rstrip("/\\") for home in _home_paths()}
+        settings = [path for path in _settings_paths() if path]
+        self.by_name.trees.update(_key_set(settings))
+        self.by_name.free.update(_key_set([f"{path}/{name}" for path in settings for name in _SETTINGS_OPEN]))
+        self.by_name.trees.update(_key_set([f"{h}/{name}" for h in homes for name in (".ssh", ".claude/projects")]))
+        self.by_name.whole.update(_key_set([f"{h}/.claude/{name}" for h in homes for name in _CLAUDE_WHOLE]))
         self.build: set = set()
         self._by_drive: Dict[str, _Sets] = {}
         self._no_link: set = set()
@@ -1017,6 +1085,13 @@ class StorageRoots:
 
     def _judge(self, canonical: str, contents: bool, sets: _Sets) -> Optional[str]:
         key = _path_key(canonical)
+        # These roots exist independently of the machine registry and its scratch exemptions.
+        if key in sets.whole or (
+            any(_under(key, root) for root in sets.trees) and not any(_under(key, root) for root in sets.free)
+        ):
+            return ("empties " if contents else "is part of ") + _BUILTIN
+        if _is_strict_ancestor(key, sets.trees) or _is_strict_ancestor(key, sets.whole):
+            return ("empties a directory that contains " if contents else "contains ") + _BUILTIN
         found = self._loses(canonical, key, contents, sets.listed, sets.listed_deep, sets.rebuildable)
         if found or any(key != root and _under(key, root) for root in sets.scratch):
             return found
@@ -1161,7 +1236,7 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
             return in_storage
         holds_repo = _is_strict_ancestor(key, held)
         store = not finds and _in_git_store(canonical)
-        whole = not (holds_repo or store) and (contents or guard_reads(key, texts)) and _is_repo_root(canonical)
+        whole = not (holds_repo or store) and (contents or not texts or guard_reads(key, texts)) and _is_repo_root(canonical)
         found = None if finds or holds_repo or store or whole or not _askable(canonical) else untracked(canonical)
         if not (holds_repo or store or whole or found):
             return None
@@ -1181,7 +1256,7 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
     return judge
 
 
-def refusal(cmd: str, session_cwd: str) -> Optional[str]:
+def refusal(cmd: str, session_cwd: str, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
     from coordinator_core.remote_rm_target import remote_refusal
 
@@ -1193,9 +1268,11 @@ def refusal(cmd: str, session_cwd: str) -> Optional[str]:
     cmd = _as_judged(cmd)
     if not _DELETE_WORD_RE.search(cmd):
         return None
-    found = protected_target(cmd, session_cwd, _native_judge(session_cwd), askable=_askable)
+    found = protected_target(cmd, session_cwd, _native_judge(session_cwd), askable=_askable, indirect=[], env=env)
     if not found:
         return None
+    if found[1] == UNVERIFIED:
+        return WRITE_OUT
     if found[1] == _GIT_STORE:
         return "BLOCKED: '%s' %s. Deleting it destroys history that nothing recovers." % found
     if found[1].startswith(_RECORDS):
@@ -1312,7 +1389,7 @@ def _find_reason(reason: Optional[str], canonical: str, narrowed: bool, judge: C
         parent = canonical[:-5]
         above = judge(parent + "/" if parent in ("",) or parent.endswith(":") else parent)
         reason = "is the .git of a repository" if above and ("repository" in above or _STORAGE in above) else None
-    if narrowed and reason and any(words in reason for words in ("repository", "a folder directly inside", _STORAGE)):
+    if narrowed and reason and any(words in reason for words in ("repository", "a folder directly inside", _STORAGE, _BUILTIN)):
         return None
     return reason
 
@@ -1348,8 +1425,16 @@ def native_refusal(payload: object) -> Optional[str]:
         if not isinstance(command, str):
             return None
         cwd = payload.get("cwd")
-        found = None if env.get("COORDINATOR_ALLOW_RM") == "1" else refusal(command, cwd if isinstance(cwd, str) else "")
-        return found or (None if env.get("COORDINATOR_ALLOW_FIND_ROOT") == "1" else find_refusal(command, cwd if isinstance(cwd, str) else ""))
+        folder = cwd if isinstance(cwd, str) else ""
+        check_find = env.get("COORDINATOR_ALLOW_FIND_ROOT") != "1"
+        # Preserve the launcher's runaway-find answer for a find feeding xargs.
+        piped_find = check_find and "|" in command and "find" in command.lower()
+        if piped_find:
+            found = find_refusal(command, folder)
+            if found:
+                return found
+        found = None if env.get("COORDINATOR_ALLOW_RM") == "1" else refusal(command, folder, env)
+        return found or (find_refusal(command, folder) if check_find and not piped_find else None)
     except Exception:  # noqa: BLE001 -- no verdict: the caller keeps its not-evaluated note
         return None
 

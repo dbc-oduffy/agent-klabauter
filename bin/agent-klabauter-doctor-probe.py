@@ -2294,7 +2294,7 @@ def _run_probe_launch_chain() -> _ProbeResult:
     from coordinator_core.machine_resolver import registry_get
 
     owner_roots = [root]
-    for key in ("engine.working_repos.content_root", "plugin.mirrors.coordinator-claude.live_path"):
+    for key in ("engine.working_repos.content_root", "plugin.mirrors.agent-coordinator.live_path"):
         if owner := registry_get(key):
             owner_roots.append(Path(owner))
     tmpl = next(

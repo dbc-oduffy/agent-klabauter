@@ -980,6 +980,10 @@ def _spool_retry(root: Path, run_id: str, sizing_rel: str) -> bool:
     import time
 
     try:
+        from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+        if auto_resume_gate.held(root, run_id) or auto_resume_gate.barred(root, run_id):
+            return False
         if _retry_spent(root, run_id) or _sizing_refusal(root, run_id) is not None:
             return False
         from coordinator_core.ask_spool import record as spool

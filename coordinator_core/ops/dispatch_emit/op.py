@@ -1874,20 +1874,6 @@ def _pipeline_content_root() -> Path:
     return Path(content_root)
 
 
-def _local_only_root(params: dict, research: dict) -> Optional[Path]:
-    """The validated machine-local root for a local-only research run, else None. The sizing's
-    ``research.destination: local-only`` sets the mode, so a fire from the sizing cannot drop
-    it; the caller's ``local_only`` turns it on for a sizing that does not."""
-    if not (params.get("local_only") or research.get("destination") == "local-only"):
-        return None
-    from coordinator_core.ops import _research_local
-
-    try:
-        return _research_local.local_root()
-    except _research_local.LocalRootError as exc:
-        raise PipelineEmitRefused([str(exc)]) from exc
-
-
 def _with_permanence(research: dict, params: dict) -> dict:
     """``research`` with the caller's ``permanence`` and ``audience`` written into the block (a caller
     value outranks the sizing's). Refuses an unknown value and a permanent run with no audience, so
@@ -1903,20 +1889,6 @@ def _with_permanence(research: dict, params: dict) -> dict:
             ["research.permanence: permanent needs research.audience (client or internal): pass --audience"]
         )
     return block
-
-
-def _local_only_scratch(local_root: Path, scratch_dir: Optional[str], run_id: str) -> str:
-    """Absolute POSIX scratch dir under the local root: the caller's, or ``<root>/runs/<run_id>``.
-    Absolute, so every ``root / scratch`` join in the composer lands outside the repo."""
-    from coordinator_core.ops import _research_local
-
-    given = Path(scratch_dir) if scratch_dir else Path("runs") / run_id
-    try:
-        scratch = _research_local.under_local_root(given, local_root, "scratch_dir")
-    except _research_local.LocalRootError as exc:
-        raise PipelineEmitRefused([str(exc)]) from exc
-    scratch.mkdir(parents=True, exist_ok=True)
-    return scratch.as_posix()
 
 
 def _pipeline_scratch_rel(root: Path, scratch_dir: Optional[str], run_id: str) -> str:
@@ -2227,20 +2199,14 @@ def _code_lookup_report(
 
 
 def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[dict]:
-    """The pipeline-route params that re-spawn one segment's fan-out agents into its existing scratch dir.
+    """Re-emit into the same scratch dir. Subjects keep the close's prose next_action.
 
-    A one-segment chain with no subjects re-emits as the pipeline route. A multi-segment chain re-emits as the
-    research route into the same scratch dir (its labels are `<segment>/<label>`); a local-only chain, a chain with
-    subjects or any other shape returns None and the close keeps its prose next_action. A one-segment chain
-    emitted `from_sizing` (not local-only) re-emits as that research route too, so the re-emit keeps the sizing
-    and rebuilds `research.close`; its labels stay unprefixed.
+    Multi-segment, sized and local-only chains use the research route so the re-emit rebuilds research.close
+    with the original destination. Single-segment labels stay unprefixed.
     """
-    sized_single = (
-        len(segments) == 1 and bool(params.get("from_sizing")) and not params.get("local_only")
-    )
-    if len(segments) != 1 or sized_single:
-        if any(inputs.subjects for _, inputs, _ in segments) or params.get("local_only"):
-            return None
+    if not segments or any(inputs.subjects for _, inputs, _ in segments):
+        return None
+    if len(segments) != 1 or params.get("from_sizing") or params.get("local_only"):
         scratch = Path(segments[0][1].scratch_dir)
         replay = {
             k: params[k] for k in _RESEARCH_REPLAY_PARAMS
@@ -2248,13 +2214,12 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
         }
         return {
             **replay,
+            **({"local_only": True} if params.get("local_only") else {}),
             **({} if replay.get("from_sizing") else {"research": True}),
             "target_root": root.as_posix(),
             "scratch_dir": (scratch if scratch.is_absolute() else root / scratch).as_posix(),
         }
     manifest, inputs, _ = segments[0]
-    if inputs.subjects:
-        return None
     scratch = Path(inputs.scratch_dir)
     return {
         "pipeline": manifest.pipeline,
@@ -2622,7 +2587,7 @@ def _research_route_setup(
     to that one ref, digests it into the run id and fixes the close topic; ``manifests`` is a
     pipeline-keyed cache shared across the groups of one emit.
     """
-    from coordinator_core.ops import research_shape
+    from coordinator_core.ops import _research_local, research_shape
     from coordinator_core.ops.dispatch_emit import research_emit
     from coordinator_core.ops.dispatch_emit import stage_family_binding as _stage_family_binding
     from coordinator_core.ops.dispatch_emit.ask_gate import no_research_block_message
@@ -2743,7 +2708,7 @@ def _research_route_setup(
     skipped_targets: list = []
     explicit_needs: list[dict[str, str]] = []
     no_ue: set = set()
-    if from_sizing and not lists.get("questions") and (params.get("local_only") or research.get("destination") == "local-only"):
+    if from_sizing and not lists.get("questions") and _research_local.is_local_only(params, research):
         no_ue = _revision_question_texts(root, sizing_rel, loaded_sizing, research, questions, revision_kinds)
     questions = research_emit.normalize_scout_questions(
         root, questions, allowlist, skipped_targets, explicit_needs, no_ue=no_ue,
@@ -2779,11 +2744,17 @@ def _research_route_setup(
     websearch_warning = research_emit.websearch_budget_warning(
         research_emit.live_research_runs(root, RUN_DIR_ROOT, f"{RUN_ID_PREFIX}research-", run_id, time.time())
     )
-    local_root = _local_only_root(params, research)
-    if local_root is None:
+    try:
+        local = _research_local.run_folders(params, research, run_id)
+    except _research_local.LocalRootError as exc:
+        raise PipelineEmitRefused([str(exc)]) from exc
+    if local is None:
+        local_root = None
         scratch_rel = _pipeline_scratch_rel(root, params.get("scratch_dir"), run_id)
     else:
-        scratch_rel = _local_only_scratch(local_root, params.get("scratch_dir"), run_id)
+        local_root, scratch = local
+        scratch.mkdir(parents=True, exist_ok=True)
+        scratch_rel = scratch.as_posix()
     # Workers may start in any directory: every scratch and brief path below is absolute.
     run_root = Path(root).absolute()
     repo_scratch_rel = scratch_rel
@@ -3008,7 +2979,7 @@ def _research_route_setup(
         close_params["code_lookup"] = policy.mode
     rerun_emit = _cadence_rerun_emit(root, segments, {
         **params,
-        "local_only": bool(params.get("local_only")) or local_root is not None,
+        "local_only": local_root is not None,
         "code_lookup": {"mode": policy.mode, "commit": policy.commit} if policy is not None else None,
     })
     if rerun_emit:

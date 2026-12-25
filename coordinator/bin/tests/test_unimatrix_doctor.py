@@ -1062,3 +1062,12 @@ def test_doctor_reports_stale_live_router_without_restarting_it(box):
         finally:
             transport.unlock_file(handle)
     assert "router lease is held" not in box.main()[1]
+
+
+@pytest.mark.parametrize("held,native,problems", [(True, True, 1), (True, False, 0), (False, True, 0)])
+def test_a_native_server_that_routes_the_box_is_a_problem_with_its_remedy(tmp_path, held, native, problems):
+    (tmp_path / "router").mkdir()
+    (tmp_path / "router" / "router.pid.json").write_text('{"pid": 7001}', encoding="utf-8")
+    autolink = type("Autolink", (), {"router_lock_held": staticmethod(lambda _: held), "native_server_routes": staticmethod(lambda *_: native)})
+    said = load("unimatrix-doctor").native_routing_problems(autolink, None, tmp_path)
+    assert len(said) == problems and all("pid 7001" in line and "unimatrix-autolink.py restart" in line for line in said)

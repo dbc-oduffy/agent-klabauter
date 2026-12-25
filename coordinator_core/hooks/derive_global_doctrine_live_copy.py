@@ -29,7 +29,7 @@ ENGINE (a different checkout entirely), so that walk has nothing to anchor
 against. Replaced with `_resolve_doctrine_repo_root()` below, an adaptation
 of `cater_subagent_start._resolve_role_append_snippet_path`'s /
 `provision_report.resolve_plugin_root()`'s own multi-rung plugin-root probe
-(CLAUDE_PLUGIN_ROOT env, `<claude_config_dir>/plugins/coordinator-claude` in
+(CLAUDE_PLUGIN_ROOT env, `<claude_config_dir>/plugins/agent-coordinator` in
 both known shapes, content-root pointer) -- ONE LEVEL UP from those probes'
 own target (they resolve the coordinator-claude CONTENT root, i.e. the
 `coordinator/` subdir; this hook needs the REPO ROOT one level above it,
@@ -83,7 +83,7 @@ def _resolve_doctrine_repo_root() -> Optional[Path]:
             if found is not None:
                 return candidate_root
 
-    plugin_base = claude_config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = claude_config_dir() / "plugins" / "agent-coordinator"
     found = _artifact_at(plugin_base)
     if found is not None:
         return plugin_base

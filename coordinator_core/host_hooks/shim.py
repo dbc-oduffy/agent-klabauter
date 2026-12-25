@@ -385,7 +385,7 @@ def _note(route: str, verdicts: Optional[list] = None, backstop_class: bool = Fa
 
 def _chain_trace(event: HostEvent, engine_event: Mapping[str, Any], answer: Any) -> list:
     """Ordered (guard, verdict) pairs for the in-process guards `_cold_verdict` just ran for this event."""
-    if event.tool_name == "Bash" or event.tool_name == "apply_patch":
+    if event.tool_name in _SHELL_TOOLS or event.tool_name == "apply_patch":
         try:
             from coordinator_core.host_hooks import cold_chain
 
@@ -404,14 +404,14 @@ def _chain_trace(event: HostEvent, engine_event: Mapping[str, Any], answer: Any)
 
 def _chain_guards(event: HostEvent, engine_event: Mapping[str, Any]) -> list:
     """Names of the in-process guards `_cold_verdict` runs for this event."""
-    if event.tool_name != "Bash" and event.tool_name not in _WRITE_TOOLS:
+    if event.tool_name not in _SHELL_TOOLS and event.tool_name not in _WRITE_TOOLS:
         return []
     try:
         from coordinator_core.host_hooks import cold_chain
 
         tool_input = engine_event.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
-        if event.tool_name == "Bash":
+        if event.tool_name in _SHELL_TOOLS:
             return cold_chain.shell_candidates(command, subagent=bool(engine_event.get("agent_id"))) \
                 if isinstance(command, str) else []
         if event.tool_name == "apply_patch":

@@ -735,9 +735,7 @@ def _profile_default(track: str | None = None) -> str:
         if track is None:
             present, _, market = _installed_coordinator()
             doctrine = doctrine_root()
-            if present and market == LEGACY_MARKETPLACE:
-                author_box = doctrine is not None or doe_tree_from_evidence() is not None or _manifest_bearing_content_root() is not None
-                present = not _legacy_install_needs_replacement(present, market, author_box)
+            present = present and market != LEGACY_MARKETPLACE
             track = "update" if present or doctrine is not None else "fresh"
         if track in ("update", "repair"):
             return recorded
@@ -1194,13 +1192,27 @@ def _write_json(path: Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
+def _installer_helper(name: str) -> types.ModuleType:
+    """Both published installers use their own tree, independent of the plugin and sys.path."""
+    root = Path(__file__).resolve().parents[2]
+    relative = Path("bin") / "lib" / f"{name}.py"
+    paths = (root / relative, root / "coordinator" / relative)
+    for candidate in paths:
+        try:
+            helper = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not helper.is_relative_to(root) or not helper.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location(f"_installer_{name}", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    raise FileNotFoundError(f"No installer helper in this tree. Checked {paths[0]} and {paths[1]}")
+
+
 def _ml_helper():
-    """`machine_local_impl_resolve` from this script's own clone: `plugin_root()` can name a copy without it."""
-    helper = Path(__file__).resolve().parents[2] / "bin" / "lib" / "machine_local_impl_resolve.py"
-    spec = importlib.util.spec_from_file_location("_installer_machine_local_resolve", helper)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return _installer_helper("machine_local_impl_resolve")
 
 
 def _recorded_value(key: str) -> str | None:
@@ -1460,7 +1472,7 @@ def unresolved_placeholders(text: str) -> list[str]:
 _DOE_EVIDENCE_REGISTRY_KEYS = (
     "repos.content_root",
     "engine.working_repos.content_root",
-    "plugin.mirrors.coordinator-claude.live_path",
+    "plugin.mirrors.agent-coordinator.live_path",
 )
 _CONTENT_ROOT_POINTER_NAMES = (".coordinator-content-root", ".coordinator-content-root")  # private-name-ok: compat-fallback
 _DEV_CLONE_DISTINCTIVE_MARKERS = (
@@ -1506,7 +1518,23 @@ def _registry_flat() -> dict:
             merged.update(flatten(tomllib.loads(read_registry(reg_dir / name))))
         except (OSError, ValueError):
             continue
-    return merged
+    return {k: _expand_keyref(v, merged) if isinstance(v, str) else v for k, v in merged.items()}
+
+
+def _expand_keyref(value: str, flat: dict) -> str:
+    """`${repos.x}/tail` with the key's value put in; an unset or circular reference stays as written.
+    Own copy of `machine_resolver.expand_keyref`: the installer can run before an engine is importable."""
+    raw, tail = value, ""
+    for _ in range(8):
+        m = re.match(r"^\$\{([\w.\-]+)\}((?:[/\\].*)?)$", value, re.DOTALL)
+        if m is None:
+            return value.rstrip("/\\") + tail if tail else value
+        if m.group(2):
+            tail = "/" + m.group(2).lstrip("/\\") + tail
+        value = str(flat.get(m.group(1)) or "").strip()
+        if not value:
+            break
+    return raw
 
 
 def doe_evidence_values() -> list[str]:
@@ -1817,8 +1845,11 @@ def _author_plugin_dir_box() -> bool:
 
 def _legacy_coordinator_claude_registrations() -> list[str]:
     """Legacy `coordinator@coordinator-claude` registrations present on a `--plugin-dir` author box."""
-    if not _author_plugin_dir_box():
-        return []
+    return _registered_legacy_plugin() if _author_plugin_dir_box() else []
+
+
+def _registered_legacy_plugin() -> list[str]:
+    """Every place Claude Code still lists the retired plugin."""
     found: list[str] = []
     settings_path = claude_dir() / "settings.json"
     settings = _read_json(settings_path)
@@ -2394,6 +2425,9 @@ def _installed_coordinator() -> tuple[bool, str | None, str | None]:
     project scope containing cwd): the stalest copy the harness may load is what an
     update must reach. Never the highest across scopes -- a newer install for some
     other project says nothing about this one.
+
+    The retired marketplace never supplies a version: beside a current install it is skipped, and alone it
+    reports `(True, None, LEGACY_MARKETPLACE)`.
     """
     installed = _read_json(claude_dir() / "plugins" / "installed_plugins.json")
     plugins = installed.get("plugins")
@@ -2405,8 +2439,10 @@ def _installed_coordinator() -> tuple[bool, str | None, str | None]:
             continue
         present = True
         k_market = key.split("@", 1)[1]
-        if market is None or (market == LEGACY_MARKETPLACE and k_market != LEGACY_MARKETPLACE):
+        if market is None or market == LEGACY_MARKETPLACE:
             market = k_market
+        if k_market == LEGACY_MARKETPLACE:
+            continue
         for e in entries if isinstance(entries, list) else []:
             if not (isinstance(e, dict) and _entry_applies(e, cwd)):
                 continue
@@ -2632,7 +2668,7 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
     """Plugin copies under `<claude_dir>/plugins` the Codex projection could read that are older than
     the live root: every `cache/<market>/coordinator/<version>` dir and every `marketplaces/<market>` copy
     carrying a codex-core-skills list. With the live version unreadable every such copy counts as older;
-    a copy whose own version cannot be read never does. Empty when no live root exists."""
+    a copy whose own version cannot be read never does. The retired marketplace is left out: it is named, never pruned. Empty when no live root exists."""
     if live is None:
         return []
     plugins = claude_dir() / "plugins"
@@ -2640,13 +2676,13 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
     candidates: list[tuple[Path, str]] = []
     cache = plugins / "cache"
     if cache.is_dir():
-        for market in sorted(p for p in cache.iterdir() if p.is_dir()):
+        for market in sorted(p for p in cache.iterdir() if p.is_dir() and p.name != LEGACY_MARKETPLACE):
             base = market / "coordinator"
             if base.is_dir():
                 candidates += [(d, d.name) for d in sorted(base.iterdir()) if d.is_dir()]
     mkts = plugins / "marketplaces"
     if mkts.is_dir():
-        for d in sorted(p for p in mkts.iterdir() if p.is_dir()):
+        for d in sorted(p for p in mkts.iterdir() if p.is_dir() and p.name != LEGACY_MARKETPLACE):
             for root in (d / "coordinator", d):
                 if (root / "skills" / "codex-core-skills.txt").is_file():
                     candidates.append((root, _plugin_json_version(root)))
@@ -2659,12 +2695,6 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
         if live_ver is None or (have is not None and have < live_ver):
             older.append(path)
     return older
-
-
-def _legacy_install_needs_replacement(present: bool, market: str | None, author_box: bool) -> bool:
-    return bool(present and market == LEGACY_MARKETPLACE and (
-        author_box or not (claude_dir() / "plugins" / "marketplaces" / LEGACY_MARKETPLACE).is_dir()
-    ))
 
 
 def detect_track(*, plan: bool = False) -> dict:
@@ -2694,8 +2724,9 @@ def detect_track(*, plan: bool = False) -> dict:
     doctrine = doctrine_root()
     doe_box = doe_tree_from_evidence() is not None
     author_box = doctrine is not None or doe_box or _manifest_bearing_content_root() is not None
+    legacy_only = present and market == LEGACY_MARKETPLACE
     legacy_regs = _legacy_coordinator_claude_registrations() if author_box else []
-    legacy_only = _legacy_install_needs_replacement(present, market, author_box)
+    leftover = [] if legacy_regs else _registered_legacy_plugin()
     if (not present or legacy_only) and doctrine is not None:
         ok, detail = engine_check()
         track = "update" if ok else "repair"
@@ -2705,7 +2736,7 @@ def detect_track(*, plan: bool = False) -> dict:
     elif not present or legacy_only:
         track, reason, steps = "fresh", "no coordinator plugin installed", ["plugin_install", *configure]
         if present:
-            reason = (f"legacy {_LEGACY_PLUGIN_KEY} plugin is registered but its marketplace is gone; "
+            reason = (f"legacy {_LEGACY_PLUGIN_KEY} plugin is not used any more; "
                       f"reinstall as coordinator@{DEFAULT_MARKETPLACE}")
         if doe_box:
             reason += "; DoE box: coordinator is delivered by the DoE checkout, so no plugin is registered by design"
@@ -2749,6 +2780,9 @@ def detect_track(*, plan: bool = False) -> dict:
             steps = [*steps[:at], "plugin_cache_prune", *steps[at:]]
     if legacy_regs:
         reason += f"; legacy {_LEGACY_PLUGIN_KEY} registration pending retirement"
+    elif leftover:
+        reason += (f"; the old {_LEGACY_PLUGIN_KEY} plugin is still registered and must be removed: "
+                   f"claude plugin uninstall {_LEGACY_PLUGIN_KEY}")
     return {"track": track, "track_reason": reason, "track_steps": steps,
             "doe_box": doe_box, "plugin_drift": drift, "stale_plugin_cache": stale}
 
@@ -3855,15 +3889,14 @@ def _main(argv: list[str] | None = None) -> int:
         try:
             written = register_engine(engine_root_arg, args.engine_target)
         except (OSError, ValueError, ImportError) as exc:
-            bin_lib = str(Path(__file__).resolve().parents[2] / "bin" / "lib")
-            if bin_lib not in sys.path:
-                sys.path.insert(0, bin_lib)
-            import engine_failure
-
-            if engine_failure.is_engine_failure(exc):
-                text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
+            text = f"engine registration failed: {exc}"
+            try:
+                engine_failure = _installer_helper("engine_failure")
+            except (OSError, ImportError) as why:
+                text += f" ({why})"
             else:
-                text = f"engine registration failed: {exc}"
+                if engine_failure.is_engine_failure(exc):
+                    text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
             print(json.dumps({"error": text}), file=sys.stderr)
             return 2
         print("registered " + ", ".join(written), file=sys.stderr)

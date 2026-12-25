@@ -9791,11 +9791,20 @@ class _ServerContext:
 
                 logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
             lap("unlanded_ask")
+            drained_repos = recoverable_repos
+            try:
+                from coordinator_core.ops.dispatch_emit.stranded_wait import swept_repos as resumed_repos
+
+                drained_repos = [Path(root) for root in resumed_repos(recoverable_repos, registered)]
+            except Exception:  # noqa: BLE001 -- without the recorded repos the served ones are still drained
+                import logging
+
+                logging.getLogger(__name__).warning("recorded-repo listing failed", exc_info=True)
             try:
                 from coordinator_core.ask_spool import drain as ask_drain
 
                 if ask_drain.held_tick(
-                    recoverable_repos, lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
+                    drained_repos, lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
                 ):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no held-ask failure may escape the tick
@@ -9804,7 +9813,7 @@ class _ServerContext:
                 logging.getLogger(__name__).warning("held-ask tick failed", exc_info=True)
             lap("held_asks")
             try:
-                if self._drain_trigger.pending_tick(recoverable_repos):
+                if self._drain_trigger.pending_tick(drained_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no pending-spool failure may escape the tick
                 import logging
@@ -9941,7 +9950,7 @@ class _ServerContext:
         for repo in self.served_repos():
             try:
                 if (record_dir(Path(repo), run_id) / land_leg_record.FILE_NAME).is_file():
-                    if land_resume.parked_reason({"repo_root": str(repo)}):
+                    if land_resume.parked_reason({"repo_root": str(repo), "run_id": run_id}):
                         fallback_parked = True
                         continue
                     return Path(repo), False

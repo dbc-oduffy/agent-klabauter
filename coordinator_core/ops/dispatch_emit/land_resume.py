@@ -256,14 +256,14 @@ def _reclaim_stale(root: Optional[Path], directory: Path, now: float) -> None:
 
 
 def parked_reason(entry: dict, cache: Optional[dict] = None) -> Optional[str]:
-    """Why `entry` must not resume now, or None. `held` is a hold marker on its root; `PARKED_NOTE` a root that is
+    """Why `entry` must not resume now, or None. `held` is a hold marker on its root or its run's `held.json`; `PARKED_NOTE` a root that is
     not a git checkout; `PARKED_INVALID_NOTE` a relative root. An empty root is None: the run id resolves it.
     `cache` memoizes one answer per distinct root so a scan stats each root once."""
     recorded = entry.get("repo_root")
     if not isinstance(recorded, str) or not recorded:
         return None
     if cache is not None and recorded in cache:
-        return cache[recorded]
+        return cache[recorded] or _run_held(recorded, entry)
     if not os.path.isabs(recorded):
         reason: Optional[str] = PARKED_INVALID_NOTE
     elif automatic_recovery_held(recorded):
@@ -274,7 +274,15 @@ def parked_reason(entry: dict, cache: Optional[dict] = None) -> Optional[str]:
         reason = None
     if cache is not None:
         cache[recorded] = reason
-    return reason
+    return reason or _run_held(recorded, entry)
+
+
+def _run_held(recorded: str, entry: dict) -> Optional[str]:
+    """`PARKED_HELD_NOTE` when the entry's run is on hold in `recorded`, or its hold cannot be read."""
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    run_id = entry.get("run_id")
+    return PARKED_HELD_NOTE if isinstance(run_id, str) and run_id and auto_resume_gate.held(Path(recorded), run_id) else None
 
 
 def _park_in_place(root: Optional[Path], run_id: str, src: Path, reason: str, now: float) -> None:

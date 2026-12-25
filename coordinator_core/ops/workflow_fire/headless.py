@@ -18,6 +18,7 @@ import time
 import uuid
 
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import auto_resume_gate
 from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop, peer_delivery
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.budget_ledger import BudgetLedger
@@ -558,6 +559,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         record.update(pid=child.pid, pid_birth=pid_birth, state='running', started_at=time.time(), log_path=str(log), command=command,
                       execution_started=None, driver_receipt_path=str(artifacts / 'process.json'))
         _reserve_admission(record, admission, child.pid)
+        auto_resume_gate.bind(record.get('run_id'), child.pid, pid_birth)
         fire._write_record(record_path, record)
         if bound is not None:
             bound.remaining_ns()

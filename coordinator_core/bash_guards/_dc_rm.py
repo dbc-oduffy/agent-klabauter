@@ -41,7 +41,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
 from coordinator_core.bash_guards._dc_git_probe import (
     _rm_peer_claim_of,
 )
-from coordinator_core.protected_rm_target import _GIT_STORE, _in_git_store, protected_target
+from coordinator_core.protected_rm_target import FROM_SESSION, UNVERIFIED, WRITE_OUT, _GIT_STORE, _in_git_store, protected_target
 from coordinator_core.bash_guards._rm_work_elsewhere import deny, held_deny, remote_deny
 from coordinator_core.bash_guards._dc_git_shared import _bt_leading_cd_prefix_cwd, _new_git_memo
 from coordinator_core.bash_guards._dc_shell_text import (
@@ -198,12 +198,15 @@ def check_destructive_rm(
     # from the path strings, ahead of every leg that needs the target to exist.
     # An unwrapped `sh -c` text was already followed from the outer command's directory,
     # so its relative operands are not judged again against the session's.
-    _protected = (
-        None if rm_override
-        else _protected_rm_target(cmd, _rm_session_cwd, None) if _unwrapped
-        else _protected_rm_target(cmd, _rm_session_cwd)
+    indirect: List[Tuple[str, str, bool]] = []
+    env = (payload or {}).get("env")
+    _protected = None if rm_override else _protected_rm_target(
+        cmd, _rm_session_cwd, None if _unwrapped else FROM_SESSION,
+        indirect=indirect, env=env if isinstance(env, dict) else None,
     )
     if _protected:
+        if _protected[1] == UNVERIFIED:
+            return deny(WRITE_OUT, "deleting an unverified path")
         return deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
     # A leading `cd <dir> &&` moves the executed command's cwd, and with it the repo.
     _rm_cwd = _bt_leading_cd_prefix_cwd(cmd, _rm_session_cwd) or _rm_session_cwd
@@ -353,7 +356,11 @@ def check_destructive_rm(
         # so the fail-open posture holds rather than the bash free-text scan
         # below misattributing a PowerShell parse failure as a fail-close.
 
-    for seg in _rm_segments:
+    # Keep resolved names as data. No value from the environment is parsed as a second command.
+    extra = [(word, path) for word, path, contents in indirect if not contents]
+    if extra:
+        _rm_segments.append("rm -r --")
+    for index, seg in enumerate(_rm_segments):
         if not seg.strip():
             continue
 
@@ -466,7 +473,7 @@ def check_destructive_rm(
                 ),
             )
 
-        targets: List[Tuple[str, str]] = []
+        targets: List[Tuple[str, str]] = extra if index == len(_rm_segments) - 1 else []
         for tok in after.split():
             if tok == "--" or tok.startswith("-"):
                 continue
@@ -486,9 +493,7 @@ def check_destructive_rm(
             if "$" in tok:
                 expanded = _expand_home_var(tok)
                 if expanded is None or any(c in expanded for c in ("*", "?", "[")):
-                    # A `$`/`${...}` reference the hook cannot resolve
-                    # in-process is skipped (known bound: no shell environment).
-                    # Only $HOME/${HOME} is resolved, the incident class.
+                    # The quote-aware walk supplies indirect operands separately.
                     continue
                 tok = expanded
             elif any(c in tok for c in ("*", "?", "[")):
@@ -909,6 +914,12 @@ def check_destructive_rm(
         return "is a record folder"
 
     _late_target = None if _unwrapped else protected_target(cmd, _rm_session_cwd, _late_judge)
+    if not _late_target:
+        for word, path, contents in indirect:
+            reason = _late_judge(path, contents, (cmd,))
+            if reason:
+                _late_target = word, reason
+                break
     if _late_target and _late_target[1] != _GIT_STORE:
         return _late[-1]
     if _late_target:

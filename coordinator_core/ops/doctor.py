@@ -1316,6 +1316,24 @@ def _check_settings_home_unmoved() -> Layer:
     return Layer(name, "ok", [Finding("info", "\n".join(format_legacy_home_lines(report)))])
 
 
+def _check_retired_plugin() -> Layer:
+    """Report-only: the plugin under its old name. Broken while Claude Code still lists it; never touched by `--fix`."""
+    from coordinator_core.install.plugin_root_trust import RETIRED_MARKET, RETIRED_PLUGIN_KEY, retired_plugin_leftovers
+
+    name = "Old coordinator-claude plugin"
+    registered, copies = retired_plugin_leftovers(_config_dir())
+    findings = []
+    if registered:
+        findings.append(Finding(
+            "broken",
+            f"{RETIRED_PLUGIN_KEY} is still listed in {', '.join(registered)}. The engine does not use it and it must "
+            f"be removed: claude plugin uninstall {RETIRED_PLUGIN_KEY}, then claude plugin marketplace remove {RETIRED_MARKET}",
+        ))
+    if copies:
+        findings.append(Finding("info", f"Unused copy of the old plugin, to be removed: {', '.join(copies)}"))
+    return Layer(name, "broken" if registered else "ok", findings)
+
+
 def _check_example_retrieval_repo_mcp_timeout() -> Layer:
     """Read-only: does each code-index entry of the user `.claude.json` carry the per-call MCP timeout?
 
@@ -1429,6 +1447,7 @@ def run_doctor(
     report.layers.append(_check_spotlight_exclusion())
     report.layers.append(_check_box_identity())
     report.layers.append(_check_settings_home_unmoved())
+    report.layers.append(_check_retired_plugin())
     report.layers.append(_check_agy_runtime())
     report.layers.append(_check_example_retrieval_repo_mcp_timeout())
     from coordinator_core.ops.doctor_release_age import _check_release_age

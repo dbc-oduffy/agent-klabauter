@@ -1,13 +1,13 @@
 """lib/release_currency.py — Release-currency probe: installed SHA vs latest published release.
 
 Resolves the locally installed coordinator plugin version (via version.txt) and
-compares it against the latest `v*` git tag for the given owner/repo. Classifies
+compares it against the latest `agent-coordinator-v*` git tag for the given owner/repo. Classifies
 the result as current, behind, differs, offline, or source_is_live. Advisory-only
 — the public entry point never raises for a network/git failure, it returns
 "offline" (mirrors P-13 / lib/coordinator_currency.py).
 
 Currency anchor — git tags, NOT the Release API (2026-06-01 alignment). "Latest" is
-the highest-semver `v*` tag from `git ls-remote --tags`, NOT `gh api .../releases/latest`.
+the highest-semver `agent-coordinator-v*` tag from `git ls-remote --tags`, NOT `gh api .../releases/latest`.
 Rationale: consumers propagate via `git clone` + `/coordinator-update` (git fetch + delta)
 and never pull a Release tarball, so the Release object was never on the install path;
 the Release API also anchors stale when tags are cut ahead of the next drafted Release
@@ -31,10 +31,10 @@ Public API:
 
 Status strings:
     source_is_live       — authoring machine; no version.txt expected; inert skip
-    current               — installed SHA matches the latest `v*` tag's commit SHA
+    current               — installed SHA matches the latest `agent-coordinator-v*` tag's commit SHA
     behind <from> <to>    — local SHA is a confirmed ancestor of the tag SHA
                              <from> = local git-describe tag (or bare SHA prefix)
-                             <to>   = latest `v*` tag (highest semver)
+                             <to>   = latest `agent-coordinator-v*` tag (highest semver)
     differs <to>           — installed SHA differs but ancestry unverifiable or
                               ahead/diverged; NEUTRAL framing — does NOT assert "behind"
     offline                — tag source unreachable; result unknown
@@ -56,6 +56,7 @@ because nothing invokes it directly.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -70,7 +71,10 @@ _REMOTE_FETCH_TIMEOUT_SECS: float = 5.0
 
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _TAG_ALLOWLIST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+-]{0,127}$")
-_TAG_REF_RE = re.compile(r"refs/tags/(v[^^]*)$")
+#: One published repo, one tag series; a bare `v*` tag there is not a plugin release.
+_TAG_PREFIX = "agent-coordinator-v"
+_TAG_REF_RE = re.compile(rf"refs/tags/({_TAG_PREFIX}[^^]*)$")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+")
 _COUNT_RE = re.compile(r"^[0-9]+$")
 
 
@@ -113,7 +117,7 @@ def _rc_registry_live_path() -> str:
         from coordinator_core.machine_resolver import registry_get
     except ImportError:
         return ""
-    return registry_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    return registry_get("plugin.mirrors.agent-coordinator.live_path") or ""
 
 
 def _rc_resolve_version_txt(install_root: str) -> Optional[str]:
@@ -131,8 +135,29 @@ def _rc_resolve_version_txt(install_root: str) -> Optional[str]:
     return None
 
 
+def _rc_installed_version_tag(install_root: str) -> Optional[str]:
+    """The release tag naming the version in an install's own `plugin.json`, or None. A marketplace cache copy has
+    neither `version.txt` nor a `.git`, so its version is the only thing that says how old it is."""
+    try:
+        with open(os.path.join(install_root, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return f"{_TAG_PREFIX}{version}" if isinstance(version, str) and _VERSION_RE.match(version) else None
+
+
+def _rc_classify_by_version(local_tag: str, owner_repo: str) -> str:
+    latest_tag = _rc_fetch_latest_release_tag(owner_repo)
+    if latest_tag is None or not _TAG_ALLOWLIST_RE.match(latest_tag):
+        return "offline"
+    if local_tag != latest_tag and _semver_key(latest_tag) > _semver_key(local_tag):
+        return f"behind {local_tag} {latest_tag}"
+    return "current"
+
+
 def _semver_key(tag: str) -> Tuple[int, int, int, str]:
-    t = tag[1:] if tag.startswith("v") else tag
+    t = tag.removeprefix(_TAG_PREFIX)
     parts = re.split(r"[.+-]", t)
 
     def _num(i: int) -> int:
@@ -151,7 +176,7 @@ def _rc_fetch_latest_release_tag(owner_repo: str) -> Optional[str]:
         return None
 
     repo_url = f"https://github.com/{owner_repo}.git"
-    out = _run(["git", "ls-remote", "--tags", repo_url, "refs/tags/v*"], timeout=_REMOTE_GIT_TIMEOUT_SECS)
+    out = _run(["git", "ls-remote", "--tags", repo_url, f"refs/tags/{_TAG_PREFIX}*"], timeout=_REMOTE_GIT_TIMEOUT_SECS)
     if not out:
         return None
 
@@ -307,6 +332,10 @@ def release_currency_probe(plugin: str, owner_repo: str, install_root: str) -> s
         if reg_live and reg_live.rstrip("/") == install_root.rstrip("/"):
             return "source_is_live"
 
+        local_tag = _rc_installed_version_tag(install_root)
+        if local_tag and "/plugins/cache/" in install_root.replace("\\", "/"):
+            return _rc_classify_by_version(local_tag, owner_repo)
+
         if _rc_is_git_worktree(install_root):
             behind = _rc_git_clone_behind_count(install_root)
             if behind is None:
@@ -316,6 +345,8 @@ def release_currency_probe(plugin: str, owner_repo: str, install_root: str) -> s
                 return f"behind-clone {count} {ref}"
             return "current"
 
+        if local_tag:
+            return _rc_classify_by_version(local_tag, owner_repo)
         return "source_is_live"
 
     latest_tag = _rc_fetch_latest_release_tag(owner_repo)

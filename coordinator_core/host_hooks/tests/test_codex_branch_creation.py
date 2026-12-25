@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import pytest
 
-from coordinator_core.host_hooks import shim
+from coordinator_core.host_hooks import branch_creation, shim
 from coordinator_core.testing import git_setup
 
 DAY = "example-operator/machine-a/2026-11-20"
@@ -174,3 +174,8 @@ def test_candidate_still_refused_in_ordinary_repo(repo, tmp_path, monkeypatch):
     assert _denied(_run(repo, "git -C %s checkout -b candidate" % ordinary))
     _mirror_registry(monkeypatch, [])
     assert _denied(_run(mirror, "git push origin HEAD:refs/heads/candidate"))
+
+
+def test_a_backslash_is_part_of_a_powershell_path() -> None:
+    assert branch_creation._words(r"cd C:\work\repo", "PowerShell") == ["cd", r"C:\work\repo"]
+    assert branch_creation._words(r"cd my\ repo # x", "Bash") == ["cd", "my repo", "#", "x"]

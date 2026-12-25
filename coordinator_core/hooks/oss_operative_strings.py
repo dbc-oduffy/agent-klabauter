@@ -138,7 +138,7 @@ def _resolve_mcp_topology_path() -> Optional[Path]:
     except Exception:
         return None
 
-    plugin_base = claude_config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = claude_config_dir() / "plugins" / "agent-coordinator"
     for candidate_root in (plugin_base / "coordinator", plugin_base):
         candidate = candidate_root / "mcp-topology.yaml"
         if candidate.is_file():

@@ -1031,6 +1031,79 @@ def test_hand_started_router_holding_its_lease_is_not_double_spawned(router_on, 
     assert sp.cmds == [] and not (e.sdir / "autolink-router.json").exists()
 
 
+def _native_holds(e, lease, obeys=True):
+    """A made-up native server (pid 7001) that holds the lease; the asks it got."""
+    (e.sdir / "router").mkdir(parents=True, exist_ok=True)
+    write_pid_json(e, 7001)
+    e.live.add(7001)
+    asked = []
+
+    def request(req):
+        asked.append(req["op"])
+        if req["op"] == "shutdown" and obeys:
+            lease.release()
+            return {"ok": True, "pid": 7001, "stopping": True}
+        return {"ok": False, "error": "unknown op"}
+
+    return request, asked
+
+
+def test_a_link_pass_takes_routing_back_from_the_native_server(router_on, monkeypatch):
+    e, sp, lease = router_on, Spawner(), Lease()
+    request, asked = _native_holds(e, lease)
+    monkeypatch.setattr(e.al, "router_lock_held", lease)
+    monkeypatch.setattr(e.al, "_router_request", lambda: request)
+    e.al.run(roster=e.roster, boxes=[], spawn=sp, probe_fn=ok)
+    assert asked == ["discovery-stats", "shutdown"] and len(router_cmds(sp)) == 1
+    assert "(pid 7001) routed this box; it handed routing back" in (e.sdir / "autolink.log").read_text()
+
+
+def test_a_native_server_that_keeps_the_lease_is_named_and_nothing_is_started(router_on):
+    e, sp, lease, said = router_on, Spawner(), Lease(), []
+    request, asked = _native_holds(e, lease, obeys=False)
+    e.al.supervise_router(e.roster, e.sdir, said.append, spawn=sp, lock_held_fn=lease, request=request)
+    assert sp.cmds == [] and asked == ["discovery-stats", "shutdown"]
+    assert len(said) == 1 and "pid 7001" in said[0] and "unimatrix-autolink.py restart" in said[0]
+
+
+@pytest.mark.parametrize("why", ["python", "no answer", "handed over", "no record"])
+def test_only_a_native_server_without_the_marker_is_asked_to_go(router_on, why):
+    e, sp, lease = router_on, Spawner(), Lease()
+    _native_holds(e, lease)
+    if why == "handed over":
+        (e.sdir / "router" / "native-owner").write_text("{}")
+    if why == "no record":
+        (e.sdir / "router" / "router.pid.json").unlink()
+
+    def request(req):
+        assert req["op"] == "discovery-stats" and why in ("python", "no answer")
+        if why == "no answer":
+            raise TimeoutError
+        return {"ok": True, "cycles": [], "skipped": 0}
+
+    e.al.supervise_router(e.roster, e.sdir, lambda _: None, spawn=sp, lock_held_fn=lease, request=request)
+    assert sp.cmds == [] and e.al.native_server_routes(e.roster, e.sdir, request) is False
+
+
+@pytest.mark.parametrize("remote,remote_state,kept", [
+    ("example-operator@box-lan", "up", False), ("example-operator@box-lan", None, False), ("example-operator@box-lan", "down", True), ("example-operator@box.local", None, True)])
+def test_a_down_mark_nobody_keeps_goes_once_the_link_is_up_under_another_name(env, monkeypatch, tmp_path, remote, remote_state, kept):
+    e, alias = env, "example-operator@box.local"
+    e.sdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(e.roster, "link_state_path", lambda name: tmp_path / f"{name}.mark", raising=False)
+    monkeypatch.setattr(e.al, "record_files", lambda sdir: [(alias, tmp_path / "record.json")])
+    (tmp_path / "record.json").write_text(json.dumps({"bridge": {"pid": 3001, "procStart": "start-3001"}}))
+    (e.sdir / "supervisor-3001.json").write_text(json.dumps({"pid": 3001, "remote": remote}))
+    if remote_state:
+        (tmp_path / f"{remote}.mark").write_text(json.dumps({"state": remote_state, "since": "2026-12-25T04:24:19Z"}))
+    mark = tmp_path / f"{alias}.mark"
+    mark.write_text(json.dumps({"state": "down", "since": "2026-12-25T04:24:19Z"}))
+    assert e.al.clear_orphan_down_marks(e.roster, e.sdir, lambda _: None) == [] and mark.exists()  # its pair is dead
+    e.live.add(3001)
+    assert e.al.clear_orphan_down_marks(e.roster, e.sdir, lambda _: None) == ([] if kept else [alias])
+    assert mark.exists() is kept
+
+
 def test_router_lease_probe_reads_a_really_held_lock(env):
     transport = load("unimatrix-local-transport")
     lock = env.sdir / "router" / "router.lock"
@@ -1542,6 +1615,7 @@ def restartable(router_on, tmp_path, monkeypatch):
     sessions.mkdir()
     monkeypatch.setattr(e.roster, "sessions_dir", lambda: str(sessions))
     monkeypatch.setattr(e.al, "run_launchctl", lambda *a: None)  # never reach the real launchd
+    monkeypatch.setattr(e.al, "ROUTER_SETTLE_SECONDS", 0)
     (e.sdir / "router").mkdir(parents=True)
     e.sessions = sessions
     e.say_lines = []
@@ -1699,6 +1773,54 @@ def test_restart_on_darwin_with_the_agent_loaded_kickstarts_it_and_never_spawns(
     target = "gui/501/com.unimatrix.autolink"
     assert lc.calls == [("print", target), ("kickstart", target)]
     assert sp.cmds == [] and res == {"stopped": "none", "old_pid": None, "new_pid": 5001}
+
+
+class _NativeServer:
+    """The native engine's server (pid 7001): takes the lease the moment the old router frees it. `gives_up`: it obeys a shutdown."""
+
+    def __init__(self, e, lease, gives_up=True):
+        self.e, self.lease, self.gives_up, self.asked = e, lease, gives_up, 0
+
+    def request(self, req):
+        assert req == {"op": "shutdown"}
+        self.asked += 1
+        if self.asked > 1 and not self.gives_up:
+            return {"ok": False}
+        self.lease.release()
+        return {"ok": True, "pid": 4001 if self.asked == 1 else 7001}
+
+    def spawn(self, sp):
+        def run(cmd):
+            p = sp(cmd)
+            if self.asked == 1:  # the installed router loses, and ends
+                write_pid_json(self.e, 7001)
+                self.e.live.add(7001)
+                self.lease.held = True
+            else:
+                write_pid_json(self.e, p.pid)
+                self.e.live.add(p.pid)
+            return p
+        return run
+
+
+def test_restart_wins_the_lease_back_from_the_native_server_that_took_it_in_between(restartable):
+    e, sp, lease = restartable, Spawner(), Lease()
+    write_pid_json(e, 4001)
+    e.live.add(4001)
+    native = _NativeServer(e, lease)
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=native.spawn(sp), request=native.request, lock_held_fn=lease)
+    assert res == {"stopped": "handshake", "old_pid": 4001, "new_pid": 1002}
+    assert native.asked == 2 and len(router_cmds(sp)) == 2
+    assert any("pid 7001 took the router lease first" in line for line in e.say_lines)
+
+
+def test_restart_says_so_when_the_lease_went_to_another_and_is_not_given_back(restartable):
+    e, sp, lease = restartable, Spawner(), Lease()
+    write_pid_json(e, 4001)
+    e.live.add(4001)
+    native = _NativeServer(e, lease, gives_up=False)
+    with pytest.raises(e.al.RouterRestartError, match="went to pid 7001"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=native.spawn(sp), request=native.request, lock_held_fn=lease)
 
 
 def test_login_agent_label_matches_the_installer_label():
