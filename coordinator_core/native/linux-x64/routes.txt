@@ -1,7 +1,6 @@
 sha256 d192845ea9dd202698e55118a338424a3b0c64d39329a74d8228d32a3f9bfda1
 source b8b08365e8d4ecf25fafc55feaddbcccf33b61ba
 command engine-roll
-command hook-run
 command mint-deliverable-id
 route engine.converge
 route records.query
