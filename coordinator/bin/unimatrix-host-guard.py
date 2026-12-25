@@ -399,7 +399,8 @@ def _timeout_detail(box: dict[str, Any], t0: float, now: float) -> dict:
     return detail
 
 
-def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS) -> tuple:
+def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pending=None) -> tuple:
+    # trap: a Codex hook server started before 2026-12-24 passes `pending` and reloads this file; refusing it unguards that session.
     """Return (answer, state): "engine" for a Codex nested deny or a valid agy answer; "evaluated-allow" for a Codex
     {} or advisory whose evaluation names an EVALUATED_ALLOW_GUARDS guard; "neutral-unknown" for any other Codex bare {}
     (the shim emits it for a real neutral verdict, a warm miss and a caught internal error alike);
