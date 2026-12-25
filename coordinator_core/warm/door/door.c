@@ -1592,7 +1592,7 @@ enum { RUNG_UNSET = 0, RUNG_ABSENT, RUNG_UNREADABLE, RUNG_REJECTED };
 /* Reads a small file, trims trailing whitespace. On NULL, `*why` is
  * RUNG_ABSENT (no such file) or RUNG_UNREADABLE (present but empty,
  * oversized, or unreadable). */
-static char *read_trimmed_file_utf8(const wchar_t *path, size_t *out_len, int *why) {
+static char *read_trimmed_file_max(const wchar_t *path, LONGLONG max, size_t *out_len, int *why) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
@@ -1604,7 +1604,7 @@ static char *read_trimmed_file_utf8(const wchar_t *path, size_t *out_len, int *w
     *why = RUNG_UNREADABLE;
 
     LARGE_INTEGER size;
-    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > 4096) {
+    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > max) {
         CloseHandle(h);
         return NULL;
     }
@@ -1621,6 +1621,10 @@ static char *read_trimmed_file_utf8(const wchar_t *path, size_t *out_len, int *w
     if (len == 0) { free(buf); return NULL; }
     *out_len = len;
     return buf;
+}
+
+static char *read_trimmed_file_utf8(const wchar_t *path, size_t *out_len, int *why) {
+    return read_trimmed_file_max(path, 4096, out_len, why);
 }
 
 static char *read_sidecar_utf8(const wchar_t *own_dir, size_t *out_len, int *why) {
@@ -3192,6 +3196,88 @@ static int emit_hook_post_delivery(const char *full_detail);
  * call: the child then runs in the guard chain's verdict-only mode
  * (COORDINATOR_GUARD_VERDICT_ONLY=1, so a re-run appends no bookkeeping) and
  * every no-verdict exit reports the post-delivery cause instead. */
+static int settings_home_w(wchar_t *out, DWORD out_chars);
+static char *read_trimmed_file_max(const wchar_t *path, LONGLONG max, size_t *out_len, int *why);
+
+/* 1 when the native program judged this hook call and its answer is on stdout. 0 changes nothing: cold Python
+ * is asked next, with its whole budget. The twin of door_posix.c's; a child, not the DLL in this
+ * process, so that one that hangs or dies still leaves the call to Python. */
+static int hook_native_leg(const wchar_t *engine_root_w, int verdict_only) {
+#if !DOOR_PRIVATE_REQUIRED
+    static const char *const name[] = {DOOR_NATIVE_HOOK_COMMAND};
+    char digest[65];
+    wchar_t path[MAX_PATH * 2], home[MAX_PATH * 2], line[MAX_PATH * 2 + 96];
+    size_t len = 0;
+    int why = 0;
+    if (DOOR_NATIVE_TARGET[0] == '\0' || !engine_root_w ||
+        !door_native_answers_hook(g_hook_op, g_hook_payload, g_hook_payload_len)) return 0;
+    const char *setting = getenv("COORDINATOR_NATIVE");
+    if (setting && door_env_value_is_falsy(setting)) return 0;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\coordinator_core\\native\\" DOOR_WIDEN(DOOR_NATIVE_TARGET) L"\\routes.txt",
+                 engine_root_w) < 0) return 0;
+    char *routes = read_trimmed_file_max(path, DOOR_NATIVE_ROUTES_MAX, &len, &why);
+    int takes = routes && door_native_takes(DOOR_NATIVE_HOOK_COMMAND, 1, name, routes, digest);
+    free(routes);
+    if (!takes || !settings_home_w(home, MAX_PATH * 2)) return 0;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\native\\DISABLED", home) < 0 ||
+        GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 0;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\native\\%hs\\engine.exe", home, digest) < 0 ||
+        GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (swprintf(line, MAX_PATH * 2 + 96, L"\"%ls\" %hs --stdin-hook %hs", path, DOOR_NATIVE_HOOK_COMMAND,
+                 DOOR_NATIVE_HOOK_OP) < 0) return 0;
+
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL;
+    if (!CreatePipe(&in_r, &in_w, &sa, 1u << 20)) return 0;
+    if (!CreatePipe(&out_r, &out_w, &sa, 1u << 20)) {
+        CloseHandle(in_r);
+        CloseHandle(in_w);
+        return 0;
+    }
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    if (verdict_only) SetEnvironmentVariableW(L"COORDINATOR_GUARD_VERDICT_ONLY", L"1");
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si);
+    ZeroMemory(&pi, sizeof pi);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    door_wd_disarm();
+    BOOL spawned = CreateProcessW(path, line, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(in_r);
+    CloseHandle(out_w);
+    if (spawned) write_all(in_w, g_hook_payload, g_hook_payload_len);
+    CloseHandle(in_w);
+    buf_t answer;
+    int kept = buf_init(&answer, 4096), judged = 0;
+    if (spawned) {
+        DWORD code = 1, got = 0;
+        char chunk[4096];
+        int ended = WaitForSingleObject(pi.hProcess, DOOR_NATIVE_HOOK_MS) == WAIT_OBJECT_0;
+        if (!ended) TerminateProcess(pi.hProcess, 1);
+        while (ended && kept && ReadFile(out_r, chunk, sizeof chunk, &got, NULL) && got) {
+            kept = buf_append(&answer, chunk, (size_t)got);
+        }
+        judged = ended && kept && GetExitCodeProcess(pi.hProcess, &code) && code == 0 &&
+                 door_native_hook_judged(answer.data, answer.len);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    CloseHandle(out_r);
+    if (judged && answer.len) write_all(GetStdHandle(STD_OUTPUT_HANDLE), answer.data, answer.len);
+    if (kept) free(answer.data);
+    if (!judged) door_log_fail_open("the native program did not judge this hook call; cold Python is asked");
+    return judged;
+#else
+    (void)engine_root_w; (void)verdict_only;
+    return 0;
+#endif
+}
+
 static void door_restart_engine_async(const wchar_t *engine_root_w);
 
 static int hook_fall_through(int argc, wchar_t **wargv, const wchar_t *engine_root_w,
@@ -3211,6 +3297,7 @@ static int hook_fall_through(int argc, wchar_t **wargv, const wchar_t *engine_ro
     if (g_door_advisory && !post_detail) g_submit_deny_off = 1;
     if (budget_ms > (DWORD)door_hook_read_deadline_ms()) budget_ms = (DWORD)door_hook_read_deadline_ms();
     door_note_looked_in(engine_root_w);
+    if (hook_native_leg(engine_root_w, post_detail != NULL)) return 0;
 
     wchar_t script_path_w[MAX_PATH * 2];
     wchar_t *cmdline_w = build_fallback_cmdline(argc, wargv, engine_root_w, script_path_w);
@@ -6073,6 +6160,55 @@ int main(void) {
     return door_call_main(argc, wargv);
 }
 
+/* Runs the native engine in this process when it takes this call, and does not return then. Returns when
+ * the Python engine is to answer. external-constraint: Windows has no exec, and a second process start
+ * is what this route must not cost, so the engine is a DLL here; it reads GetCommandLineW itself. */
+static void door_try_native(int argc, wchar_t **wargv, const wchar_t *engine_root_w) {
+#if !DOOR_PRIVATE_REQUIRED
+    char digest[65];
+    wchar_t path[MAX_PATH * 2], home[MAX_PATH * 2];
+    size_t len = 0;
+    int why = 0;
+    if (door_io() || DOOR_NATIVE_TARGET[0] == '\0' || g_door_hook_mode || g_door_advisory ||
+        !g_own_basename_ok) return;
+    const char *setting = getenv("COORDINATOR_NATIVE");
+    if (setting && door_env_value_is_falsy(setting)) return;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\coordinator_core\\native\\" DOOR_WIDEN(DOOR_NATIVE_TARGET) L"\\routes.txt",
+                 engine_root_w) < 0) return;
+    char *routes = read_trimmed_file_max(path, DOOR_NATIVE_ROUTES_MAX, &len, &why);
+    if (!routes) return;
+    char *name = _wcsicmp(door_entrypoint_basename(), DOOR_DEFAULT_ENTRYPOINT_W) == 0
+        ? wide_to_utf8(L"coordinator-invoke", NULL) : wide_to_utf8(door_entrypoint_basename(), NULL);
+    char **argv = (char **)calloc((size_t)argc, sizeof *argv);
+    int takes = argv != NULL && name != NULL;
+    for (int i = 0; takes && i < argc; i++) takes = (argv[i] = wide_to_utf8(wargv[i], NULL)) != NULL;
+    takes = takes && door_native_takes(name, argc, (const char *const *)argv, routes, digest);
+    for (int i = 0; argv && i < argc; i++) free(argv[i]);
+    free(argv);
+    free(name);
+    free(routes);
+    if (!takes || !settings_home_w(home, MAX_PATH * 2)) return;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\native\\DISABLED", home) < 0 ||
+        GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\native\\%hs\\engine.dll", home, digest) < 0) return;
+    HMODULE engine = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    DWORD error = GetLastError();
+    void (*run)(void) = engine ? (void (*)(void))(void *)GetProcAddress(engine, "native_main") : NULL;
+    if (!run) {
+        if (engine || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND && error != ERROR_MOD_NOT_FOUND)) {
+            fprintf(stderr, "door: the native engine did not load (error %lu); the Python engine answers.\n",
+                    (unsigned long)error);
+        }
+        return;
+    }
+    door_wd_disarm();
+    run();
+    ExitProcess(0);
+#else
+    (void)argc; (void)wargv; (void)engine_root_w;
+#endif
+}
+
 /* One call, from its arguments to its exit code. */
 static int door_call_main(int argc, wchar_t **wargv) {
     door_enter_leg("start");
@@ -6233,6 +6369,8 @@ static int door_call_main(int argc, wchar_t **wargv) {
      * too. NULL changes nothing until the pipe name needs it. */
     wchar_t *sid_w = owner_sid_w(engine_root_w);
     if (sid_w) door_note_non_owner(sid_w);
+
+    door_try_native(argc, wargv, engine_root_w);
 
     /* ---- 0a. THE STDIN-BOUND PARAMS ROUTE IS DECIDED HERE, PRE-DELIVERY
      * (door_core.h :: door_argv_declares_params_stdin). Placed after the

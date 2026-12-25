@@ -117,7 +117,7 @@ def _route_plan_bodies(paths: list[str]) -> tuple[list[str], list[tuple[str, str
     Trap: an executor never writes a plan body, so on a mixed set the sidecar is the only meaning
     the declaration can have. A plans-only set and any `docs/problems/*.md` body stay as declared."""
     from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path
-    from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
+    from coordinator_core.ops.dispatch_emit.spine_read import _PLAN_BODY_RE
 
     def norm(p: str) -> str:
         return posixpath.normpath(p.replace("\\", "/"))
@@ -143,7 +143,7 @@ def _route_plan_bodies(paths: list[str]) -> tuple[list[str], list[tuple[str, str
 
 
 def _is_plan_or_problem_body(path: str) -> bool:
-    from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
+    from coordinator_core.ops.dispatch_emit.spine_read import _PLAN_BODY_RE
 
     return bool(_PLAN_BODY_RE.search(posixpath.normpath(path.replace("\\", "/")).lower()))
 

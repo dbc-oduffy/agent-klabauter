@@ -6,6 +6,11 @@ Fired detached from the SessionStart async dispatcher (`spawn_if_due`), also run
 `BUDGET_SECONDS` of process time, by os.scandir/lstat. Each deletion is journaled first, which
 may spawn one git grep when something under `scratch/` goes.
 
+A unit stays when `state/scratch-keep.yaml` keeps it, when a git repository inside holds work that
+exists only there (`unique_git_work`: two git reads per repository found), and when it is too big to
+check inside the budget. Test temp trees are exempt from the last two. Units found to stay that way
+are remembered in a kept file until a run finishes, so an exhausted run is never repeated in full.
+
 A stamp in `.coordinator-local` debounces runs and is written only when a run finished; a run
 that exhausts its budget leaves it unwritten and resumes at the next session start. A unit
 chosen for deletion but not finished is recorded in an inflight file and resumed first next
@@ -23,7 +28,7 @@ import stat
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
@@ -36,12 +41,16 @@ BUDGET_SECONDS = 0.4
 STAMP_NAME = "byproduct-prune.stamp"
 LOCK_NAME = "byproduct-prune.lock"
 INFLIGHT_NAME = "byproduct-prune.inflight.json"
+KEPT_NAME = "byproduct-prune.kept.json"
 _LOCAL = ".coordinator-local"
 _SCRIPT = "coordinator_core/ops/repo_byproduct_prune.py"
 _DAY = 86400.0
 _MAX_GLOB_DEPTH = 2
 _CHECK_EVERY = 64
-_OLD, _FRESH = "old", "fresh"
+_OLD, _FRESH, _TOO_BIG = "old", "fresh", "too-big"
+_KEEP_MANIFEST = "state/scratch-keep.yaml"
+_KEEP_MANIFEST_ROOTS = ("scratch", "state/scratch")
+_CHECKED = "checked"
 _CODEX_HELD = ("codex-home", "codex-tmp")
 _SESSION_START_TRIGGER = "session-start:startup"
 
@@ -52,9 +61,9 @@ _clock = time.process_time
 @lru_cache(maxsize=1)
 def _deps() -> tuple:
     """Heavy imports, deferred so the hook-path `spawn_if_due` imports stdlib only."""
-    from coordinator_core.ops import prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep
+    from coordinator_core.ops import prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work
 
-    return prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep
+    return prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work
 
 
 class _Exhausted(Exception):
@@ -113,10 +122,19 @@ class _Ctx:
     prefix_hit: dict
     journal: object = None
     codex: Optional[bool] = None
+    keep: Optional[frozenset] = frozenset()
+    settled: set = field(default_factory=set)
+    progressed: bool = False
 
 
 def _local_path(repo_root: str, name: str) -> str:
     return os.path.join(repo_root, _LOCAL, name)
+
+
+def _held(repo_root: str) -> bool:
+    from coordinator_core.ops.records_off_switch import prune_held
+
+    return prune_held(repo_root)
 
 
 def due(repo_root: str, now: "Optional[float]" = None) -> bool:
@@ -215,9 +233,7 @@ def _remove(path: str, budget: _Budget) -> bool:
 
 def _scan_age(u: _U, cutoff: float, budget: _Budget) -> str:
     """`_FRESH` when anything beneath `u` is at or past `cutoff`, else `_OLD`. Breadth-first so
-    shallow activity shows first. A scan that outruns a roomy budget reads as old: a tree too
-    big to scan in half a budget is not a live working set, and a verdict is what lets the
-    delete make progress."""
+    shallow activity shows first. A scan that outruns a roomy budget is `_TOO_BIG`."""
     rss = _deps()[2]
     if not u.is_dir:
         return _OLD
@@ -226,7 +242,7 @@ def _scan_age(u: _U, cutoff: float, budget: _Budget) -> str:
     while queue:
         if _clock() >= stop:
             if roomy:
-                return _OLD
+                return _TOO_BIG
             raise _Exhausted
         cur = queue.popleft()
         try:
@@ -240,7 +256,7 @@ def _scan_age(u: _U, cutoff: float, budget: _Budget) -> str:
             n += 1
             if n % _CHECK_EVERY == 0 and _clock() >= stop:
                 if roomy:
-                    return _OLD
+                    return _TOO_BIG
                 raise _Exhausted
             try:
                 est = e.stat(follow_symlinks=False)
@@ -385,15 +401,65 @@ def _list_units(cat, root: str, budget: _Budget) -> "list[_U]":
 
 
 def _blocked(ctx: _Ctx, cat, u: _U) -> bool:
-    """True for a unit that must stay: a warp run not `landed`, or a path the git index names."""
+    """True for a unit that must stay: a warp run not `landed`, a path the git index names, one the
+    keep list names, or one this cycle already found to stay."""
     if u.blocked is None:
         parts = u.rel.split("/")
         live = (
             len(parts) == 3 and parts[1] == "warp" and parts[0] in ("state", "scratch")
             and not _deps()[2]._run_is_terminal(ctx.repo_root, parts[2])
         )
-        u.blocked = live or _codex_held(ctx, parts) or _tracked(ctx, cat, u)
+        u.blocked = (
+            live or u.rel in ctx.settled or _on_keep_list(ctx, cat, u)
+            or _codex_held(ctx, parts) or _tracked(ctx, cat, u)
+        )
     return u.blocked
+
+
+def _load_keep(repo_root: str) -> "Optional[frozenset]":
+    """What `state/scratch-keep.yaml` keeps today; None when it is there but cannot be read."""
+    if not os.path.lexists(os.path.join(repo_root, *_KEEP_MANIFEST.split("/"))):
+        return frozenset()
+    from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths
+
+    return kept_scratch_paths(Path(repo_root))
+
+
+def _on_keep_list(ctx: _Ctx, cat, u: _U) -> bool:
+    if ctx.keep is None:
+        return cat.relpath in _KEEP_MANIFEST_ROOTS
+    if not ctx.keep:
+        return False
+    from coordinator_core.ops.fleet.scratch_hygiene_plan import manifest_covers
+
+    return any(manifest_covers(kept, u.rel) for kept in ctx.keep)
+
+
+def _is_test_temp(cat) -> bool:
+    return "pytest-of-" in cat.unit_glob
+
+
+def _settle(ctx: _Ctx, u: _U) -> None:
+    ctx.settled.add(u.rel)
+    ctx.progressed = True
+
+
+def _holds_work(ctx: _Ctx, cat, u: _U) -> bool:
+    """True when `u` must stay for the git work inside it, or because it is too big to tell."""
+    if not u.is_dir or _is_test_temp(cat):
+        return False
+    unique = _deps()[3]
+    stop, roomy = ctx.budget.step()
+    try:
+        reason = unique.work_only_in(_deps()[0]._long(u.abs), lambda: _clock() >= stop)
+    except unique.TooBig:
+        # invariant: every run settles or deletes something, or the same run repeats for ever.
+        if not roomy and ctx.progressed:
+            raise _Exhausted from None
+        reason = "too big"
+    if reason:
+        _settle(ctx, u)
+    return bool(reason)
 
 
 def _codex_held(ctx: _Ctx, parts: "list[str]") -> bool:
@@ -424,6 +490,7 @@ def _delete(ctx: _Ctx, cat, u: _U) -> None:
         return
     key = (cat.name, u.rel)
     ctx.inflight[key] = True
+    ctx.progressed = True
     if ctx.journal is not None:
         ctx.journal.before([(u.abs, u.size)])
     if not _remove(u.abs, ctx.budget):
@@ -453,7 +520,8 @@ def _resume_inflight(ctx: _Ctx, cat) -> None:
             ctx.inflight.pop(key, None)
             continue
         u = _U(path, rel, st.st_mtime, stat.S_ISDIR(st.st_mode) and not _deps()[2]._is_link(st))
-        if _blocked(ctx, cat, u):
+        # A half-deleted repository no longer answers; one checked before its delete began goes on.
+        if _blocked(ctx, cat, u) or (not ctx.inflight[key] and _holds_work(ctx, cat, u)):
             ctx.inflight.pop(key, None)
             continue
         _delete(ctx, cat, u)
@@ -483,7 +551,10 @@ def _prune_category(ctx: _Ctx, cat) -> None:
         survivors = ordered[:keep]
         for u in ordered[keep:]:
             if u.mtime < cutoff and not _blocked(ctx, cat, u):
-                if _scan_age(u, cutoff, ctx.budget) == _OLD:
+                age = _scan_age(u, cutoff, ctx.budget)
+                if age == _TOO_BIG and not _is_test_temp(cat):
+                    _settle(ctx, u)
+                elif age != _FRESH and not _holds_work(ctx, cat, u):
                     _delete(ctx, cat, u)
                     continue
                 u.fresh = True
@@ -491,6 +562,9 @@ def _prune_category(ctx: _Ctx, cat) -> None:
         sized, kept = [], 0
         for i, u in enumerate(survivors):
             if kept > cat.max_total_bytes:
+                sized.append(policy.Unit(u.rel, u.mtime, 0))
+                continue
+            if u.rel in ctx.settled:
                 sized.append(policy.Unit(u.rel, u.mtime, 0))
                 continue
             protected = i < keep
@@ -502,30 +576,45 @@ def _prune_category(ctx: _Ctx, cat) -> None:
         by_rel = {u.rel: u for u in survivors}
         for v in policy.select_victims(sized, cat, ctx.now):
             u = by_rel[v.path]
-            if not u.fresh and not _blocked(ctx, cat, u):
+            if not u.fresh and not _blocked(ctx, cat, u) and not _holds_work(ctx, cat, u):
                 _delete(ctx, cat, u)
         return
     _purge_inflight(ctx, cat)
 
 
 def _load_inflight(repo_root: str) -> dict:
+    """`{(category, rel): checked}`; a row without the mark is from an engine that did not check."""
     try:
         with open(_local_path(repo_root, INFLIGHT_NAME), encoding="utf-8") as fh:
-            return {(str(c), str(r)): True for c, r in json.load(fh)}
-    except (OSError, ValueError, TypeError):
+            return {(str(row[0]), str(row[1])): row[2:] == [_CHECKED] for row in json.load(fh)}
+    except (OSError, ValueError, TypeError, LookupError):
         return {}
 
 
 def _save_inflight(repo_root: str, inflight: dict) -> None:
-    path = _local_path(repo_root, INFLIGHT_NAME)
+    _save_rows(
+        _local_path(repo_root, INFLIGHT_NAME),
+        [[c, r, _CHECKED] if done else [c, r] for (c, r), done in sorted(inflight.items())],
+    )
+
+
+def _load_kept(repo_root: str) -> set:
     try:
-        if not inflight:
+        with open(_local_path(repo_root, KEPT_NAME), encoding="utf-8") as fh:
+            return {str(rel) for rel in json.load(fh)}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _save_rows(path: str, rows: list) -> None:
+    try:
+        if not rows:
             os.unlink(path)
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(sorted(inflight), fh)
+            json.dump(rows, fh)
         os.replace(tmp, path)
     except OSError:
         pass
@@ -557,13 +646,16 @@ def run_prune(
 
     Returns `{"ran": True, "deleted": {category: units}, "skipped": {category: reason},
     "process_ms": float}` on a finished run; `{"ran": False}` when the stamp is fresh (and
-    `force` unset) or another run holds the lock; `{"ran": False, "budget_exhausted": True}`
+    `force` unset) or another run holds the lock; `{"ran": False, "held": True}` when the repo is
+    held or paused (`records_off_switch`), `force` or not; `{"ran": False, "budget_exhausted": True}`
     when the budget ran out, with the stamp untouched. `apply=False` counts what would go and
     changes nothing. Never raises."""
     result: dict = {"ran": False}
     try:
         root = str(repo_root)
         now = time.time() if now is None else now
+        if apply and _held(root):
+            return {**result, "held": True}
         if not force and not due(root, now):
             return result
         lock = _local_path(root, LOCK_NAME)
@@ -571,7 +663,8 @@ def run_prune(
             return result
         journal = None
         try:
-            prune_claude_temp, policy, _ = _deps()
+            prune_claude_temp, policy = _deps()[:2]
+            keep = _load_keep(root)
             clock_start = _clock()
             try:
                 lines = Path(root, ".gitignore").read_text(encoding="utf-8", errors="replace").splitlines()
@@ -582,6 +675,7 @@ def run_prune(
                 index=prune_claude_temp._read_index(root),
                 ignore_lines=frozenset(ln.strip() for ln in lines),
                 inflight=_load_inflight(root), deleted={}, skipped={}, prefix_hit={},
+                keep=keep, settled=_load_kept(root),
             )
             if apply:
                 from coordinator_core.ops.deletion_journal import DeletionJournal
@@ -595,11 +689,13 @@ def run_prune(
             except _Exhausted:
                 if apply:
                     _save_inflight(root, ctx.inflight)
+                    _save_rows(_local_path(root, KEPT_NAME), sorted(ctx.settled))
                 result["budget_exhausted"] = True
                 return result
             state_warp = _prune_state_warp(root, now, apply, max(1.0, budget - (_clock() - clock_start)))
             if apply:
                 _save_inflight(root, ctx.inflight)
+                _save_rows(_local_path(root, KEPT_NAME), [])
                 Path(_local_path(root, STAMP_NAME)).touch()
             result.update(
                 ran=True, deleted=ctx.deleted, skipped=ctx.skipped, state_warp=state_warp,
@@ -621,7 +717,7 @@ def run_prune(
 def spawn_if_due(repo_root: str, spawn: "Optional[Callable[..., bool]]" = None) -> bool:
     """Stamp check only; spawns the detached run when due. Never raises; True when spawned."""
     try:
-        if not due(repo_root):
+        if not due(repo_root) or _held(repo_root):
             return False
         if spawn is None:
             from coordinator_core.ops.ceremony.detached_spawn import spawn_detached as spawn

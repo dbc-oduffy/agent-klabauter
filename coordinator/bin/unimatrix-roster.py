@@ -197,6 +197,9 @@ def tree_kill_many(pids):
             pgid = os.getpgid(pid)
         except ProcessLookupError:
             continue
+        # trap: a kernel thread is in group 0, and killpg(0) signals the caller's own group.
+        if pgid <= 1:
+            continue
         # A pid that shares our own group would take this process down with it.
         if pgid == os.getpgrp():
             _signal_pid(pid, signal.SIGKILL)

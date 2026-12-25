@@ -1,8 +1,4 @@
-"""Seeds the machine-local heavy_admission.* registry keys from host total RAM at setup.
-
-The sizing formula lives here and nowhere in the guard: an absent key is untrusted there and
-denies heavy launches. Spawn-free; an operator's existing value is never overwritten.
-"""
+"""Heavy admission defaults shared by installation and the read-only launch check."""
 
 from __future__ import annotations
 
@@ -15,6 +11,7 @@ from coordinator_core.bash_guards._heavy_admission_contract import (
     KEY_SESSION_HEAVY_CAP,
     KEY_VITEST_MAX_WORKERS,
     KEY_WORKER_RSS_CEILING_MB,
+    MACHINE_LOCAL_KEYS,
 )
 
 _FLOOR_MIN_MB = 1536
@@ -57,34 +54,117 @@ def _host_total_mb() -> Optional[int]:
     return int(total) if total and total > 0 else None
 
 
+def _values(data: dict) -> dict:
+    """An invalid value, even an empty table, is present. Never supply a default over it."""
+    from coordinator_core import machine_resolver as mr
+
+    table = data.get("heavy_admission", {})
+    # Use the reader's precedence when a flat key and a TOML table spell the same setting.
+    flat = mr._flatten(data)
+    return {
+        key: flat.get(key) for key in MACHINE_LOCAL_KEYS
+        if key in data or not isinstance(table, dict) or key.partition(".")[2] in table
+    }
+
+
+def _read_keys() -> dict:
+    from coordinator_core import machine_resolver as mr
+
+    root = mr.registry_dir()
+    values = {}
+    for name in ("registry.toml", "registry.local.toml"):
+        path = root / name
+        data = mr._load_toml_strict("heavy_admission", path)
+        if not data and path.is_symlink() and not path.exists():
+            raise mr.RegistryUnreadable("heavy_admission", f"{path} is a broken link")
+        values.update(_values(data))
+    return values
+
+
+def _defaults(existing: dict, total_mb: Optional[int] = None) -> dict:
+    if all(k in existing for k in MACHINE_LOCAL_KEYS):
+        return {}
+    if total_mb is None:
+        try:
+            total_mb = _host_total_mb()
+        except (OSError, ValueError, OverflowError):
+            return {}
+    if not total_mb or total_mb < 0:
+        return {}
+    return {k: v for k, v in derive_defaults(total_mb).items() if k not in existing}
+
+
+def effective_config() -> dict:
+    from coordinator_core import machine_resolver as mr
+
+    try:
+        config = _read_keys()
+    except mr.RegistryUnreadable:
+        # A damaged file cannot establish absence. Keep the original reader and refusal.
+        return mr.merged_flat_registry()
+    config.update(_defaults(config))
+    return config
+
+
+def _write_missing(defaults: dict) -> dict:
+    from coordinator_core import machine_resolver as mr
+
+    root = mr.registry_dir()
+    written = {}
+
+    def transform(old: str) -> str:
+        # The registry writer retries a stale snapshot. Recheck presence on every attempt.
+        present = _values(mr._load_toml_strict("heavy_admission", root / "registry.toml"))
+        present.update(_values(mr._parse_toml_text_strict(old)))
+        written.clear()
+        for key, value in defaults.items():
+            if key not in present:
+                old = mr._registry_set_text(old, key, str(value)) or old
+                written[key] = value
+        return old
+
+    mr._replace_registry_or_raise(root, transform, None, "heavy_admission")
+    return written
+
+
 def seed_if_absent(
     total_mb: Optional[int] = None,
     *,
     get: Optional[Callable[[], dict]] = None,
     put: Optional[Callable[[str, str], None]] = None,
 ) -> dict:
-    """Write each absent heavy_admission key; return {key: value} for the keys written.
-
-    Returns {} without writing when total RAM is unreadable, leaving the guard unconfigured and
-    fail-closed. A failed write for one key is skipped, not raised.
-    """
-    if get is None or put is None:
-        from coordinator_core import machine_resolver
-
-        get = get or machine_resolver.merged_flat_registry
-        put = put or machine_resolver.registry_set
-    if total_mb is None:
-        total_mb = _host_total_mb()
-    if total_mb is None:
+    """Seed only absent keys. The product writer publishes the whole change in one replacement."""
+    defaults = _defaults((get or _read_keys)(), total_mb)
+    if not defaults:
         return {}
-    existing = get()
-    written: dict = {}
-    for key, value in derive_defaults(total_mb).items():
-        if key in existing:
-            continue
+    if put is None:
+        return _write_missing(defaults)
+    written = {}
+    for key, value in defaults.items():
         try:
             put(key, str(value))
         except (OSError, ValueError):
             continue
         written[key] = value
     return written
+
+
+def setup_report() -> str:
+    """One non-fatal install result, empty when all keys were already present."""
+    from coordinator_core import machine_resolver as mr
+
+    try:
+        written = seed_if_absent()
+        actual = _read_keys()
+    except mr.RegistryUnreadable as exc:
+        return "[ADVISORY] heavy_admission registry unreadable: " + " ".join(str(exc).splitlines())
+    except (OSError, ValueError) as exc:
+        path = mr.registry_dir() / "registry.local.toml"
+        return f"[ADVISORY] heavy_admission write failed for {path} ({type(exc).__name__})"
+    if written:
+        if any(str(actual.get(k)) != str(v) for k, v in written.items()):
+            return f"[ADVISORY] heavy_admission readback failed in {mr.registry_dir()}"
+        return f"[OK] heavy_admission seeded: {', '.join(sorted(written))}"
+    if any(key not in actual for key in MACHINE_LOCAL_KEYS):
+        return "[ADVISORY] heavy_admission not seeded: total RAM unreadable"
+    return ""

@@ -1106,15 +1106,6 @@ class TestResolveSessionId:
 
 # ---------------------------------------------------------------------------
 # SESSION_ENV_PRECEDENCE — single-source-of-truth property across consumers
-#
-# Regression coverage for the chain-review defect (slice D, F1) that motivated
-# centralizing this chain: `block_consumed_handoff_edit`'s guard read ONLY
-# `COORDINATOR_SESSION_ID` while `handoff_correct_body` (the op it routes to)
-# walked the full three-tier chain, so a real session carrying only
-# `CLAUDE_CODE_SESSION_ID` was wrongly told "Not your claim." All three
-# consumers now import `core.SESSION_ENV_PRECEDENCE` rather than each
-# maintaining its own copy — this asserts they agree, tier by tier, the
-# property whose absence let that divergence happen.
 # ---------------------------------------------------------------------------
 
 
@@ -1125,22 +1116,6 @@ class TestSessionEnvPrecedenceSingleSource:
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
-
-    def _guard_is_holder_lookup(self):
-        """Reproduce `block_consumed_handoff_edit.check`'s `is_holder`
-        session-id lookup in isolation (no handoff file / payload needed) —
-        it walks the same imported `SESSION_ENV_PRECEDENCE` the guard's
-        `check()` consumes."""
-        import os
-
-        from coordinator_core.write_guards import block_consumed_handoff_edit as guard
-
-        session_id = ""
-        for var in guard.SESSION_ENV_PRECEDENCE:
-            session_id = os.environ.get(var, "")
-            if session_id:
-                break
-        return session_id
 
     @pytest.mark.parametrize(
         "env_vars, expected",
@@ -1164,7 +1139,7 @@ class TestSessionEnvPrecedenceSingleSource:
         ],
         ids=["tier1", "tier2", "tier3"],
     )
-    def test_all_three_consumers_resolve_identically(self, monkeypatch, env_vars, expected):
+    def test_session_consumers_resolve_identically(self, monkeypatch, env_vars, expected):
         # Deliberately excludes the "no env var set" case: `core.resolve_
         # session_id` alone falls through to its tier-4 sentinel lookup
         # there (by design — see its docstring), a behavior the op/guard
@@ -1184,36 +1159,30 @@ class TestSessionEnvPrecedenceSingleSource:
         sid2, _source = handoff_correct_body._resolve_session_id_with_source()
         assert (sid2 or "") == expected
 
-        # Consumer 3: block_consumed_handoff_edit's is_holder lookup.
-        sid3 = self._guard_is_holder_lookup()
-        assert sid3 == expected
-
-        # Consumer 4 (KS-6, 2026-08-07): worktree_safety.resolve_self_session_id
+        # Consumer 3 (KS-6, 2026-08-07): worktree_safety.resolve_self_session_id
         # — widened from a CLAUDE_CODE_SESSION_ID-only read to delegate to
         # core.resolve_session_id directly.
         from coordinator_core.session import worktree_safety
 
         assert worktree_safety.resolve_self_session_id(cwd=None) == expected
 
-        # Consumer 5 (KS-6, 2026-08-07): ops.session_context.resolve_current_session_id
+        # Consumer 4 (KS-6, 2026-08-07): ops.session_context.resolve_current_session_id
         # — widened from a 2-tier (CLAUDE_SESSION_ID, CLAUDE_CODE_SESSION_ID)
         # read to the full 3-tier ladder.
         from coordinator_core.ops import session_context
 
         assert session_context.resolve_current_session_id() == expected
 
-        # Consumer 6 (KS-6, 2026-08-07): git.commit_trailers._resolve_session_id
+        # Consumer 5 (KS-6, 2026-08-07): git.commit_trailers._resolve_session_id
         # — widened from a 2-tier read to delegate to core.resolve_session_id.
         from coordinator_core.git import commit_trailers
 
         assert commit_trailers._resolve_session_id(git_dir="") == expected
 
-    def test_all_three_consumers_import_the_same_tuple_object(self):
+    def test_handoff_correct_body_imports_the_same_tuple_object(self):
         from coordinator_core.ops import handoff_correct_body
-        from coordinator_core.write_guards import block_consumed_handoff_edit as guard
 
         assert handoff_correct_body._SESSION_ENV_PRECEDENCE is core.SESSION_ENV_PRECEDENCE
-        assert guard.SESSION_ENV_PRECEDENCE is core.SESSION_ENV_PRECEDENCE
 
 
 # ---------------------------------------------------------------------------

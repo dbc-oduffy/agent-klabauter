@@ -714,12 +714,13 @@ def test_cached_script_uses_the_existing_receipt_and_records_replacement(
     else:
         crlf = kept.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         kept.write_bytes(crlf)
-        assert emission_receipt._write_emission_receipt(kept, None, {})
+        extras = {"inventory_sha256": json.loads(receipt.read_bytes())["inventory_sha256"]}
+        assert emission_receipt._write_emission_receipt(kept, None, {}, extras=extras)
     old = hashlib.sha256(kept.read_bytes()).hexdigest()
     script, reason = hrb.recompose_script(repo, RUN)
     assert script and not reason and _embedded_gate(script) == (True, False, None)
     assert hrb.recompose_script(repo, RUN) == (script, "")
-    assert calls == ([] if damage in {"missing", "crlf"} else [1])
+    assert calls == ([] if damage == "crlf" else [1])
     record = hrb.hrr.read(rd, 1000)
     new = hashlib.sha256(kept.read_bytes()).hexdigest()
     if old != new:
@@ -770,3 +771,103 @@ def test_record_storage_unavailable_names_the_error_without_returning_a_script(
     assert not script and "record drive full" in reason and "could not save the retry time" in reason
     assert not (rd / hrb.COMPOSED_SCRIPT_FILE).exists()
     assert len(calls) == 3 and calls[:2] == [None, None] and calls[2] is not None
+
+
+@pytest.mark.parametrize("reader", ["resume", "submit"])
+@pytest.mark.parametrize("damage", [
+    "missing-from-both", "no-manifest-or-inventory", "no-manifest-empty-inventory",
+    "changed-body-and-both", "changed-body-only", "missing-receipt", "missing-binding", "missing-format",
+    "failed-receipt-write", "reordered", "empty", "empty-missing-key", "legacy",
+])
+def test_resume_inventory_receipt(repo, monkeypatch, reader, damage):
+    from coordinator_core.hooks import submit_engine_ask
+    from coordinator_core.ops.dispatch_emit import emission_receipt
+    from coordinator_core.ops.review_mint.execute_review import _SLICE_FILTER_CLAUSE
+
+    rd = record_dir(repo, RUN)
+    kept = rd / hrb.COMPOSED_SCRIPT_FILE
+    prompts = rd / PROMPTS_DIR
+    manifest = prompts / MANIFEST_FILE
+    receipt = emission_receipt.emission_receipt_path(kept)
+    name = "review-wave-2"
+    body = prompts / (name + ".md")
+    corpus = {name: _SLICE_FILTER_CLAUSE, "gate": "check\n"}
+    if damage == "missing-from-both":
+        corpus.update({f"part-{i}": str(i) for i in range(234)})
+    if damage in {"empty", "empty-missing-key", "legacy"}:
+        corpus.clear()
+    built = []
+
+    def compose(**kwargs):
+        built.append(1)
+        kwargs["staged_out"].update(corpus)
+        if not corpus:
+            return "return {};\n"
+        return "return slices.length ? prefix+'/prompts/review-wave-2.md' : '';\n"
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    record = hrb.build(repo, RUN)
+    inventory = record["hoisted_fragments"]
+    assert inventory == hrb.asp.manifest_of(corpus)
+    delivered = kept.read_bytes()
+    proof = json.loads(receipt.read_bytes())
+    if damage == "legacy":
+        record.pop("inventory_receipt", None)
+        receipt.unlink()
+    elif damage == "empty":
+        assert proof.get("inventory_sha256") == hashlib.sha256(b"[]").hexdigest()
+    elif damage == "empty-missing-key":
+        del record["hoisted_fragments"]
+    elif damage == "missing-from-both":
+        body.unlink()
+        del inventory[name]
+        hrb.asp.write_manifest(prompts, inventory)
+    elif damage.startswith("no-manifest"):
+        body.unlink()
+        manifest.unlink()
+        if damage == "no-manifest-or-inventory":
+            del record["hoisted_fragments"]
+        else:
+            inventory.clear()
+    elif damage.startswith("changed-body"):
+        body.write_bytes(b"replacement\n")
+        if damage == "changed-body-and-both":
+            inventory[name] = hashlib.sha256(body.read_bytes()).hexdigest()
+            hrb.asp.write_manifest(prompts, inventory)
+    elif damage == "missing-receipt":
+        receipt.unlink()
+    elif damage == "missing-format":
+        record.pop("inventory_receipt", None)
+    elif damage == "missing-binding":
+        proof.pop("inventory_sha256", None)
+        receipt.write_text(json.dumps(proof), encoding="utf-8")
+    elif damage == "failed-receipt-write":
+        def fail(*args, **kwargs):
+            raise OSError("read-only receipt")
+        with monkeypatch.context() as patch:
+            patch.setattr(emission_receipt, "atomic_write_bytes", fail)
+            record = hrb.build(repo, RUN)
+            assert hrb._kept_snapshot(repo, rd, record) == delivered.decode()
+        assert json.loads(receipt.read_bytes()) == proof
+    elif damage == "reordered":
+        record["hoisted_fragments"] = dict(reversed(list(inventory.items())))
+    hrb.hrr.write(rd, record)
+    assert kept.read_bytes() == delivered
+    reusable = damage in {"reordered", "empty", "legacy"}
+    built.clear()
+    if reader == "submit":
+        spawned = []
+        monkeypatch.setattr(submit_engine_ask, "_spawn_recompose", lambda root, run: spawned.append(run) or True)
+        monkeypatch.setattr(submit_engine_ask, "_resume_fire_args", lambda *args: {})
+        envelope, fire = submit_engine_ask._resume_route(repo, REL, {}, {}, None, None, defer=True)
+        assert envelope is None
+        assert spawned == ([] if reusable else [RUN])
+        assert (fire and fire["path"]) == (str(kept) if reusable else None)
+    else:
+        assert hrb.recompose_script(repo, RUN) == (delivered.decode(), "")
+        assert built == ([] if reusable else [1])
+        assert hrb.hrr.read(rd, 1000)["hoisted_fragments"] == hrb.asp.manifest_of(corpus)
+        if corpus:
+            assert body.read_bytes() == corpus[name].encode()
+        assert hrb.recompose_script(repo, RUN) == (delivered.decode(), "")
+        assert len(built) == int(not reusable)

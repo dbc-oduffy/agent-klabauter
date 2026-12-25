@@ -12,11 +12,17 @@ _DOOR_DIR = Path(__file__).resolve().parents[1]
 
 _ALLOWED = {
     # The one-shot context, what a thread knows of itself, the serve loop's own state, and the
-    # per-process binding.
-    "door.c": {"door_call_one_shot", "door_call_current", "door_role", "door_act_depth", "door_serve", "g_private"},
-    # The host pointer, and three tables whose pointers are never reassigned.
-    "door_core.c": {"dc_host", "hexd", "keys", "PREFIX"},
+    # per-process binding. `held` (read here as `struct`) and `count` are `wait_running`'s.
+    "door.c": {
+        "door_call_one_shot", "door_call_current", "door_role", "door_act_depth", "door_serve", "g_private",
+        "struct", "count",
+    },
+    # The host pointer, three tables whose pointers are never reassigned, and `dw_file_holds`'s `buf`.
+    "door_core.c": {"dc_host", "hexd", "keys", "PREFIX", "buf"},
 }
+
+# What only `--wait` touches: a process of its own on one thread, never a served request.
+_WAIT_ONLY = {"door.c": {"held": "wait_running", "count": "wait_running"}, "door_core.c": {"buf": "dw_file_holds"}}
 
 _NOISE = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
 
@@ -72,6 +78,24 @@ def test_an_added_mutable_static_is_caught(name: str, added: str) -> None:
     source = (_DOOR_DIR / name).read_text(encoding="utf-8")
 
     assert "added" in _mutable_statics(source + "\n" + added + "\n")
+
+
+@pytest.mark.parametrize("name", sorted(_WAIT_ONLY))
+def test_the_wait_statics_stay_in_the_wait_functions(name: str) -> None:
+    code = _code((_DOOR_DIR / name).read_text(encoding="utf-8"))
+
+    for variable, function in _WAIT_ONLY[name].items():
+        found = [line for line in code.splitlines() if re.search(rf"\bstatic\b.*\b{variable}(?:\[\])?;", line)]
+        body = re.search(rf"\b{function}\([^)]*\) \{{.*?^\}}", code, re.S | re.M)
+        assert len(found) == 1 and body and found[0] in body.group(0), variable
+
+
+def test_only_the_wait_command_reaches_the_wait_functions() -> None:
+    code = _code((_DOOR_DIR / "door.c").read_text(encoding="utf-8"))
+    entry = code[re.search(r"^int main\(void\)", code, re.M).start():]
+
+    assert len(re.findall(r"\bdoor_wait_main\(", code)) == 2
+    assert "return door_wait_main(" in entry
 
 
 def test_constants_and_functions_are_not_state() -> None:

@@ -897,50 +897,62 @@ def _consumes_not_after_producer(waves: Sequence[Sequence[Any]]) -> List[str]:
     return found
 
 
-def _archive_writes_refused_in_wave(rows: List[Any]) -> Optional[Dict[str, Any]]:
-    """A dispatched row writing under ``archive/`` is BLOCKED in-wave: the
-    engine's ``block_subagent_archive_write`` refuses every subagent write
-    there outside its carve-outs, so the row's executor cannot land it.
+_ARCHIVE_RE = re.compile(r"(^|/)archive/")
 
-    Restated from coordinator-content-repo ``coordinator/bin/mise-prep-gate.py``'s
-    ``writes-archive-refused-in-wave`` leg (2026-09-11, reported by
-    example-store-repo-fb, whose mise run halted on a chunk writing
-    ``archive/specs/...``). The guard's own allow-predicates are CALLED, not
-    restated; operator rows never reach here, since ``read_spine`` excludes
-    them before this function's caller sees ``rows``.
+_DAILY_SUMMARY_RE = re.compile(
+    r"(^|/)archive/daily-summaries/[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(-[a-z0-9][a-z0-9-]*)?\.md$"
+)
 
-    Checks BOTH ``writes:`` (concrete paths) and ``writes_under:`` (prefixes,
-    for names chosen at run time — what archiving a resolved memo into a
-    dated directory does). The guard's carve-outs are file-shaped
-    (``.../<date>.md$``) and cannot be evaluated against a directory prefix,
-    which is not a gap in this check: a prefix declares the NAMES are chosen
-    later, so nothing here can know whether they will land inside a carve-out,
-    and the guard refuses in-wave whenever they do not.
-    """
-    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
-    from coordinator_core.write_guards.block_subagent_archive_write import (
-        refuses_path as _guard_refuses,
+_COMPLETED_RE = re.compile(
+    r"(^|/)archive/completed/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-.+\.md$"
+)
+
+_WEEK_CHANGELOG_RE = re.compile(
+    r"(^|/)archive/week-changelogs/[0-9]{4}-[0-9]{2}-[0-9]{2}/"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}(-[A-Za-z0-9][A-Za-z0-9-]*)?"
+    r"|WEEK-SUMMARY(\.partial|\.observer)?)\.md$"
+)
+
+
+def _normalize_archive_path(file_path: str) -> str:
+    normalized = file_path.replace("\\", "/")
+    while "//" in normalized:
+        normalized = normalized.replace("//", "/")
+    return normalized
+
+
+def refuses_path(value: str) -> bool:
+    normalized = _normalize_archive_path(value)
+    return bool(_ARCHIVE_RE.search(normalized)) and not any(
+        carve_out.search(normalized)
+        for carve_out in (_DAILY_SUMMARY_RE, _COMPLETED_RE, _WEEK_CHANGELOG_RE)
     )
+
+
+def _archive_writes_refused_in_wave(rows: List[Any]) -> Optional[Dict[str, Any]]:
+    """Check declared files and prefixes against the dispatch archive policy."""
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
 
     archive_writes = [
         f"{row.id} ({value})"
         for row in rows
         if row.writes is not UNDECLARED
         for value in row.writes
-        if _guard_refuses(str(value))
+        if refuses_path(str(value))
     ]
     archive_writes += [
         f"{row.id} ({prefix}, writes_under)"
         for row in rows
         for prefix in getattr(row, "writes_under", ()) or ()
-        if _guard_refuses(str(prefix))
+        if refuses_path(str(prefix))
     ]
     if not archive_writes:
         return None
     return _defect(
         "writes-archive-refused-in-wave",
         f"rows writing under archive/: {', '.join(archive_writes)[:260]} — "
-        "block_subagent_archive_write refuses these to every dispatched executor. Fix: "
+        "These archive paths cannot be dispatched in a wave. Fix: "
         "mark the row `execution_mode: operator` so the EM applies it, or move the write "
         "out of archive/. A value tagged `writes_under` names a PREFIX, so the guard's "
         "file-shaped carve-outs cannot be checked against it — concretize into `writes:` "

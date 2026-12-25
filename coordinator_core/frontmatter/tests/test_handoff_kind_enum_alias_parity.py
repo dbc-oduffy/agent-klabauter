@@ -1,27 +1,4 @@
-"""Parity tests for the handoff `kind` enum's D1 pre-rename alias tolerance
-across its two independent implementations:
-
-  - coordinator_core.frontmatter.schema_validate._tolerate_handoff_kind_aliases
-    (read-side, applied to validate_frontmatter()'s output — the post-mutation
-    validation the claim/pickup-assemble path routes through)
-  - coordinator_core.write_guards.validate_frontmatter_schema_deny.\
-    _evaluate_handoff_kind_enum (write-time hard-deny)
-  - coordinator_core.frontmatter.schema_validate.\
-    _tolerate_handoff_kind_aliases_in_result (the `{"ok", "errors"}`-shaped
-    adapter the lint-frontmatter READ paths — `--file`'s
-    _run_single_file_check and the whole-tree walk — reach the same rule
-    through)
-
-Both must agree on accept/reject for the FULL cross-product of canonical
-`kind` values, every still-live `_PRE_RENAME_ALIASES` key, and a few genuine
-garbage values — the named defect shape this suite guards against is "one
-vocabulary, several transcriptions, no parity test" (a legacy `kind:` value
-like `spinoff-roadmap` silently diverging between the two paths again).
-
-Neither function under test touches disk beyond a schema dict this suite
-constructs itself, so this suite does not require the sibling coordinator-content-repo
-checkout (unlike write_guards/tests/test_validate_frontmatter_schema_deny.py).
-"""
+"""Read-time handoff kind aliases agree in schema validation and lint."""
 from __future__ import annotations
 
 import pytest
@@ -35,9 +12,6 @@ from coordinator_core.frontmatter.schema_validate import (
     _validate_json_schema_node,
     validate_frontmatter,
     validate_frontmatter_obj,
-)
-from coordinator_core.write_guards.validate_frontmatter_schema_deny import (
-    _evaluate_handoff_kind_enum,
 )
 from pathlib import Path
 
@@ -85,39 +59,21 @@ def _lint_obj_path_accepts(raw_kind: str) -> bool:
     return not any(e['field'] == 'kind' for e in (result.get('errors') or []))
 
 
-def _deny_path_accepts(raw_kind: str) -> bool:
-    message = _evaluate_handoff_kind_enum('handoff', _HANDOFF_KIND_SCHEMA, {'kind': raw_kind})
-    return message is None
-
-
 _ALL_KIND_VALUES = _CANONICAL_KIND_VALUES + list(_PRE_RENAME_ALIASES.keys()) + _GARBAGE_KIND_VALUES
 
 
 class TestHandoffKindEnumAliasParity:
-    @pytest.mark.parametrize('raw_kind', _ALL_KIND_VALUES)
-    def test_schema_validate_and_deny_path_agree(self, raw_kind) -> None:
-        schema_validate_verdict = _schema_validate_accepts(raw_kind)
-        deny_path_verdict = _deny_path_accepts(raw_kind)
-        assert schema_validate_verdict == deny_path_verdict, (
-            f'kind={raw_kind!r}: schema_validate accepts={schema_validate_verdict}, '
-            f'deny path accepts={deny_path_verdict} — the two handoff kind-enum '
-            'checks have diverged.'
-        )
-
-    def test_canonical_values_accepted_by_both(self) -> None:
+    def test_canonical_values_accepted_by_schema(self) -> None:
         for raw_kind in _CANONICAL_KIND_VALUES:
             assert _schema_validate_accepts(raw_kind)
-            assert _deny_path_accepts(raw_kind)
 
-    def test_pre_rename_aliases_accepted_by_both(self) -> None:
+    def test_pre_rename_aliases_accepted_by_schema(self) -> None:
         for raw_kind in _PRE_RENAME_ALIASES:
             assert _schema_validate_accepts(raw_kind)
-            assert _deny_path_accepts(raw_kind)
 
-    def test_garbage_values_rejected_by_both(self) -> None:
+    def test_garbage_values_rejected_by_schema(self) -> None:
         for raw_kind in _GARBAGE_KIND_VALUES:
             assert not _schema_validate_accepts(raw_kind)
-            assert not _deny_path_accepts(raw_kind)
 
 
 class TestLintReadPathParity:

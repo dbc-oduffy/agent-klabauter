@@ -1397,7 +1397,11 @@ def verify_halt_contract(event, repo, root, staged_binding, staged_contract, ref
                 or not run_token._well_formed(root['run_id'], token, root['script_path'])):
             return 'halt-product-binding', None
         for kind in ({}, {'claimed': True}):
-            claim = run_token._read_rec(repo, root['run_id'], **kind)
+            try:
+                with run_token._patient():
+                    claim = run_token._read_rec(repo, root['run_id'], **kind)
+            except run_token.TokenUnreadable:
+                claim = None
             if run_token._matches(claim, root['run_id'], token, root['script_path'], repo):
                 claimed_at = claim.get('claimed_at')
                 if type(claimed_at) in (int, float) and started <= claimed_at <= ended:

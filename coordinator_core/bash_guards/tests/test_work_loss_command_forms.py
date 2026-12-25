@@ -11,6 +11,7 @@ from typing import Dict
 
 import pytest
 
+from coordinator_core import request_cwd
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -97,8 +98,10 @@ def _answer(command: str, cwd: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     for name in ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT"):
         monkeypatch.delenv(name, raising=False)
     payload = {"cwd": str(cwd), "tool_name": "Bash"}
-    refused = dc.check_destructive_git_orphan(command, "asker", payload) or dc.check_destructive_git_revert(
-        command, "asker", payload)
+    with request_cwd.bind(str(cwd)):
+        refused = dc.check_destructive_git_orphan(command, "asker", payload) or dc.check_destructive_git_revert(
+            command, "asker", payload
+        )
     return REFUSED if refused else ALLOWED
 
 

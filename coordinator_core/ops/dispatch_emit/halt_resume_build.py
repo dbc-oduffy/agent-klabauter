@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import dataclasses
 import hashlib
+import json
 import os
 import sys
 import time
@@ -30,6 +31,7 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, d
 from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 
 COMPOSED_SCRIPT_FILE = RESUME_SCRIPT_FILE
+_INVENTORY_RECEIPT = "sha256-v1"
 REFUSAL_BACKOFF_S = 300
 
 # recompose_script's reason prefix for a persisting storage stall: retryable, never a refusal.
@@ -365,11 +367,16 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
                     if target.read_bytes() != delivered:
                         raise asp.StagedBodyRefused(target.name, "changed")
                     write_late_leg_witness(rd, script_carries_late_leg(stop_after))
-                    _write_emission_receipt(
-                        target, resume_plan_rel or plan_rel, {}, {"session_id": session_id}, script_bytes=delivered,
+                    script_sha = hashlib.sha256(delivered).hexdigest()
+                    receipt = _write_emission_receipt(
+                        target, resume_plan_rel or plan_rel, {},
+                        extras={"session_id": session_id, "inventory_sha256": _inventory_digest(inventory)},
+                        sha256=script_sha, script_bytes=delivered,
                     )
                     rel = target.relative_to(root).as_posix()
-                    record = make_record(rel, inventory, hashlib.sha256(delivered).hexdigest())
+                    record = make_record(rel, inventory, script_sha)
+                    # trap: a failed atomic write can leave a matching receipt from the previous build.
+                    record["inventory_receipt"] = _INVENTORY_RECEIPT if receipt else "unwritten"
                 phase = "write resume record"
                 hrr.write(rd, record)
                 _rebind_escrowed_token(root, run_id, rel, sizing_rel, session_id)
@@ -454,7 +461,31 @@ def _composed_by_running_engine(rd: Path, root: Path, record: Optional[dict] = N
     )
 
 
-def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Optional[str]:
+def _inventory_digest(inventory: dict[str, str]) -> str:
+    pairs = json.dumps(sorted(inventory.items()), separators=(",", ":"))
+    return hashlib.sha256(pairs.encode("utf-8")).hexdigest()
+
+
+def _receipt_matches(script: Path, raw: bytes, record: dict) -> bool:
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
+
+    if not os.path.lexists(emission_receipt_path(script)):
+        return "inventory_receipt" not in record
+    receipt = _read_receipt(script)
+    if not receipt or receipt.get("sha256") != hashlib.sha256(raw).hexdigest():
+        return False
+    if "inventory_receipt" not in record:
+        return "inventory_sha256" not in receipt
+    return (
+        record["inventory_receipt"] == _INVENTORY_RECEIPT
+        and "hoisted_fragments" in record
+        and receipt.get("inventory_sha256") == _inventory_digest(record["hoisted_fragments"])
+    )
+
+
+def _kept_snapshot(
+    root: Path, rd: Path, built: Optional[dict] = None, *, stored: Optional[dict] = None,
+) -> Optional[str]:
     """Read the script and validate the record inventory under the publication locks."""
     kept = rd / COMPOSED_SCRIPT_FILE
     with _generation_lock(rd, timeout=asp.PUBLISH_LOCK_TIMEOUT_S):
@@ -464,6 +495,8 @@ def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Option
             # A legacy, unstaged build returns just the script path. Never use this for cache hits.
             record = built
         if not isinstance(record, dict) or record.get("composed_script_rel") != kept.relative_to(root).as_posix():
+            return None
+        if stored is not None and record != stored:
             return None
         if built is not None and any(record.get(key) != value for key, value in built.items()):
             # Another builder published first. Its script must pass the full cache checks.
@@ -480,20 +513,28 @@ def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Option
             raw = kept.read_bytes()
             if not raw.strip():
                 return None
-            if built is None:
-                from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
-
-                if os.path.lexists(emission_receipt_path(kept)):
-                    receipt = _read_receipt(kept)
-                    if not receipt or receipt.get("sha256") != hashlib.sha256(raw).hexdigest():
-                        return None
+            if built is None and not _receipt_matches(kept, raw, record):
+                return None
             return raw.decode("utf-8")
+
+
+def stored_script_reusable(root: Path, rd: Path, stored: dict) -> Optional[bool]:
+    """Check the generation the submit hook fingerprinted. None selects its legacy prompt check."""
+    if "inventory_receipt" not in stored:
+        from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
+
+        receipt = _read_receipt(root / stored["composed_script_rel"])
+        return False if receipt and "inventory_sha256" in receipt else None
+    try:
+        return _kept_snapshot(root, rd, stored=stored) is not None
+    except (LockTimeout, OSError, UnicodeDecodeError, asp.StagedBodyRefused):
+        return False
 
 
 def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     """The run script for a run that lost its scratch script, as ``(text, "")``; ``(None, reason)`` when
     it cannot be had (no halted marker, a gate refusal, an unreadable result). A readable
-    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies, any existing receipt digest
+    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies, required receipt digests
     and the resume record match the current inputs. A stale or missing
     record runs `build` inline, which persists the resume record, the receipt and that file
     (overwriting them). A pack-read stall retries once. A persistent stall or a publisher

@@ -114,7 +114,12 @@ from typing import Optional
 
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops.dispatch_emit import land_run_contract
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
+from coordinator_core.ops.workflow_fire.rag_tools import (
+    CLAUDE_WORKER_RAG_TOOLS,
+    CLAUDE_WORKER_SPLIT_TOOLS,
+    RAG_DENY_RULES,
+    repo_opts_out,
+)
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, stamp_fire_ownership
 from coordinator_core.session import record_homes
 from coordinator_core.session.core import sessions_dir
@@ -159,7 +164,7 @@ DEFAULT_CONCURRENCY_CAP = None
 #: phase's own ``agentType`` and by coordinator's own guard layer (loaded
 #: because ``--plugin-dir`` is passed), never re-derived here.
 _SESSION_ALLOWED_TOOLS = ("Workflow", "Read", "Write", "Edit", "Bash", "PowerShell", "Grep", "Glob", "ToolSearch",
-                          *CLAUDE_WORKER_RAG_TOOLS)
+                          *CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)
 
 #: The driver's whole job, in one prompt: call Workflow once, and relay its
 #: returned wake digest's ``next_action`` into ONE terminal-commit call when
@@ -619,7 +624,7 @@ def build_fire_command(
         "-p",
         prompt if prompt is not None else render_prompt(script_path),
         "--allowedTools",
-        *(t for t in _SESSION_ALLOWED_TOOLS if not (withheld and t in CLAUDE_WORKER_RAG_TOOLS)),
+        *(t for t in _SESSION_ALLOWED_TOOLS if not (withheld and t.startswith("mcp__"))),
         *(("--disallowedTools", *RAG_DENY_RULES, "--strict-mcp-config") if withheld else ()),
         "--plugin-dir",
         plugin_dir,

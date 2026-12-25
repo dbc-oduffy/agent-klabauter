@@ -15,6 +15,7 @@ from coordinator_core.testing import git_setup
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 REAL_SOURCE_PREFLIGHT = True
+REAL_SHIPPED_SHA = True
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 

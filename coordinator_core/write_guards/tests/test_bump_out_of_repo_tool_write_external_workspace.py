@@ -6,7 +6,6 @@ import pytest
 
 from coordinator_core import machine_profile
 from coordinator_core import machine_resolver as mr
-from coordinator_core.machine_profile import ADVISORY_PREFIX
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_message as message
 from coordinator_core.tests.git_seed import seeded_repo
@@ -18,12 +17,6 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _reason(result) -> str:
     return result["hookSpecificOutput"]["permissionDecisionReason"]
-
-
-def _assert_one_line_advisory(result) -> None:
-    out = result["hookSpecificOutput"]
-    assert out["permissionDecision"] == "allow"
-    assert out["additionalContext"] == ADVISORY_PREFIX + message.CROSS_REPO_WARN_RISK
 
 
 def _author_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,10 +71,11 @@ def test_write_into_git_workspace_on_author_mode_gets_external_workspace_remedy(
 
 
 @pytest.mark.parametrize("register", [True, False])
-def test_write_into_non_git_dir_only_advises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, register: bool) -> None:
+def test_write_into_non_git_dir_is_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, register: bool) -> None:
     """A folder outside any repo is never denied, author mode or not (PM R4, 2026-12-11)."""
     own, ws = _setup(tmp_path, monkeypatch, register=register)
-    _assert_one_line_advisory(guard.check(_payload(ws / "f.txt", own)))
+    _author_mode(monkeypatch)
+    assert guard.check(_payload(ws / "f.txt", own)) is None
 
 
 def test_foreign_repo_target_still_renders_old_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -296,23 +296,6 @@ class TestGuardScopeDescriptor:
         )
         assert d.matches("repo-root/coordinator.local.md") is True
 
-    def test_prebuilt_descriptors_match_expected_shapes(self) -> None:
-        assert guard_runner_contract.DOCTRINE_CHANGELOG_PROSE_SCOPE_DESCRIPTOR.matches(
-            "coordinator/docs/wiki/foo.md"
-        )
-        assert guard_runner_contract.DOCTRINE_CHANGELOG_PROSE_SCOPE_DESCRIPTOR.matches(
-            "coordinator.local.md"
-        )
-        assert guard_runner_contract.GUARD_DOCTRINE_SURFACE_RATIO_SCOPE_DESCRIPTOR.matches(
-            "coordinator/skills/foo.md"
-        )
-        assert guard_runner_contract.CHECK_CLAUDE_MD_SIZE_SCOPE_DESCRIPTOR.matches(
-            "/repo/CLAUDE.md"
-        )
-        assert not guard_runner_contract.CHECK_CLAUDE_MD_SIZE_SCOPE_DESCRIPTOR.matches(
-            "/repo/other.md"
-        )
-
 
 class TestStopFamilyRunner:
     def test_run_stop_family_guards_concatenates_all_fired(self) -> None:

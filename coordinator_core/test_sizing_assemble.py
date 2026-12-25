@@ -1144,41 +1144,6 @@ def test_vendored_completion_entry_schema_validates_xxl_loe_tshirt() -> None:
     assert result["ok"], result.get("errors")
 
 
-def test_write_guard_validate_frontmatter_schema_deny_accepts_real_xxl_sizing_object(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # AC7 write-guard leg -- the 2026-08-06 vendoring inversion moved the
-    # duty to validate against the agent-klabauter-side write path
-    # (validate_frontmatter_schema_deny), not just the validator leg above.
-    pytest.importorskip("yaml")
-    from coordinator_core.testing.content_root import content_root_and_present
-    from coordinator_core.write_guards import validate_frontmatter_schema_deny as guard
-
-    content_root, content_present = content_root_and_present()
-    if not content_present:
-        pytest.skip("content checkout not found")
-    monkeypatch.setattr(guard, "read_content_root", lambda: str(content_root))
-
-    import yaml
-
-    content = "---\n" + yaml.safe_dump(_vendored_sizing_object_fixture()) + "---\n"
-    rel = "state/sizings/2026-08-07-c5-xxl-write-guard-smoke.yaml"
-    file_path = tmp_path / rel
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    file_path.write_text(content, encoding="utf-8")
-
-    result = guard.check(
-        {
-            "tool_name": "Write",
-            "tool_input": {"file_path": str(file_path), "content": content},
-            "cwd": str(tmp_path),
-        }
-    )
-    if result is not None:
-        hso = result.get("hookSpecificOutput", {})
-        assert hso.get("permissionDecision") != "deny", hso.get("permissionDecisionReason")
-
-
 def test_sizing_object_schema_version_and_bump_class() -> None:
     # AC13.
     import json
@@ -2274,7 +2239,6 @@ def test_engine_size_rule_skip_repairs_an_mcp_tool_criterion_from_the_ask_test(t
     )
     ec = yaml.safe_load(path.read_text(encoding="utf-8"))["exit_criterion"]
     assert "pytest tests/test_usage_probe_budget.py" in ec["statement"]
-
 
 
 def test_engine_size_rule_skip_repairs_a_criterion_naming_an_entry_but_no_check(tmp_path) -> None:

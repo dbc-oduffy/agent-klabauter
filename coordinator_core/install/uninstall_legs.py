@@ -1432,11 +1432,11 @@ def _grok_registered_from(grok_dir: Path, folder: Path) -> bool:
 
 def _uninstall_remove_receipt_surfaces(claude_home: str, sh: str, errors: List[str]) -> None:
     """Full-remove reversal of the receipt surfaces the dry run lists: settings-home
-    ``engine-site/`` (and its staging/retired siblings) and ``unimatrix/``, the coordinator-managed
+    ``engine-site/`` (and its staging/retired siblings), ``native/`` and ``unimatrix/``, the coordinator-managed
     block in ``<vibe home>/config.toml``, and a report for the shared host trust files. Each target
     prints one ``removed`` / ``absent`` / ``cannot-reverse-safely`` line."""
     sh_path = Path(sh)
-    for name in ("engine-site", "unimatrix"):
+    for name in ("engine-site", "native", "unimatrix"):
         targets = [sh_path / name]
         if name == "engine-site":
             targets += sorted(sh_path.glob("engine-site.*")) if sh_path.is_dir() else []

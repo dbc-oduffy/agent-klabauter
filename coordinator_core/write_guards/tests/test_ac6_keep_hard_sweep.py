@@ -1,40 +1,4 @@
-"""AC6 keep-hard sweep (docs/plans/2026-08-06-apply-guard-class-census.md).
-
-Diffs the plan's whole commit range (6277a0550..HEAD, the pre-session
-baseline) against the 19 keep-hard modules the census named, by PATH. The
-invariant is CLASS / PRIORITY / band / fail_closed / advisory_value
-STABILITY, never byte-identity -- two of the nineteen (`guard_multiprobe_
-banner.py`, `guard_plumbing_and_loops.py`) legitimately got message-text-
-only edits from peer chunks C19a/C19b, and `block_subagent_destructive_
-action.py` (an EM ruling this session, NOT on the plan's own byte-identity
-list -- see this test's own docstring section below) legitimately got a
-reshape from peer chunk C18d.
-
-===========================================================================
-SWEEP LIMIT -- read before trusting a green run here
-===========================================================================
-This is a FILE-LEVEL sweep. It cannot see a behaviour change reaching a
-keep-hard guard INDIRECTLY through a shared helper it calls but does not
-itself define (e.g. `_sentinel_write_guard.py`, edited by peer chunk C12).
-That risk is covered only by C12's own in-chunk spot-check, not by anything
-in this file. A green run here means "the 19 keep-hard modules' own source
-is untouched / class-stable" -- it does NOT mean "nothing about their
-runtime behaviour could have shifted."
-
-===========================================================================
-block_subagent_destructive_action.py -- EM ruling, this session
-===========================================================================
-This module is NOT on the plan's own byte-identity keep-hard list. The
-census (`state/audits/2026-08-06-guard-class-census/README.md:53`) classes
-it a RESHAPE ("destructive core hard, indirection over-block flips"), peer
-chunk C18d reshaped it accordingly, and the plan's own inclusion of it in a
-byte-identity keep list was an internal inconsistency. This test applies
-the SAME class-stability assertion to it that the two Windows guards get
-(diff allowed, CLASS/band/fail_closed/advisory_value pinned) -- not
-byte-identity, and not absent from this sweep either.
-
-Spec backlink: pln-apply-the-guard-class-census-u-4cae4a, AC6.
-"""
+"""Historical diff checks and registration classes for the surviving guards."""
 from __future__ import annotations
 
 import functools
@@ -100,11 +64,6 @@ _CENSUS_COMMITS = (
 # --- write_guards: byte-identity is NOT the bar; CLASS/PRIORITY pinned ----
 _WRITE_KEEP_HARD = {
     "block_disarm_marker_sentinel_write.py": ("hard-deny", 130),
-    "block_derived_global_doctrine_write.py": ("hard-deny", 10),
-    "block_illegal_filename.py": ("hard-deny", 20),
-    "block_oss_mirror_memo_delivery.py": ("hard-deny", 132),
-    "block_home_dir_memo_delivery.py": ("hard-deny", 125),
-    "block_goals_log_hand_write.py": ("hard-deny", 65),
     "guard_settings_json_write.py": ("hard-deny", 131),
     "block_worktree_sentinel_write.py": ("hard-deny", 129),
 }
@@ -122,8 +81,6 @@ _BASH_KEEP_HARD_NO_DIFF = {
 }
 
 _BASH_KEEP_HARD_CLASS_STABLE_ONLY = {
-    "guard_multiprobe_banner.py": (GuardBand.PLATFORM_CONDITIONED_DENY, True, AdvisoryValue.HOST_INDEPENDENT),
-    "guard_plumbing_and_loops.py": (GuardBand.PLATFORM_CONDITIONED_DENY, True, AdvisoryValue.WINDOWS_COST_ONLY),
     "block_subagent_destructive_action.py": (GuardBand.CONFINEMENT_DENY, True, AdvisoryValue.NOT_COST_ARGUED),
 }
 
@@ -134,8 +91,6 @@ _ENTRY_NAME_BY_MODULE = {
     "block_worktree_sentinel_creation.py": "block-worktree-sentinel-creation",
     "block_reviewer_bash_outside_allowlist.py": "block-reviewer-bash-outside-allowlist",
     "check_test_suite_invocation.py": "check-test-suite-invocation",
-    "guard_multiprobe_banner.py": "multiprobe-banner",
-    "guard_plumbing_and_loops.py": "plumbing-and-loops",
     "block_subagent_destructive_action.py": "block-subagent-destructive-action",
 }
 

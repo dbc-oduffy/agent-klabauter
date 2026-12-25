@@ -104,6 +104,7 @@ def test_refresh_launches_only_after_the_admit_admits(monkeypatch: pytest.Monkey
     assert (code, out) == (0, "structural-index: cold build started")
     assert [c[1] for c in calls] == ["box-memory-snapshot.py", "structural-index-refresh.py"]
     assert "--admit-peak" in calls[0] and "--timeout" in calls[1]
+    assert "--local" in calls[0]  # only the exit code is read: asking the other boxes would cost an ssh each
 
 
 def _window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, minutes: float) -> None:

@@ -252,8 +252,12 @@ def _journal_image(
     base in LF form), replayed onto that base and its delta rebased onto HEAD so stage-time foreign hunks stay out.
     A journal that does not replay on the base falls back to the HEAD replay; a delta that collides with HEAD
     since the base is ``(None, reason)``, never a HEAD replay."""
-    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, parted_inserts
 
+    if peer_spans is None:
+        parted = parted_inserts.image(head_raw, entries, worktree, base_raw)
+        if parted is not None:
+            return parted, ""
     if base_raw is not None:
         based = _journal_image_on_base(root, path, head_raw, entries, worktree, peer_spans, base_raw)
         if based is not None:

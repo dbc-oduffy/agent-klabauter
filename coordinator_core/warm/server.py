@@ -177,6 +177,18 @@ gap found and named during C15 execution, 2026-08-18.
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # The door can start no other file, so this one hands over to the native server when the release has one.
+    import os
+    import sys
+
+    _root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sys.path.insert(0, _root)
+    from coordinator_core.install.native_engine import run_instead
+
+    run_instead(_root, "serve", "--root", _root, "--python", sys.executable)
+    sys.path.remove(_root)
+
 import concurrent.futures
 import contextlib
 import errno

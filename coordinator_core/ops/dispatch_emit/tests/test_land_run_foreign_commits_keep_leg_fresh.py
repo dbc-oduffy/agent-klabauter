@@ -17,7 +17,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as pr
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import RUN, repo  # noqa: F401  (fixture)
 from coordinator_core.ops.dispatch_emit.tests.test_review_verdict_pins_judged_blobs import _sha, _sidecar
 from coordinator_core.win_portability import no_console_creationflags
-from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -170,7 +170,7 @@ def test_land_run_refuses_after_a_foreign_commit_changes_a_run_file(repo) -> Non
     review = _finished_run(repo)
     _unrelated(repo)
     _foreign_change(repo)
-    prod._write(repo, OWN, "a = 2\nb = 3\n")
+    journaled_write(repo, RUN, OWN, "a = 2\nb = 3\n")
     head = prod._git(["rev-parse", "HEAD"], repo).strip()
 
     out = prod._land(repo, inline_review=review)

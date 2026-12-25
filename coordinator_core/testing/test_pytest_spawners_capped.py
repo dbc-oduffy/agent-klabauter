@@ -29,6 +29,11 @@ EXEMPT: dict[str, str] = {
         "falsifier benchmark: launches inside its own Job Object (ActiveProcessLimit) with the "
         "guard env resolved dynamically, so it cannot call the adoption helpers by name"
     ),
+    "coordinator_core/bash_guards/_test_run_admission.py": "builds the argv the guard compares; starts nothing",
+    "coordinator_core/benchmarks/node_start_count.py": (
+        "benchmark: two runs of the files its caller names, one after the other, no engine child"
+    ),
+    "coordinator_core/benchmarks/process_load_workload.py": "benchmark: one run of the fixed PYTEST_FILES list",
 }
 
 # module -> follow-up row id that adopts the capped launcher. Not an exemption: a ratchet-down list.

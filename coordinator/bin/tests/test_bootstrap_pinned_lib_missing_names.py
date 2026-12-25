@@ -23,7 +23,7 @@ spec = importlib.util.spec_from_file_location("publish_under_test", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 sys.modules["publish_under_test"] = mod
 spec.loader.exec_module(mod)
-mod._ENGINE_ROOT = Path(sys.argv[2])
+mod._REPO_ROOT = Path(sys.argv[2])
 mod._bootstrap_engine()
 out, err = io.StringIO(), io.StringIO()
 ok = mod._commit_import_name_gate(

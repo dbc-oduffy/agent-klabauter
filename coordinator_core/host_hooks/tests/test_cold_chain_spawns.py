@@ -75,6 +75,50 @@ def test_subagent_git_clean_is_denied_and_the_em_and_dry_run_are_not(repo: Path)
     assert not _denied(cold_chain.evaluate(_bash("git clean -n", repo, agent_id="sub-1")))
 
 
+@pytest.mark.parametrize("host,tool", [
+    ("agy", "run_command"), ("codex", "exec_command"), ("grok", "run_terminal_command"),
+    ("muse", "bash"), ("mistral", "file_system.bash"),
+])
+def test_cold_shim_protects_roots_and_keeps_named_folders(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, host: str, tool: str
+) -> None:
+    from coordinator_core.host_hooks import shim
+
+    home, settings = repo.parent / "home", repo.parent / "settings"
+    for folder in (home / "named", settings / "direct", repo / "empty", repo / "scratch" / "run", repo / "tracked"):
+        folder.mkdir(parents=True)
+    _git(repo, "mv", "seed.txt", "tracked/seed.txt")
+    _git(repo, "commit", "-qm", "tracked folder")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+
+    def denied(command: str) -> bool:
+        if host == "agy":
+            payload = {"workspacePaths": [str(repo)], "conversationId": "cold-chain-test",
+                       "toolCall": {"name": tool, "args": {"CommandLine": command}}}
+        else:
+            payload = {"hook_event_name": "pre_tool" if host == "mistral" else "PreToolUse",
+                       "cwd": str(repo), "session_id": "cold-chain-test", "tool_name": tool,
+                       "tool_input": {"cmd" if host == "codex" else "command": command}}
+        answer = shim.decide(host, payload)
+        body = answer.get("hookSpecificOutput", answer)
+        return (body.get("permissionDecision") or body.get("decision")) == "deny"
+
+    for command in (
+        "rm -rf ~", "rm -rf $HOME", "rm -rf ${HOME}", 'rm -rf "$HOME"', "rm -rf ~/*", "rm -rf /",
+        f'rm -rf "{home.as_posix()}"', f'rm -rf "{settings.as_posix()}/direct"', f'rm -rf "{repo.as_posix()}"',
+        "Remove-Item -Recurse -Force ~", f'rmdir /s /q "{home.as_posix()}"', "find ~ -delete",
+    ):
+        assert denied(command), command
+    for command in (
+        "rm -rf tracked", "rm -rf scratch/run", "rm -rf ~/named", "rmdir empty", "rmdir -p empty",
+        "rmdir /s /q empty", "rmdir ~/named", "rmdir -p ~/named", "rmdir /s /q ~/named",
+    ):
+        assert not denied(command), command
+
+
 def test_rm_and_git_clean_walk_the_work_tree_without_spawning(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     def no_spawn(*args, **kwargs):
         raise AssertionError("the cold rm / git clean route spawned a process")

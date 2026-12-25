@@ -14,8 +14,9 @@ finished well with nothing to do.
 
 A missing `status.json` or `full_rebuild_required` means a cold build (~3 min): started
 detached, not waited on. Otherwise `ensure` runs with a short wait (~4 s when nothing
-drifted); on timeout it is left running detached. `ensure` runs under THIS interpreter, which
-must carry the pinned tree-sitter grammars -- ensure refuses rather than emit a partial index.
+drifted); on timeout it is left running detached. `ensure` runs under the interpreter registered
+as `python` in the index repo's machine-local file, which carries the pinned tree-sitter grammars;
+without a registered one, under this launcher's own.
 
 Every run's outcome (started_at, finished_at, exit_code, stderr_tail) lands in
 `<repo>/.structural-index/refresh-last.json`. The receipt is in exactly one state: absent (nothing
@@ -63,6 +64,16 @@ def _python() -> str:
     except ImportError:
         return sys.executable
     return resolve_console_python() or sys.executable
+
+
+def _export_python() -> str:
+    """The interpreter registered for the index repo; `_python()` when none is registered or it is gone."""
+    try:
+        from coordinator_core.machine_resolver import registry_get
+        value = registry_get(f"{_INDEX_REPO}.python") or ""
+    except Exception:
+        value = ""
+    return value if value and Path(value).is_file() else _python()
 
 
 # Writes a refresh-status record under the gitignored .structural-index/.
@@ -117,7 +128,7 @@ def run_and_record(rag: Path, root: Path) -> int:
     """
     stamp = "%Y-%m-%dT%H:%M:%SZ"
     started = time.strftime(stamp, time.gmtime())
-    cmd = [_python(), str(rag / ENSURE_SCRIPT), "ensure", "--root", str(root)]
+    cmd = [_export_python(), str(rag / ENSURE_SCRIPT), "ensure", "--root", str(root)]
     killed = False
     try:
         # stderr goes to a file: an undrained PIPE would deadlock the poll loop once it fills.

@@ -74,7 +74,8 @@ def _payload_sha(payload: Any) -> Optional[str]:
 
 def _launched(root: Path, run_id: str) -> bool:
     """True when a record shows the run launched since its start was asked for (the open resume request, else the halt
-    marker's write): a live fire, a stage past `minted` stamped since, or a run token redeemed since."""
+    marker's write): a live fire, a stage past `minted` stamped since, a run token redeemed since, or a token record
+    that could not be read: it may be that redeemed one."""
     from coordinator_core.ops.dispatch_emit import halted_run, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
 
@@ -95,7 +96,10 @@ def _launched(root: Path, run_id: str) -> bool:
         return True
     # trap: `release` renames the claim back to the live record, so a redeemed token may sit in either.
     for claimed in (True, False):
-        at = (run_token._read_rec(root, run_id, claimed=claimed) or {}).get("claimed_at")
+        record = run_token._read_rec(root, run_id, claimed=claimed) or {}
+        if run_token.is_unreadable(record):
+            return True
+        at = record.get("claimed_at")
         if isinstance(at, (int, float)) and at >= since:
             return True
     spent = written(run_token._record_path(root, run_id, spent=True))

@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, Tuple
 
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit import kept_work
 
 PRINTS_FILE = "write_prints.json"
@@ -59,7 +60,7 @@ def _prints_path(root: Path, run_id: str) -> Path:
 def read(root: Path, run_id: str) -> Optional[dict[str, Optional[str]]]:
     """`{path: blob sha | None}` recorded for `run_id`, or None when absent or unreadable (unknown)."""
     try:
-        data = json.loads(_prints_path(root, run_id).read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(_prints_path(root, run_id)))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):

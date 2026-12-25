@@ -48,6 +48,7 @@ class _Records:
     def __init__(self) -> None:
         self.journal: Dict[str, List[bytes]] = {}
         self.deletions: Dict[str, List[bytes]] = {}
+        self.edits: Dict[str, List[Tuple[bytes, bytes]]] = {}
         self.prints: Dict[str, Optional[bytes]] = {}
         self.recorded: Dict[str, Optional[bytes]] = {}
 
@@ -71,6 +72,8 @@ def _read_journal(rdir: Path, out: _Records) -> None:
         new = _lf(record["new"].encode("utf-8"))
         key = own_edit_journal.norm_path(record["path"])
         out.journal.setdefault(key, []).append(new)
+        if new and record["old"]:
+            out.edits.setdefault(key, []).append((_lf(record["old"].encode("utf-8")), new))
         if not new and record["old"]:
             out.deletions.setdefault(key, []).append(_lf(record["old"].encode("utf-8")))
 
@@ -146,6 +149,23 @@ def _peers(root: Path, run_id: str, path: str) -> List[str]:
     return sorted(set(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id)) - {run_id})
 
 
+def _locate_parted(worktree: bytes, head: bytes, old: bytes, new: bytes, later, rid: str, found: set) -> None:
+    """The lines a peer inserted that another run's insert at the same place parted from their anchor. A line one of
+    the peer's ``later`` edits took out again is no longer its line."""
+    from coordinator_core.ops.dispatch_emit import parted_inserts
+
+    tree, tip = worktree.splitlines(keepends=True), head.splitlines(keepends=True)
+    for block, before, after in parted_inserts.inserted(old, new):
+        at = parted_inserts.places(tree, block)
+        if len(at) != 1 or parted_inserts.places(tip, block):
+            continue
+        if parted_inserts.beside(tree, at[0], at[0] + len(block), before, after) is None:
+            continue
+        text = b"".join(block)
+        if not any(text in gone and text not in put for gone, put in later):
+            found.add((at[0], at[0] + len(block), rid))
+
+
 def _added_blocks(head_image: bytes, blob: bytes) -> List[bytes]:
     old_lines = head_image.splitlines(keepends=True)
     new_lines = blob.splitlines(keepends=True)
@@ -202,6 +222,10 @@ def peer_claims(root, run_id: str, path: str, head_image: bytes, worktree_image:
                 continue
             for new in recs.journal.get(path, ()):
                 _locate(worktree_image, new, rid, found)
+            edits = recs.edits.get(path, ())
+            for n, (old, new) in enumerate(edits):
+                if new not in worktree_image:
+                    _locate_parted(worktree_image, head_image, old, new, edits[n + 1:], rid, found)
             if any(old not in worktree_image for old in recs.deletions.get(path, ())):
                 deleted.add(rid)
             for table in (recs.prints, recs.recorded):

@@ -79,8 +79,6 @@ DENY_ONLY_CANDIDATES = {
     "block-noncanonical-branch-creation": "coordinator_core/conservatism/tests/test_declared_directions_hold.py imports it",
     "block-reviewer-bash-outside-allowlist": "ops, git.commit and session identity import its helpers",
     "block-subagent-commit": "dispatch_checks, _dc_commit and em_only_act import its helpers",
-    "block-subagent-plan-body-bash-write": "coordinator_core/tests/test_raw_writes_have_a_disposition.py and coordinator/tests/test_run_report_retirement_grep_clean.py name the file",
-    "block-topic-branch": "block_push_pr_non_owned_remote imports its helpers",
     "block-worktree-sentinel-creation": "coordinator_core/conservatism/tests/test_declared_directions_hold.py imports it",
 }
 

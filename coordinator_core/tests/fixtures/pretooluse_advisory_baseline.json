@@ -1,47 +1,27 @@
 {
-  "advisory_sites": 17,
-  "fires": 28,
+  "advisory_sites": 9,
+  "fires": 15,
   "median_bytes": 179,
   "sites": {
     "agent:block-unenumerated-agent-type": {
       "bytes": 190,
       "fires": 1
     },
-    "agent:enforce-agent-model-pin": {
-      "bytes": 186,
-      "fires": 1
-    },
-    "bash:block-worktree-sentinel-creation": {
-      "bytes": 179,
-      "fires": 1
-    },
     "bash:git-commit-safe-commit-advise": {
       "bytes": 349,
       "fires": 2
     },
-    "bash:git-no-optional-locks": {
-      "bytes": 129,
-      "fires": 1
-    },
     "bash:grep-via-bash-rewrite": {
-      "bytes": 185,
+      "bytes": 96,
       "fires": 1
     },
     "bash:inprocess-search": {
       "bytes": 846,
       "fires": 4
     },
-    "bash:plumbing-and-loops": {
-      "bytes": 552,
-      "fires": 2
-    },
-    "bash:rewrite-repo-root-search": {
-      "bytes": 345,
-      "fires": 2
-    },
     "hooks.block_ungranted_opus_subagent:check": {
-      "bytes": 516,
-      "fires": 2
+      "bytes": 702,
+      "fires": 3
     },
     "hooks.enforce_agent_dispatch_mode:_handler": {
       "bytes": 154,
@@ -52,25 +32,13 @@
       "fires": 1
     },
     "hooks.preuse_search_dispatch:_chain": {
-      "bytes": 535,
-      "fires": 5
+      "bytes": 141,
+      "fires": 1
     },
     "hooks.preuse_sendmessage_dispatch:_chain": {
       "bytes": 76,
       "fires": 1
-    },
-    "write:block_hand_authored_handoff_creation": {
-      "bytes": 123,
-      "fires": 1
-    },
-    "write:block_sizing_object_schema_violation": {
-      "bytes": 185,
-      "fires": 1
-    },
-    "write:validate_frontmatter_schema_advisory": {
-      "bytes": 254,
-      "fires": 1
     }
   },
-  "total_bytes": 5005
+  "total_bytes": 2755
 }

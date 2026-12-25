@@ -1,4 +1,4 @@
-"""PostToolUse / PostToolUseFailure on `mcp__project-rag__*`: gap banner when a lookup gives no data.
+"""PostToolUse / PostToolUseFailure on a code-index server's tools: gap banner when a lookup gives no data.
 
 Port of the DoE plugin's `*_abort_banner` hook script and its two ledger leaves. A failed or empty
 retrieval call gets one advisory; every call is recorded in the rag-call ledger. Never blocks.
@@ -22,13 +22,19 @@ from coordinator_core._settings_home import classify_override, default_settings_
 from coordinator_core.hooks._repo_root_walk import repo_root as walk_repo_root
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name, installed_plugin_roots
+from coordinator_core.rag_servers import (
+    INDEX_BUILDER,
+    RAG_SERVER,
+    SPLIT_SEARCH_CALLS,
+    is_engine_reference,
+    split_registered_tool,
+)
 
 # Writes only machine-local files outside the repo: <settings home>/state/rag-call-ledger.jsonl,
 # <settings home>/state/corpus-first-ledger.jsonl and <claude home>/example-retrieval-repo-banner-timeouts.json.
 GENERATES: list = []
 GENERATES_EXTERNAL = True
 
-TOOL_PREFIX = "mcp__project-rag__"
 METAHUMAN_SOURCE = "unreal_5.8_plugin"
 _STANDDOWN_MARKER = "_abort_banner"
 _OWN_PLUGIN = "coordinator"
@@ -38,7 +44,8 @@ _NON_RETRIEVAL = frozenset({
     "project_health", "project_staleness_check", "project_rag_instructions",
     "example_retrieval_repo_status", "project_index_status",
 })
-SEMANTIC_TOOLS = frozenset({"project_semantic_search"})
+_SPLIT_NON_RETRIEVAL = frozenset({"status", "doc_check"})
+SEMANTIC_CALLS = SPLIT_SEARCH_CALLS | {(RAG_SERVER, "project_semantic_search")}
 _STRUCTURAL_MARKERS = ("symbol", "referencer", "caller", "reference", "type_hierarchy", "graph",
                        "trace", "dependenc", "scip", "lsp")
 _SEMANTIC_WORDS = ("embed", "semantic")
@@ -86,7 +93,8 @@ _LEDGER_REL = ("state", "rag-call-ledger.jsonl")
 _CORPUS_LEDGER_REL = ("state", "corpus-first-ledger.jsonl")
 _MAX_LEDGER_BYTES = 1_048_576
 _CORPUS_DECLARATION = (".claude", "corpus-first.json")
-_CORPUS_TOOLS = frozenset({"project_semantic_search", "project_rag_blended_query", "project_band_search"})
+_CORPUS_CALLS = SPLIT_SEARCH_CALLS | {
+    (RAG_SERVER, tool) for tool in ("project_semantic_search", "project_rag_blended_query", "project_band_search")}
 _DEFAULT_BAND_PARAMS = ("source", "bands")
 _MAX_QUERY_CHARS = 200
 
@@ -208,9 +216,9 @@ def _is_metahuman_wrong_source(tool_input, response_text: str) -> bool:
     return METAHUMAN_SOURCE in response_text
 
 
-def _is_ue_miss(short: str, tool_input) -> bool:
+def _is_ue_miss(call: tuple[str, str], tool_input) -> bool:
     """True when the call targets Unreal Engine or MetaHuman content."""
-    if short.startswith("project_engine_"):
+    if call[1].startswith("project_engine_") or is_engine_reference(call, tool_input):
         return True
     parts: list[str] = []
     if isinstance(tool_input, dict):
@@ -227,10 +235,10 @@ def _is_ue_miss(short: str, tool_input) -> bool:
     return "metahuman" in text.lower() or bool(_UE_TYPE_NAME.search(text))
 
 
-def _is_semantic_only(short: str, output) -> bool:
-    if short in SEMANTIC_TOOLS:
+def _is_semantic_only(call: tuple[str, str], output) -> bool:
+    if call in SEMANTIC_CALLS:
         return True
-    if any(m in short for m in _STRUCTURAL_MARKERS):
+    if call[1] == "relations" or any(m in call[1] for m in _STRUCTURAL_MARKERS):
         return False
     text = _response_text(output).lower()
     return any(w in text for w in _SEMANTIC_WORDS) and not any(m in text for m in _STRUCTURAL_MARKERS)
@@ -315,8 +323,12 @@ def _other_banner_registered(cwd, env: dict) -> bool:
     return any(_registers_banner(p, True) for p in candidates)
 
 
-def _tool_short(tool_name: str) -> str:
-    return tool_name[len(TOOL_PREFIX):] if tool_name.startswith(TOOL_PREFIX) else tool_name
+def _is_lookup(call: tuple[str, str]) -> bool:
+    """False for a call whose empty answer is no missing data: health, freshness, instructions, and any build."""
+    server, tool = call
+    if server == RAG_SERVER:
+        return tool not in _NON_RETRIEVAL
+    return server != INDEX_BUILDER and tool not in _SPLIT_NON_RETRIEVAL
 
 
 def _is_failure(payload: dict) -> bool:
@@ -324,11 +336,10 @@ def _is_failure(payload: dict) -> bool:
         "error" in payload and "tool_response" not in payload)
 
 
-def _banner_for(payload: dict) -> str:
+def _banner_for(payload: dict, call: tuple[str, str]) -> str:
     """The banner text for this payload, or "" when nothing should fire."""
     tool_name = payload["tool_name"]
-    short = _tool_short(tool_name)
-    if short in _NON_RETRIEVAL:
+    if not _is_lookup(call):
         return ""
     tool_input = payload.get("tool_input")
     if _is_failure(payload):
@@ -346,24 +357,24 @@ def _banner_for(payload: dict) -> str:
     if _other_banner_registered(payload.get("cwd"), env):
         return ""
     shown = _short(output if output not in (None, "") else "<no output>")
-    if _is_semantic_only(short, output):
+    if _is_semantic_only(call, output):
         return ADVISORY.format(tool=tool_name, outcome=outcome, output=shown)
     envelope = _timeout_envelope(output)
     if envelope is not None and not _is_repeat_timeout(
             f"{tool_name}|{json.dumps(tool_input, sort_keys=True, default=str)}", env):
         return _timeout_text(tool_name, tool_input, envelope, output)
-    if not _is_ue_miss(short, tool_input):
+    if not _is_ue_miss(call, tool_input):
         return MISS_ADVISORY.format(tool=tool_name, outcome=outcome, output=shown)
     return BANNER.format(
         tool=tool_name, outcome=outcome, call=f"{tool_name}({_short(tool_input)})",
         output=shown, source=METAHUMAN_SOURCE)
 
 
-def _ledger_outcome(payload: dict) -> str:
+def _ledger_outcome(payload: dict, call: tuple[str, str]) -> str:
     """`ok` for a successful call that returned data (any success of a non-retrieval tool), else `down`."""
     if _is_failure(payload):
         return "down"
-    if _tool_short(str(payload.get("tool_name"))) in _NON_RETRIEVAL:
+    if not _is_lookup(call):
         return "ok"
     response = payload.get("tool_response")
     return "down" if _is_empty(response) or _timeout_envelope(response) is not None else "ok"
@@ -388,14 +399,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _record_ledger(payload: dict) -> None:
+def _record_ledger(payload: dict, call: tuple[str, str]) -> None:
     """Append this call to the rag-call ledger; the stand-down never silences it. Never raises."""
     try:
         session_id = payload.get("session_id")
         if not isinstance(session_id, str) or not session_id:
             return
         row = {"v": 1, "ts": _now(), "session_id": session_id, "agent_id": payload.get("agent_id"),
-               "tool": payload["tool_name"], "outcome": _ledger_outcome(payload)}
+               "tool": payload["tool_name"], "outcome": _ledger_outcome(payload, call)}
         _append_row(_settings_root(_env(payload)).joinpath(*_LEDGER_REL), row)
     except Exception:  # noqa: BLE001 -- a ledger fault never touches the banner
         return
@@ -451,13 +462,12 @@ def _provenance_bands(response) -> list:
     return [b for b in found if isinstance(b, str)] if isinstance(found, list) else []
 
 
-def _record_corpus_first(payload: dict) -> None:
+def _record_corpus_first(payload: dict, call: tuple[str, str]) -> None:
     """Record a corpus query outcome when the payload's repo declares a corpus. Never raises."""
     try:
-        short = _tool_short(payload["tool_name"])
         session_id = payload.get("session_id")
         cwd = payload.get("cwd")
-        if short not in _CORPUS_TOOLS or not isinstance(session_id, str) or not session_id:
+        if call not in _CORPUS_CALLS or not isinstance(session_id, str) or not session_id:
             return
         if not isinstance(cwd, str) or not cwd:
             return
@@ -470,9 +480,9 @@ def _record_corpus_first(payload: dict) -> None:
             b.strip().lower().startswith(tuple(decl["bands"]))
             for b in _provenance_bands(payload.get("tool_response")))
         query = tool_input.get("query")
-        row = {"v": 1, "ts": _now(), "session_id": session_id, "tool": short,
+        row = {"v": 1, "ts": _now(), "session_id": session_id, "tool": call[1],
                "query": (query if isinstance(query, str) else "")[:_MAX_QUERY_CHARS],
-               "declared_band": bool(declared), "empty": _ledger_outcome(payload) == "down"}
+               "declared_band": bool(declared), "empty": _ledger_outcome(payload, call) == "down"}
         _append_row(_settings_root(_env(payload)).joinpath(*_CORPUS_LEDGER_REL), row)
     except Exception:  # noqa: BLE001 -- a recorder fault never touches the banner
         return
@@ -482,12 +492,12 @@ def _record_corpus_first(payload: dict) -> None:
 def _handler(params: dict, repo_root=None) -> dict:
     try:
         payload = payload_of(params)
-        tool_name = payload.get("tool_name")
-        if not isinstance(tool_name, str) or not tool_name.startswith(TOOL_PREFIX):
+        call = split_registered_tool(payload.get("tool_name"))
+        if call is None:
             return no_advisory()
-        _record_ledger(payload)
-        _record_corpus_first(payload)
-        text = _banner_for(payload)
+        _record_ledger(payload, call)
+        _record_corpus_first(payload, call)
+        text = _banner_for(payload, call)
         if not text:
             return no_advisory()
         return context_only("PostToolUseFailure" if _is_failure(payload) else "PostToolUse", text)

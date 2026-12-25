@@ -132,9 +132,6 @@ from coordinator_core.bash_guards import (
     block_subagent_destructive_action as destructive_guard,
 )
 from coordinator_core.bash_guards import (
-    block_subagent_plan_body_bash_write as planbody_guard,
-)
-from coordinator_core.bash_guards import (
     block_reviewer_bash_outside_allowlist as reviewer_guard,
 )
 from coordinator_core.bash_guards import (
@@ -500,17 +497,6 @@ class TestCheckRawPidLiveness:
 
     def test_bypass_matrix_kill(self):
         _assert_bypass_resistant(_decision, "kill -0 1234", fires="advisory")
-
-
-class TestBlockSubagentPlanBodyBashWrite:
-    def test_bypass_matrix(self, monkeypatch):
-        _wire_subagent_identity(monkeypatch, planbody_guard, "coordinator:executor")
-
-        def decide(cmd):
-            return _decision(cmd, **_SUBAGENT_IDENTITY)
-
-        # block-subagent-plan-body-bash-write: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
-        _assert_bypass_resistant(decide, "echo x >> docs/plans/foo.md", fires="advisory")
 
 
 class TestBlockReviewerBashOutsideAllowlist:

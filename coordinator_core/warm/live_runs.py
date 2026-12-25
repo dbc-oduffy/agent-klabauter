@@ -181,7 +181,7 @@ def _never_started(repo_root: Path, run_id: str) -> bool:
         if warp_live.runner_unproven(repo_root, run_id):
             return True
         record = next((r for r in run_token.held_records(repo_root) if r.get("run_id") == run_id), None)
-        if record is None:
+        if record is None or run_token.is_unreadable(record):
             return False
         if time.time() - float(record["minted_at"]) <= warp_live.MINTED_RUNNER_GRACE_SECONDS:
             return False

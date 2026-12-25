@@ -147,6 +147,16 @@ FORWARDING_SET: Tuple[EnvEntry, ...] = (
     _entry("ANTIGRAVITY_APP_DATA_DIR", CALLER),
     _entry("GROK_HOME", CALLER),
     _entry("CODEX_HOME", CALLER),
+    # Vibe's session: without it an ask that Vibe makes through the door has no session.
+    _entry("VIBE_SESSION_ID", CALLER),
+    # Whose commit it is. Inherited, a warm commit carried the name the server's spawner had set for its own.
+    # trap: not GIT_DIR, GIT_INDEX_FILE or GIT_CONFIG_*: they redirect git or can hold credentials.
+    _entry("GIT_AUTHOR_NAME", CALLER),
+    _entry("GIT_AUTHOR_EMAIL", CALLER),
+    _entry("GIT_AUTHOR_DATE", CALLER),
+    _entry("GIT_COMMITTER_NAME", CALLER),
+    _entry("GIT_COMMITTER_EMAIL", CALLER),
+    _entry("GIT_COMMITTER_DATE", CALLER),
 )
 
 

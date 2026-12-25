@@ -515,6 +515,20 @@ def _parse_yaml_mapping_block(lines: List[str], base_indent: int) -> Dict[str, A
                         j += 1
                     i = j
                     continue
+                if next_indent == indent and re.match(r'-(\s|$)', next_raw.strip()):
+                    # YAML lets a list sit at its key's own indent; read as fields, it overwrites the record's.
+                    j = next_i
+                    while j < len(lines):
+                        r_s = lines[j].strip()
+                        r_indent = len(lines[j]) - len(lines[j].lstrip())
+                        if r_s and not r_s.startswith('#') and (
+                            r_indent < indent or (r_indent == indent and not re.match(r'-(\s|$)', r_s))
+                        ):
+                            break
+                        j += 1
+                    result[key] = _parse_yaml_list_block(lines[next_i:j], indent)
+                    i = j
+                    continue
 
             result[key] = None
         elif _BLOCK_SCALAR_RE.match(rest_stripped):

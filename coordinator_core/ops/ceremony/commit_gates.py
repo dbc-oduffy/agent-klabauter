@@ -475,66 +475,20 @@ def declared_deletion_gate(
     declared_deletions: Sequence[str],
     known_present: Optional[Set[str]] = None,
 ) -> GateOutcome:
-    """Every IN-SCOPE staged deletion must be declared in `declared_deletions`.
+    """Refuse a path of `gate_paths` that is staged for deletion and not in `declared_deletions`.
 
     `known_present` (forward-slash keys) are paths the caller already stat-ed as files this landing;
     they skip the existence stat.
 
-    SIBLING to `deletion_block_gate`, not a replacement: its Assertion-3 needs a
-    "Step 2.67" commit-body block, a convention `ceremony.commit_v2` cannot assume
-    (it would refuse ~86% of this repo's commits). This gate checks staged reality
-    against `params.deleted_paths`, with no commit-message parsing.
+    `deletion_block_gate` needs a "Step 2.67" commit body, which `ceremony.commit_v2` cannot assume; this gate reads
+    staged reality only. A rename source is not a deletion (`_staged_deletions_and_renames_in_process`), a declared
+    path that is not staged for deletion is `commit_paths`' refusal, and a staged deletion outside `gate_paths` is
+    a sibling session's. Empty `gate_paths`: skipped. An unmerged index refuses.
 
-    Predicate: every path in `gate_paths` STAGED FOR DELETION must appear in
-    `declared_deletions`. A declared path that is NOT staged for deletion is
-    not this gate's business -- `commit_paths` already refuses `cannot read
-    <path>` for that direction. An ordinary rename (source vacates one path,
-    destination stages at another, same batch) is not staged-for-deletion
-    reality here either -- reuses `_staged_deletions_and_renames_in_process`,
-    which already separates a pure delete from a rename source via the exact
-    (mode, sha) match test, so a plain rename never reaches this gate as an
-    undeclared deletion.
-
-    Scoped to `gate_paths` exactly, via `_staged_deletions_and_renames_in_
-    process` -- never the whole index (see that function's own contract).
-    A sibling session's own staged deletion outside `gate_paths` is not
-    this caller's business and can never trip this gate.
-
-    Skip-when-empty: an empty `gate_paths` has no bounded candidate set --
-    skipped, not scored as an ambiguous pass.
-
-    Raises no exception: `_staged_deletions_and_renames_in_process`'s
-    `IndexParseError` (an unmerged, mid-merge-conflict index) is caught and
-    reported as a FAILING outcome naming the unmerged state -- a read this
-    gate cannot answer is a refusal, never a silent pass (same posture as
-    `deletion_block_gate`'s own Kept-claim read above).
-
-    CANDIDATE PRE-FILTER: `_staged_deletions_and_renames_in_process` reads the
-    WHOLE index, so it runs only for a path that is both undeclared AND absent
-    from the worktree -- a declared or still-present path cannot be an undeclared
-    deletion, and both are answered by a set lookup or a stat. The call is scoped
-    to that narrowed candidate set.
-
-    Ordering is load-bearing: `declared_deletions` membership is checked
-    BEFORE `os.path.exists`, so a correct N-path deletion commit that
-    declares every one of them short-circuits per-path on the cheap set
-    membership test and never reaches a single `stat` call, let alone the
-    index read -- reversing the order would pay N stats to learn what the
-    declaration already said.
-
-    NAMED LIMIT, not an oversight: a path staged for deletion that STILL
-    EXISTS on disk (mode/content changed at the git-index level relative to
-    HEAD, but the file itself was never removed from the worktree -- an
-    unusual git-level state, not merely "not on disk") will not be seen as
-    an undeclared deletion by this fast path, because it fails the
-    `os.path.exists` filter and is never handed to the real staged-deletion
-    check. This is safe, not merely fast: `commit_paths` reads and commits
-    exactly that file's worktree bytes for any `gate_paths` member in
-    `paths`, so nothing is silently removed in that shape -- there is no
-    deletion for the caller to have failed to declare.
-
-    Zero `git` spawns on every reachable branch: the helper is spawn-free for a
-    non-empty `gate_scope`, and the pre-filter is a set lookup plus a stat.
+    invariant: the helper reads the whole index, so it gets only paths that are undeclared AND absent from the
+    worktree, and the declaration is looked up before the stat: a fully declared deletion commit costs no stat.
+    Known limit: a path staged for deletion that still exists on disk is not reported; `commit_paths` commits its
+    worktree bytes, so nothing is removed. No `git` spawn on any branch.
     """
     # Index/HEAD keys are forward-slash; normalize once here, as commit_paths does.
     gate_paths = [p.replace("\\", "/") for p in gate_paths]
@@ -594,62 +548,15 @@ def carry_gate(
     worktree_root: Union[str, Path],
     gate_paths: Sequence[str],
 ) -> GateOutcome:
-    """Refuse a staged `state/handoffs/*.md` whose `carried_items` declare
-    undeclared state -- a sibling gate beside `deletion_block_gate` (same
-    module, same `GateOutcome` shape).
+    """Refuse a staged `state/handoffs/*.md` whose `carried_items` entries break the carry rules.
 
-    Purpose: delegates every rule to
-    `coordinator_core.ops.handoff_carry_gate.evaluate_gate` -- this function
-    does not re-implement the carry_id/disposition/disposition_detail rules,
-    it only decides WHICH staged paths to run them against and how a
-    violation reaches this pipeline's `diagnostics`.
+    `handoff_carry_gate.evaluate_gate` owns the rules; its violation lines go into `diagnostics` verbatim, prefixed
+    with the path, followed once by `_CARRY_GATE_RESTAGE_HINT`. No handoff in `gate_paths`: `skipped=True`, no read.
 
-    Scope: filtered to `gate_paths` entries matching `state/handoffs/*.md`
-    (single path segment under `state/handoffs/`). An empty filtered set
-    returns `skipped=True` without reading a single file -- this gate has
-    nothing to say about a commit that stages no handoff.
-
-    Per-path outcome:
-      - The path is ABSENT from the worktree at gate time -- a legitimate
-        skip, not a refusal, checked via `(root / path).exists()` BEFORE
-        `read_carried_items` is ever called (never via catching the
-        `OSError` that call would otherwise raise, which would conflate a
-        deliberate deletion with a genuine read failure). A path only
-        reaches this gate at all because the caller's `gate_paths` folds in
-        every EM-authored `deleted_paths` entry alongside staged content; a
-        deliberate `git rm state/handoffs/*.md` (`/distill` disposal, any
-        handoff removal) is exactly that: an entry with no file behind it
-        by design, not a read failure. Archival *swept* renames never reach
-        `gate_paths` this way, so this skip is scoped to genuine
-        EM-authored deletions only.
-      - The path EXISTS but `read_carried_items` raises `CarryGateError`
-        (unparseable frontmatter, `carried_items` not a list) or `OSError`
-        (permissions, race, or any other read failure) -- a REFUSAL, not a
-        skip, mirroring the unreadable-vs-refusal distinction one layer up
-        in `baton_assemble.apply._dispatch_handoff_carry_gate`. The
-        existence check above means this branch's `OSError` is never the
-        ordinary "file is being deleted" case -- only a genuinely
-        present-but-unreadable file reaches it.
-      - `read_carried_items` returns `[]` (absent `carried_items` key, or an
-        explicitly empty array) -- `evaluate_gate([])` is `ok=True`; this is
-        a legitimate pass here: this gate only ever fires on a staged
-        handoff, so absence of the FIELD (as opposed to absence of the
-        FILE, above) genuinely means "nothing carried".
-      - `evaluate_gate(items)` returns `ok=False` -- every violation line is
-        appended to `diagnostics` VERBATIM, prefixed only with the path,
-        never re-worded.
-
-    Any refusal appends `_CARRY_GATE_RESTAGE_HINT` once -- the pipeline
-    leaves a refused path unstaged; the operator must re-stage after fixing
-    the entries above.
-
-    Protects against a staged handoff whose `carried_items` claim state the
-    entries themselves don't actually satisfy -- git stages file bytes, it
-    has no notion of this field's semantics. Every call re-reads and
-    re-evaluates the staged file fresh; nothing persists between calls.
-    Outlet: the EM authoring the handoff fixes the flagged entries per the
-    diagnostic (`_CARRY_GATE_RESTAGE_HINT` above), re-stages, and
-    re-invokes -- a fresh sub-second gate call, no human wait.
+    Per path: absent from the worktree is a deliberate deletion and is skipped; present but unreadable
+    (`CarryGateError`, `OSError`) refuses; no `carried_items`, or an empty list, passes.
+    trap: absence is tested before the read, never by catching the read's `OSError`, which would pass an
+    unreadable handoff as a deletion.
     """
     root = Path(worktree_root)
     handoff_paths = [p for p in gate_paths if _HANDOFF_PATH_RE.match(p)]

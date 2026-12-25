@@ -521,7 +521,7 @@ def _publish(root: Path, gitdir: Path, old_head: str, commit_sha: str, message: 
     from coordinator_core.git import index_write as iw
 
     target = gc._cas_target(root)
-    index_bytes = rl._spliced_index(gitdir / "index", index_new)
+    index_bytes = rl._spliced_index(gitdir / "index", index_new, root)
     if target is None or index_bytes is None:
         return rl._error("the ref or the index is not a shape the in-process writer serves; nothing was committed",
                          refused=INDEX_LOCK_BUSY)

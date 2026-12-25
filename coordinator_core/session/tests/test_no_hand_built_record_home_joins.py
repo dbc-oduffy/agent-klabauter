@@ -232,14 +232,6 @@ _KNOWN_LITERAL_SITES = frozenset({
     "workstream_complete/directives_commit_tail.py",
     "workstream_complete/directives_completion.py",
     "workstream_complete/directives_memo_lifecycle.py",
-    "write_guards/block_home_dir_memo_delivery.py",
-    "write_guards/block_oss_mirror_memo_delivery.py",
-    "write_guards/nudge_baton_body_bar.py",
-    "write_guards/nudge_session_display_name_as_identifier.py",
-    "write_guards/nudge_terminal_artifact_edit.py",
-    "write_guards/nudge_unattributed_process_time_figure.py",
-    "write_guards/validate_frontmatter_schema_advisory.py",
-    "write_guards/validate_frontmatter_schema_deny.py",
 })
 
 

@@ -1344,7 +1344,13 @@ def step_substrate(ctx: Ctx) -> StepResult:
             return _fail("artifact", f"{name} exited {proc.returncode}: {_proc_text(proc)[-300:]}",
                          retryable=True)
         notes.append(name)
-    return StepResult(RAN, "ran " + ", ".join(notes))
+    try:
+        with _engine_on_path(engine):
+            seed = importlib.import_module("coordinator_core.bash_guards._heavy_admission_seed")
+            note = seed.setup_report()
+    except Exception as exc:
+        note = f"[ADVISORY] heavy_admission seed unavailable ({type(exc).__name__})"
+    return StepResult(RAN, "ran " + ", ".join(notes) + (f"\n{note}" if note else ""))
 
 
 def _claude_home_repo_inherited() -> str:
@@ -3216,7 +3222,7 @@ def record_concluded(results: list[dict], optional_ids: set[str], ctx: Ctx) -> d
 
     A SKIPPED required step does not withhold it (maximalist's mandatory-skip gate has no analogue here).
 
-    The one place this installer imports coordinator_core: after every step has run, from the engine root.
+    Like the substrate step, import coordinator_core from the resolved engine root.
     """
     blocking = [r["id"] for r in results if r["status"] in (FAILED, BLOCKED) and r["id"] not in optional_ids]
     if blocking:

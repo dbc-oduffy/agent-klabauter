@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.rag_servers import STRUCTURAL_CALLS, split_registered_tool
 
 OP_NAME = "dispatch.stage_rag_gate"
 _HEAD_BYTES = 65536
@@ -24,8 +25,6 @@ _RELAY_AGENT_TYPE = "coordinator:op-relay"
 _CLOSE_LABEL = "research-close"
 HALT_UE_PHASE_RETRIEVAL_MISSING = rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
 _STAGE_PHASE = {"sizing": "sizing", "plan": "planning", "review": "review"}
-_STRUCTURAL_TOOLS = frozenset(
-    f"mcp__project-rag__{n}" for n in ("project_code_outline", "project_symbol", "project_referencers", "project_trace"))
 _CODEX_WORKER_TYPE = "research-scout"  # a rollout with no recorded agent role is judged as a gated worker
 _HEALTH_UNJUDGED = ("health_unreadable", "health_unknown_repo")
 
@@ -466,7 +465,7 @@ def _semantic_lane_down(root: str) -> bool:
 
 
 def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
-    """Count of structural example-retrieval-repo tool calls in the agent's transcript."""
+    """Count of structural code-index calls in the agent's transcript."""
     if not agent_id:
         return 0
     for wf in wf_dirs:
@@ -483,7 +482,8 @@ def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
                 except (ValueError, AttributeError):
                     continue
                 for block in content if isinstance(content, list) else []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in _STRUCTURAL_TOOLS:
+                    if (isinstance(block, dict) and block.get("type") == "tool_use"
+                            and split_registered_tool(block.get("name")) in STRUCTURAL_CALLS):
                         count += 1
         return count
     return 0

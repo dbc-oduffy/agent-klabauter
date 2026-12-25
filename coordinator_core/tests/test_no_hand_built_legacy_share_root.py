@@ -58,7 +58,6 @@ _EXEMPT = {
     "coordinator_core/ops/review_brightline_gate.py",
     "coordinator_core/ops/session/fix_concrete_path_citations.py",
     "coordinator_core/ops/session/guard_concrete_path_citations.py",
-    "coordinator_core/write_guards/nudge_session_display_name_as_identifier.py",
     "coordinator_core/contract/emit_memo_schema.py",
     "coordinator/bin/classify-engine-root-residue.py",
 }

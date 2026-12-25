@@ -24,16 +24,8 @@
 ## gr:block-em-post-fire-product-write
 
 - Bash: `coordinator_core/bash_guards/guard_em_post_fire_shell_write.py` (band advisory-rewrite, fail-open)
-- Purpose: Denies a Bash write to a product path a live Workflow run owns, for the EM session that fired it.
+- Purpose: Advises on a Bash write to a product path a live Workflow run owns, for the EM session that fired it.
 - Override: none found in the module
-- Channels: none
-
-## gr:block-illegal-filename
-
-- Bash: `coordinator_core/bash_guards/block_illegal_filename.py` (band advisory-rewrite, fail-open)
-- Write: `coordinator_core/write_guards/block_illegal_filename.py`
-- Purpose: advisory guard.
-- Override: `COORDINATOR_OVERRIDE_ILLEGAL_FILENAME`
 - Channels: none
 
 ## gr:bump-foreign-repo-write
@@ -42,20 +34,6 @@
 - Purpose: the Bash-surface CROSS-REPO write-confinement speed bump (C4): a well-meaning session commits or writes into a git repo other than its own, and nothing today ...
 - Override: none found in the module
 - Channels: sentinel-eligible, EM-grantable
-
-## gr:bump-outside-repo-write
-
-- Bash: `coordinator_core/bash_guards/bump_outside_repo_write.py` (band advisory-rewrite, fail-open)
-- Purpose: the Bash-surface OUTSIDE-REPO write-confinement speed bump (C5): a well-meaning session writes somewhere that resolves under NO git root at all -- a throwaway ...
-- Override: none found in the module
-- Channels: sentinel-eligible, EM-grantable
-
-## gr:cat-heredoc-write-advise
-
-- Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
-- Purpose: BX-16 shape 4 -- `cat > FILE <<'EOF' ... EOF` writes a file via a subprocess heredoc. Advisory only, for the same reason as the sed check above -- but the fact ...
-- Override: `COORDINATOR_ALLOW_CAT_HEREDOC`
-- Channels: none
 
 ## gr:check-raw-pid-liveness
 
@@ -92,18 +70,19 @@
 - Override: `COORDINATOR_ALLOW_OPTIONAL_LOCKS`
 - Channels: none
 
-## gr:grep-via-bash-guard
-
-- Bash: `coordinator_core/bash_guards/guard_grep_via_bash.py` (band advisory-rewrite, fail-open)
-- Purpose: PreToolUse(Bash) advisory-only guard for the GREP_VIA_BASH shape (BX-6, docs/plans/2026-07-29-windows-viability-stop-the-spawn-storms.md, the 50.9%-of-forks ...
-- Override: `COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD`
-- Channels: none
-
 ## gr:grep-via-bash-rewrite
 
 - Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
 - Purpose: BX-16 shape 2 -- `grep`-via-Bash (50.9% of measured forks, the single largest shape). Auto-rewrites a "substitutable residue" grep invocation (see ...
 - Override: `COORDINATOR_ALLOW_GREP_VIA_BASH`
+- Channels: none
+
+## gr:guard-memory-store-cap
+
+- Bash: `coordinator_core/bash_guards/bump_outside_repo_write.py` (band advisory-rewrite, fail-open)
+- Write: `coordinator_core/write_guards/guard_memory_store_cap.py`
+- Purpose: Shared shell write targets and the Bash memory cap.
+- Override: none found in the module
 - Channels: none
 
 ## gr:head-tail-plumbing-rewrite
@@ -120,13 +99,6 @@
 - Override: none found in the module
 - Channels: none
 
-## gr:heredoc-repo-write-advise
-
-- Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
-- Purpose: BX-16-family sibling of `check_cat_heredoc_write_advise`, for the write a scriptable-interpreter heredoc performs (`python3 - <<'PY' ... PY`, a generator, a ...
-- Override: `COORDINATOR_ALLOW_HEREDOC_REPO_WRITE`
-- Channels: none
-
 ## gr:inprocess-search
 
 - Bash: `coordinator_core/bash_guards/guard_inprocess_search.py` (band advisory-rewrite, fail-open)
@@ -136,8 +108,8 @@
 
 ## gr:move-from-inside-cwd
 
-- Bash: `coordinator_core/bash_guards/guard_move_from_inside_cwd.py` (band advisory-rewrite, fail-open)
-- Purpose: ``check_move_from_inside_cwd``: denies, before any segment runs, a command that moves or removes (``mv``/``rm``/``rmdir`` in Bash; ...
+- Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
+- Purpose: check function check_removal_from_cwd
 - Override: none found in the module
 - Channels: none
 
@@ -162,20 +134,6 @@
 - Override: `COORDINATOR_ALLOW_INVOKE_ARGV_PARAMS`
 - Channels: none
 
-## gr:piped-pytest-exit-advisory
-
-- Bash: `coordinator_core/bash_guards/guard_piped_pytest_exit.py` (band advisory-rewrite, fail-open)
-- Purpose: ``check_piped_pytest_exit``: advisory (never a deny) when a command pipes ``pytest`` into ``tail``/``head``/``grep`` (PowerShell: ``Select-Object``/ ...
-- Override: none found in the module
-- Channels: none
-
-## gr:powershell-via-bash-guard
-
-- Bash: `coordinator_core/bash_guards/guard_powershell_via_bash.py` (band advisory-rewrite, fail-open)
-- Purpose: PreToolUse(Bash) advisory-only guard for the POWERSHELL-VIA-BASH-DOUBLE-QUOTE shape: the Bash tool invoking ``powershell.exe``/``powershell``/``pwsh`` with an ...
-- Override: `COORDINATOR_OVERRIDE_POWERSHELL_VIA_BASH_GUARD`
-- Channels: none
-
 ## gr:reap-stale-git-lock
 
 - Bash: `coordinator_core/bash_guards/guard_reap_stale_git_lock.py` (band advisory-rewrite, fail-open)
@@ -188,20 +146,6 @@
 - Bash: `coordinator_core/bash_guards/rewrite_repo_root_search.py` (band advisory-rewrite, fail-open)
 - Purpose: PreToolUse(Bash, PowerShell) ADVISORY_REWRITE leg: a recursive search rooted at a repo root (the target, `.` when none, holds `.git`) is rewritten to `git ...
 - Override: none found in the module
-- Channels: none
-
-## gr:stash-apply-verification-advisory
-
-- Bash: `coordinator_core/bash_guards/block_stash_destruction.py` (band advisory-rewrite, fail-open)
-- Purpose: PreToolUse(Bash) hard-deny guard closing the `git stash drop`/`git stash clear` main-loop gap.
-- Override: none found in the module
-- Channels: none
-
-## gr:trailing-background-ampersand
-
-- Bash: `coordinator_core/bash_guards/guard_trailing_background_ampersand.py` (band advisory-rewrite, fail-open)
-- Purpose: Advisory for a foreground Bash call whose command ends in a job-control `&`.
-- Override: `COORDINATOR_ALLOW_TRAILING_AMPERSAND`
 - Channels: none
 
 ## gr:validate-commit

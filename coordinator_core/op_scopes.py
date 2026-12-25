@@ -119,7 +119,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.subagent_arrival_record":         "common_dir",
     "session.poll_share":                    "none",
     "hooks.cater_subagent_start":            "none",
-    "hooks.flag_em_poll_in_flight":          "none",
     "hooks.submit_engine_ask":               "none",
     # reconcile reads machine-local run-token records and candidate stage files:
     # repo scope none, the same verdict as its minting sibling.
@@ -164,13 +163,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.postuse_subagent_compaction_warning": "none",
     "hooks.nudge_cross_repo_cwd_boundary":   "none",
     "hooks.guard_config_change_hookstack_selfdefence": "none",
-    "hooks.check_claude_md_size":             "none",
     "hooks.derive_global_doctrine_live_copy": "none",
     "hooks.derive_setup_copies":              "none",
-    "hooks.guard_doctrine_surface_ratio":     "none",
-    "hooks.guard_doctrine_changelog_prose":   "none",
     "hooks.preuse_write_dispatch":            "none",
-    "hooks.guard_python_syntax_on_write":     "none",
     "hooks.guard_posix_invocation_doctrine_write": "none",
     "hooks.guard_test_tree_git_fixture_spawn": "none",
     "hooks.guard_handoff_summary_cap_on_write": "none",
@@ -185,8 +180,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.enforce_agent_dispatch_mode":      "none",
     "hooks.block_unenumerated_agent_type":    "none",
     "hooks.guard_named_dispatch_tool_restriction": "none",
-    "hooks.guard_host_subagent_bash_ban":     "none",
-    "hooks.guard_host_subagent_bash_spawn_shapes": "none",
     "hooks.preuse_bash_dispatch":             "common_dir",
     "hooks.block_workflow_foreign_emission":  "none",
     "hooks.guard_agent_route_admission":      "none",
@@ -234,9 +227,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.sessionend_auto_commit":           "none",
     "hooks.subagent_zero_tool_use_detect":    "common_dir",
     "hooks.group_em_park_spool":              "common_dir",
-    "hooks.guard_manufactured_blocker":       "common_dir",
     "hooks.guard_turn_intent":                 "common_dir",
-    "hooks.guard_terminal_review":            "common_dir",
     "warm_guard.evaluate":                   "none",
     "percolate.run":                         "none",
     "percolate.validate_store":              "none",
@@ -701,6 +692,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "groupem.box_register":                   "none",
     "groupem.box_place":                      "none",
     "groupem.box_send":                       "none",
+    "groupem.box_retire":                     "none",
     "groupem.box_roster":                     "none",
     "groupem.fleet_capacity":                 "none",
     "groupem.capacity_admit":                 "none",
@@ -801,6 +793,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # scratch.delete — "show_top", MUTATING: repo_root is the caller's _origin_worktree, so a warm
     # engine whose own cwd is another checkout still reads the run record in the calling repo.
     "scratch.delete":                         "show_top",
+    # ask_spool.serve — "show_top", MUTATING: the native drain calls it in the worktree whose spool it drains.
+    "ask_spool.serve":                        "show_top",
     # ask_spool.withdraw — "show_top", MUTATING: the spool lives under the calling worktree's
     # .coordinator-local/ask-spool, the same root the submit hook spooled into.
     "ask_spool.withdraw":                     "show_top",

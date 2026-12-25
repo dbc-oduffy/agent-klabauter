@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from coordinator_core._hook_envelope import no_advisory, payload_of
 from coordinator_core.ipc import register_op
+from coordinator_core.rag_servers import SPLIT_SEARCH_CALLS, split_tool
 
 #: Empty: the friction log is untracked state, which the generator census does not cover.
 GENERATES: list = []
@@ -175,6 +176,8 @@ def _strings(value: Any, depth: int = 0) -> list:
 
 
 def _corpus_tool(tool_name: str) -> bool:
+    if split_tool(tool_name) in SPLIT_SEARCH_CALLS:
+        return True
     parts = tool_name.split("__")
     return (
         len(parts) >= 3

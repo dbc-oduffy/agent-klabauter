@@ -196,7 +196,7 @@ def write_anchor_commit(repo: Path, message: str) -> bool:
         _sign_commit_tree,
         _stamp,
     )
-    from coordinator_core.git.git_dir import resolve_git_dir
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
     from coordinator_core.git.git_objects import cas_ref, write_object
     from coordinator_core.git.git_state import head_sha, head_tree_sha
 
@@ -221,7 +221,7 @@ def write_anchor_commit(repo: Path, message: str) -> bool:
         )
     gitdir = resolve_git_dir(repo)
     if commit_sha is None:
-        commit_sha = write_object(gitdir, b"commit", body.encode("utf-8", "surrogateescape"))
+        commit_sha = write_object(resolve_git_common_dir(repo), b"commit", body.encode("utf-8", "surrogateescape"))
 
     target = _cas_target(repo)
     if target is None:

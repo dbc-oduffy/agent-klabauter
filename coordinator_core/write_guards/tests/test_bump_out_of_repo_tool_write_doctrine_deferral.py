@@ -69,9 +69,9 @@ def test_doctrine_path_in_a_peer_repo_is_denied_on_author_mode(world, monkeypatc
 
 
 @pytest.mark.parametrize("which", [0, 1])
-def test_doctrine_path_in_a_peer_repo_only_advises_off_author_mode(world, monkeypatch: pytest.MonkeyPatch, which) -> None:
+def test_doctrine_path_in_a_peer_repo_is_silent_off_author_mode(world, monkeypatch: pytest.MonkeyPatch, which) -> None:
     monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: False)
-    _assert_advisory_allow(guard.check(_payload(world, _doctrine_paths(world["doe"])[which])))
+    assert guard.check(_payload(world, _doctrine_paths(world["doe"])[which])) is None
 
 
 def test_seeding_leaves_nothing_in_the_session_temp(world) -> None:
@@ -83,23 +83,14 @@ def test_seeding_leaves_nothing_in_the_session_temp(world) -> None:
     assert not (session_temp / "coordinator" / "_fleet").exists()
 
 
-def _assert_advisory_allow(out) -> None:
-    """The bump is not a deny_registry irreversible class, so the level policy
-    resolves its deny to an advisory allow."""
-    assert out is not None
-    hso = out["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert hso["additionalContext"].startswith("Advisory: ")
-
-
 @pytest.mark.parametrize("repo", ["doe", "peer"])
-def test_non_doctrine_paths_in_a_peer_repo_deny_on_author_mode_and_advise_off_it(world, monkeypatch: pytest.MonkeyPatch, repo) -> None:
+def test_non_doctrine_paths_in_a_peer_repo_deny_on_author_mode_and_stay_silent_off_it(world, monkeypatch: pytest.MonkeyPatch, repo) -> None:
     target = world[repo] / "state" / "x.md"
     monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
     assert guard.check(_payload(world, target))["hookSpecificOutput"]["permissionDecision"] == "deny"
     monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: False)
     now = guard.check(_payload(world, target))
-    _assert_advisory_allow(now)
+    assert now is None
     monkeypatch.setattr(guard, "doctrine_root_of", lambda _p: None)
     assert guard.check(_payload(world, target)) == now
 

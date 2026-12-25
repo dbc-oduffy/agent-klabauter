@@ -158,7 +158,7 @@ from coordinator_core.session import core, guard_unlock_sentinel, liveness
 # artifact.
 GENERATES = []
 
-_GRANTABLE_GUARDS = frozenset({"bump-foreign-repo-write", "bump-outside-repo-write"})
+_GRANTABLE_GUARDS = frozenset({"bump-foreign-repo-write"})
 
 #: The only legal value of the ``granted_by`` field — see module docstring
 #: for why an EM-flavoured value is safe HERE when ``claude_md_grant``

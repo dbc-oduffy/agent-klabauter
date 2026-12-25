@@ -198,8 +198,6 @@ def test_cross_repo_is_a_guard_only_class_and_the_foreign_repo_bumps_are_registe
         assert dr.guard_deny_class(guard) == "cross-repo"
         assert guard not in dr.ADVISORY_BY_RULING
         assert guard in mp.FLOOR_GUARDS
-    assert "bump-outside-repo-write" in dr.ADVISORY_BY_RULING
-    assert dr.guard_deny_class("bump-outside-repo-write") is None
 
 
 def test_restricted_source_is_a_guard_only_class_held_by_the_engine_corpus_guard() -> None:

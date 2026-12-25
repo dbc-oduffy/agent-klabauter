@@ -30,8 +30,8 @@ Legs, in order, each denying once (no hold, sleep or retry):
                descendants (non-heavy background launch) stay under the machine-local caps
 
 A light, foreground command stops after classification and imports nothing else. Every
-threshold is machine-local config (heavy_admission.*) seeded by setup; an absent or malformed
-key is untrusted and denies. No caller-supplied field (justification, priority, light flag)
+threshold comes from heavy_admission.* or, for a missing key, the same RAM defaults as setup.
+Malformed values keep their refusals. No caller-supplied field (justification, priority, light flag)
 is read. The COORDINATOR_ALLOW_HEAVY_* keys are operator pre-launch overrides and every bypass
 is logged. The lease is written only after every leg has passed.
 
@@ -86,9 +86,9 @@ _RETRY_READING = "Retry once the host reading recovers"
 # Module-level so tests substitute each reader without touching the host.
 
 def _read_config() -> Mapping[str, Any]:
-    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards._heavy_admission_seed import effective_config
 
-    return machine_resolver.merged_flat_registry()
+    return effective_config()
 
 
 _UNRESOLVED_RUN = "unresolved"

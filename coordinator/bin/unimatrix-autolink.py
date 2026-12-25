@@ -1663,7 +1663,7 @@ def supervise_router(roster, sdir, say, spawn=detached, lock_held_fn=None):
 
     Live means the recorded pid is the same process, else the router's own lease is held (a router
     started by hand). A dead router is respawned under a per-box lock so two session starts never both spawn."""
-    if os.environ.get(NO_ROUTER_ENV):
+    if os.environ.get(NO_ROUTER_ENV) or _core_module("paths").native_router(sdir):
         return
     rec_path = sdir / "autolink-router.json"
     if supervisor_live(roster, read_record(rec_path)):
@@ -1784,6 +1784,9 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
     A live router is asked to `shutdown` over its control endpoint; one that predates the op, or does not
     answer, is tree-killed by a recorded pid whose process start still matches (that takes its faces with it).
     Raises RouterRestartError when the old lease stays held or no new router record appears."""
+    if _core_module("paths").native_router(sdir):
+        say("the native engine routes for this box; its router is left alone")
+        return {"stopped": "none", "old_pid": None, "new_pid": None}
     lock_held_fn = lock_held_fn or router_lock_held
     kill = kill or roster.tree_kill
     lease = sdir / "router" / "router.lock"

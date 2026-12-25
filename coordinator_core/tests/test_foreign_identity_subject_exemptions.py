@@ -91,7 +91,6 @@ _SUBJECT_SITES = [
     # abs-path-ok: literal marker copied from the cited source file's own message text, not a
     # path this test resolves or joins.
     ("coordinator_core/resolve_coordinator_clone.py", "flat ~/.claude/plugins/coordinator-claude"),
-    ("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py", '"agent-klabauter"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo@{sha}"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo:{pair.artifact}"'),
 ]
@@ -112,16 +111,6 @@ def test_probe_document_exists_and_records_the_split():
     probe = _read("state/audits/2026-08-30-foreign-repo-identity-disposition-probe.md")
     for expected in ("15 KEEP", "12 NOT-REACHABLE", "UNCLASSIFIABLE"):
         assert expected in probe, f"disposition probe missing expected tally text: {expected!r}"
-
-
-def test_row_14_ruling_is_recorded_and_left_alone():
-    # Row 14 (docs/plans/.../C6.md): _KNOWN_SLUGS is a symmetric 8-repo constant, not a
-    # directed foreign-identity emission -- out of scope, KEEP, ruled by the EM against the
-    # probe's own reading. Confirm it still contains agent-klabauter (untouched) and is not a
-    # single-repo-only tuple (which would mean someone narrowed it under this plan's cover).
-    text = _read("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py")
-    assert '"agent-klabauter"' in text
-    assert '"coordinator-content-repo"' in text
 
 
 # ---------------------------------------------------------------------------

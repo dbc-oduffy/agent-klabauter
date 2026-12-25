@@ -39,7 +39,7 @@ def _launch(monkeypatch: pytest.MonkeyPatch, headless: bool, known_arm: str | No
                {"items": stage._MET["items"], "late_rows": []})}}, **stage.readers_cfg()}
     source = fill_gate(script, gate)
     if headless:  # the placer's direct-run branch, without a host engine
-        branch = "if (typeof engineOp === 'function' && engineOp.directRun) return localCall('');"
+        branch = "if (again || (typeof engineOp === 'function' && engineOp.directRun)) return localCall('');"
         assert branch in source
         source = source.replace(branch, "return localCall('');")
     done = subprocess.run(

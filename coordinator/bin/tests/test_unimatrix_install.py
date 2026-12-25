@@ -7930,3 +7930,19 @@ def test_record_running_engine_reports_a_refused_write(monkeypatch, tmp_path):
     assert ui.record_running_engine(out) is None
     assert f"could not record repos.agent_klabauter = {root}: " in out.getvalue()
     assert not (tmp_path / "registry" / "registry.local.toml").exists()
+
+
+def test_enroll_device_supplies_real_ram_keys(monkeypatch, tmp_path):
+    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards import _heavy_admission_seed as seed
+
+    _device_box(monkeypatch, tmp_path, platform=sys.platform)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.setattr(seed, "_host_total_mb", lambda: 32768)
+    assert machine_resolver.registry_dir() == tmp_path / "settings" / "machine-local"
+    out = io.StringIO()
+    rc = _REAL_MAIN(["--enroll-device"], version_text="0.0.1", dest_dir=tmp_path / "d", out=out,
+                    hooks_path=tmp_path / "g" / "hooks.json", enroll_host=lambda host, root: 0)
+    assert rc == 0, out.getvalue()
+    flat = machine_resolver.merged_flat_registry()
+    assert {k: int(flat[k]) for k in seed.derive_defaults(32768)} == seed.derive_defaults(32768)

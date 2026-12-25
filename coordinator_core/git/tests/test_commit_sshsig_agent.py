@@ -331,6 +331,28 @@ def test_agent_path_signs_verifies_and_spawns_nothing(tmp_path: Path, key, monke
         server.close()
 
 
+@pytest.mark.skipif(not _HAS_UNIX, reason="no AF_UNIX in this Python")
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_commit_in_a_linked_worktree_lands_where_git_reads(tmp_path: Path, key, monkeypatch, signed) -> None:
+    keyfile, private, pub_text, blob = key
+    sock = sock_path("w.sock")
+    server = UnixServer(sock, FakeAgent(private, blob))
+    try:
+        repo = _repo(tmp_path, keyfile, pub_text)
+        _git(repo, "config", "commit.gpgsign", "true" if signed else "false")
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", "-b", "work/linked", str(linked))
+        (linked / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
+        monkeypatch.setenv("SSH_AUTH_SOCK", sock)
+        outcome = commit_mod.commit_paths(linked, ["new.txt"], "add new")
+        assert outcome.sign_warning is None
+        assert _git(repo, "cat-file", "-t", outcome.sha).stdout.strip() == "commit"
+        assert _git(linked, "show", "HEAD:new.txt").stdout == "new\n"
+        assert not (repo / ".git" / "worktrees" / "linked" / "objects").exists()
+    finally:
+        server.close()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="named pipes exist only on Windows")
 def test_agent_path_over_windows_named_pipe(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch) -> None:
     keyfile, private, pub_text, blob = key
@@ -703,10 +725,10 @@ def test_onepassword_signer_recognition_and_platform_defaults(tmp_path: Path, mo
     home = str(tmp_path)
     monkeypatch.setattr(sys, "platform", "darwin")
     assert sshsig.onepassword_agent_address() == (
-        home + "/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+        os.path.join(home, "Library", "Group Containers", "2BUA8C4S2C.com.1password", "t", "agent.sock")
     )
     monkeypatch.setattr(sys, "platform", "linux")
-    assert sshsig.onepassword_agent_address() == home + "/.1password/agent.sock"
+    assert sshsig.onepassword_agent_address() == os.path.join(home, ".1password", "agent.sock")
     monkeypatch.setattr(sys, "platform", "win32")
     assert sshsig.onepassword_agent_address() == sshsig.WINDOWS_PIPE
     monkeypatch.setattr(sys, "platform", "freebsd14")
@@ -715,4 +737,4 @@ def test_onepassword_signer_recognition_and_platform_defaults(tmp_path: Path, mo
     assert sshsig.agent_address_for("/x/other", env) == "/env.sock"
     assert sshsig.agent_address_for("", env) == "/env.sock"
     monkeypatch.setattr(sys, "platform", "linux")
-    assert sshsig.agent_address_for("op-ssh-sign", env) == home + "/.1password/agent.sock"
+    assert sshsig.agent_address_for("op-ssh-sign", env) == os.path.join(home, ".1password", "agent.sock")

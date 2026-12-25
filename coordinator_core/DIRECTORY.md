@@ -23,6 +23,7 @@ Last refreshed: 2026-08-06 (spot-check only — see coverage note above).
 | `__init__.py` | Package entry — op-registry + dispatch surface exports |
 | `__main__.py` | CLI/module entrypoint |
 | `sizing_route_table.py` | Import-free leaf: `_BASE_ROUTE_BY_TSHIRT`, the size-to-route table shared by `sizing_assemble` and `ask_fanout` |
+| `rag_servers.py` | Import-free leaf: code-index MCP server names, spellings, hook matchers and tool groups, shared by guards, grants and counters |
 | `ipc.py` | JSON-RPC 2.0 in-process dispatch + op-registry seam (`register_op`, `dispatch_message`) |
 | `dag.py` | Python port of `bin/lib/walk-handoff-dag.js` — DAG-walker |
 | `coverage.py` | Review-coverage core (SAFE_RANGE/trail-parse/verdict-filter) + gate (DAG-vs-flat, fixpoint, scope-filter, verdict-line) engine |

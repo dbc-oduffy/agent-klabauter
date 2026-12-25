@@ -3442,22 +3442,9 @@ def _cf_plan_tasks_writes_declared(
     with no write surface declared and no epistemic gate justifying the
     silence — the shape that reaches `dispatch.emit` and cannot be fired.
 
-    `plan_created` is PLAN-scoped context a lone row cannot derive from
-    itself — the same `rule_kwargs` forwarding seam `governed=` already uses
-    (see `_apply_cross_field_rules`'s docstring). A caller that does not
-    forward it (or forwards `None`) gets NO enforcement from this rule, by
-    design: this function cannot distinguish "the plan really has no
-    created date" from "the caller never wired plan_created through," and
-    both must read as "cannot confirm this plan is post-cutoff" — the safe
-    default given the retro-safety concern above, mirroring how
-    `_apply_cross_field_rules` treats an unforwarded `governed` as its safe
-    default (False) rather than guessing. `check_plan_tasks_source` (below)
-    and both write guards' `_plan_tasks_spine_errors`
-    (`validate_frontmatter_schema_deny.py`,
-    `validate_frontmatter_schema_advisory.py`) now forward it from the plan's
-    own frontmatter, so an unforwarded call is the exception case, not the
-    normal one — the safe default above still matters for any other caller
-    that invokes this rule without threading `plan_created` through.
+    A row cannot supply `plan_created`. `check_plan_tasks_source` forwards
+    the date from the plan. An absent date leaves this check inactive
+    because the rule applies only to plans created after the cutoff.
 
     `governed` is accepted (unused) only so `_apply_cross_field_rules`'s
     kwarg-filter-by-declared-param mechanism does not need this function to
@@ -3606,14 +3593,7 @@ def _cf_plan_tasks_unratified_deferral_governed(
 #
 # WIRED CALLERS: `coordinator_core.ops.plan_tasks_mutate._resolve`
 # (2026-07-29), which runs this against the spine's CURRENT on-disk text
-# before writing a new disposition — a precondition on the existing order,
-# so resolve cannot compound an already-invalid spine. GAINED (P084-C2) the
-# advisory write guard (`validate_frontmatter_schema_advisory.py`), which
-# declares this leg through the shared `PLAN_TASKS_SPINE_SEQUENCE` driver
-# and WARNs on a violation at write time; the deny guard deliberately does
-# NOT declare it (see that guard's own leg-set comment for why). Before the
-# 2026-07-29 wiring this function had zero production callers and had never
-# rejected anything.
+# before writing a new disposition, to avoid compounding invalid order.
 #
 # The banner previously also named "C6's plan-coverage-checker" as an
 # intended caller. That was never implementable and the expectation is
@@ -4516,14 +4496,6 @@ def check_plan_tasks_source(source: str) -> ErrorDict | None:
     returns the byte-identical `ErrorDict` (or `None`) it returned before
     this rewiring, for every source — that is the acceptance test.
 
-    Both write guards (`validate_frontmatter_schema_deny.py` and
-    `..._advisory.py`) call `plan_tasks_spine_errors` directly rather than
-    this function — their return shape (`list[dict]` with per-row
-    `tasks[id].field` labelling) does not fit this door's
-    single-`ErrorDict`-or-`None` contract. The whole-spine leg set and the
-    per-row shape-then-cross-field sequence (`plan_tasks_row_errors`) are
-    each stated once; `ops/plan_tasks_mutate._validate_row` shares the
-    per-row sequence.
 
     Negative-spec: does NOT replace `validate_frontmatter` for schemas OTHER
     than plan-tasks, and does not change `validate_frontmatter`'s own

@@ -71,7 +71,7 @@ def _fill(mem: Path, count: int) -> None:
 
 
 def _check(env, cmd: str):
-    return _enveloped(guard.check_bump_outside_repo_write)(cmd, "sess-memcap", str(env["anchor"]), {})
+    return _enveloped(guard.check_memory_write)(cmd, "sess-memcap", str(env["anchor"]), {})
 
 
 def _reason(result) -> str:
@@ -132,3 +132,25 @@ def test_warn_level_does_not_deny(env, monkeypatch):
     result = _check(env, f"echo body > {_posix(env['mem'] / 'sixth.md')}")
 
     assert result is None or result["hookSpecificOutput"].get("permissionDecision") != "deny"
+
+
+def test_bash_reports_both_saves_at_the_cap(env, monkeypatch):
+    from coordinator_core.write_guards import guard_memory_store_cap as memory
+
+    _fill(env["mem"], 5)
+    original = env["mem"] / "body-0.md"
+    held = env["mem"] / ".evict-sample" / original.name
+    held.parent.mkdir()
+    held.write_text("second save", encoding="utf-8")
+
+    def collision(*args, **kwargs):
+        raise memory.TwoSavesPreserved(original, held)
+
+    monkeypatch.setattr(memory, "evict_oldest", collision)
+    result = _check(env, f"echo body > {_posix(env['mem'] / 'sixth.md')}")
+    advice = result["hookSpecificOutput"]
+    assert advice["permissionDecision"] == "allow"
+    assert original.name in advice["additionalContext"]
+    assert held.parent.name in advice["additionalContext"]
+    assert original.read_text(encoding="utf-8") == "kept"
+    assert held.read_text(encoding="utf-8") == "second save"

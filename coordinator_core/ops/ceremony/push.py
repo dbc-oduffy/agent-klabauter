@@ -256,59 +256,17 @@ CEREMONY_PUSH_BUDGET_SECS: float = CEREMONY_BUDGET_SECS - _CEREMONY_PUSH_HEADROO
 # should read the leading underscore as "internal to the ceremony push
 # surface" rather than "internal to this file."
 def _ceremony_push_budget(pre_push_elapsed: Optional[float]) -> float:
-    """The push ladder's budget for a ceremony op, measured from what the op
-    has ALREADY SPENT rather than from a fixed slice of its ceiling.
+    """The push ladder's budget for a ceremony op, measured from what the op has already spent.
 
-    The fixed slice was wrong and the review caught it (2026-08-26, slice-3
-    reviewer, P2). `push_with_retry` stamps its deadline at ITS OWN entry, so
-    a flat `CEREMONY_PUSH_BUDGET_SECS` handed the push a full 1.2s ladder no
-    matter how long staging, gates and the commit had already taken. Pre-push
-    work over its 0.8s allowance therefore pushed the TOTAL past
-    `CEREMONY_BUDGET_SECS`, the outer `asyncio.wait_for` fired mid-push, and
-    the mid-flight cut this budget exists to prevent came back -- precisely in
-    the slow-box case it was written for. The 0.8s figure was also never
-    measured: it is `2.0 - 1.2`, the residual left after picking the push
-    number, and the reviewer was right to refuse it as a load-tested ceiling.
+    `push_with_retry` stamps its deadline at its own entry, so a flat slice would let slow pre-push work push the
+    total past `CEREMONY_BUDGET_SECS` and the outer `asyncio.wait_for` cut the push midway. `None` (no measurement)
+    falls back to the flat slice. Never returns <= 0: an op over its ceiling gets `_CEREMONY_PUSH_FLOOR_SECS`, one
+    honest attempt at the remote.
 
-    Measuring from actual elapsed time removes the need for that figure to be
-    true. A slow pre-push phase now TIGHTENS the ladder instead of silently
-    overrunning the ceiling, which is the direction that keeps the op inside
-    its budget under exactly the load that threatens it.
-
-    `None` (no measurement in hand) falls back to the flat slice, and still
-    bounded.
-
-    Never returns <= 0: an op already over its ceiling gets `_CEREMONY_PUSH_
-    FLOOR_SECS`, one honest attempt at the remote rather than a zero budget
-    that refuses to try. The outer clamp is the backstop for a genuinely
-    overrunning op; this function's job is to stop being the CAUSE of one.
-
-    Negative spec for `pre_push_elapsed`: every caller stamps it at ITS OWN
-    frame's entry, so it measures only the pre-push work that frame owns and
-    is a FLOOR on the op's true elapsed, not a span anchored to dispatch. That
-    is deliberate and sound in the only direction that matters — a floor can
-    only TIGHTEN the ladder relative to the flat slice, never loosen it past
-    prior behaviour. A dispatch-anchored span would be strictly better and
-    needs a dispatch-scoped clock this engine does not have; do not read this
-    docstring as a claim that one exists.
-
-    # The raw `CEREMONY_BUDGET_SECS - pre_push_elapsed` arithmetic, unclamped,
-    # HANDS OUT MORE than the flat slice for any pre_push_elapsed < 0.8s, up
-    # to nearly the whole 2.0s ceiling as pre_push_elapsed -> 0. That eats
-    # into the 0.8s `_CEREMONY_PUSH_HEADROOM_SECS` reserved for the post-push
-    # tail (post_commit_tail.py / consumed_handoff_stamp.py's remaining work
-    # after push_with_retry returns), reintroducing the mid-op overrun this
-    # budget exists to prevent, just from the tail end instead of the push
-    # leg. The tighten-only claim above is TRUE ONLY BECAUSE of the
-    # `min(..., CEREMONY_PUSH_BUDGET_SECS)` clamp below -- it is not an
-    # inherent property of the subtraction, and removing the clamp reopens
-    # this overrun. This is the conservative choice for a second, compounding
-    # reason: every caller stamps `pre_push_elapsed` at its own FRAME entry
-    # (see the negative-spec paragraph above), so it is a FLOOR on the op's
-    # true elapsed since dispatch -- meaning the raw `CEREMONY_BUDGET_SECS -
-    # pre_push_elapsed` systematically OVER-estimates budget remaining. Both
-    # errors run in the same direction, so clamping to the flat slice is the
-    # correct bound, not merely a convenient one.
+    invariant: the result never exceeds `CEREMONY_PUSH_BUDGET_SECS`. Unclamped, `CEREMONY_BUDGET_SECS -
+    pre_push_elapsed` hands out more than the flat slice for a quick pre-push phase and eats the
+    `_CEREMONY_PUSH_HEADROOM_SECS` the post-push tail needs. Every caller stamps `pre_push_elapsed` at its own
+    frame's entry, so it is a floor on the op's true elapsed: it can tighten the ladder, never loosen it.
     """
     if pre_push_elapsed is None:
         return CEREMONY_PUSH_BUDGET_SECS
@@ -1075,7 +1033,7 @@ def _aside_dead_session_dirt(
     holders = {path: list(holdings[path]["holders"]) for path in paths}
     try:
         return None, dirt_aside.set_aside(worktree_root, paths, old_sha, holders)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         return f"dirt-aside failed: {exc}", None
 
 
@@ -1093,6 +1051,11 @@ def _restore_dirt_aside_after_merge(worktree_root: Path, record_id: str, branch:
             f"merge recovery advanced {branch}; dirt-aside {record_id} left named: "
             f"{', '.join(outcome['conflicted'])} "
             "(restore with coordinator-invoke push.restore_dirt_aside)"
+        )
+    if outcome.get("staged_left"):
+        return (
+            f"merge recovery advanced {branch}; dirt-aside {record_id} restored the files, but not what was staged of "
+            f"{', '.join(outcome['staged_left'])}: it stays in the record's {dirt_aside._STAGED_FILE}"
         )
     return ""
 

@@ -152,7 +152,7 @@ class TestWriteEmGuardGrantRecord:
     def test_sentinel_lands_exactly_where_sentinel_path_computes(self, tmp_path, monkeypatch):
         sid = _unique_sid("s1")
         _FakeSessionSeam(monkeypatch, tmp_path, sid)
-        guard_name = "bump-outside-repo-write"
+        guard_name = "bump-foreign-repo-write"
         expected = guard_unlock_sentinel.sentinel_path(sid, guard_name)
         try:
             eg.write_em_guard_grant(guard_name, "ask", session_id=sid)
@@ -179,7 +179,7 @@ class TestReadCheckEmGuardGrant:
         _FakeSessionSeam(monkeypatch, tmp_path, sid)
         try:
             eg.write_em_guard_grant("bump-foreign-repo-write", "ask", session_id=sid)
-            granted, record = eg.check_em_guard_grant("bump-outside-repo-write", session_id=sid)
+            granted, record = eg.check_em_guard_grant("ungranted-guard", session_id=sid)
             assert granted is False
             assert record is not None
         finally:
@@ -271,10 +271,9 @@ class TestGrantableGuardsSubsetInvariant:
     `fail_closed=True` (unconditionally eligible), or an explicit member of
     `bash_guards.dispatch._SENTINEL_ELIGIBLE_ADVISORY_GUARDS`."""
 
-    def test_two_members_not_three(self):
+    def test_only_foreign_repo_writes_have_a_grant(self):
         assert eg._GRANTABLE_GUARDS == {
             "bump-foreign-repo-write",
-            "bump-outside-repo-write",
         }
         assert "scoped_git_commit_claim_conflict" not in eg._GRANTABLE_GUARDS
 
@@ -339,4 +338,3 @@ class TestAC14SubagentCommitNeverComposesWithGrant:
 # AC-14 is NOT affected and its test remains below/above: that one pins
 # `block_subagent_commit.py` refusing a subagent commit even with a live
 # sentinel, which is independent of the deleted gate.
-

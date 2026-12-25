@@ -224,11 +224,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # nudge_foreground_agent_dispatch) applies. First hot-path reconstructable unit
     # built against docs/reference/warm-hook-migration.md.
     "hooks.nudge_autonomous_askuserquestion": OpClass.COMPUTE_ONLY,
-    # hooks.flag_em_poll_in_flight — MUTATING: persists a per-session poll-count state file
-    # under tempfile.gettempdir() (docs/plans/2026-09-27-four-turn-em-loop.md C17). Advisory
-    # only (always allows), but the write disqualifies COMPUTE_ONLY under the five-question
-    # test the same way hooks.postuse_advisory_dispatch's own durable state does.
-    "hooks.flag_em_poll_in_flight": OpClass.MUTATING,
     # hooks.submit_engine_ask — MUTATING: emits a warp run through dispatch.emit (script,
     # receipt, run token, ask.md) and writes the run's submission record beside its briefs.
     "hooks.submit_engine_ask": OpClass.MUTATING,
@@ -374,8 +369,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.runtime_tripwire_em_check": OpClass.MUTATING,
     # hooks.stop_dispatch (C3) — MUTATING by union: composes
     # hooks.runtime_tripwire_em_check, hooks.watchdog_undischarged_next_move,
-    # and hooks.receiver_state_sensor (all MUTATING), plus the in-module
-    # guard_terminal_review leg (read-only/COMPUTE_ONLY) and three
+    # and hooks.receiver_state_sensor (all MUTATING), plus the
     # sentinel-writing wrappers over library op()s. See
     # coordinator_core/hooks/stop_dispatch.py's own module docstring for the
     # full leg disposition.
@@ -439,10 +433,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # through the five-question COMPUTE_ONLY affirmation checklist yet; the
     # default holds until a future chunk does that per-op work and reclassifies
     # any that qualify, same posture as every other unaffirmed row in this file.
-    "hooks.check_claude_md_size": OpClass.MUTATING,
     "hooks.derive_global_doctrine_live_copy": OpClass.MUTATING,
     "hooks.derive_setup_copies": OpClass.MUTATING,
-    "hooks.guard_doctrine_surface_ratio": OpClass.MUTATING,
     "hooks.guard_family_stage_prompt_preamble": OpClass.MUTATING,
     "hooks.preuse_bash_bulk_cpu_priority": OpClass.COMPUTE_ONLY,  # Reads the payload and whether nice is on PATH; writes nothing.
     "hooks.example_retrieval_repo_detect": OpClass.MUTATING,
@@ -471,9 +463,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.preuse_python_thread_caps": OpClass.MUTATING,
     "hooks.userpromptexpansion_dispatch": OpClass.MUTATING,
     "sizing.accept_unanchored_addition": OpClass.MUTATING,
-    "hooks.guard_doctrine_changelog_prose": OpClass.MUTATING,
     "hooks.preuse_write_dispatch": OpClass.MUTATING,
-    "hooks.guard_python_syntax_on_write": OpClass.MUTATING,
     "hooks.guard_posix_invocation_doctrine_write": OpClass.MUTATING,
     "hooks.guard_test_tree_git_fixture_spawn": OpClass.MUTATING,
     "hooks.guard_handoff_summary_cap_on_write": OpClass.MUTATING,
@@ -489,8 +479,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.enforce_agent_dispatch_mode": OpClass.MUTATING,
     "hooks.block_unenumerated_agent_type": OpClass.MUTATING,
     "hooks.guard_named_dispatch_tool_restriction": OpClass.MUTATING,
-    "hooks.guard_host_subagent_bash_ban": OpClass.MUTATING,
-    "hooks.guard_host_subagent_bash_spawn_shapes": OpClass.MUTATING,
     "hooks.preuse_bash_dispatch": OpClass.MUTATING,
     "hooks.block_workflow_foreign_emission": OpClass.MUTATING,
     # Route-table guard bodies: pure payload evaluation, same envelope class as every hook op.
@@ -543,18 +531,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.sessionend_auto_commit": OpClass.MUTATING,
     "hooks.subagent_zero_tool_use_detect": OpClass.MUTATING,
     "hooks.group_em_park_spool": OpClass.MUTATING,
-    # hooks.guard_terminal_review — COMPUTE_ONLY per this op's own dispatch
-    # brief ("classify by what the op does: it reads git and sidecars and
-    # writes nothing"). Five-question checklist:
-    #   1. Writes/reorders a state file?  No.
-    #   2. Writes rag's relational store?  No.
-    #   3. Opens any file for write?  No — reads git log/reflog and sidecar
-    #      frontmatter under the share dir only.
-    #   4. Mutates shared mutable state outside its own module?  No.
-    #   5. Side effects observable across process boundaries?  No — returns
-    #      a computed refusal/advisory/pass verdict only.
-    "hooks.guard_terminal_review": OpClass.COMPUTE_ONLY,
-    "hooks.guard_manufactured_blocker": OpClass.MUTATING,
     "hooks.guard_turn_intent": OpClass.MUTATING,
     # goal.append — MUTATING: appends a goal-event JSON line to the per-machine append-only
     # JSONL shard <central_state_root>/goals-log.<machine>.jsonl (an on-disk state write).
@@ -3426,9 +3402,10 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "verify.ue_headless_test_leg": OpClass.COMPUTE_ONLY,
     # runs.withheld_overlap -- COMPUTE_ONLY: reads run records and one pathspec-limited git status.
     "runs.withheld_overlap": OpClass.COMPUTE_ONLY,
-    # groupem.box_register / box_place / box_send -- MUTATING: write a registry row, a placement
+    # groupem.box_register / box_retire / box_place / box_send -- MUTATING: write or move a registry row, a placement
     # record, or an inbox line under a settings-home. box_roster -- COMPUTE_ONLY: reads only.
     "groupem.box_register": OpClass.MUTATING,
+    "groupem.box_retire": OpClass.MUTATING,
     "groupem.box_place": OpClass.MUTATING,
     "groupem.box_send": OpClass.MUTATING,
     "groupem.box_roster": OpClass.COMPUTE_ONLY,
@@ -4844,6 +4821,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "scratchpad.sweep": OpClass.MUTATING,
     # scratch.delete — MUTATING: renames a chunk's declared gitignored scratch/ path into scratch/.deleted/.
     "scratch.delete": OpClass.MUTATING,
+    # ask_spool.serve — MUTATING: mints or launches the one spool entry the native drain names, or runs the drain's sweeps.
+    "ask_spool.serve": OpClass.MUTATING,
     # ask_spool.withdraw — MUTATING: renames one pending spool entry to .withdrawn and rewrites its header.
     "ask_spool.withdraw": OpClass.MUTATING,
     # reconcile.bind_conflict_paths — MUTATING: writes the MERGE_HEAD-bound conflict manifest in a scratch checkout's gitdir.

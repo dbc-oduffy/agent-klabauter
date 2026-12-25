@@ -27,6 +27,16 @@ def _env(**extra):
     return env
 
 
+def _env_without_registry(tmp_path):
+    """An environment whose settings home holds no registry, so no engine installed on this box is found."""
+    home = tmp_path / "emptyhome"
+    home.mkdir()
+    env = _env(COORDINATOR_SETTINGS_HOME=str(home), CLAUDE_HOME=str(home))
+    for name in ("MACHINE_LOCAL_IMPL", "MACHINE_LOCAL_REGISTRY_DIR", "CLAUDE_CONFIG_DIR", "REPO_" + KEY.partition(".")[2].upper()):
+        env.pop(name, None)
+    return env
+
+
 def _run(argv, **kw):
     return subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, env=_env(), **kw)
 
@@ -54,17 +64,12 @@ def test_dash_resolves_from_env_root(root):
 
 
 def test_dash_unresolved_refuses_with_machine_local_text(root, tmp_path):
-    empty_home = tmp_path / "emptyhome"
-    empty_home.mkdir()
     code = (
         "import importlib.util as u,sys;u.find_spec=lambda n,*a:None;"
         f"sys.argv=['x','-','enginepkg.probe'];sys.path.insert(0,{str(SCRIPT.parent)!r});"
         "import run_engine_module as r;r.main(sys.argv[1:])"
     )
-    env = _env(COORDINATOR_SETTINGS_HOME=str(empty_home), CLAUDE_HOME=str(empty_home))
-    for name in ("MACHINE_LOCAL_IMPL", "MACHINE_LOCAL_REGISTRY_DIR", "CLAUDE_CONFIG_DIR", "REPO_" + KEY.partition(".")[2].upper()):
-        env.pop(name, None)
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_env_without_registry(tmp_path), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0
     assert "coordinator engine root unresolved for enginepkg.probe" in done.stderr
     assert f"machine-local set {KEY}" in done.stderr
@@ -79,7 +84,7 @@ def test_dash_refuses_when_the_launcher_ships_without_the_registry_helper(tmp_pa
         f"sys.path.insert(0,{str(lone.parent)!r});"
         "import run_engine_module as r;r.main(['-','enginepkg.probe'])"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_env_without_registry(tmp_path), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0
     assert "coordinator engine root unresolved for enginepkg.probe" in done.stderr
 

@@ -354,6 +354,7 @@ from coordinator_core.ops.dispatch_emit.predecessor_state import predecessor_sta
 from coordinator_core.ops.dispatch_emit.row_build_gate import gate_commands_for, parse_row_build_gates
 from coordinator_core.ops.dispatch_emit.blob_pins import captured_bytes, read_input_bytes, read_input_text
 from coordinator_core.ops.dispatch_emit.spine_read import (
+    _PLAN_BODY_RE,
     em_owned_rows,
     NON_DISPATCHABLE_DISPOSITIONS,
     UNDECLARED,
@@ -459,7 +460,6 @@ from coordinator_core.ops.dispatch_emit.route_dispatch_js import (
     route_object_literal as _route_object_literal,
     routed_run_js as _routed_run_js,
 )
-from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
 from coordinator_core.session import record_homes
 
 # Back-compat alias: this module's own review-composition refusal surfaced
@@ -1553,19 +1553,7 @@ def _widen_waves_with_test_referencers(
 
 
 def _is_immutable_body_path(path: str) -> bool:
-    """True if ``path`` names a ``docs/plans/*.md`` or ``docs/problems/*.md``
-    immutable body file — the exact denial surface of
-    ``write_guards.block_subagent_plan_body_write``'s ``_PLAN_BODY_RE``.
-
-    Imports and matches that guard's own regex directly rather than
-    re-deriving the two prefixes here: the guard is the authority on what
-    it denies, and a local re-derivation would silently drift the next time
-    that surface widens (as it already has once, 2026-07-24, to add
-    ``docs/problems/**``). Matched against the normalized POSIX form
-    (``wave_map._normalize_path``) so case and ``./``/``..`` variance in a
-    declared path can't dodge the check — the same normalization
-    ``_writes_overlap`` already trusts for write-set collision.
-    """
+    """Match immutable bodies on the same normalized paths used for collision checks."""
     normalized = _normalize_path(path)
     return bool(_PLAN_BODY_RE.search(str(normalized)))
 

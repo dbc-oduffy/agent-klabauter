@@ -129,3 +129,23 @@ def test_claude_config_dir_override_locates_the_user_config(tmp_path, monkeypatc
     out = tmp_path / "out"
     out.mkdir()
     assert json.loads(cfg.servers_for(RAG, out).read_text(encoding="utf-8"))["mcpServers"] == {"project-rag": STAMPED}
+
+
+SPLIT = ("mcp__this-repo__read", "mcp__reference-library__search")
+
+
+@pytest.mark.parametrize("names,kept", [
+    (("project-rag",), RAG),
+    (("project-rag", "this-repo", "reference-library"), RAG + SPLIT),
+    (("this-repo", "reference-library", "index-builder"), SPLIT),
+    (("this-repo",), SPLIT[:1]),
+    ((), RAG),
+])
+def test_served_tools_follow_the_servers_the_box_has(names, kept):
+    _user({name: ENTRY for name in names})
+    assert cfg.served_tools(("Read", *RAG, *SPLIT, "mcp__other__t")) == ("Read", *kept, "mcp__other__t")
+
+
+def test_a_split_server_entry_carries_the_call_timeout(tmp_path):
+    _user({"this-repo": ENTRY, "reference-library": ENTRY})
+    assert _written(tmp_path, SPLIT) == {"this-repo": STAMPED, "reference-library": STAMPED}

@@ -342,6 +342,9 @@ Options:
   --accept-missing-deps-risk         Accept hallucination risk from missing deps (pair with --skip-dep-check)
   --agent-klabauter-live-root <path>               Explicit AGENT_KLABAUTER_ROOT override (default: AGENT_KLABAUTER_ROOT env -> repo-root)
   --coordinator-root <path>          Explicit coordinator-claude root override (default: COORDINATOR_CLAUDE_ROOT env -> sibling-dir)
+  --native-programs <dir>            Folder with the native engine's programs (<system>/engine), for an engine that
+                                      carries none; remembered for later installs, '' forgets it. A program of
+                                      another build is refused. Without one the Python engine answers
   --with-test-deps                   Also install the declared test extra (pytest + plugins). Off by
                                       default: the installer provisions the engine, not the dev loop
   --register-only                    Skip Step Zero + dep check; run registration + verification only.
@@ -549,6 +552,7 @@ class Args:
         self.repair: str = ""  # "" | "forwarders" | "doctrine"
         self.agent_klabauter_root: str = ""
         self.coordinator_root: str = ""
+        self.native_programs: "str | None" = None
         self.bind_roots = False
         self.engine_root: str = ""
         self.content_root: str = ""
@@ -732,6 +736,11 @@ def parse_args(argv: list[str]) -> Args:
                 got = argv[i] if i < n else ""
                 raise ArgError(f"ERROR: --coordinator-root requires a path argument (got: '{got}')")
             args.coordinator_root = argv[i]
+        elif tok == "--native-programs":
+            i += 1
+            if i >= n or argv[i].startswith("--"):
+                raise ArgError("ERROR: --native-programs requires a folder ('' forgets the one that was named)")
+            args.native_programs = argv[i]
         elif tok == "--bind-roots":
             args.bind_roots = True
         elif tok == "--cold":
@@ -3314,14 +3323,13 @@ def seed_heavy_admission_defaults() -> None:
     Runs under --register-only too: it writes the machine-local registry, not the repo.
     """
     try:
-        from coordinator_core.bash_guards._heavy_admission_seed import seed_if_absent
+        from coordinator_core.bash_guards._heavy_admission_seed import setup_report
 
-        written = seed_if_absent()
+        note = setup_report()
     except Exception as exc:
-        print(f"[ADVISORY] heavy_admission seed skipped ({exc}); re-run scripts/setup.py.", file=sys.stderr)
-        return
-    if written:
-        print(f"[OK] heavy_admission seeded: {', '.join(sorted(written))}")
+        note = f"[ADVISORY] heavy_admission seed unavailable ({type(exc).__name__})"
+    if note:
+        print(note, file=sys.stderr if note.startswith("[ADVISORY]") else sys.stdout)
 
 
 GEM_CROSS_REPO_COMMIT_KEY = "coordinator.feature.gem_cross_repo_commit"
@@ -4968,6 +4976,24 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
         f"[ADVISORY] door route {UNRESOLVED} — no matching telemetry row found for the verification ping.",
         file=sys.stderr,
     )
+
+
+def install_native_engine(args: Args) -> None:
+    """Best-effort: without a checked native engine the door leaves every op to the Python engine."""
+    print()
+    print("--- Install: native engine ---")
+    try:
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.install import native_engine
+        from coordinator_core.install.engine_root_for_install import resolve_engine_root_for_install
+
+        root = resolve_engine_root_for_install().root
+        if root is None:
+            print("[ADVISORY] native engine not installed: no published engine root resolved.", file=sys.stderr)
+            return
+        print(f"PASS [native] {native_engine.install(root, settings_home(), args.native_programs)}")
+    except Exception as exc:  # noqa: BLE001 -- the Python engine answers either way
+        print(f"[ADVISORY] native engine not in use: {exc}", file=sys.stderr)
 
 
 def install_bin_forwarders(repo_root: Path, engine_py: str, agent_klabauter_root_resolved: Path, args: Args) -> bool:
@@ -6694,6 +6720,8 @@ def main(argv: list[str]) -> int:
         if not args.enroll_runtime:
             install_host_doctrine_slots(repo_root, agent_klabauter_root_resolved, args, args.hosts)
             _print_change_summary()
+        elif not host_rc:
+            seed_heavy_admission_defaults()
         return host_rc or 0
 
     fresh_settings_home = ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved)
@@ -6799,6 +6827,7 @@ def main(argv: list[str]) -> int:
         journal_settings_home_step(agent_klabauter_root_resolved, fresh_settings_home)
         forwarders_failed = install_bin_forwarders(repo_root, engine_py, agent_klabauter_root_resolved, args)
         install_warm_door(repo_root, agent_klabauter_root_resolved, args)
+        install_native_engine(args)
         register_live_plugin_root(repo_root, agent_klabauter_root_resolved, args)
         repair_status_lines(agent_klabauter_root_resolved)
         repair_known_marketplaces_keys(agent_klabauter_root_resolved)

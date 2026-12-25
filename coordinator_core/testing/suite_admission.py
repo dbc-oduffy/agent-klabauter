@@ -524,8 +524,9 @@ class _Queues:
             if self.wt_ticket is None and ticketed:
                 self.wt_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.wt_path, extra={"kind": kind})
         if ticketed and kind == "unmeasured":
+            # invariant: one place for both queues. Two runs in opposite order would wait for each other.
             self.um_ticket = suite_mutex.take_ticket(
-                owner, pid=pid, path=self.um_path, extra={"kind": kind, "worktree": worktree}
+                owner, pid=pid, path=self.um_path, extra={"kind": kind, "worktree": worktree}, place=self.wt_ticket
             )
         self.taken_at = time.time()
         if self.wt_ticket is not None:

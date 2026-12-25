@@ -278,16 +278,11 @@ def test_seam_captures_two_different_band_guards_on_the_same_input_no_short_circ
 
 
 def test_seam_pins_host_is_windows_explicitly_per_cell() -> None:
-    # Seam-confirmed multiprobe shape -- same fixture literal as
-    # `test_guard_multiprobe_banner.py`'s `_BANNER_CMD_CONFIRMED`. The guard's
-    # Windows deny leg is retired (DR-280): both legs advise. The pin is that
-    # the explicit `host_is_windows` kwarg reaches the chain per cell
-    # (band unchanged, no leg denies, both emit the advisory).
     cmd = 'echo "=== facts ==="; pwd; whoami; git status; git rev-parse HEAD'
     sid_win = "guard-message-capture-host-windows"
     sid_mac = "guard-message-capture-host-mac"
     win_capture = capture_one_guard(
-        "multiprobe-banner",
+        "multiprobe-banner-rewrite",
         cmd,
         sid_win,
         "/tmp",
@@ -295,15 +290,15 @@ def test_seam_pins_host_is_windows_explicitly_per_cell() -> None:
         host_is_windows=True,
     )
     mac_capture = capture_one_guard(
-        "multiprobe-banner",
+        "multiprobe-banner-rewrite",
         cmd,
         sid_mac,
         "/tmp",
         _bash_payload(cmd, sid_mac),
         host_is_windows=False,
     )
-    assert win_capture.band == dispatch.GuardBand.PLATFORM_CONDITIONED_DENY
-    assert mac_capture.band == dispatch.GuardBand.PLATFORM_CONDITIONED_DENY
+    assert win_capture.band == dispatch.GuardBand.ADVISORY_REWRITE
+    assert mac_capture.band == dispatch.GuardBand.ADVISORY_REWRITE
     win_decision = (win_capture.envelope or {}).get("hookSpecificOutput", {}).get("permissionDecision")
     mac_decision = (mac_capture.envelope or {}).get("hookSpecificOutput", {}).get("permissionDecision")
     assert win_decision == "allow"

@@ -94,17 +94,6 @@ def test_stash_destruction_deny_keeps_em_text_and_a_typed_subagent_render() -> N
     assert "git stash show -p" in sub and "needs authorizing" in sub
 
 
-def test_stash_apply_advisory_keeps_em_text_and_stays_an_allow() -> None:
-    from coordinator_core.bash_guards import block_stash_destruction as destruction
-
-    record = destruction.check_apply_advisory(
-        {"tool_name": "Bash", "tool_input": {"command": "git stash apply"}}
-    )
-    assert record.verdict_kind == "advisory"
-    env = render(record, Audience.EM)["hookSpecificOutput"]
-    assert env["permissionDecision"] == "allow" and env["additionalContext"] == record.em_text
-
-
 def test_stash_destruction_still_allows_a_harmless_stash_verb() -> None:
     from coordinator_core.bash_guards import block_stash_destruction as destruction
 

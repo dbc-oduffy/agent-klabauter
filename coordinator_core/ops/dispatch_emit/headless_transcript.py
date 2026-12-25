@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import stat
+from coordinator_core.rag_servers import (
+    RAG_SERVER, SERVERS, SPELLING_PATTERN, SPLIT_SERVERS, STRUCTURAL_CALLS, is_engine_reference, split_tool)
 from coordinator_core.session import record_homes
 from coordinator_core.session_hub_path import hub_for_common
 
@@ -32,14 +34,12 @@ _FILE_BYTES = 2 * 1024**2
 _FIRE_BYTES = 8 * 1024**2
 _VIBE_EVENTS = frozenset({"effect", "message", "notice", "reasoning"})
 _VIBE_RAG_TOOL = re.compile(r"mcp_project_rag\.(project_[a-zA-Z0-9_]+)")
+_VIBE_SPLIT_GROUPS = {f"mcp_{server.replace('-', '_')}": server for server in SPLIT_SERVERS}
 _CODEX_TOOL_ITEMS = frozenset({
     "command_execution", "file_change", "mcp_tool_call", "dynamic_tool_call", "web_search",
     "collab_tool_call", "image_view", "image_generation",
 })
 _CODEX_OTHER_ITEMS = frozenset({"agent_message", "reasoning", "todo_list", "error", "tool_call"})
-_STRUCTURAL_TOOLS = frozenset({
-    "project_code_outline", "project_symbol", "project_referencers", "project_trace",
-})
 
 
 class _Unreadable(ValueError):
@@ -319,11 +319,19 @@ def _journal_events(raw: bytes) -> list[dict]:
     return [_object(line) for line in raw[:cut + 1].splitlines()] if cut >= 0 else []
 
 
+def _is_engine_call(call: tuple[str, str], arguments: object) -> bool:
+    """True for a call only the Unreal corpus answers; a repo tool's own engine band is judged by its caller."""
+    server, tool = call
+    if server == RAG_SERVER:
+        return tool.startswith("project_engine_") or tool == "project_cpp_symbol"
+    return is_engine_reference(call, arguments)
+
+
 def _codex_partial(raw: bytes) -> dict | None:
-    """Lower-bound usage of an unfinished Codex worker: its completed, error-free example-retrieval-repo calls; None when there are none.
+    """Lower-bound usage of an unfinished Codex worker: its completed, error-free code-index calls; None when there are none.
 
     Unparseable lines (a half-written tail) are skipped. A count above zero proves use; zero proves nothing."""
-    done: dict[str, str] = {}
+    done: dict[str, tuple[tuple[str, str], dict]] = {}
     for line in raw.splitlines():
         try:
             event = json.loads(line)
@@ -331,16 +339,16 @@ def _codex_partial(raw: bytes) -> dict | None:
             continue
         item = event.get("item") if isinstance(event, dict) else None
         if (isinstance(event, dict) and event.get("type") == "item.completed" and isinstance(item, dict)
-                and item.get("type") == "mcp_tool_call" and item.get("server") == "project-rag"
+                and item.get("type") == "mcp_tool_call" and item.get("server") in SERVERS
                 and item.get("status") == "completed" and _text(item.get("id"))):
             result = item.get("result")
             if isinstance(result, dict) and not (result.get("isError") or result.get("is_error")) and not item.get("error"):
-                done[item["id"]] = _text(item.get("tool")) or ""
+                done[item["id"]] = ((item["server"], _text(item.get("tool")) or ""), item.get("arguments") or {})
     if not done:
         return None
     return dict(rag_calls=len(done), rag_failed=0, rag_errors=0, rag_timeouts=0, rag_refused=0, grep_calls=0,
-                ue_calls=sum(t.startswith("project_engine_") or t == "project_cpp_symbol" for t in done.values()),
-                structural_calls=sum(t in _STRUCTURAL_TOOLS for t in done.values()),
+                ue_calls=sum(_is_engine_call(call, arguments) for call, arguments in done.values()),
+                structural_calls=sum(call in STRUCTURAL_CALLS for call, _ in done.values()),
                 final_text=None, partial=True)
 
 
@@ -353,13 +361,12 @@ def _usage(attempts: dict, rag: dict, evidence: list[dict], grep_calls: int, fin
         rag_timeouts=failures["timeout"], rag_refused=failures["refused"],
         rag_positions=rag_positions, final_text=final_text,
         ue_calls=sum(
-            tool.startswith("project_engine_") or tool == "project_cpp_symbol"
-            or _names_engine_band(arguments) for tool, arguments, _ in rag.values()
+            _is_engine_call(call, arguments) or _names_engine_band(arguments) for call, arguments, _ in rag.values()
         ),
-        structural_calls=sum(tool in _STRUCTURAL_TOOLS for tool, _, _ in rag.values()),
+        structural_calls=sum(call in STRUCTURAL_CALLS for call, _, _ in rag.values()),
         rag_evidence=tuple(
-            {"tool": tool, "arguments": arguments}
-            for tool, arguments, failure in rag.values() if failure is None
+            {"tool": call[1], "arguments": arguments}
+            for call, arguments, failure in rag.values() if failure is None
         ),
         tool_evidence=tuple(evidence), tool_evidence_complete=True,
     )
@@ -426,8 +433,8 @@ def _codex(events) -> dict:
         failure = _failure_kind(error) if status == "failed" or error else None
         if failure is None:
             evidence.append({"tool": tool, "arguments": arguments})
-        if server == "project-rag":
-            rag[key] = (tool, arguments, failure)
+        if server in SERVERS:
+            rag[key] = ((server, tool), arguments, failure)
     grep_calls = sum(
         _is_grep_call("Bash", _text(item.get("command"))) for item in terminals.values()
         if item.get("type") == "command_execution"
@@ -439,8 +446,8 @@ def _codex(events) -> dict:
 
 
 _ROLLOUT_BYTES = 64 * 1024**2
-_ROLLOUT_RAG_CALL = re.compile(r"tools\.mcp__project[_-]rag__(\w+)\s*\(")
-_ROLLOUT_RAG_NAME = re.compile(r"mcp__project[_-]rag__(\w+)")
+_ROLLOUT_RAG_CALL = re.compile(rf"tools\.(mcp__(?:{SPELLING_PATTERN})__\w+)\s*\(")
+_ROLLOUT_RAG_NAME = re.compile(rf"mcp__(?:{SPELLING_PATTERN})__\w+")
 _ROLLOUT_FAILED = ('"iserror":true', '"is_error":true', '"status":"rejected"', '"status":"failed"')
 _ROLLOUT_CALLS = {"function_call": "function_call_output", "custom_tool_call": "custom_tool_call_output"}
 
@@ -464,8 +471,8 @@ def _rollout_events(raw: bytes, session_id: str) -> list[dict]:
 def read_codex_rollout(path: Path, session_id: str) -> tuple[dict | None, str | None]:
     """`(worker row, None)` of one Codex rollout transcript (`rollout-*-<session_id>.jsonl`), else `(None, reason)`.
 
-    Counts the example-retrieval-repo calls the rollout records (`tools.mcp__project_rag__*` in an exec call, or an
-    `mcp__project_rag__*` function call). A rollout that cannot be read whole is unknown, never zero calls.
+    Counts the code-index calls the rollout records (`tools.mcp__<server>__*` in an exec call, or an
+    `mcp__<server>__*` function call). A rollout that cannot be read whole is unknown, never zero calls.
     """
     try:
         raw = _ReadBudget(_ROLLOUT_BYTES).read(path.resolve(strict=True), _ROLLOUT_BYTES)
@@ -482,7 +489,7 @@ def read_codex_rollout(path: Path, session_id: str) -> tuple[dict | None, str | 
             if kind in _ROLLOUT_CALLS:
                 tools = ([m.group(1) for m in _ROLLOUT_RAG_CALL.finditer(str(payload.get("input") or ""))]
                          if kind == "custom_tool_call" else
-                         [m.group(1) for m in [_ROLLOUT_RAG_NAME.fullmatch(str(payload.get("name") or ""))] if m])
+                         [m.group() for m in [_ROLLOUT_RAG_NAME.fullmatch(str(payload.get("name") or ""))] if m])
                 calls.append((kind, call_id, len(calls), "\0".join(tools)))
             elif kind in _ROLLOUT_CALLS.values() and call_id:
                 outputs[call_id] = _rollout_output_failed(payload.get("output"))
@@ -499,7 +506,7 @@ def read_codex_rollout(path: Path, session_id: str) -> tuple[dict | None, str | 
             attempts[key] = kind
         for index, tool in enumerate(tools):
             attempts[f"{key}#{index}"] = kind
-            rag[f"{key}#{index}"] = (tool, {}, outputs.get(call_id))
+            rag[f"{key}#{index}"] = (split_tool(tool), {}, outputs.get(call_id))
     source = meta.get("source")
     spawn = ((source.get("subagent") or {}).get("thread_spawn") or {}) if isinstance(source, dict) else {}
     row = dict(
@@ -559,11 +566,11 @@ def _claude(events: list[dict]) -> dict:
     rag, evidence = {}, []
     for key, (name, arguments) in calls.items():
         failure = outputs[key]
-        match = _ROLLOUT_RAG_NAME.fullmatch(name)
+        call = split_tool(name) if _ROLLOUT_RAG_NAME.fullmatch(name) else None
         if failure is None:
-            evidence.append({"tool": match[1] if match else name, "arguments": arguments})
-        if match:
-            rag[key] = (match[1], arguments, failure)
+            evidence.append({"tool": call[1] if call else name, "arguments": arguments})
+        if call:
+            rag[key] = (call, arguments, failure)
     grep_calls = sum(_is_grep_call("Bash", _text(arguments.get("command")))
                      for name, arguments in calls.values() if name == "Bash")
     return _usage(attempts, rag, evidence, grep_calls, final_text)
@@ -606,7 +613,7 @@ def _vibe(events) -> dict:
         detail, state = event["detail"], event["state"]
         name, arguments, status = detail["toolName"], detail.get("input"), state["status"]
         if name.startswith("mcp_"):
-            _, _, tool = name.partition(".")
+            group, _, tool = name.partition(".")
             if detail.get("kind") != "tool" or not tool or not isinstance(arguments, dict):
                 raise _Unreadable("malformed Vibe MCP tool identity or arguments")
             if status == "completed":
@@ -615,9 +622,12 @@ def _vibe(events) -> dict:
                     raise _Unreadable("Vibe completed MCP result is unverified")
                 evidence.append({"tool": tool, "arguments": arguments})
         match = _VIBE_RAG_TOOL.fullmatch(name)
-        if match:
+        call = (RAG_SERVER, match[1]) if match else None
+        if name.startswith("mcp_") and group in _VIBE_SPLIT_GROUPS:
+            call = (_VIBE_SPLIT_GROUPS[group], tool)
+        if call:
             failure = _failure_kind(state.get("error")) if status != "completed" else None
-            rag[key] = (match[1], arguments, failure)
+            rag[key] = (call, arguments, failure)
         elif name.startswith("mcp_project_rag"):
             raise _Unreadable("unverified Vibe example-retrieval-repo tool group")
     if not rag:

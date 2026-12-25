@@ -69,9 +69,6 @@ from coordinator_core.ops.records_query import (
     liveness,
 )
 from coordinator_core.win_portability import no_console_creationflags
-from coordinator_core.write_guards.nudge_improvement_queue_write import (
-    _ENTRY_LINE_RE as _WRITE_GUARD_ENTRY_LINE_RE,
-)
 
 
 assert len(_REGISTRY) > 0, (
@@ -955,25 +952,10 @@ class TestLegacyProseQueueSignal:
 
         assert "legacy_prose_unindexed_count" not in result
 
-    def test_entry_line_regex_deliberately_diverges_from_write_guard(self):
-        """`_LEGACY_PROSE_ENTRY_LINE_RE` used to be a byte-identical
-        re-derivation of `nudge_improvement_queue_write._ENTRY_LINE_RE`
-        (`^- \\d{4}-\\d{2}-\\d{2} \\|`) — that byte-identity is exactly what
-        made the read-side signal dead against the real bug/debt-backlog
-        corpus, which never uses the dated-pipe shape the write guard
-        polices (see `_LEGACY_PROSE_ENTRY_LINE_RE`'s own module-level
-        docstring for the full rationale and fleet measurement). This test
-        pins the divergence so nobody "fixes" it back to a re-unification —
-        the write guard's narrow single-shape regex is correct for ITS job
-        (nudging a same-format append inside one Write/Edit payload); this
-        module's regex needs multi-shape coverage for ITS job (counting
-        entries in a whole real file accumulated across incompatible
-        skill-authored conventions)."""
+    def test_entry_line_regex_accepts_dated_and_table_rows(self):
         dated_pipe_row = "- 2026-07-01 | self | notes | proposed target: x"
-        assert _WRITE_GUARD_ENTRY_LINE_RE.search(dated_pipe_row)
         assert _LEGACY_PROSE_ENTRY_LINE_RE.search(dated_pipe_row)
         table_id_row = "| BS-2026-06-14-11 | pipeline-extract-build | P2 | text | evidence |"
-        assert not _WRITE_GUARD_ENTRY_LINE_RE.search(table_id_row)
         assert _LEGACY_PROSE_ENTRY_LINE_RE.search(table_id_row)
 
     @pytest.mark.parametrize(

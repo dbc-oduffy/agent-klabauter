@@ -1,67 +1,4 @@
-"""BX-12 -- deny/advisory MESSAGE-ACCURACY audit across every guard this
-plan (docs/plans/2026-07-29-windows-viability-stop-the-spawn-storms.md)
-touches. RELEASE BLOCKER per that row's own body: "No shipped deny message
-may misdescribe what tripped it. Verified by executing every deny path and
-reading its message against the command that triggered it -- not by reading
-code."
-
-This file is deliberately NOT a re-run of each guard's own unit-test file
-(`test_guard_grep_via_bash.py`, `test_guard_multiprobe_banner.py`,
-`test_guard_plumbing_and_loops.py`, `test_bx16_multiprobe_and_headtail_
-rewrite.py`, `test_bx678_tail_placement.py`, `test_check_offer_git_c.py`,
-`test_platform_verdict.py`, `test_shape_classifier.py` all already assert
-correctness of individual behaviors). This file's OWN job is narrower and
-cross-cutting: for every deny/advisory path in scope, EXECUTE it and assert
-the emitted message (a) names the shape/segment that ACTUALLY tripped it,
-(b) shows a "Did you mean"/"Use instead" alternative that is reachable
-(BX-16 actually emits it) and applies to THIS exact command, and (c) never
-claims a full-command rewrite for work the guard never inspected.
-
-===========================================================================
-SCOPE OF THIS PASS (read before assuming blanket coverage)
-===========================================================================
-Full-depth message-accuracy coverage:
-  - The three platform-conditioned shape guards this plan authored/retargeted:
-    `guard_grep_via_bash` (BX-6), `guard_multiprobe_banner` (BX-7),
-    `guard_plumbing_and_loops` (BX-8).
-  - The six BX-16 rewrite/advisory functions in `dispatch_checks.py`:
-    `check_find_exec_rewrite`, `check_grep_via_bash_rewrite`,
-    `check_cat_heredoc_write_advise`,
-    `check_heredoc_repo_write_advise`, `check_git_commit_safe_commit_advise`,
-    `check_multiprobe_banner_rewrite`, `check_head_tail_plumbing_rewrite`.
-  - `_shape_classifier`'s shape-overlap precedence rule, exercised through
-    the three shape guards above (two- and three-shape overlapping
-    commands) -- the leg this row calls out by name.
-
-Sampled only (documented, not exhaustive -- see report for the follow-up
-this implies): ONE pre-existing hard-deny already registered in
-`dispatch.py`'s `guard_chain` (`check_offer_git_c`) as a spot-check that the
-audit METHOD this file establishes also holds outside the BX-6/7/8/16
-family. `check_destructive_rm` and `check_blanket_git_add` were also tried
-and are recorded as a residual follow-up (see
-`TestSampledPreexistingGuardsMessageAccuracy`'s own docstring) rather than
-silently dropped. Exhaustive per-guard coverage of every OTHER hard-deny in
-the chain (destructive-git-*, worktree/sentinel guards, subagent-commit/
-destructive-action, reviewer-bash-allowlist, test-suite-invocation,
-raw-pid-liveness) is not attempted here -- each of those already carries its
-own dedicated test file (see `coordinator_core/bash_guards/tests/`), and
-re-deriving a message-accuracy assertion for all of them in one pass was
-judged out of this dispatch's bounded scope; flagged as a residual BX-12
-follow-up.
-
-ORDERING DEPENDENCY (per this row's own dispatch brief): `guard_grep_via_
-bash`, `guard_multiprobe_banner`, and `guard_plumbing_and_loops` (BX-6/BX-7/
-BX-8) are NOT YET registered in `dispatch.py`'s `guard_chain` -- their
-registration order is being settled by a concurrent session. Every
-assertion below calls each guard's `check()` function DIRECTLY (never
-through `dispatch.evaluate_payload_json`), which is unaffected by
-registration order or position. The dispatcher-level assertion ("observed
-firing through the real dispatcher, not in isolation") is BX-9/BX-10's own
-obligation once registration lands, and is marked inline below wherever a
-finding here can only be FULLY confirmed after that lands.
-
-Spec backlink: coordinator-content-repo:pln-windows-viability-stop-the-spa-b969d9 § BX-12
-"""
+"""Command rewrites describe the matched segment and preserve overlapping shapes."""
 
 from __future__ import annotations
 
@@ -71,27 +8,14 @@ import pytest
 
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import dispatch_checks
-from coordinator_core.bash_guards import guard_grep_via_bash
 from coordinator_core.bash_guards import guard_head_tail_rewrite
-from coordinator_core.bash_guards import guard_multiprobe_banner
 from coordinator_core.bash_guards import guard_offer_git_c
-from coordinator_core.bash_guards import guard_plumbing_and_loops
 from coordinator_core.bash_guards._shape_classifier import Shape, classify_command
 from coordinator_core.guard_messages.testing import envelope_of
-from pathlib import Path
 
 
 def _enveloped(check):
     return lambda *args, **kwargs: envelope_of(check(*args, **kwargs))
-
-
-def _payload(command, session_id: str = "sess-bx12"):
-    return {
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "session_id": session_id,
-        "cwd": None,
-    }
 
 
 def _hso(result):
@@ -110,218 +34,11 @@ def _advisory_text(hso):
     return hso["additionalContext"]
 
 
-def _assert_only_label_echo_advisory(result) -> None:
-    """The plumbing guard's head-tail/loop legs stay silent on a banner-led
-    command; its membership-keyed LABEL_OR_EXIT_ECHO leg still speaks for the
-    banner echo, and names only that shape."""
-    text = _advisory_text(_hso(result))
-    assert "label-or-exit-echo" in text
-    assert "head-tail-plumbing" not in text
-
-
 def _rewrite_command(hso):
     assert hso["permissionDecision"] == "allow", hso
     updated = hso.get("updatedInput")
     assert isinstance(updated, dict) and updated.get("command"), hso
     return updated["command"]
-
-
-class TestGrepViaBashMessageAccuracy:
-
-    def test_substitutable_residue_never_fires_on_either_host(self) -> None:
-        # (i) OBSOLETE, not repointed: this command used to trip a
-        # Windows-only deny / macOS-only advisory (the two tests this one
-        # replaces, `test_substitutable_residue_deny_names_grep_shape_and_
-        # real_rewrite` and `test_advisory_leg_same_platform_conditioning`).
-        # That branch is gone (H11(a)) -- `grep-via-bash-rewrite`,
-        # registered earlier in dispatch.py's chain, already claims this
-        # exact command as an ADVISORY_REWRITE, so this guard has nothing
-        # left to say about it on ANY host. Kept (not deleted outright) as
-        # a regression guard: if the deny/advise branch is ever
-        # accidentally reintroduced, this is the test that catches it.
-        cmd = 'grep -rn "TODO" src/'
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=False) is None
-
-    def test_composed_pipeline_with_only_portable_flags_stays_silent(self) -> None:
-        # (i) OBSOLETE, not repointed: this command used to name "runs as
-        # part of a larger shell chain" in a ~2.2KB composed advisory.
-        # H11(b)/(c) narrowed the composed-advisory path to only a real
-        # partial-pipe rewrite or a genuine GNU-only construct -- neither
-        # applies here (`-r`/`-n` are portable, and `grep ... | wc -l` is
-        # exactly the eligible-for-partial-rewrite shape, exercised
-        # separately below where it now offers a REAL alternative instead
-        # of prose). This command uses `;`, which `_partial_pipe_rewrite`
-        # never widens to cover (see that function's own docstring), so
-        # per design-as-offers the honest output is silence.
-        cmd = 'grep -rn "TODO" src/ ; echo done'
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
-
-    def test_two_segment_pipe_stays_silent_no_partial_rewrite_offer(self) -> None:
-        # The partial-pipe rewrite offer is deleted: a portable two-segment
-        # `grep | downstream` pipe gets neither that offer nor the old
-        # composed-chain prose, on either host.
-        cmd = 'grep -rn "TODO" src/ | wc -l'
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=False) is None
-
-    def test_gnu_only_construct_advisory_names_the_command_and_divergence(self) -> None:
-        # (ii) STILL MEANINGFUL, repointed: replaces `test_untranslatable_
-        # flag_advisory_names_flag_not_chained`, whose original trigger
-        # (`grep -C 3 ...`) no longer fires at all -- `-C` is untranslatable
-        # but NOT GNU-only (H11(c): only `-P`/`-z`/an unrecognized long
-        # option trip the narrowed check), so per design-as-offers that
-        # command is now silence (asserted separately below). `-P` IS
-        # genuinely GNU-only (behaves differently on BSD grep/macOS), so
-        # this is the live case the narrowed check still fires on.
-        cmd = 'grep -Pn "TODO" src/'
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "GNU-only grep construct" in advisory
-        assert cmd.replace('"', "") in advisory or "grep -Pn TODO src/" in advisory
-        assert "BSD grep (macOS)" in advisory
-
-    def test_untranslatable_but_portable_flag_stays_silent(self) -> None:
-        # (i) OBSOLETE, not repointed: the old blanket composed advisory
-        # fired for ANY untranslatable flag and named "a flag" as the
-        # reason. `-C` (context lines) is untranslatable by BX-16's rewrite
-        # but exists identically on BSD grep -- not a genuine portability
-        # hazard, so H11(c)'s narrowed `_has_gnu_only_construct` correctly
-        # does not flag it, and this guard is silent per design-as-offers
-        # (no actionable alternative to name).
-        cmd = 'grep -C 3 "TODO" src/file.py'
-        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
-
-    def test_gnu_only_advisory_does_not_claim_in_process_or_zero_fork(self) -> None:
-        # `python3 -c` is a genuine subprocess, so no surviving grep-guard
-        # message may claim an in-process or no-fork replacement.
-        cmd = 'grep -Pn "TODO" src/'
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "no subprocess fork" not in advisory
-        assert "one-fewer-fork" not in advisory
-        assert "zero-fork replacement" not in advisory
-        assert "in-process" not in advisory
-
-    def test_rewrite_advisory_does_not_claim_harness_can_do_it_in_process(self) -> None:
-        # (ii) UNCHANGED -- this test exercises `dispatch_checks.check_
-        # grep_via_bash_rewrite` (BX-16's own seam), not `guard_grep_via_
-        # bash`, and H11 does not touch that function at all.
-        cmd = 'grep -rn "TODO" src/'
-        seam = _enveloped(dispatch_checks.check_grep_via_bash_rewrite)(cmd, "sess-bx12")
-        hso = _hso(seam)
-        assert hso["permissionDecision"] == "allow"
-        assert "harness can do in-process" not in hso.get("additionalContext", "")
-
-    def test_gnu_only_advisory_names_subagent_dispatch_as_fallback(self) -> None:
-        # The surviving advisory (GNU-only construct) still names the
-        # subagent-dispatch fallback the reader can actually take.
-        cmd = 'grep -Pn "TODO" src/'
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "registered ahead of this guard" not in advisory
-        assert "Explore subagent" in advisory
-
-
-class TestMultiProbeBannerMessageAccuracy:
-
-    _BANNER_CMD = 'echo "=== SESSION FACTS ==="; git rev-parse --abbrev-ref HEAD; pwd'
-
-    def test_advisory_names_multiprobe_shape_and_evidence_banner(self) -> None:
-        # RETARGETED (DR-280, 2026-08-07): this guard's own deny branch was
-        # retired as structurally unreachable -- it gated on the same seam
-        # confirmation an earlier-registered `ADVISORY_REWRITE` chain entry
-        # already consumes and returns on first, so through the real
-        # dispatcher the deny gate could never open (see
-        # `test_guard_multiprobe_banner.py`'s identical retargeting). Was
-        # `test_deny_names_multiprobe_shape_and_evidence_banner`, reading
-        # `_deny_text`; the property under test -- the message names the
-        # multi-probe-banner shape and the evidence banner text -- is still
-        # live, now in the advisory envelope every call renders instead.
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_multiprobe_banner.check)(_payload(self._BANNER_CMD), host_is_windows=True))
-        )
-        assert "multi-probe-banner" in advisory
-        assert "SESSION FACTS" in advisory
-
-    def test_outlet_example_is_the_real_seam_rewrite_not_a_static_illustration(self) -> None:
-        # RETARGETED (DR-280, 2026-08-07): was reading `_deny_text`; this
-        # guard's deny branch is retired, but the advisory template's own
-        # Example field carries the identical rewritten command, so the
-        # byte-identity claim this test pins is unaffected.
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_multiprobe_banner.check)(_payload(self._BANNER_CMD), host_is_windows=True))
-        )
-        real_rewrite = _enveloped(dispatch_checks.check_multiprobe_banner_rewrite)(
-            self._BANNER_CMD, "sess-bx12"
-        )
-        real_cmd = _rewrite_command(_hso(real_rewrite))
-        assert real_cmd in advisory
-
-    def test_non_banner_command_returns_none(self) -> None:
-        assert _enveloped(guard_multiprobe_banner.check)(_payload("git status"), host_is_windows=True) is None
-
-
-class TestPlumbingAndLoopsMessageAccuracy:
-
-    def test_head_tail_plumbing_advisory_names_that_shape_not_for_loop(self) -> None:
-        # RETARGETED (DR-280, 2026-08-07): mirrors the multi-probe-banner
-        # retargeting above -- this guard's own deny branch was retired as
-        # structurally unreachable. Was
-        # `test_head_tail_plumbing_deny_names_that_shape_not_for_loop`,
-        # reading `_deny_text`; the property under test -- the message
-        # names the head-tail-plumbing shape, not for-loop -- is still
-        # live, now in the advisory envelope every call renders instead.
-        cmd = "find . -name '*.py' | head -n 5"
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "head-tail-plumbing" in advisory
-        assert "for-loop" not in advisory
-
-    def test_unconfirmed_seam_outlet_degrades_to_generic_advisory_not_a_deny(self) -> None:
-        """`xargs -n1 stat | head` -- classifier matches HEAD_TAIL_PLUMBING,
-        but the seam recognizes no upstream generator for `xargs`, so
-        `_seam_confirmed_rewrite` must be False and this must NOT deny
-        toward the seam's own disclaimer text (the exact hazard this
-        guard's own docstring documents as previously shipped and reverted).
-        """
-        cmd = "xargs -n1 stat | head -n 20"
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "BASH-SPAWN ADVISORY" in advisory
-        assert "auto-rewritten single-process equivalent" not in advisory
-        assert "head-tail-plumbing" in advisory
-
-    def test_single_process_upstream_never_offers_the_costlier_python_alternative(self) -> None:
-        """`docker ps | head` is 2 spawns; every python3 offer is 3 plus an
-        interpreter start, so the guard says nothing."""
-        cmd = "docker ps | head -n 20"
-        assert (
-            _enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True)
-            is None
-        )
-
-    def test_while_read_advisory_names_that_shape_not_for_loop(self) -> None:
-        cmd = 'cat items.txt | while read x; do echo "$x"; done'
-        advisory = _advisory_text(
-            _hso(_enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "while-read-loop" in advisory
-        assert "for-loop" not in advisory
-
-
-# ---------------------------------------------------------------------------
-# Section 2 -- shape-overlap precedence: a command matching TWO or THREE
-# shapes at once must produce a message naming the PRECEDENCE WINNER, never
-# whichever matcher happened to run first. BX-2's own pinned contract:
-# GREP_VIA_BASH > MULTI_PROBE_BANNER > HEAD_TAIL_PLUMBING > FOR_LOOP >
-# WHILE_READ_LOOP > FIND_EXEC_XARGS.
-# ---------------------------------------------------------------------------
 
 
 class TestShapeOverlapPrecedenceInMessages:
@@ -362,17 +79,8 @@ class TestShapeOverlapPrecedenceInMessages:
         assert classification.primary.shape is Shape.GREP_VIA_BASH
         assert Shape.MULTI_PROBE_BANNER in classification.matched_shapes
 
-        grep_advisory = _advisory_text(
-            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
-        )
-        assert "grep-via-bash" in grep_advisory
 
-        # ...and the banner guard must NOT fire on this command at all --
-        # it is explicit in guard_multiprobe_banner's own negative-spec that
-        # it only speaks when MULTI_PROBE_BANNER is the precedence winner.
-        assert _enveloped(guard_multiprobe_banner.check)(_payload(cmd), host_is_windows=True) is None
-
-    def test_multiprobe_rewrite_seam_agrees_with_guard_on_grep_primary_command(self) -> None:
+    def test_multiprobe_rewrite_skips_grep_primary_command(self) -> None:
         # `check_multiprobe_banner_rewrite` (dispatch_checks.py) previously
         # gated on plain `has_shape(MULTI_PROBE_BANNER)` membership, while
         # its sibling `guard_multiprobe_banner.check` correctly gates on
@@ -384,7 +92,6 @@ class TestShapeOverlapPrecedenceInMessages:
         assert classification.primary is not None
         assert classification.primary.shape is Shape.GREP_VIA_BASH
 
-        assert _enveloped(guard_multiprobe_banner.check)(_payload(cmd), host_is_windows=True) is None
         assert _enveloped(dispatch_checks.check_multiprobe_banner_rewrite)(cmd, "sess-bx12") is None
 
     def test_three_shape_overlap_names_the_single_highest_precedence_winner(self) -> None:
@@ -413,12 +120,6 @@ class TestShapeOverlapPrecedenceInMessages:
         assert Shape.MULTI_PROBE_BANNER in residue_shapes
         assert Shape.HEAD_TAIL_PLUMBING in residue_shapes
 
-        assert _enveloped(guard_multiprobe_banner.check)(_payload(cmd), host_is_windows=True) is None
-        _assert_only_label_echo_advisory(
-            _enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True)
-        )
-        grep_result = _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True)
-        assert grep_result is not None
 
     def test_banner_plus_headtail_no_grep_names_banner_not_headtail(self) -> None:
         # MULTI_PROBE_BANNER (>=3 segments, banner echo) + HEAD_TAIL_PLUMBING
@@ -446,11 +147,6 @@ class TestShapeOverlapPrecedenceInMessages:
         assert classification.primary is not None
         assert classification.primary.shape is Shape.MULTI_PROBE_BANNER
         assert Shape.HEAD_TAIL_PLUMBING in {m.shape for m in classification.residue}
-
-        assert _enveloped(guard_multiprobe_banner.check)(_payload(cmd), host_is_windows=True) is None
-        _assert_only_label_echo_advisory(
-            _enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True)
-        )
 
 
 class TestFindExecRewriteMessageAccuracy:
@@ -501,18 +197,6 @@ class TestFindExecRewriteMessageAccuracy:
         assert 'echo "$x"' not in hso["additionalContext"]
         assert "find . -name *.log -exec rm {}" in hso["additionalContext"]
 
-        # And the platform-gated guard that CONSUMES this seam check (BX-8,
-        # not yet registered in dispatch.py -- see module docstring
-        # "ORDERING DEPENDENCY") correctly falls back to a GENERIC advisory
-        # rather than denying toward the (no-longer-produced) corrupting
-        # rewrite -- this is the guard's own `_seam_confirmed_rewrite` gate
-        # working as designed once the seam stopped over-claiming.
-        guard_result = _enveloped(guard_plumbing_and_loops.check)(_payload(cmd), host_is_windows=True)
-        guard_hso = _hso(guard_result)
-        assert guard_hso["permissionDecision"] == "allow"
-        assert "BASH-SPAWN ADVISORY" in guard_hso["additionalContext"]
-        assert "auto-rewritten single-process equivalent" not in guard_hso["additionalContext"]
-
     def test_a_verb_with_no_python_translation_is_offered_the_posix_plus_form(self) -> None:
         """SUPERSEDED PREMISE, corrected 2026-08-31. This row asserted that an
         untranslatable verb gets prose and no runnable command -- true until C2
@@ -553,64 +237,6 @@ class TestGrepViaBashRewriteMessageAccuracy:
         rewrite_cmd = hso["updatedInput"]["command"]
         resolved_prefix = dispatch_checks._bt_python3_invocation()
         assert rewrite_cmd.startswith(resolved_prefix)
-
-
-class TestCatHeredocWriteAdviseMessageAccuracy:
-    def test_advisory_names_the_exact_target_and_what_is_recorded(self) -> None:
-        cmd = "cat > out.txt <<'EOF'\nhello\nEOF"
-        advisory = _advisory_text(
-            _hso(_enveloped(dispatch_checks.check_cat_heredoc_write_advise)(cmd, "sess-bx12"))
-        )
-        assert "out.txt" in advisory
-        assert "This write is recorded" in advisory
-
-    def test_advisory_does_not_name_a_tool_to_prefer(self) -> None:
-        cmd = "cat > out.txt <<'EOF'\nhello\nEOF"
-        advisory = _advisory_text(
-            _hso(_enveloped(dispatch_checks.check_cat_heredoc_write_advise)(cmd, "sess-bx12"))
-        )
-        assert "Write tool" not in advisory
-
-
-class TestHeredocRepoWriteAdviseMessageAccuracy:
-    def test_advisory_names_the_exact_target_and_what_is_recorded(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("TEMP", raising=False)
-        monkeypatch.delenv("TMP", raising=False)
-        cmd = (
-            "python3 - <<'PY'\n"
-            "import pathlib\n"
-            'pathlib.Path("coordinator_core/x.py").write_text("hi")\n'
-            "PY"
-        )
-        advisory = _advisory_text(
-            _hso(
-                _enveloped(dispatch_checks.check_heredoc_repo_write_advise)(
-                    cmd, "sess-bx12", None, str(tmp_path)
-                )
-            )
-        )
-        # The "use the Write tool" nudge this assertion used to require is
-        # RETIRED, not lost: writes are now recorded and claimed.
-        # This guard only ever fires on a path the command LITERALLY names,
-        # and `bash_guards.write_claim_record.record_write_claims` now
-        # records exactly those from the same PreToolUse call -- so the
-        # write reaches the commit and there is no longer an alternative to
-        # nudge toward. Restoring the nudge here would re-pin a message that
-        # states a retired fact. What the message must still do is name the
-        # exact resolved target, and say what IS and is NOT recorded.
-        assert "coordinator_core/x.py" in advisory
-        assert "recorded" in advisory
-        assert "does not name" in advisory
-        assert "Write tool" not in advisory
-
-    def test_no_git_root_returns_none(self) -> None:
-        cmd = (
-            "python3 - <<'PY'\n"
-            "import pathlib\n"
-            'pathlib.Path("coordinator_core/x.py").write_text("hi")\n'
-            "PY"
-        )
-        assert _enveloped(dispatch_checks.check_heredoc_repo_write_advise)(cmd, "sess") is None
 
 
 class TestGitCommitSafeCommitAdviseMessageAccuracy:
@@ -815,22 +441,3 @@ class TestCrashDenyMessageAccuracy:
         assert "boom" in deny
         assert "coordinator_core/bash_guards/" in deny
         assert "dispatch.py" in deny
-
-
-class TestCatHeredocWriteAdviseOutOfRepo:
-    def test_target_whose_git_root_is_home_gets_no_advisory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        (tmp_path / ".git").mkdir()
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        cmd = "cat > %s/log.md <<'EOF'\nx\nEOF" % tmp_path.as_posix()
-        assert _enveloped(dispatch_checks.check_cat_heredoc_write_advise)(cmd, "s") is None
-
-    def test_target_in_a_non_home_repo_gets_conditional_wording(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        home = tmp_path / "home"
-        repo = home / "proj"
-        (repo / ".git").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setenv("USERPROFILE", str(home))
-        cmd = "cat > %s/log.md <<'EOF'\nx\nEOF" % repo.as_posix()
-        advisory = _advisory_text(_hso(_enveloped(dispatch_checks.check_cat_heredoc_write_advise)(cmd, "s")))
-        assert "if the path is inside this session's repo" in advisory

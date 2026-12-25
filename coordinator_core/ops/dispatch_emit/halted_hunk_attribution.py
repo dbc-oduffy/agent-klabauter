@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
+from coordinator_core.git import call_io_scope
+
 
 def _norm(path: object) -> str:
     text = str(path or "").replace("\\", "/")
@@ -36,7 +38,7 @@ def _norm(path: object) -> str:
 
 def _read_json(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(path))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

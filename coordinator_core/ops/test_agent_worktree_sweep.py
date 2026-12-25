@@ -719,3 +719,89 @@ def test_owner_resolution_for_50_locked_worktrees_under_5ms():
         samples.append(time.process_time() - t0)
     assert set(verdicts) == {"dead"}
     assert statistics.median(samples) < 0.005
+
+
+def _failing_git(monkeypatch, subcommand: str, how: str) -> None:
+    """Make `git <subcommand>` inside a worktree fail with a bad exit, or not start at all."""
+    import coordinator_core.ops.agent_worktree_sweep as aws
+
+    real = aws._run
+
+    def run(args, *a, **kw):
+        if args[1] == "-C" and args[3] == subcommand:
+            if how == "raises":
+                raise OSError("no git")
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(aws, "_run", run)
+
+
+@pytest.mark.parametrize("how", ["exits-128", "raises"])
+@pytest.mark.parametrize("subcommand", ["status", "rev-list"])
+def test_a_failed_git_answer_never_reaps(tmp_path, capsys, monkeypatch, subcommand, how):
+    _init_repo(tmp_path)
+    wt = _add_agent_worktree(tmp_path, "no-answer")
+    if subcommand == "status":
+        (wt / "work.txt").write_text("only here\n")
+    else:
+        (wt / "work.txt").write_text("only here\n")
+        _git("add", "work.txt", cwd=wt)
+        _git("commit", "-q", "-m", "only here", cwd=wt)
+    _failing_git(monkeypatch, subcommand, how)
+    monkeypatch.chdir(tmp_path)
+    assert main(["--reap"]) == 0
+    row = _states(_lines(capsys))[wt.as_posix()]
+    assert (row["state"], row["action"]) == ("unreadable", "warned-skip")
+    assert (wt / "work.txt").exists()
+
+
+def test_commits_that_cannot_be_listed_are_never_reaped(tmp_path, capsys, monkeypatch):
+    import coordinator_core.ops.agent_worktree_sweep as aws
+
+    _init_repo(tmp_path)
+    wt = _add_agent_worktree(tmp_path, "no-list")
+    (wt / "work.txt").write_text("only here\n")
+    _git("add", "work.txt", cwd=wt)
+    _git("commit", "-q", "-m", "only here", cwd=wt)
+    real = aws._run
+    monkeypatch.setattr(aws, "_run", lambda args, *a, **kw: (
+        subprocess.CompletedProcess(args, 128, "", "fatal") if "--reverse" in args else real(args, *a, **kw)))
+    monkeypatch.chdir(tmp_path)
+    assert main(["--reap"]) == 0
+    assert _states(_lines(capsys))[wt.as_posix()]["action"] == "warned-skip"
+    assert (wt / "work.txt").exists()
+
+
+@pytest.mark.parametrize("benign", [False, True])
+def test_an_ignored_clone_with_work_keeps_its_worktree(tmp_path, capsys, monkeypatch, benign):
+    _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("scratch/\n")
+    _git("add", ".gitignore", cwd=tmp_path)
+    _git("commit", "-q", "-m", "ignore", cwd=tmp_path)
+    wt = _add_agent_worktree(tmp_path, "ignored-clone")
+    if benign:
+        (wt / ".last-cleanup").write_text("2026-07-17\n")
+    clone = wt / "scratch" / "x" / "clone"
+    clone.mkdir(parents=True)
+    _git("init", "-q", cwd=clone)
+    (clone / "work.txt").write_text("only here\n")
+    monkeypatch.chdir(tmp_path)
+    assert main(["--reap"]) == 0
+    row = _states(_lines(capsys))[wt.as_posix()]
+    assert row["action"] == "warned-skip" and "untracked files" in row["detail"]
+    assert (clone / "work.txt").exists()
+
+
+def test_ignored_folders_without_a_repository_do_not_keep_a_worktree(tmp_path, capsys, monkeypatch):
+    _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("scratch/\n")
+    _git("add", ".gitignore", cwd=tmp_path)
+    _git("commit", "-q", "-m", "ignore", cwd=tmp_path)
+    wt = _add_agent_worktree(tmp_path, "ignored-plain")
+    (wt / "scratch" / "x").mkdir(parents=True)
+    (wt / "scratch" / "x" / "f.txt").write_text("x\n")
+    monkeypatch.chdir(tmp_path)
+    assert main(["--reap"]) == 0
+    assert _states(_lines(capsys))[wt.as_posix()]["action"] == "removed"
+    assert not wt.exists()

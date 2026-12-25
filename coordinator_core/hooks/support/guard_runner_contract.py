@@ -4,19 +4,6 @@ guards inside ONE Python interpreter safely, and what the aggregation,
 exception-isolation, lazy-import, sys.path-ordering, and measurement-mode
 seams around it guarantee.
 
-Ported from coordinator-content-repo `coordinator/hooks/scripts/_guard_runner_contract.py`
-per docs/plans/2026-09-18-doe-holds-no-scripts.md chunk W4-C3, verbatim:
-this module is pure vocabulary (dataclasses, constants, a scope-matching
-predicate) with no per-guard-body reference that needs porting-time
-adaptation -- the `ENROLLED_GUARD_MODULES` list and the two descriptor
-constants below name guard bodies that are a LATER wave's `writes:`
-(W4-C5/C6), landing under `coordinator_core/hooks/<name>.py`, not this
-chunk's footprint; they are carried here unchanged as the same contract
-vocabulary those future bodies conform to, same as every other reference in
-this module to a `coordinator/`-prefixed doctrine-plane governed tree
-(`coordinator/skills/`, `coordinator/docs/wiki/`, ...), which is accurate
-guard SCOPE, not an import.
-
 Import-free at module scope beyond the standard library: this module is
 imported on the hot hook path (every edit), so it carries only
 constants/enums/dataclasses, never guard logic.
@@ -221,46 +208,7 @@ ENROLLED_GUARD_MODULES: Tuple[str, ...] = (
     "guard-oss-payload-locality.py",
     "nudge-plan-test-surface-tier.py",
     "guard-prompt-surface-citations.py",
-    "check-claude-md-size.py",
-    "guard-doctrine-changelog-prose.py",
     "guard-test-tree-git-fixture-spawn.py",
-    "guard-python-syntax-on-write.py",
-    "guard-doctrine-surface-ratio.py",
     "guard-posix-invocation-doctrine-write.py",
     "guard-handoff-summary-cap-on-write.py",
-)
-
-DOCTRINE_CHANGELOG_PROSE_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
-    guard_module="guard-doctrine-changelog-prose.py",
-    path_suffixes=frozenset({".md", ".schema.json"}),
-    directory_substrings=(
-        "coordinator/skills/",
-        "coordinator/agents/",
-        "coordinator/commands/",
-        "coordinator/snippets/",
-        "coordinator/docs/wiki/",
-        "coordinator/schemas/",
-    ),
-    basenames=frozenset({"coordinator.local.md"}),
-)
-
-
-GUARD_DOCTRINE_SURFACE_RATIO_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
-    guard_module="guard-doctrine-surface-ratio.py",
-    path_suffixes=frozenset({".md"}),
-    directory_substrings=(
-        "coordinator/skills/",
-        "coordinator/agents/",
-        "coordinator/commands/",
-        "coordinator/snippets/",
-        "coordinator/docs/wiki/",
-    ),
-)
-
-
-CHECK_CLAUDE_MD_SIZE_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
-    guard_module="check-claude-md-size.py",
-    path_suffixes=frozenset(
-        {"CLAUDE.md", "AGENTS.md", "em-operating-doctrine.md", "agent-role-dispatched.md"}
-    ),
 )

@@ -506,7 +506,7 @@ def memory_cap_verdict(
     if not refusal:
         return None
     result = _evict_for_new_file(store_dir / filename, refusal, who)
-    return refusal if isinstance(result, TwoSavesPreserved) else result
+    return _two_save_notice(result) if isinstance(result, TwoSavesPreserved) else result
 
 
 def bash_write_verdict(target: str) -> "Optional[str]":

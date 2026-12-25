@@ -235,7 +235,7 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == resolve("codex", 3)[1]
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
-    assert "timeout" not in kw and "creationflags" not in kw
+    assert "timeout" not in kw and kw["creationflags"] == 0
     assert "stdout" not in kw and "stderr" not in kw and "stdin" not in kw
 
 

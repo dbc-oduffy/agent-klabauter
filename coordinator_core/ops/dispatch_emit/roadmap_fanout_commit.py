@@ -181,7 +181,11 @@ def commit_fanout_record(worktree_root: Path, repo_root: Path, params: dict) -> 
 
     token = params.get("run_token")
     script_path = params.get("script_path")
-    if token is not None and not run_token.redeem(worktree_root, run_id, token, script_path):
+    try:
+        redeemed = token is None or run_token.redeem(worktree_root, run_id, token, script_path)
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
+    if not redeemed:
         return _error(
             "params.run_token does not match a live, unspent token minted for params.run_id and "
             "this script (a token admits one landed commit)",

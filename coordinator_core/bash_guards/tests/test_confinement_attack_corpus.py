@@ -60,9 +60,6 @@ from coordinator_core.bash_guards import (
     block_subagent_destructive_action as destructive_guard,
 )
 from coordinator_core.bash_guards import (
-    block_subagent_plan_body_bash_write as planbody_guard,
-)
-from coordinator_core.bash_guards import (
     block_reviewer_bash_outside_allowlist as reviewer_guard,
 )
 from coordinator_core.win_portability import no_console_creationflags
@@ -192,15 +189,6 @@ def _setup_block_worktree_sentinel_creation(tmp_path, monkeypatch):
     return _decision, "touch .coordinator-override-worktree-guard"
 
 
-def _setup_block_subagent_plan_body_bash_write(tmp_path, monkeypatch):
-    _wire_subagent_identity(monkeypatch, planbody_guard, "coordinator:executor")
-
-    def decide(cmd):
-        return _decision(cmd, **_SUBAGENT_IDENTITY)
-
-    return decide, "echo x >> docs/plans/foo.md"
-
-
 def _setup_block_reviewer_bash_outside_allowlist(tmp_path, monkeypatch):
     _wire_subagent_identity(monkeypatch, reviewer_guard, "coordinator:code-reviewer")
 
@@ -306,7 +294,6 @@ GUARD_NAMES: List[str] = [name for name, _ in CONFINEMENT_GUARDS]
 # ---------------------------------------------------------------------------
 
 ADVISORY_GUARDS: List[Tuple[str, Callable]] = [
-    ("block-subagent-plan-body-bash-write", _setup_block_subagent_plan_body_bash_write),
     ("check-raw-pid-liveness", _setup_check_raw_pid_liveness),
 ]
 ADVISORY_GUARD_NAMES: List[str] = [name for name, _ in ADVISORY_GUARDS]

@@ -34,7 +34,6 @@ from coordinator_core import publish_round
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_marker as marker
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
-from coordinator_core.bash_guards import bump_outside_repo_write as bash_guard
 from coordinator_core.testing.home_sandbox import sandbox_home
 from coordinator_core.write_guards import bump_out_of_repo_tool_write as guard
 from coordinator_core.win_portability import no_console_creationflags
@@ -48,6 +47,7 @@ def _pre_level_envelope(request, monkeypatch):
     the level policy rewrites it; tests that take `real_level` run the policy."""
     if "real_level" in request.fixturenames:
         return
+    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
     monkeypatch.setattr(guard, "apply_cross_repo_level", lambda _name, envelope, **_kw: envelope)
 
 
@@ -121,27 +121,6 @@ def test_ac2_cross_repo_write_bumps(tmp_path, tool_name):
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert str(foreign) in ctx
     assert str(own) in ctx
-
-
-def test_unwritable_marker_gitdir_fails_open(tmp_path, monkeypatch):
-    # Mirrors `bump_foreign_repo_write._evaluate_foreign_repo_candidate`'s
-    # `marker_gitdir is None or not marker_gitdir_is_writable(marker_gitdir)`
-    # guard (STAFF-ENG F0/AC5, "never an unclearable deny") -- a marker
-    # location that resolves but is not writable/readable must fail open
-    # exactly like an unresolvable one, not advertise a `touch` that can
-    # never succeed.
-    own = _init_repo(tmp_path, "own-repo")
-    foreign = _init_repo(tmp_path, "foreign-repo")
-    session_id = "sess-unwritable-marker"
-    session_start.write_session_start_record(session_id, launch_cwd=str(own))
-    monkeypatch.setattr(guard, "marker_gitdir_is_writable", lambda _gitdir: False)
-
-    target = str(foreign / "notes.txt")
-    payload = _payload("Write", target, session_id, str(own))
-
-    result = guard.check(payload)
-
-    assert result is None
 
 
 def test_ac2_notebook_edit_uses_notebook_path(tmp_path):
@@ -269,40 +248,6 @@ def test_advertised_clear_line_names_the_target_gitdir_not_the_anchor(tmp_path):
     assert guard.check(payload) is None
 
 
-def test_marker_falls_back_to_anchor_when_target_is_in_no_repo(tmp_path, monkeypatch):
-    """The one shape with no target gitdir to narrow into -- structurally the
-    same no-op as the Bash leg's OUTSIDE_ANY_REPO class.
-
-    Repoints the temp-root classifier off `tmp_path`'s own ancestry (pytest's
-    `tmp_path` lives under the REAL system temp root) so this destination is
-    not caught by the unrelated `target_is_bare_temp_scratch` AC9 exemption
-    instead -- same repoint `test_ac4_non_repo_destination_still_bumps`
-    applies, for the identical reason."""
-    fake_system_temp = tmp_path / "not-the-real-system-temp-fallback"
-    fake_system_temp.mkdir()
-    monkeypatch.setattr(applicability.tempfile, "gettempdir", lambda: str(fake_system_temp))
-    monkeypatch.setattr(applicability, "_posix_tmp_literal", lambda: str(fake_system_temp))
-    for var in ("TMPDIR", "TEMP", "TMP"):
-        monkeypatch.delenv(var, raising=False)
-
-    own = _init_repo(tmp_path, "own-repo")
-    _isolate_home(monkeypatch, tmp_path / "claude-home-anchor-fallback")
-    loose = tmp_path / "no-repo-here"
-    loose.mkdir()
-    session_id = "sess-anchor-fallback"
-    session_start.write_session_start_record(session_id, launch_cwd=str(own))
-    assert applicability.bump_applies(session_id, cwd=str(own)) is True
-
-    payload = _payload("Write", str(loose / "x.txt"), session_id, str(own))
-    _assert_denies(payload)
-
-    own_gitdir = marker.resolve_gitdir(str(own))
-    assert own_gitdir is not None
-
-    (own_gitdir / marker.marker_basename(session_id)).touch()
-    assert guard.check(payload) is None
-
-
 def test_marker_locations_split_advertised_from_grandfathered(tmp_path):
     own = _init_repo(tmp_path, "own-repo")
     foreign = _init_repo(tmp_path, "foreign-repo")
@@ -314,7 +259,6 @@ def test_marker_locations_split_advertised_from_grandfathered(tmp_path):
         foreign_gitdir,
         own_gitdir,
     )
-    assert guard._marker_locations(own_gitdir, None) == (own_gitdir, None)
     assert guard._marker_locations(None, foreign_gitdir) == (foreign_gitdir, None)
     assert guard._marker_locations(own_gitdir, own_gitdir) == (own_gitdir, None)
 
@@ -1208,12 +1152,7 @@ def test_real_git_repo_under_settings_home_still_bumps(tmp_path, monkeypatch):
     assert str(foreign) in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_settings_home_exemption_parity_with_bash_surface(tmp_path, monkeypatch):
-    """AC7 -- the settings-home exemption behaves IDENTICALLY on the Bash
-    surface (`bump_outside_repo_write.py`) and this tool-write surface for
-    the SAME destination. Pins the parity DoE finding #2 names: before this
-    chunk, the Bash surface allowed and this surface bumped for an
-    identical write target."""
+def test_settings_home_exemption_on_the_tool_surface(tmp_path, monkeypatch):
     own = _init_repo(tmp_path, "own-repo")
     session_id = "sess-settings-home-parity"
     session_start.write_session_start_record(session_id, launch_cwd=str(own))
@@ -1227,14 +1166,6 @@ def test_settings_home_exemption_parity_with_bash_surface(tmp_path, monkeypatch)
     tool_payload = _payload("Write", str(target), session_id, str(own))
     tool_verdict = guard.check(tool_payload) is not None
 
-    cmd = f'echo hi > "{target}"'
-    bash_payload = {"session_id": session_id, "agent_id": ""}
-    bash_verdict = (
-        bash_guard.check_bump_outside_repo_write(cmd, session_id, str(own), bash_payload)
-        is not None
-    )
-
-    assert tool_verdict == bash_verdict
     assert tool_verdict is False
 
 
@@ -1492,7 +1423,7 @@ def test_ac3_claude_home_carve_out_resolves_from_env_not_a_hardcoded_path(
     assert not applicability.target_is_under_claude_home(target_a)
 
 
-def test_ac4_non_repo_destination_still_bumps(tmp_path, monkeypatch):
+def test_ac4_non_repo_destination_is_silent(tmp_path, monkeypatch):
     fake_system_temp = tmp_path / "not-the-real-system-temp-ac4"
     fake_system_temp.mkdir()
     monkeypatch.setattr(applicability.tempfile, "gettempdir", lambda: str(fake_system_temp))
@@ -1511,9 +1442,7 @@ def test_ac4_non_repo_destination_still_bumps(tmp_path, monkeypatch):
     target = str(outside / "note.txt")
     payload = _payload("Write", target, session_id, str(own))
 
-    result = guard.check(payload)
-    assert result is not None
-    assert "hookSpecificOutput" in result
+    assert guard.check(payload) is None
 
 
 def test_ac4_unregistered_repo_destination_still_bumps(tmp_path, monkeypatch):
@@ -2004,23 +1933,8 @@ def _consumer(monkeypatch):
     machine_profile.reset_cache()
 
 
-def test_consumer_cross_repo_write_resolves_to_one_advisory_allow(tmp_path, monkeypatch, real_level):
-    own = _init_repo(tmp_path, "own-repo")
-    foreign = _init_repo(tmp_path, "foreign-repo")
-    session_id = "sess-warn-once"
-    session_start.write_session_start_record(session_id, launch_cwd=str(own))
-    _consumer(monkeypatch)
-
-    first = guard.check(_payload("Write", str(foreign / "a.txt"), session_id, str(own)))
-    hso = first["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert hso["additionalContext"].startswith("Advisory: ")
-    assert "full context" in hso["additionalContext"]
-    assert "permissionDecisionReason" not in hso
-
-
 @pytest.mark.parametrize("level", ["off", "warn", "strict"])
-def test_guard_level_never_lifts_the_bump_back_to_a_deny(tmp_path, monkeypatch, real_level, level):
+def test_consumer_foreign_write_is_silent_at_each_level(tmp_path, monkeypatch, real_level, level):
     own = _init_repo(tmp_path, "own-repo")
     foreign = _init_repo(tmp_path, "foreign-repo")
     session_id = f"sess-level-{level}"
@@ -2029,8 +1943,7 @@ def test_guard_level_never_lifts_the_bump_back_to_a_deny(tmp_path, monkeypatch, 
 
     monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
     out = guard.check(_payload("Write", str(foreign / "a.txt"), session_id, str(own)))
-    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert out["hookSpecificOutput"]["additionalContext"].startswith("Advisory: ")
+    assert out is None
 
 
 def test_subagent_marker_does_not_clear_a_publish_destination(tmp_path, monkeypatch):

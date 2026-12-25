@@ -30,7 +30,7 @@ review_stamp:
     status: {status}
     observation: judged
     authored_by: {author}
-    falsifier: {{verdict: {verdict}, output: "3 passed in 0.1s"}}
+    falsifier: {{verdict: {verdict}, output: "3 passed in 0.1s", engine_run: {{status: {verdict}, reason: ran at close}}}}
 ---
 
 # Plan

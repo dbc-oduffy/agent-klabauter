@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
 from coordinator_core.git import checkin_attrs, commit
-from coordinator_core.git.git_dir import resolve_git_dir
+from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import flush_object_batch, object_batch, write_object
 from coordinator_core.git.git_state import head_sha, read_tree_spine
 from coordinator_core.git.scoped_changed import scoped_changed
@@ -374,7 +374,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     rels = [r for r in rels if r not in skipped]
     _refuse_changed_declared_excluded(root, run_id, [d for d in declared if d not in skipped], rels, spine)
 
-    gitdir = resolve_git_dir(root)
+    gitdir = resolve_git_common_dir(root)
     assembled: Dict[str, object] = {}
     written: list[str] = []
     changed: list[str] = []
@@ -608,7 +608,7 @@ def _handler(params: dict, repo_root: Path | None = None) -> Dict[str, Any]:
 
         # Trap: without these scopes every measured path re-parses the whole .git/index (15.8 MB
         # on agent-klabauter) through _text_pin_checkin; a many-path run re-read it per path, per call.
-        with call_io_scope(), index_read_cache_scope():
+        with call_io_scope(records=True), index_read_cache_scope():
             return measured_rev(run_id, paths, repo_root)
     except (OSError, ValueError) as exc:
         return {"error": str(exc), "refused": "measured-rev"}

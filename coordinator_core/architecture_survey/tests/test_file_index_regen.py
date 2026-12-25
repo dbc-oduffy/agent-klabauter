@@ -300,6 +300,8 @@ def test_crlf_files_keep_their_line_endings(tmp_path, monkeypatch):
 
 
 def test_delta_writes_the_same_bytes_as_a_rebaseline(repo):
+    # Without it git on Windows keeps mode 120000 when a plain file replaces the link.
+    _git(repo, "config", "core.symlinks", "true")
     blob = subprocess.run(
         ["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=b"a.py", check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

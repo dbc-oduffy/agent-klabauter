@@ -417,7 +417,7 @@ def test_no_new_casefold_bypass_site():
         f"guards). Fix: wrap BOTH sides of the comparison in "
         f"`coordinator_core.write_guards._case_fold_path.casefold_path(...)` "
         f"before comparing -- see that module's docstring, or "
-        f"`block_home_dir_memo_delivery.py` for a worked example:\n{rendered}"
+        f"`_POST_FIX_SNIPPET` for a worked example:\n{rendered}"
     )
 
 
@@ -607,20 +607,6 @@ def test_gate_is_silent_on_aliased_folded_rename_hop():
     assert findings == [], (
         f"Gate false-positived on an aliased-but-folded rename hop: {findings}"
     )
-
-
-def test_gate_is_silent_on_the_three_fixed_guards():
-    """Positive control: the three guards `d9617436521c` actually fixed
-    must be clean on the real tree, not just in the synthetic snippet
-    above -- confirms the real files, not just a hand-trimmed stand-in,
-    read as fixed to this detector."""
-    fixed_guards = {
-        "coordinator_core/write_guards/block_consumed_handoff_edit.py",
-        "coordinator_core/write_guards/block_cutover_phase_hand_edit.py",
-        "coordinator_core/write_guards/block_memo_status_hand_edit.py",
-    }
-    hits = [f for f in _all_findings() if f[0] in fixed_guards]
-    assert hits == [], f"Gate found bypass site(s) in an already-fixed guard: {hits}"
 
 
 # Reconstructed from `block_subagent_grant_record_write.py::_normalize_path`

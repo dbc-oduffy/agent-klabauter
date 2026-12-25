@@ -170,3 +170,45 @@ def test_session_facts_come_from_the_payload_not_os_environ(env, tmp_path, monke
     _expect(_run(_payload(env, "project_symbol", {"name": "x"}, tool_response={"results": []})), MISS_EMPTY)
     assert not (poison / "settings").exists()
     assert len(_ledger(tmp_path)) == 1
+
+
+def _split(env, tool, tool_input, response="[]"):
+    return _run({**_payload(env, "", tool_input, tool_response=response), "tool_name": tool})
+
+
+def _text(answer):
+    return (answer.get("hookSpecificOutput") or {}).get("additionalContext", "")
+
+
+@pytest.mark.parametrize("tool,tool_input,opening", [
+    ("mcp__this-repo__symbol", {"name": "x"}, "example-retrieval-repo returned no data for a non-Unreal lookup"),
+    ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "example-retrieval-repo returned no data for a non-Unreal"),
+    ("mcp__this-repo__search", {"query": "q"}, "example-retrieval-repo semantic search is unavailable"),
+    ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "example-retrieval-repo semantic search is unavailable"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "EXAMPLE-RETRIEVAL-REPO GAP"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "example-retrieval-repo returned no data for a non-Unreal"),
+])
+def test_an_empty_answer_from_a_split_lookup_is_named(env, tmp_path, tool, tool_input, opening):
+    text = _text(_split(env, tool, tool_input))
+    assert text.startswith(STAMP + opening) and tool in text
+    assert [r["outcome"] for r in _ledger(tmp_path)] == ["down"]
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__index-builder__build", "mcp__index-builder__job", "mcp__this-repo__status", "mcp__this-repo__doc_check",
+    "mcp__reference-library__status",
+])
+def test_an_empty_answer_from_a_build_or_status_call_is_no_missing_data(env, tmp_path, tool):
+    assert _split(env, tool, {}) == {}
+    assert [r["outcome"] for r in _ledger(tmp_path)] == ["ok"]
+
+
+def test_a_declared_query_on_the_reference_library_is_recorded(env, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "corpus-first.json").write_text(json.dumps({"v": 1, "bands": ["docs"]}), encoding="utf-8")
+    _run({**_payload(env, "", {"query": "q", "source": "docs_band"}, cwd=str(repo), tool_response={"results": []}),
+          "tool_name": "mcp__reference-library__search"})
+    (row,) = _ledger(tmp_path, "corpus-first-ledger.jsonl")
+    assert (row["tool"], row["declared_band"], row["empty"]) == ("search", True, True)

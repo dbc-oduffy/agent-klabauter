@@ -684,50 +684,6 @@ def test_ac6_marker_carries_no_expiry_identity_gating_or_hard_deny(tmp_path, mon
     assert marker_path.name == f"{marker.MARKER_PREFIX}{session_id}"
 
 
-def test_ac6_outside_repo_bump_still_clearable_by_single_anchor_gitdir_touch(tmp_path, monkeypatch):
-    """Per C3's scope correction: OUTSIDE_ANY_REPO keeps today's
-    anchor-gitdir marker, UNCHANGED -- unlike C4's per-target relocation, a
-    single `touch` against the session's own anchor gitdir still clears
-    every outside-any-repo write for the rest of the session."""
-    from coordinator_core.bash_guards import bump_outside_repo_write as outside_guard
-
-    fake_system_temp = tmp_path / "not-the-real-system-temp"
-    fake_system_temp.mkdir()
-    monkeypatch.setattr(applicability.tempfile, "gettempdir", lambda: str(fake_system_temp))
-    monkeypatch.setattr(applicability, "_posix_tmp_literal", lambda: str(fake_system_temp))
-    for var in ("TMPDIR", "TEMP", "TMP"):
-        monkeypatch.delenv(var, raising=False)
-
-    session_id = "sess-ac6-outside-repo-unchanged"
-    root = _end_to_end_setup(tmp_path, monkeypatch, session_id)
-    outside_a = root.parent / "outside-scratch-a"
-    outside_a.mkdir()
-    outside_b = root.parent / "outside-scratch-b"
-    outside_b.mkdir()
-
-    assert applicability.bump_applies(session_id, cwd=str(root)) is True
-
-    cmd_a = f"echo hi > {_posix(outside_a / 'a.txt')}"
-    cmd_b = f"echo hi > {_posix(outside_b / 'b.txt')}"
-
-    result_a = _enveloped(outside_guard.check_bump_outside_repo_write)(cmd_a, session_id, str(root), {})
-    assert result_a is not None, "guard must actually fire for this test to mean anything"
-
-    anchor_gitdir = marker.resolve_gitdir(str(root))
-    assert anchor_gitdir is not None
-    (anchor_gitdir / marker.marker_basename(session_id)).touch()
-
-    result_a_after = _enveloped(outside_guard.check_bump_outside_repo_write)(cmd_a, session_id, str(root), {})
-    result_b_after = _enveloped(outside_guard.check_bump_outside_repo_write)(cmd_b, session_id, str(root), {})
-
-    assert result_a_after is None
-    assert result_b_after is None, (
-        "one anchor-gitdir touch must clear EVERY outside-any-repo target "
-        "for the rest of the session -- unchanged from today, per C3's "
-        "scope correction"
-    )
-
-
 def test_sweep_stale_markers_multiple_ended_sessions_in_one_pass(tmp_path):
     gitdir = tmp_path / ".git"
     gitdir.mkdir()

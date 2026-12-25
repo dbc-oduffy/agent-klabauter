@@ -47,6 +47,7 @@ it after the unlink; `live_records`, `held_records` and `session_records` read t
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -109,6 +110,36 @@ class RunInFlight(RuntimeError):
         self.run_id = run_id
         self.holder_session = holder_session
         self.holder_pid = holder_pid
+
+
+class TokenUnreadable(OSError):
+    """A token record exists and two reads of it stalled, so nothing was decided on it and nothing was changed.
+    Only a `_patient` block raises it."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"the run token record of {path.stem} could not be read; nothing was changed; call again")
+
+
+#: Set on the stand-in `_read` returns for a record that exists but stalled: no digest, script or holder in it is
+#: known. It counts as live until its mint time ages out. trap: never write one back, never read a missing pid as a dead holder.
+UNREADABLE = "unreadable"
+SECOND_READ_MS = 1500.0
+_PATIENT: "contextvars.ContextVar[bool]" = contextvars.ContextVar("run_token_patient", default=False)
+
+
+@contextlib.contextmanager
+def _patient() -> Iterator[None]:
+    """Token reads in this block get one second, longer read after a stall, inside the op's remaining budget, then
+    raise `TokenUnreadable`. For a call that mints, binds, claims or settles; hooks and listings take the stand-in."""
+    token = _PATIENT.set(True)
+    try:
+        yield
+    finally:
+        _PATIENT.reset(token)
+
+
+def is_unreadable(record: Optional[dict]) -> bool:
+    return record is not None and record.get(UNREADABLE) is True
 
 
 class RecordWriteCancelled(Exception):
@@ -392,11 +423,42 @@ def _digest(token: str) -> str:
 
 
 def _read(path: Optional[Path]) -> Optional[dict]:
+    """The record at `path`, None when it is absent, denied or broken, an `_unread_record` when the read stalled.
+    A read of the same file already running is waited for, not taken as a stall."""
     if path is None:
         return None
-    from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_json_object
+    from coordinator_core import dispatch_abandon
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_DEADLINE_MS, STALLED, bounded_json_state
 
-    return bounded_json_object(path)
+    got = bounded_json_state(path, JSON_READ_DEADLINE_MS, await_inflight=True)
+    if got is STALLED and _PATIENT.get():
+        left = dispatch_abandon.remaining()
+        again = SECOND_READ_MS if left is None else min(SECOND_READ_MS, (left - dispatch_abandon.REPLY_MARGIN_SECS) * 1000.0)
+        if again > 0:
+            got = bounded_json_state(path, again, await_inflight=True)
+    if got is STALLED:
+        stand_in = _unread_record(path)
+        if stand_in is not None and _PATIENT.get():
+            raise TokenUnreadable(path)
+        return stand_in
+    return got if isinstance(got, dict) else None
+
+
+def _unread_record(path: Path) -> Optional[dict]:
+    """The `UNREADABLE` stand-in for the record at `path`: what its pointer knows, minted at the file's own time when
+    the pointer has none. None when no file is there."""
+    path = Path(path)
+    try:
+        written = path.stat().st_mtime
+    except OSError:
+        return None
+    state = path.parent.name if path.parent.name in (_CLAIMED, _SPENT) else "live" if path.parent.name == _DIR else None
+    root = _ROOT_BY_DIR.get(str(path.parent if state == "live" else path.parent.parent))
+    known = run_pointers.known_fields(root, path.stem, state) if state is not None and root is not None else {}
+    return {
+        "run_id": path.stem, "sha256": "", "script_path": "", "minted_at": written, "session_id": None,
+        "sizing_rel": None, "kind": "ask", **known, UNREADABLE: True,
+    }
 
 
 _RECORD_CACHE: dict = {}
@@ -412,9 +474,9 @@ def _read_signed(key: str, sig: tuple, fetched: Optional[dict] = None) -> Option
     if hit is not None and hit[0] == sig:
         return hit[1]
     record = fetched[key] if fetched is not None and key in fetched else _read(Path(key))
-    if record is None:
+    if record is None or is_unreadable(record):
         _RECORD_CACHE.pop(key, None)
-        return None
+        return record
     if len(_RECORD_CACHE) >= _RECORD_CACHE_MAX:
         _RECORD_CACHE.clear()
     _RECORD_CACHE[key] = (sig, record)
@@ -485,12 +547,12 @@ def _scan_signed(directory: Path, *, strict: bool = False) -> tuple[list[tuple[s
             fetched = {**dict.fromkeys(misses), **_read_batch(misses)} if misses else {}
             for entry, sig in signed:
                 record = _read_signed(entry.path, sig, fetched)
+                if strict and (record is None or is_unreadable(record)):
+                    raise OSError(f"cannot read token record {entry.path}")
+                if record is None or is_unreadable(record):
+                    failed = True
                 if record is not None:
                     records.append((entry.name[:-5], sig, record))
-                elif strict:
-                    raise OSError(f"cannot read token record {entry.path}")
-                else:
-                    failed = True
     except OSError:
         if strict:
             raise
@@ -509,32 +571,48 @@ def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str,
 def _read_batch(keys: list) -> dict:
     """`{path: record}` for the token files at `keys`, all read on ONE bounded worker thread (a thread per
     small file is the cost of a cold token dir). The wait is `JSON_READ_DEADLINE_MS` plus 1ms per file; a
-    file the worker has not reached by then, or that is absent, oversize or not a JSON object, is absent
-    from the result. The worker is left to finish after a stall."""
-    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_DEADLINE_MS, JSON_READ_MAX_BYTES
+    file that is absent, denied, oversize or not a JSON object is absent from the result; one the worker has
+    not reached by then is its `_unread_record`. The worker is left to finish after a stall."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import (
+        DENIED_RETRY_S, JSON_READ_DEADLINE_MS, JSON_READ_MAX_BYTES, NOT_THERE,
+    )
 
     got: list = []
+    settled: set = set()
     done = threading.Event()
 
     def work() -> None:
         try:
-            for key in keys:
-                try:
-                    with open(key, "rb") as fh:
-                        # Sized from fstat: `read(JSON_READ_MAX_BYTES + 1)` allocates the whole cap per file.
-                        size = os.fstat(fh.fileno()).st_size
-                        got.append((key, fh.read(min(size, JSON_READ_MAX_BYTES) + 1)))
-                except OSError:
-                    continue
+            left = list(keys)
+            for pause_s in (*DENIED_RETRY_S, None):
+                denied = []
+                for key in left:
+                    try:
+                        with open(key, "rb") as fh:
+                            # Sized from fstat: `read(JSON_READ_MAX_BYTES + 1)` allocates the whole cap per file.
+                            size = os.fstat(fh.fileno()).st_size
+                            got.append((key, fh.read(min(size, JSON_READ_MAX_BYTES) + 1)))
+                    except NOT_THERE:
+                        pass
+                    except OSError:
+                        denied.append(key)
+                        continue
+                    settled.add(key)
+                left = denied
+                if not left or pause_s is None:
+                    break
+                time.sleep(pause_s)
+            settled.update(left)
         finally:
             done.set()
 
     try:
         threading.Thread(target=work, daemon=True).start()
     except RuntimeError:
-        return {}
-    done.wait((JSON_READ_DEADLINE_MS + len(keys)) / 1000.0)
+        return {key: rec for key in keys if (rec := _unread_record(Path(key))) is not None}
     out: dict = {}
+    if not done.wait((JSON_READ_DEADLINE_MS + len(keys)) / 1000.0):
+        out = {key: rec for key in keys if key not in settled and (rec := _unread_record(Path(key))) is not None}
     for key, raw in list(got):
         if len(raw) > JSON_READ_MAX_BYTES:
             continue
@@ -587,7 +665,7 @@ def mint(
     `bind_sizing`) let `run_owns_sizing` tell an in-flight run's sizing from an abandoned one.
     `kind` ("ask" raw-ask run, "grind" queue-grind run) is recorded as `"kind"`; a record without
     it reads as "ask". Raises `RecordWriteCancelled` when the context's `WRITE_GATE` was cancelled
-    before the record published.
+    before the record published, and `TokenUnreadable` before any write when the record it replaces stalls.
 
     `carry_prior=True` is a re-emit of a run id that may already be running (a resume or refire
     onto the same id): when the live record it replaces is fresh, its
@@ -663,7 +741,9 @@ def mint(
         return token
     # Receipt first: unlinking first would erase the remint case's receipt. The spent receipt stays:
     # it matches only the landed token's digest, so a re-mint still answers that token already_landed.
-    replaced = _read_rec(repo_root, run_id)
+    with _patient():
+        replaced = _read_rec(repo_root, run_id)
+        _read_rec(repo_root, run_id, retired=True)  # `_write_retired` folds it in below; a stall must refuse before any write
     if not ask_sha256 and replaced is not None and isinstance(replaced.get("ask_sha256"), str):
         record["ask_sha256"] = replaced["ask_sha256"]
     own_launcher_id = launcher_id if isinstance(launcher_id, str) and launcher_id else None
@@ -905,18 +985,34 @@ def escrowed(repo_root: Path, run_id: str) -> Optional[str]:
     admits (`redeem` dropped the plaintext twins; a later write must not re-create one); a
     `release` restores the live record, so the token is readable again."""
     try:
-        held = _read_rec(repo_root, run_id, escrow=True)
-        token = held.get("token") if held else None
-        if not isinstance(token, str) or not TOKEN_RE.match(token):
-            return None
-        live = _read_rec(repo_root, run_id)
-        if live is None or not _fresh(live):
-            return None
-        if not hmac.compare_digest(str(live.get("sha256") or ""), _digest(token)):
-            return None
-        return token
+        return _escrowed(repo_root, run_id)
     except Exception:  # noqa: BLE001 -- a peek never fails its caller
         return None
+
+
+def _escrowed(repo_root: Path, run_id: str) -> Optional[str]:
+    held = _read_rec(repo_root, run_id, escrow=True)
+    token = held.get("token") if held else None
+    if not isinstance(token, str) or not TOKEN_RE.match(token):
+        return None
+    live = _read_rec(repo_root, run_id)
+    if live is None or not _fresh(live):
+        return None
+    if not hmac.compare_digest(str(live.get("sha256") or ""), _digest(token)):
+        return None
+    return token
+
+
+def escrow_unknown(repo_root: Path, run_id: str) -> bool:
+    """True when `escrowed` answers None only because a record stalled: ask it before retiring a token on that None."""
+    try:
+        with _patient():
+            _escrowed(repo_root, run_id)
+    except TokenUnreadable:
+        return True
+    except Exception:  # noqa: BLE001 -- as `escrowed`
+        pass
+    return False
 
 
 def _escrow_in_claim(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]:
@@ -932,6 +1028,7 @@ def _escrow_in_claim(repo_root: Path, run_id: str, script_rel: str) -> Optional[
     return token if _matches(claim, run_id, token, script_rel, repo_root) else None
 
 
+@_patient()
 def bind_resume_token(
     repo_root: Path,
     run_id: str,
@@ -943,7 +1040,7 @@ def bind_resume_token(
     """The token a run's resume script is to be launched with, bound to `script_rel`: the escrowed token
     while `admits` it for that script (fresh, minted after any halt marker), else a `carry_prior` re-mint
     bound to `script_rel` and escrowed. None when no record or escrow can be written, which leaves the
-    resumed run to refuse its commit stage.
+    resumed run to refuse its commit stage. Raises `TokenUnreadable`, nothing changed, when a record it must judge stalls.
 
     Trap: a re-mint bound to a new script retires the token a script already running on the old one holds
     (`mint` keeps prior digests only for the same script), so call this before the script launches and hand
@@ -951,7 +1048,7 @@ def bind_resume_token(
     landing = _escrow_in_claim(repo_root, run_id, script_rel)
     if landing:
         return landing
-    held = escrowed(repo_root, run_id)
+    held = _escrowed(repo_root, run_id)
     if held and admits(repo_root, run_id, held, script_rel):
         return held
     prior = _read_rec(repo_root, run_id) or {}
@@ -966,6 +1063,8 @@ def bind_resume_token(
         except RunInFlight as holder:
             # The run's own recompose re-binding under its live launcher: the holder keeps the hold.
             token = mint(repo_root, run_id, script_rel, launcher_pid=holder.holder_pid, **fields)
+    except TokenUnreadable:
+        raise
     except (OSError, ValueError, RunInFlight):
         return None
     return token if escrow(repo_root, run_id, token) else None
@@ -1231,6 +1330,7 @@ def _bound_script(repo_root: Path, run_id: object, token: object, script_path: o
     return script_path
 
 
+@_patient()
 def readmit_reviewed(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
     """Restore the run's retired receipt to a live record so `redeem` can claim it. True only for
     the caller that created the live record.
@@ -1274,13 +1374,15 @@ def redeem(
     return redeem_claim(repo_root, run_id, token, script_path, budget_secs=budget_secs) is not None
 
 
+@_patient()
 def redeem_claim(
     repo_root: Path, run_id: object, token: object, script_path: object, *, budget_secs: Optional[float] = None, report_denial: bool = False
 ) -> Optional[dict]:
     """`redeem`, returning the winning claim's identity `{claimed_at, pid, thread}` plus its `deadline`
     when stamped (None when this call did not win); pass it to `holds_claim` to learn whether a later
     caller adopted the claim. A positive `budget_secs` records `deadline` = claimed_at + budget_secs:
-    past it the claim is adoptable by a later call even while its holder lives."""
+    past it the claim is adoptable by a later call even while its holder lives. Raises `TokenUnreadable`, nothing
+    claimed, when a record it must judge stalls."""
     if not _well_formed(run_id, token, script_path):
         return None
     script_path = _bound_script(repo_root, run_id, token, script_path)
@@ -1328,8 +1430,12 @@ def holds_claim(repo_root: Path, run_id: object, token: object, script_path: obj
     `release` removes it. Never raises."""
     if not isinstance(identity, dict) or not _well_formed(run_id, token, script_path):
         return False
-    script_path = _bound_script(repo_root, run_id, token, script_path)
-    record = _read_rec(repo_root, run_id, claimed=True)
+    try:
+        with _patient():
+            script_path = _bound_script(repo_root, run_id, token, script_path)
+            record = _read_rec(repo_root, run_id, claimed=True)
+    except TokenUnreadable:
+        return False
     return _matches(record, run_id, token, script_path, repo_root) and all(
         record.get(k) == identity.get(k) for k in _IDENTITY_KEYS
     )
@@ -1383,7 +1489,9 @@ def _claim_expirable(record: dict, path: Path) -> bool:
     exited; or when the claim is past its recorded `deadline` (the op budget), since a warm op past
     its budget is abandoned, not stopped, and its late settle is a no-op (`holds_claim`). Age alone
     never expires a claim whose holder is recorded without a `deadline`. A legacy claim without `pid`
-    ages by `claimed_at` or the file mtime."""
+    ages by `claimed_at` or the file mtime. An `UNREADABLE` one names no holder and holds until its mint time ages out."""
+    if is_unreadable(record):
+        return not _fresh(record)
     deadline = record.get("deadline")
     if isinstance(deadline, (int, float)) and time.time() > deadline:
         return True
@@ -1466,12 +1574,16 @@ def release(repo_root: Path, run_id: object, token: object, script_path: object)
     already exists, so a release never revives a spent token or overwrites a fresh mint."""
     if not _well_formed(run_id, token, script_path):
         return False
-    script_path = _bound_script(repo_root, run_id, token, script_path)
     live = _record_path(repo_root, run_id)
     claimed = _record_path(repo_root, run_id, claimed=True)
     if live is None or claimed is None:
         return False
-    held = _read_rec(repo_root, run_id, claimed=True)
+    try:
+        with _patient():
+            script_path = _bound_script(repo_root, run_id, token, script_path)
+            held = _read_rec(repo_root, run_id, claimed=True)
+    except TokenUnreadable:
+        return False
     if not _matches(held, run_id, token, script_path, repo_root) or live.exists():
         return False
     _ptr_put(repo_root, run_id, "live", held)
@@ -1704,7 +1816,9 @@ def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
                 raise OSError("invalid token record")
         return [r for r in live if _fresh(r) and not _predates_halt(repo_root, r)] + claimed
     records = [r for r in live_records(repo_root) if not _predates_halt(repo_root, r)]
-    records.extend(r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str))
+    records.extend(
+        r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str) and (not is_unreadable(r) or _fresh(r))
+    )
     return records
 
 
@@ -1750,6 +1864,8 @@ def held_records_for(
                 continue
             if not claimed and not (_fresh(record) and not _predates_halt(repo_root, record)):
                 continue
+            if is_unreadable(record) and not _fresh(record):
+                continue
             out.append(record)
     return out
 
@@ -1776,6 +1892,8 @@ def claim_pending(repo_root: Path, run_id: object, token: object, script_path: o
     script_path = _bound_script(repo_root, run_id, token, script_path)
     path = _record_path(repo_root, run_id, claimed=True)
     record = _read_rec(repo_root, run_id, claimed=True)
+    if is_unreadable(record):
+        return _fresh(record)
     return _matches(record, run_id, token, script_path, repo_root) and not _claim_expirable(record, path)
 
 
@@ -1834,6 +1952,16 @@ def halt_landing(repo_root: Path, run_id: object, token: object, script_path: ob
     return landed if isinstance(landed, dict) else None
 
 
+def _settled_record(repo_root: Path, run_id: str, **kind: bool) -> Optional[dict]:
+    """The record as read by a `_patient` read, None when it is absent or stays unreadable: for a caller that writes
+    from it and must not write an `UNREADABLE` stand-in."""
+    try:
+        with _patient():
+            return _read_rec(repo_root, run_id, **kind)
+    except TokenUnreadable:
+        return None
+
+
 def consume(
     repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None
 ) -> None:
@@ -1843,8 +1971,8 @@ def consume(
     `landed` (a dict: sha, rows, paths) first writes the spent receipt `spent_receipt` reads, from
     the claimed record (else the live one). No record to copy, no receipt."""
     cause_path = _frame_path(sys._getframe(1))
-    claimed = _read_rec(repo_root, run_id, claimed=True)
-    record = claimed or _read_rec(repo_root, run_id)
+    claimed = _settled_record(repo_root, run_id, claimed=True)
+    record = claimed or _settled_record(repo_root, run_id)
     if landed is None:
         cause = _cause(cause_path, retired_cause)
         if claimed is not None:
@@ -1955,7 +2083,7 @@ def _resume_close_landed(repo_root: Path, waiter: dict, sha: Optional[str]) -> O
     from coordinator_core.ops.dispatch_emit import run_close_hand_landed
 
     run_id = waiter["run_id"]
-    if escrowed(repo_root, run_id) is not None:
+    if escrowed(repo_root, run_id) is not None or escrow_unknown(repo_root, run_id):
         return False
     from coordinator_core.ops.dispatch_emit import stranded_wait
 
@@ -2146,7 +2274,7 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
 
     `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
     run's halt marker is superseded, closed or an accepted abandon) and `no_sizing` are terminal with no
-    entry; `obstructed` (the spool write failed) and `held` (the run has an active `run.hold`; token and
+    entry; `obstructed` (the spool write failed, or the token record stalled: untouched) and `held` (the run has an active `run.hold`; token and
     wait record untouched) are retryable.
 
     A launcher child (a live escrow) is left untouched and spools nothing: its parked script holds in
@@ -2161,9 +2289,12 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     run_id = waiter["run_id"]
     if _run_held(repo_root, run_id):
         return REFIRE_HELD
+    held = _read_rec(repo_root, run_id)
+    if is_unreadable(held) or escrow_unknown(repo_root, run_id):
+        return REFIRE_OBSTRUCTED
     if escrowed(repo_root, run_id) is not None and not _stranded_minted(repo_root, run_id):
         return REFIRE_ESCROW
-    sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
+    sizing_rel = (held or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
         repo_root, run_id
     )
     minted = _never_fired_minted(repo_root, run_id)
@@ -2252,7 +2383,7 @@ def bind_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> bool:
     binding (`run.json`) decides when the run has one, else the newer `sizing_stamp` wins; the
     older never displaces it. True on a write."""
     path = _record_path(repo_root, run_id)
-    record = _read_rec(repo_root, run_id)
+    record = _settled_record(repo_root, run_id)
     if path is None or record is None or not _fresh(record):
         return False
     held = record.get("sizing_rel")
@@ -2284,7 +2415,7 @@ def bind_launcher(repo_root: Path, run_id: str, launcher_id: str) -> bool:
     Trap: only a fresh record whose `launcher_pid` is this process's launcher pid (`_own_launcher_pid`) and that
     names no launcher yet is bound; a record another live launcher holds keeps its identity."""
     path = _record_path(repo_root, run_id)
-    record = _read_rec(repo_root, run_id)
+    record = _settled_record(repo_root, run_id)
     if path is None or record is None or not _fresh(record) or not isinstance(launcher_id, str) or not launcher_id:
         return False
     if record.get("launcher_id") or record.get("launcher_pid") != _own_launcher_pid():

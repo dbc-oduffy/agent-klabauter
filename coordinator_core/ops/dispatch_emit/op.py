@@ -1008,6 +1008,17 @@ def _script_emitted_under_other_engine(held: dict, root: Path) -> bool:
     return bool(isinstance(prior, str) and prior and current and prior != current)
 
 
+def _readable_token(root: Path, run_id: str) -> dict:
+    """The run's live token record, {} when it has none; a `run-token-unreadable` refusal when its read stalls twice."""
+    from coordinator_core.ops.dispatch_emit import resume_gate, run_token
+
+    try:
+        with run_token._patient():
+            return run_token._read_rec(root, run_id) or {}
+    except run_token.TokenUnreadable as exc:
+        raise resume_gate.token_unreadable_refusal(exc) from exc
+
+
 def _resent_live_emit(
     params: dict, root: Path, sizing_rel: Optional[str], ask: object, gated: Optional[dict] = None
 ) -> Optional[dict]:
@@ -1031,7 +1042,7 @@ def _resent_live_emit(
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger, run_token
 
-    held = run_token._read_rec(root, holder) or {}
+    held = _readable_token(root, holder)
     # trap: the submit hook records the submission before the detached emit, so a mint with no script reads live;
     # a refire's script on disk is the halted attempt's.
     if holder == params.get("preminted_run_id") and (
@@ -1058,7 +1069,7 @@ def _resent_live_emit(
 
     from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
 
-    record = run_token._read_rec(root, holder) or {}
+    record = _readable_token(root, holder)
     script = record.get("script_path")
     path = None
     digest = None
@@ -1095,6 +1106,10 @@ def _resent_live_emit(
                 from coordinator_core.ops.dispatch_emit import resume_gate
 
                 raise resume_gate.run_in_flight_refusal(exc) from exc
+            except run_token.TokenUnreadable as exc:
+                from coordinator_core.ops.dispatch_emit import resume_gate
+
+                raise resume_gate.token_unreadable_refusal(exc) from exc
             except (OSError, ValueError):
                 pass
             else:
@@ -4339,6 +4354,8 @@ def _mint_research_run(params: dict, research_ctx: dict, sizing_rel: Optional[st
         )
     except run_token.RunInFlight as exc:
         raise resume_gate.run_in_flight_refusal(exc) from exc
+    except run_token.TokenUnreadable as exc:
+        raise resume_gate.token_unreadable_refusal(exc) from exc
     except (OSError, ValueError):
         pass
     stamp_run_stage(root, run_id, "minted", session_id=session)
@@ -5533,6 +5550,10 @@ def _dispatch_emit_body(
                 from coordinator_core.ops.dispatch_emit import resume_gate as _resume_gate
 
                 raise _resume_gate.run_in_flight_refusal(exc) from exc
+            except _run_token.TokenUnreadable as exc:
+                from coordinator_core.ops.dispatch_emit import resume_gate as _resume_gate
+
+                raise _resume_gate.token_unreadable_refusal(exc) from exc
             except (OSError, ValueError):
                 # No git dir to hold the record, or no repo-relative script to bind it to: the run
                 # hands its commit back to the EM.

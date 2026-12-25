@@ -134,7 +134,6 @@ STDOUT_EMITTER_FILES = (
     REPO_ROOT / "coordinator_core" / "bash_guards" / "dispatch.py",
     REPO_ROOT / "coordinator_core" / "write_guards" / "__main__.py",
     REPO_ROOT / "coordinator_core" / "hooks" / "block_unenumerated_agent_type.py",
-    REPO_ROOT / "coordinator_core" / "hooks" / "enforce_agent_model_pin.py",
 )
 
 

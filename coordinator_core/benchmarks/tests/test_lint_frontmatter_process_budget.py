@@ -7,7 +7,7 @@ a commit, and a validator and schema fingerprint that no longer matches.
 
 A sweep saves its store, so the primed store is restored before every sample.
 
-UNIT: process time and spawn count from `batched_process_time_ms`, never wall clock. THRESHOLD:
+UNIT: process time and spawn count from `single_invocation_tree_process_time`, never wall clock. THRESHOLD:
 500ms (DR-344) and procs_per_call < 3. STATISTIC: the median of the samples, not the min.
 """
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.benchmarks.process_time import batched_process_time_ms
+from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
 from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -219,7 +219,7 @@ def _measure(root: Path, scale: dict) -> dict:
         for _ in range(SAMPLES):
             restore(store_bytes)
             try:
-                sample = batched_process_time_ms(argv, k=1, env=env)
+                sample = single_invocation_tree_process_time(argv, env=env, stdout_path=os.devnull, stderr_path=os.devnull)
             except NotImplementedError as exc:
                 pytest.skip(f"process-time primitive unsupported here: {exc}")
             assert sample["rc"] == 1, f"{state}: sweep exited {sample['rc']}, expected 1: {sample!r}"
@@ -227,7 +227,7 @@ def _measure(root: Path, scale: dict) -> dict:
         restore(store_bytes)
         check = run()
         ms = round(statistics.median(s["process_time_ms"] for s in samples), 3)
-        procs = statistics.median(s["procs_per_call"] for s in samples)
+        procs = statistics.median(s["procs"] for s in samples)
         detail = (
             f"lint-frontmatter {state}: median tree process time {ms}ms, procs_per_call {procs} "
             f"(k=1, median of {SAMPLES}; fixture md "

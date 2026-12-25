@@ -211,6 +211,10 @@ async def _reap_sessions(repo_root: "Optional[str]", source: object = None) -> N
     if not _session_reap_due(repo_root):
         return
     try:
+        from coordinator_core.ops.records_off_switch import prune_held
+
+        if repo_root and prune_held(repo_root):
+            return
         from coordinator_core.ops.session.reap import _handler as _reap_handler
 
         common_dir = None

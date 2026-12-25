@@ -11,9 +11,7 @@ from coordinator_core import machine_profile as mp
 from coordinator_core.bash_guards import (
     _write_bump_sink_shapes as sinks,
     block_approval_sentinel_creation,
-    block_illegal_filename,
     guard_head_tail_rewrite,
-    guard_plumbing_and_loops,
 )
 from coordinator_core.bash_guards import _dialect
 from coordinator_core.guard_messages.testing import envelope_of
@@ -34,25 +32,6 @@ def _payload(tool, cmd, tmp_path):
 
 def _ctx(result):
     return (envelope_of(result) or {}).get("hookSpecificOutput", {}).get("additionalContext", "")
-
-
-@pytest.mark.parametrize("tool", TOOLS)
-def test_illegal_filename_fires(tool, tmp_path: Path) -> None:
-    cmd = "echo x > " + str(tmp_path / "bad?name.txt")
-    result = envelope_of(block_illegal_filename.check(_payload(tool, cmd, tmp_path)))
-    assert result is not None
-    # block-illegal-filename advises (ADVISORY_BY_RULING, b17ec35251; DR-475, 307ea22403), no rewrite.
-    assert "bad-name" in result["hookSpecificOutput"]["additionalContext"]
-
-
-@pytest.mark.parametrize("tool", TOOLS)
-def test_for_loop_advises_and_offers_no_python_to_powershell(tool, tmp_path: Path) -> None:
-    result = guard_plumbing_and_loops.check(
-        _payload(tool, "for f in *.txt; do echo $f; done", tmp_path)
-    )
-    assert "for-loop" in _ctx(result)
-    if tool == "PowerShell":
-        assert "python3" not in _ctx(result)
 
 
 def test_head_pipe_advises(tmp_path: Path) -> None:

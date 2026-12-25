@@ -110,7 +110,6 @@ def _line_counts(root: Path) -> dict:
         "coordinator_core/commenting/added.py",
         "coordinator_core/commenting/allow.py",
         "coordinator_core/commenting/authorship.py",
-        "coordinator_core/write_guards/nudge_executor_added_comment.py",
     ]
     out = {}
     for rel in rels:

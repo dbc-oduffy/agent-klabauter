@@ -144,27 +144,20 @@ class _Expected:
 
 EXPECTED: Dict[str, _Expected] = {
     "block-approval-sentinel-creation": _Expected(("Bash", "PowerShell")),
-    "block-illegal-filename": _Expected(("Bash", "PowerShell")),
     "block-reviewer-bash-outside-allowlist": _Expected(("Bash", "PowerShell")),
     "block-stash-destruction": _Expected(("Bash", "PowerShell")),
     "block-subagent-destructive-action": _Expected(("Bash", "PowerShell")),
-    "block-subagent-plan-body-bash-write": _Expected(("Bash", "PowerShell")),
-    "guard-post-executor-verification": _Expected(("Bash", "PowerShell")),
     "block-worktree-creation": _Expected(("Bash", "PowerShell")),
     "block-worktree-sentinel-creation": _Expected(("Bash", "PowerShell")),
     "check-raw-pid-liveness": _Expected(("Bash", "PowerShell")),
     "headless-claude-plugin-dir": _Expected(("Bash", "PowerShell")),
-    "piped-pytest-exit-advisory": _Expected(("Bash", "PowerShell")),
     "check-test-suite-invocation": _Expected(("Bash", "PowerShell")),
     "guard-uncapped-pytest-plugin": _Expected(("Bash", "PowerShell")),
     "guard-ue-automation-nullrhi": _Expected(("Bash", "PowerShell")),
     "rewrite-repo-root-search": _Expected(("Bash", "PowerShell")),
-    "grep-via-bash-guard": _Expected(("Bash", "PowerShell")),
     "inprocess-search": _Expected(("Bash", "PowerShell")),
-    "multiprobe-banner": _Expected(("Bash", "PowerShell")),
-    "plumbing-and-loops": _Expected(("Bash", "PowerShell")),
     "bump-foreign-repo-write": _Expected(("Bash", "PowerShell")),
-    "bump-outside-repo-write": _Expected(("Bash", "PowerShell")),
+    "guard-memory-store-cap": _Expected(("Bash", "PowerShell")),
     "no-verify": _Expected(("Bash", "PowerShell")),
     "destructive-rm": _Expected(("Bash", "PowerShell")),
     "destructive-git-orphan": _Expected(("Bash", "PowerShell")),
@@ -172,7 +165,6 @@ EXPECTED: Dict[str, _Expected] = {
     "blanket-git-add": _Expected(("Bash", "PowerShell")),
     "guard-doctrine-surface-bash-write": _Expected(("Bash", "PowerShell")),
     "guard-repo-setup-claude-home-refusal": _Expected(("Bash", "PowerShell")),
-    "guard-host-subagent-bash-spawn-shapes": _Expected(("Bash", "PowerShell")),
     "guard-subagent-heavy-ue-launch": _Expected(("Bash", "PowerShell")),
     "guard-heavy-command-admission": _Expected(("Bash", "PowerShell")),
     "guard-disk-fill": _Expected(("Bash", "PowerShell")),
@@ -181,7 +173,6 @@ EXPECTED: Dict[str, _Expected] = {
     # tool_name`/`resolve_segments_for_dialect` (per docs/reference/guard-
     # tool-name-membership.md § 3), never inferred from command text alone.
     "p4-verb-fence": _Expected(("Bash", "PowerShell")),
-    "block-topic-branch": _Expected(("Bash", "PowerShell")),
     "block-perforce-submit": _Expected(("Bash", "PowerShell")),
     "block-external-workspace-vcs-write": _Expected(("Bash", "PowerShell")),
     "block-push-pr-non-owned-remote": _Expected(("Bash", "PowerShell")),
@@ -196,17 +187,6 @@ EXPECTED: Dict[str, _Expected] = {
     "refuse-unrecordable-detached-spawn": _Expected(("Bash", "PowerShell")),
     "block-whole-filesystem-scan": _Expected(("Bash", "PowerShell")),
     "block-dev-repo-sentinel-removal": _Expected(("Bash", "PowerShell")),
-    "guard-host-subagent-bash-ban": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Bash-only by PM ruling recorded in the guard's own docstring. Its deny message names the PowerShell tool as the remedy for a confined agent, so registering it on PowerShell would deny the escape hatch its own message points at. The asymmetry with guard-repo-setup-claude-home-refusal is deliberate, not an inconsistency to tidy.",
-    ),
-    "powershell-via-bash-guard": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Guards PowerShell invoked VIA the Bash tool; the PowerShell tool "
-        "is not a surface it can meaningfully watch.",
-    ),
     "block-em-post-fire-product-write": _Expected(
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
@@ -222,31 +202,7 @@ EXPECTED: Dict[str, _Expected] = {
     "grep-via-bash-rewrite": _Expected(
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
-        "The rewrite's OUTPUT is a Bash-argv replacement (a python3 -c "
-        "os.walk/re one-liner spliced into a Bash argv slot) -- widening "
-        "would declare a dialect the rewrite cannot safely act on; the "
-        "dual-declaring sibling `grep-via-bash-guard` already covers "
-        "PowerShell at advisory band. See doc § 8a.",
-    ),
-    "cat-heredoc-write-advise": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Detects `cat > FILE <<'EOF' ... EOF` -- POSIX heredoc grammar; "
-        "PowerShell's here-string (@'...'@) is a different grammar this "
-        "detector does not parse.",
-    ),
-    "heredoc-repo-write-advise": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Same heredoc family as cat-heredoc-write-advise, scriptable-"
-        "interpreter sibling (python3 - <<'PY' ... PY) -- POSIX-only "
-        "grammar.",
-    ),
-    "trailing-background-ampersand": _Expected(
-        ("Bash",),
-        BASH_ONLY_BY_CONSTRUCTION,
-        "Detects a job-control trailing `&`; PowerShell's `&` is the call "
-        "operator. See doc § 8.",
+        "The replacement argv relies on Bash quoting and cannot be used in PowerShell.",
     ),
     "move-from-inside-cwd": _Expected(
         ("Bash", "PowerShell"),
@@ -292,12 +248,6 @@ EXPECTED: Dict[str, _Expected] = {
     # comparing the live registration against this table, which is exactly
     # the regrowth it exists to catch, fired against its own plan.
     "block-dev-repo-sentinel-removal-advisory": _Expected(
-        ("Bash", "PowerShell"),
-    ),
-    "stash-apply-verification-advisory": _Expected(
-        ("Bash", "PowerShell"),
-    ),
-    "block-home-root-bash-write": _Expected(
         ("Bash", "PowerShell"),
     ),
     "block-drive-root-new-dir-bash-write": _Expected(
@@ -522,9 +472,9 @@ def test_discovery_found_the_expected_scope():
     `block_drive_root_new_dir_bash_write`, and 46 -> 47 with
     `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`, and 46 -> 47 with `deny_subagent_engine_fire`, and 47 -> 48 with `block_doctrine_guard_lowering`, and 48 -> 52 with `guard_recursive_grep_repo_root`, `guard_self_clone_into_repo`, `guard_msys_ps_wait` and `guard_codex_exec_windows_sandbox`."""
     stems = _scoped_module_stems()
-    assert len(stems) == 53, sorted(stems)
+    assert len(stems) == 40, sorted(stems)
     assert "block_stash_destruction" in stems
-    assert "guard_powershell_via_bash" in stems
+    assert "block_subagent_commit" in stems
     assert "block_dev_repo_sentinel_removal" not in stems
 
 
@@ -551,7 +501,7 @@ def test_every_registered_guard_is_classified():
     `block-em-post-fire-product-write` and `block-em-halted-withheld-commit`; 78 -> 77 retiring
     `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`; 81 -> 85 with `guard-recursive-grep-repo-root`, `guard-self-clone-into-repo`, `guard-msys-ps-wait` and `guard-codex-exec-windows-sandbox`."""
     actual = _actual_matchers()
-    assert len(actual) == 84, sorted(actual)
+    assert len(actual) == 68, sorted(actual)
     assert set(actual) == set(EXPECTED)
 
 
@@ -592,7 +542,7 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
             bucket3 += 1
         else:
             raise AssertionError("%r has an unrecognised kind %r" % (guard_id, exp.kind))
-    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 84
+    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 68
     assert bucket3 == 2, (
         "expected 2 dual-declaring-but-Bash-detecting entries (`stale-write`, "
         "`stale-temp-index-base`; `stale-write` "
@@ -601,17 +551,6 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
         "(Finding 7), leaving the bucket empty until this arrival, "
         "found %d" % bucket3
     )
-
-
-def test_powershell_via_bash_kind_is_pinned_and_carries_no_remediation(
-) -> None:
-    entry = EXPECTED["powershell-via-bash-guard"]
-    assert entry.matchers == ("Bash",)
-    assert entry.kind == BASH_ONLY_BY_CONSTRUCTION
-    assert entry.reason is not None
-    forbidden = ("widen", "todo", "fixme", "should be converted", "not yet converted")
-    lowered = entry.reason.lower()
-    assert not any(word in lowered for word in forbidden), entry.reason
 
 
 def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
@@ -627,7 +566,7 @@ def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
     not_yet_converted = {
         gid for gid, exp in EXPECTED.items() if exp.kind == NOT_YET_CONVERTED
     }
-    assert len(by_construction) == 13
+    assert len(by_construction) == 8
     assert len(not_yet_converted) == 0
     assert by_construction.isdisjoint(not_yet_converted)
     assert set(held).isdisjoint(by_construction)
@@ -687,7 +626,7 @@ def test_narrowing_a_full_universe_guard_is_detected():
 
 def test_widening_a_held_guard_is_detected():
     actual = dict(_actual_matchers())
-    victim = "powershell-via-bash-guard"
+    victim = "guard-msys-ps-wait"
     assert actual[victim] == ("Bash",)
     actual[victim] = ("Bash", "PowerShell")
     failures = _compare(actual, EXPECTED)
@@ -709,9 +648,9 @@ def test_a_guard_removed_from_the_live_registration_is_detected():
     no matching live registration (e.g. a guard deleted or renamed without
     updating this mapping) must also fail, not silently pass."""
     actual = dict(_actual_matchers())
-    del actual["powershell-via-bash-guard"]
+    del actual["guard-msys-ps-wait"]
     failures = _compare(actual, EXPECTED)
-    assert any("powershell-via-bash-guard" in f for f in failures), failures
+    assert any("guard-msys-ps-wait" in f for f in failures), failures
 
 
 def test_narrowing_a_dual_declaring_bash_detecting_guard_is_also_detected():

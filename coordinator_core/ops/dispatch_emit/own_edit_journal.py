@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from coordinator_core.git import call_io_scope
 from coordinator_core.session import record_homes
 
 JOURNAL_FILE = "own-edits.jsonl"
@@ -113,7 +114,7 @@ def _repo_root_of(record_dir: Path) -> Optional[Path]:
 
 def _run_json(record_dir: Path) -> dict:
     try:
-        data = json.loads((record_dir / "run.json").read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(record_dir / "run.json"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -226,10 +227,10 @@ def _lineage_lines(record_dir) -> List[str]:
     lines: List[str] = []
     for rec in _lineage_dirs(record_dir):
         try:
-            raw = journal_path(rec).read_bytes()
+            raw = call_io_scope.record_text(journal_path(rec), errors="replace")
         except OSError:
             continue
-        own = [ln for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        own = [ln for ln in raw.splitlines() if ln.strip()]
         counts = Counter(own)
         skip = {ln: merged[ln] for ln in counts}
         for ln in own:

@@ -19,6 +19,7 @@ Negative-spec:
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -32,6 +33,8 @@ OP_BUDGET_S = 28.0
 BUSY_RETRY_S = 0.5
 HELD_SEND_CAP = 8
 _NO_BOX_HAD_IT = "forward_no_box_had_the_roll_call"
+ERROR_TEXT_MAX = 300
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _str(op: str, p: dict, key: str, *, required: bool = False) -> Optional[str]:
@@ -197,31 +200,64 @@ def _forward_reply(origin: str, p: dict, deadline: Optional[float] = None) -> tu
 
     The registry row naming the origin wins; with none (or none that can carry the call, or one dialling
     a raw member host) the verified Unimatrix membership supplies the row. No route at all yields
-    `forward_unknown_origin_box` (plus `:<detail>` when the membership could not be verified)."""
+    `forward_unknown_origin_box` (plus `:<detail>` when the membership could not be verified).
+
+    trap: a registry row outlives its box's settings home and login shell, and its failure says nothing about
+    the box. A registry row that got no answer is followed by one try over the membership route."""
     from coordinator_core.group_em import box_registry
     from coordinator_core.group_em.suite_grant import _dials_member_host
 
     names = origin_names(origin)
-    box = next(
-        (
-            b
-            for b in box_registry.read_boxes()
-            if any(
-                box_registry.same_box(b.get("box_id"), n)
-                or box_registry.same_box((b.get("transport") or {}).get("host"), n)
-                for n in names
-            )
-        ),
-        None,
-    )
-    if box is None or not _has_transport(box) or _dials_member_host(box):
+    box, skipped = _registry_row(names)
+    registered = box is not None and _has_transport(box) and not _dials_member_host(box)
+    if not registered:
         routed, detail = _member_route(names)
         if routed is not None:
             box = routed
         elif box is None:
             reason = "forward_unknown_origin_box" + (f":{detail}" if detail else "")
             return {"ok": False, "reason": reason}, None
-    return _send_reply(box, p, deadline), box
+    told = {"registry_rows_skipped": skipped} if skipped else {}
+    reply = {**_send_reply(box, p, deadline), **told}
+    if registered and _unanswered(reply) and (deadline is None or time.monotonic() + FORWARD_TIMEOUT_S <= deadline):
+        routed, _detail = _member_route(names)
+        if routed is not None:
+            second = _send_reply(routed, p, deadline)
+            if not _unanswered(second):
+                return {**second, **told}, routed
+    return reply, box
+
+
+def _registry_row(names: list) -> tuple:
+    """``(row, skipped ids)``: the registered row that carries one of `names` as id or ssh host. Of several, one the
+    verified member list names goes before one it does not; the ids passed over for that are returned."""
+    from coordinator_core.group_em import box_registry, member_box
+
+    rows = [
+        b
+        for b in box_registry.read_boxes()
+        if any(
+            box_registry.same_box(b.get("box_id"), n)
+            or box_registry.same_box((b.get("transport") or {}).get("host"), n)
+            for n in names
+        )
+    ]
+    if len(rows) < 2:
+        return (rows[0] if rows else None), []
+    listed = member_box.listed_ids()
+    at = next((i for i, b in enumerate(rows) if box_registry.fold_box_id(b["box_id"]) in listed), 0)
+    return rows[at], [b["box_id"] for b in rows[:at]]
+
+
+def _unanswered(reply: dict) -> bool:
+    """True when no box judged the reply: its reason is a local `forward_*` one."""
+    return reply.get("ok") is False and str(reply.get("reason") or "").startswith("forward_")
+
+
+def _error_text(res: dict) -> str:
+    """The far side's error text of a failed send, one line without terminal colours; '' when it gave none."""
+    text = _ANSI_RE.sub("", str(res.get("stderr") or ""))
+    return " ".join(text.split())[-ERROR_TEXT_MAX:]
 
 
 def _probe_minting_box(p: dict) -> Optional[tuple]:
@@ -276,7 +312,9 @@ def _send_reply(box: dict, p: dict, deadline: Optional[float] = None) -> dict:
         break
     if reason == "not_ssh_transport":
         return {"ok": False, "reason": "forward_unsupported_transport"}
-    return {"ok": False, "reason": f"forward_failed:{reason}"}
+    failed = {"ok": False, "reason": f"forward_failed:{reason}"}
+    error = _error_text(res)
+    return {**failed, "error_text": error} if error else failed
 
 
 def _held_origin(record: dict, session_key: str) -> Optional[str]:
@@ -293,7 +331,8 @@ def _held_origin(record: dict, session_key: str) -> Optional[str]:
 
 
 def _stored_here(
-    rc_id: str, session_key: str, p: dict, origin_box: Optional[str], reason: str, shown: Optional[str]
+    rc_id: str, session_key: str, p: dict, origin_box: Optional[str], reason: str, shown: Optional[str],
+    error: Optional[str] = None,
 ) -> dict:
     """Store the reply on this box only and say so: never `ok: true` for a reply the issuing box has not got.
 
@@ -320,9 +359,10 @@ def _stored_here(
         "late": stored.get("late"),
         "forward_reason": reason,
         "reason": reason,
+        **({"forward_error": error} if error else {}),
         "message": (
             f"Stored on this box only. The issuing box ({shown or origin_box or 'unknown'}) has not received it: "
-            f"{reason}. It is sent when a later reply reaches that box."
+            f"{reason}{f' ({error})' if error else ''}. It is sent when a later reply reaches that box."
         ),
     }
 
@@ -428,8 +468,9 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     A reply that could not reach the issuing box (`forward_unknown_origin_box[:<detail>]`,
     `forward_unsupported_transport`, `forward_failed:<reason>`, `forward_no_box_had_the_roll_call`) is
     stored on this box with `origin_box` kept and answers `{ok: false, stored_locally: true, result,
-    forward_reason, reason, message}`: it is held, not delivered. A repeat of a reply the issuing box
-    already has answers `{ok: true, result: "unchanged", forwarded_at}`.
+    forward_reason, reason, message, forward_error? (the far side's error text)}`: it is held, not delivered. A repeat of a reply the issuing box
+    already has answers `{ok: true, result: "unchanged", forwarded_at}`. `registry_rows_skipped` names rows for the
+    same host passed over because the member list does not name them; `groupem.box_retire` takes such a row away.
 
     `forwarded_by` (str) marks the issuing-side leg of a forward: the roll call must be one this box
     minted, else `unknown_roll_call` and nothing is stored; `session_key` must belong to a far
@@ -485,7 +526,9 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
                 delivered = _redeliver_held(box, origin_names(target), rc_id, session_key, phase_name, deadline)
                 return _with_held(forwarded, delivered)
             return forwarded
-        return _stored_here(rc_id, session_key, p, target, reason, target)
+        stored = _stored_here(rc_id, session_key, p, target, reason, target, forwarded.get("error_text"))
+        skipped = forwarded.get("registry_rows_skipped")
+        return {**stored, "registry_rows_skipped": skipped} if skipped else stored
     if origin is None:
         found = _probe_minting_box(p)
         if found is None:

@@ -488,6 +488,7 @@ static const char *door_path(const char *path) {
 }
 
 static int door_stat(const char *path, struct stat *st) { return stat(door_path(path), st); }
+static int door_lstat(const char *path, struct stat *st) { return lstat(door_path(path), st); }
 static int door_access(const char *path, int mode) { return access(door_path(path), mode); }
 static DIR *door_opendir(const char *path) { return opendir(door_path(path)); }
 static char *door_realpath(const char *path, char *out) { return realpath(door_path(path), out); }
@@ -1112,6 +1113,13 @@ static void door_timer_main(void) {
     pthread_mutex_unlock(&io->lock);
 }
 
+/* Returns only when `path` could not be started, which in serve is always: it must not replace the server. */
+static int door_execv(const char *path, char *const argv[]) {
+    if (!door_io()) return execv(path, argv);
+    errno = ENOTSUP;
+    return -1;
+}
+
 /* Returns only when `file` could not be started. In serve the program runs as a child in its own
  * process group, with the request's whole stdin, and its exit is the request's. */
 static int door_execvp(const char *file, char *const argv[]) {
@@ -1189,6 +1197,7 @@ static const door_host_t door_host = {door_core_getenv, door_core_path, NULL};
 #define setenv(name, value, overwrite) door_setenv(name, value, overwrite)
 #define getcwd(out, cap) door_getcwd(out, cap)
 #define stat(path, st) door_stat(path, st)
+#define lstat(path, st) door_lstat(path, st)
 #define access(path, mode) door_access(path, mode)
 #define opendir(path) door_opendir(path)
 #define realpath(path, out) door_realpath(path, out)
@@ -1221,6 +1230,7 @@ static const door_host_t door_host = {door_core_getenv, door_core_path, NULL};
 #define sigprocmask(how, set, old) door_sigprocmask(how, set, old)
 #define signal(sig, handler) door_signal(sig, handler)
 #define execvp(file, argv) door_execvp(file, argv)
+#define execv(path, argv) door_execv(path, argv)
 #define fork() door_fork()
 #define dup2(fd, to) door_dup2(fd, to)
 /* END door call wrappers */
@@ -3208,6 +3218,86 @@ static void door_restart_engine_async(const char *engine_root) {
     door_spawn_detached_python(engine_root, script, "--restart", 1);
 }
 
+/* The installed native program when `argv` under `name` is routed to it and it is on. */
+static int door_native_program(const char *name, int argc, const char *const *argv, const char *engine_root,
+                               char path[PATH_MAX]) {
+    char digest[65], home[PATH_MAX];
+    size_t len = 0;
+    if (DOOR_NATIVE_TARGET[0] == '\0' || !engine_root) return 0;
+    const char *setting = getenv("COORDINATOR_NATIVE");
+    if (setting && door_env_value_is_falsy(setting)) return 0;
+    if (snprintf(path, PATH_MAX, "%s/coordinator_core/native/" DOOR_NATIVE_TARGET "/routes.txt",
+                 engine_root) >= PATH_MAX) return 0;
+    char *routes = read_whole_file(path, &len, DOOR_NATIVE_ROUTES_MAX);
+    int takes = routes && door_native_takes(name, argc, argv, routes, digest);
+    free(routes);
+    if (!takes || !settings_home_path(home, sizeof home)) return 0;
+    if (snprintf(path, PATH_MAX, "%s/native/DISABLED", home) >= PATH_MAX || access(path, F_OK) == 0) return 0;
+    return snprintf(path, PATH_MAX, "%s/native/%s/engine", home, digest) < PATH_MAX;
+}
+
+/* 1 when the native program judged this hook call and its answer is on stdout. 0 changes nothing: cold Python
+ * is asked next, with its whole budget. */
+static int hook_native_leg(const char *engine_root, int verdict_only) {
+    static const char *const name[] = {DOOR_NATIVE_HOOK_COMMAND};
+    char path[PATH_MAX];
+    if (!door_native_answers_hook(g_hook_op, g_hook_payload, g_hook_payload_len) ||
+        !door_native_program(DOOR_NATIVE_HOOK_COMMAND, 1, name, engine_root, path) || access(path, X_OK) != 0) return 0;
+    int in_pipe[2], out_pipe[2];
+    if (pipe(in_pipe) != 0) return 0;
+    if (pipe(out_pipe) != 0) {
+        close(in_pipe[0]);
+        close(in_pipe[1]);
+        return 0;
+    }
+    if (verdict_only) setenv("COORDINATOR_GUARD_VERDICT_ONLY", "1", 1);
+    char *child[] = {path, (char *)DOOR_NATIVE_HOOK_COMMAND, (char *)"--stdin-hook", (char *)DOOR_NATIVE_HOOK_OP, NULL};
+    long long started = monotonic_ms();
+    pid_t pid = 0;
+    int rc = -1;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) == 0) {
+        posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+        posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
+        posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
+        door_wd_disarm();
+        rc = posix_spawnp(&pid, path, &actions, NULL, child, environ);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    if (rc == 0) write_all_fd(in_pipe[1], g_hook_payload, g_hook_payload_len);
+    close(in_pipe[1]);
+    buf_t answer;
+    int whole = 0, kept = buf_init(&answer, 4096);
+    while (rc == 0 && kept) {
+        char chunk[4096];
+        struct pollfd ready = {out_pipe[0], POLLIN, 0};
+        int left = remaining_ms(started, DOOR_NATIVE_HOOK_MS);
+        int state = left > 0 ? poll(&ready, 1, left) : 0;
+        if (state < 0 && errno == EINTR) continue;
+        if (state <= 0) break;
+        ssize_t got = read(out_pipe[0], chunk, sizeof chunk);
+        if (got < 0 && errno == EINTR) continue;
+        if (got == 0) whole = 1;
+        if (got <= 0) break;
+        kept = buf_append(&answer, chunk, (size_t)got);
+    }
+    close(out_pipe[0]);
+    int status = 0, judged = 0;
+    if (rc == 0) {
+        if (!whole) kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        judged = whole && kept && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+                 door_native_hook_judged(answer.data, answer.len);
+    }
+    if (judged && answer.len) write_all_fd(STDOUT_FILENO, answer.data, answer.len);
+    if (kept) free(answer.data);
+    if (!judged) door_log_fail_open("the native program did not judge this hook call; cold Python is asked");
+    return judged;
+}
+
 /* `budget_ms` bounds the cold child's run. `post_detail` is NULL on the
  * pre-delivery path; non-NULL marks the post-delivery re-verdict of a delivered
  * call: the child then runs in the guard chain's verdict-only mode
@@ -3232,6 +3322,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     if (g_door_advisory && !post_detail) g_submit_deny_off = 1;
     if (budget_ms > door_hook_read_deadline_ms()) budget_ms = door_hook_read_deadline_ms();
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
+    if (hook_native_leg(engine_root, post_detail != NULL)) return 0;
 
     char script_path[PATH_MAX];
     if (resolve_fallback_script(engine_root, script_path) != 0) {
@@ -4928,10 +5019,10 @@ static int wait_running(void *ctx, unsigned long pid) {
 #else
     char path[64], stat_line[512];
     snprintf(path, sizeof path, "/proc/%lu/stat", pid);
-    FILE *f = fopen(path, "r");
-    size_t got = f ? fread(stat_line, 1, sizeof stat_line - 1, f) : 0;
-    if (f) fclose(f);
-    stat_line[got] = '\0';
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t got = fd >= 0 ? read(fd, stat_line, sizeof stat_line - 1) : 0;
+    if (fd >= 0) close(fd);
+    stat_line[got > 0 ? got : 0] = '\0';
     const char *after_name = strrchr(stat_line, ')');
     return !(after_name && after_name[1] == ' ' && after_name[2] == 'Z');
 #endif
@@ -4970,6 +5061,24 @@ int main(int argc, char **argv) {
         }
     }
     return door_call_main(argc, argv);
+}
+
+/* Becomes the native engine when it takes this call: same process, no second start. Returns only when
+ * the Python engine is to answer. */
+static void door_try_native(int argc, char **argv, const char *engine_root) {
+    char path[PATH_MAX];
+    if (door_io() || g_door_hook_mode || g_door_advisory || !g_own_basename_ok ||
+        !door_native_program(door_entrypoint_basename(), argc, (const char *const *)argv, engine_root, path)) return;
+    /* trap: exec keeps the alarm and an ignored SIGPIPE; the native engine sets its own deadlines. */
+    door_wd_disarm();
+    signal(SIGPIPE, SIG_DFL);
+    execv(path, argv);
+    int why = errno;
+    signal(SIGPIPE, SIG_IGN);
+    door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
+    if (why != ENOENT) {
+        fprintf(stderr, "door: the native engine did not start (%s); the Python engine answers.\n", strerror(why));
+    }
 }
 
 /* One call, from its arguments to its exit code. */
@@ -5113,6 +5222,8 @@ static int door_call_main(int argc, char **argv) {
     if (!resolve_engine_root(&engine_root, &engine_root_len)) {
         return fall_through(argc, argv, NULL);
     }
+
+    door_try_native(argc, argv, engine_root);
 
     /* ---- 0a. THE STDIN-BOUND PARAMS ROUTE IS DECIDED HERE, PRE-DELIVERY
      * (door_core.h :: door_argv_declares_params_stdin -- the shared

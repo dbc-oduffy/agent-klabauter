@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.write_guards import block_drive_root_new_dir_write as guard
-from coordinator_core.write_guards import block_home_root_write
 from pathlib import Path
 
 
@@ -106,12 +105,11 @@ def test_group_em_cwd_is_denied(world, monkeypatch: pytest.MonkeyPatch) -> None:
         assert _reason(guard.check(payload))
 
 
-def test_home_new_first_component_denied_but_depth_one_left_to_home_pair(world) -> None:
+def test_home_new_first_component_denied_but_top_level_file_out_of_scope(world) -> None:
     _, home = world
     assert guard.check(_payload(home / "newdir" / "f.txt")) is not None
     target = home / "fo.txt"
     assert guard.check(_payload(target)) is None
-    assert block_home_root_write.check(_payload(target)) is not None
 
 
 def test_malformed_payload_allows(world) -> None:

@@ -262,8 +262,8 @@ cannot be trusted as an anchor) and the write's TARGET resolved git-dir (via
     leaving every unregistered checkout writable.
   - Session anchor DOES have a git repo: a target resolving to the SAME
     git-dir (resolved + case-folded, both operands -- see "PATH COMPARISON"
-    below) never bumps. A target resolving to NO git-dir, or to a
-    DIFFERENT one, bumps.
+    below) never bumps. Only a foreign repository on author mode reaches
+    the cross-repo level policy. A target without a repo is silent.
 
 UNRESOLVED IS NOT THE SAME FACT AS REPO-LESS (bug `2026-08-15-anchor-
 resolution-misfire`, verified live in-session). `own_gitdir is None` used to
@@ -402,19 +402,6 @@ and to `_write_bump_marker.py`'s own "MARKER SCOPE" section. See "TWO UNLOCK
 MARKERS, ONE SCOPE" above for why the parent plan's AC6 does not forbid
 this and for the live-marker migration story.
 
-The one case with no target git-dir to site a marker in is a write landing
-in no repo at all (`target_gitdir is None`, reachable only when the session
-DOES own a repo -- the both-`None` shape never bumps); there this module
-falls back to the SESSION's own resolved git-dir. That is the same
-structural no-op the Bash leg's OUTSIDE_ANY_REPO class has: there is no
-target gitdir to narrow into, and the alternative (never being clearable in
-that shape) would leave the bump permanently un-passable -- a fail-open
-choice, not a hardening one. Note this fallback is the exact INVERSE of the
-one that stood here before the narrowing, which fell back to the target when
-the SESSION owned no repo; both shapes are still covered, and the
-`own_gitdir is None and target_gitdir is not None` case resolves to the
-target's git-dir under either rule, so that branch's behaviour is unchanged.
-
 Marker siting is deliberately NOT keyed on `destination_class` -- a PUBLISH
 mirror is a real repo with a real git-dir, so it narrows on the same rule as
 a FOREIGN one, matching how the Bash leg's `marker_probe = probe_dir`
@@ -432,26 +419,12 @@ is the closest still-live, still-named primitive, reusing
 `subagent_sandbox.provision_report._sanitize_segment` for the session-id
 path segment rather than re-deriving a sanitizer.
 
-OBSERVABILITY (AC18) -- `record_applicability_event` is called exactly once,
-immediately before this module returns a firing advisory envelope (never on
-an allow path, and never before the marker check -- a cleared bump must not
-be logged as having fired). Best-effort per C2's own contract; a failed
-append never alters this module's ALLOW/advise decision.
-
-OUT-OF-REPO WRITE BLOCK. Every sanctioned out-of-repo destination (temp,
-lessons-outbox, memory store, claude home, settings home, session share dir,
-declared run output root) is decided by `_out_of_repo_allowlist.
-sanctioned_destination`, not inline (the `_target_is_*` helpers the sections
-above name were lifted there; their rationale stands); the run-output-root entry keeps its
-publish-destination exception here. Under `machine_profile.
-out_of_repo_write_blocked()` no marker clears the deny, the unwritable-marker
-allow does not apply, and the deny text is `render_out_of_repo_refusal` (an
-in-repo alternative, no marker/grant/level verb). The anchor, gitdir and
-stand-down fail-opens above are unchanged.
+The allowlist handles sanctioned destinations before marker lookup.
+Only cross-repo messages record an applicability event.
 
 FAIL-OPEN, UNCONDITIONALLY. `check()` is wrapped in a single try/except that
 returns `None` on ANY unexpected exception, matching this package's other
-advisory guards (`nudge_windows_subprocess_popup.py`). Every helper below
+guards. Every helper below
 this point already degrades to `None`/`False`/`""` on its own failure paths
 (same contract as C2/C3's own modules) -- the outer wrapper is defense in
 depth, not the primary fail-open mechanism.
@@ -532,7 +505,6 @@ from coordinator_core.bash_guards._write_bump_applicability import (
 )
 from coordinator_core.bash_guards._write_bump_marker import (
     effective_session_id,
-    marker_gitdir_is_writable,
     marker_present,
     path_has_git_ancestor,
     resolve_gitdir,
@@ -550,7 +522,6 @@ from coordinator_core.bash_guards._write_bump_message import (
     DESTINATION_PUBLISH,
     SURFACE_TOOL,
     render_bump_message,
-    render_out_of_repo_refusal,
     resolve_agent_class,
 )
 from coordinator_core.machine_profile import out_of_repo_write_blocked
@@ -824,18 +795,14 @@ def _verdict_bumps(
 
 
 def _marker_locations(
-    own_gitdir: Optional[Path], target_gitdir: Optional[Path]
-) -> Tuple[Optional[Path], Optional[Path]]:
+    own_gitdir: Optional[Path], target_gitdir: Path
+) -> Tuple[Path, Optional[Path]]:
     """Split the marker's ADVERTISED location from the grandfathered
     read-only one -- see module docstring, "MARKER LOCATION" and "LIVE
     MARKERS ARE NOT INVALIDATED".
 
     Returns `(marker_gitdir, legacy_marker_gitdir)`:
-      - `marker_gitdir` is the target's own git-dir whenever the target
-        resolves to a repo (per-(session, target) scope, Bash-leg parity),
-        else the session anchor's. This is the ONLY location `clear_line`/
-        the deny message ever names, and the only one a writability check
-        is taken against.
+      - marker_gitdir is the target git-dir advertised in the message.
       - `legacy_marker_gitdir` is the pre-2026-08-10 session-anchor
         location, returned ONLY when the narrowing actually moved the
         marker (both git-dirs resolved and distinct) -- `None` otherwise,
@@ -856,8 +823,6 @@ def _marker_locations(
     Total and non-raising: `_same_gitdir` already returns `False` for any
     `None` operand or unresolvable path.
     """
-    if target_gitdir is None:
-        return own_gitdir, None
     if own_gitdir is None or _same_gitdir(own_gitdir, target_gitdir):
         return target_gitdir, None
     return target_gitdir, own_gitdir
@@ -950,26 +915,15 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         ):
             return None
 
-        # Marker location -- the TARGET's own gitdir when the target
-        # resolves to a repo, else the session's (see module docstring,
-        # "MARKER LOCATION"). `legacy_marker_gitdir` is the pre-narrowing
-        # location, honoured on the read path only so a marker a live
-        # session already holds keeps clearing (see "LIVE MARKERS ARE NOT
-        # INVALIDATED"); it is never advertised and never printed.
-        marker_gitdir, legacy_marker_gitdir = _marker_locations(
-            own_gitdir, target_gitdir
-        )
-
-        # Cross-repo shape: the target sits in a git repo other than the
-        # session's. Only this shape, on author mode, from a session neither
-        # launched in nor now in a G-EM / general-work root, denies; every other bump shape advises.
-        cross_repo_shape = target_gitdir is not None
         denies = (
-            cross_repo_shape
+            target_gitdir is not None
             and blocked
             and not (_cwd_is_exempt_session(payload_cwd) or _cwd_is_exempt_session(anchor))
         )
+        if not denies:
+            return None
 
+        marker_gitdir, legacy_marker_gitdir = _marker_locations(own_gitdir, target_gitdir)
         raw_agent_id = payload.get("agent_id") or ""
         canonical_agent_id, _agent_type, _subagent_type = resolve_effective_types(
             payload, own_git_root
@@ -984,7 +938,6 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         # or pre-cleared marker must not open the published mirror to it.
         subagent_at_publish = (
             agent_class == AGENT_CLASS_SUBAGENT
-            and target_gitdir is not None
             and target_is_publish_destination(
                 _resolve_git_root(target_dir) if target_dir is not None else file_path
             )
@@ -992,12 +945,11 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         workspace_key = external_workspace_containing(target_dir or file_path)
         if (
             effective_sid
-            and (denies or not blocked)
             and not subagent_at_publish
             and workspace_key is None
             and (
-                marker_present(marker_gitdir, effective_sid, cross_repo=denies)
-                or marker_present(legacy_marker_gitdir, effective_sid, cross_repo=denies)
+                marker_present(marker_gitdir, effective_sid, cross_repo=True)
+                or marker_present(legacy_marker_gitdir, effective_sid, cross_repo=True)
             )
         ):
             return None
@@ -1013,22 +965,9 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if agent_class == AGENT_CLASS_SUBAGENT:
             sandbox_root = _resolve_sandbox_root(own_git_root or target_repo, session_id)
 
-        if not (blocked and cross_repo_shape) and (
-            marker_gitdir is None or not marker_gitdir_is_writable(marker_gitdir)
-        ):
-            # Nothing to compose a clear line against, OR the marker
-            # location exists but is not writable/readable (STAFF-ENG
-            # F0/AC5, mirrored from `bump_foreign_repo_write.
-            # _evaluate_foreign_repo_candidate`) -- fail open (allow) in
-            # BOTH cases rather than advertise a `touch` that can never
-            # succeed. Under the pre-hard-deny `advisory` CLASS this was an
-            # unsatisfiable suggestion; under `hard-deny` it would be an
-            # unclearable wall.
-            return None
-
         destination_class = DESTINATION_FOREIGN
         destination_owner = ""
-        if target_gitdir is not None and target_is_publish_destination(target_repo):
+        if target_is_publish_destination(target_repo):
             destination_class = DESTINATION_PUBLISH
             destination_owner = publish_destination_owner(target_repo)
         if workspace_key is not None:
@@ -1036,38 +975,28 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             destination_owner = workspace_key
 
         raw_target = file_path if file_path != target_repo else ""
-        if blocked and not denies:
-            message = render_out_of_repo_refusal(
-                target_repo,
-                session_repo,
-                agent_class=agent_class,
-                sandbox_root=sandbox_root,
-                target_in_repo=target_gitdir is not None,
-                raw_target=raw_target,
+        message = render_bump_message(
+            agent_class=agent_class,
+            target_repo=target_repo,
+            session_repo=session_repo,
+            gitdir=marker_gitdir,
+            session_id=effective_sid or session_id,
+            sandbox_root=sandbox_root,
+            destination_class=destination_class,
+            destination_owner=destination_owner,
+            raw_target=raw_target,
+            surface=SURFACE_TOOL,
+        )
+        try:
+            from coordinator_core.ops.sibling_repo_provision_contract import (
+                ROUTE_REMEDY,
+                remedy_applies,
             )
-        else:
-            message = render_bump_message(
-                agent_class=agent_class,
-                target_repo=target_repo,
-                session_repo=session_repo,
-                gitdir=marker_gitdir,
-                session_id=effective_sid or session_id,
-                sandbox_root=sandbox_root,
-                destination_class=destination_class,
-                destination_owner=destination_owner,
-                raw_target=raw_target,
-                surface=SURFACE_TOOL,
-            )
-            try:
-                from coordinator_core.ops.sibling_repo_provision_contract import (
-                    ROUTE_REMEDY,
-                    remedy_applies,
-                )
 
-                if remedy_applies(file_path, session_repo):
-                    message = message.rstrip("\n") + "\n" + ROUTE_REMEDY
-            except (ImportError, OSError):
-                pass
+            if remedy_applies(file_path, session_repo):
+                message = message.rstrip("\n") + "\n" + ROUTE_REMEDY
+        except (ImportError, OSError):
+            pass
 
         record_applicability_event(
             session_id,
@@ -1098,7 +1027,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return None
 
         return apply_cross_repo_level(
-            "bump-out-of-repo-tool-write" if denies else "bump-outside-repo-write",
+            "bump-out-of-repo-tool-write",
             {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",

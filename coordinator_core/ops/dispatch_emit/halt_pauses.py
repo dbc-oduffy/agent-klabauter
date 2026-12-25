@@ -1006,7 +1006,7 @@ def resume_paused(params: dict, root) -> dict:
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
-    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as ledger, run_token
 
     try:
         takeover = ledger.route_takeover_available(base, run_id)
@@ -1014,7 +1014,11 @@ def resume_paused(params: dict, root) -> dict:
         return _err(f"{RESUME_PAUSED_OP}: {exc}")
     resumer = _record_resumer_as_driver(base, run_id, params.get("session_id"))
     fire_args = {"repoRoot": base.as_posix()}
-    token = _carried_token(base, run_id, sizing, resumer)
+    try:
+        token = _carried_token(base, run_id, sizing, resumer)
+    except run_token.TokenUnreadable as exc:
+        _restore_record_files(record_dir(base, run_id), files_before)
+        return _err(f"{RESUME_PAUSED_OP}: run {run_id}: {exc}")
     if not token:
         _restore_record_files(record_dir(base, run_id), files_before)
         return _err(
@@ -1247,7 +1251,8 @@ def _native_resume_fields(script_path: str, fire_args: dict, run_id: str) -> dic
 
 def _carried_token(base: Path, run_id: str, sizing_rel: str, resumer: str = "") -> Optional[str]:
     """The run's live escrowed token, else one minted (carrying the prior record's digests) and escrowed;
-    None when no token can be written, which leaves the resumed run to refuse its commit stage.
+    None when no token can be written, which leaves the resumed run to refuse its commit stage. Raises
+    `run_token.TokenUnreadable`, nothing changed, when the token record stalls.
 
     Trap: the composed script reads its token only from `args.runToken`, so the caller must launch it with
     the returned `fire_args`; the escrow alone never reaches it. An escrow whose live record names a session
@@ -1255,7 +1260,8 @@ def _carried_token(base: Path, run_id: str, sizing_rel: str, resumer: str = "") 
     from coordinator_core.ops.dispatch_emit import run_token
 
     script_rel = (record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(base).as_posix()
-    live = run_token._read_rec(base, run_id) or {}
+    with run_token._patient():
+        live = run_token._read_rec(base, run_id) or {}
     bound = live.get("session_id")
     if resumer and isinstance(bound, str) and bound and bound != resumer:
         run_token._unlink_both(base, run_id, escrow=True)

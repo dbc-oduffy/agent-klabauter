@@ -142,6 +142,13 @@ def test_forwarding_set_is_exactly_the_named_entries():
         "ANTIGRAVITY_APP_DATA_DIR",
         "GROK_HOME",
         "CODEX_HOME",
+        "VIBE_SESSION_ID",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_DATE",
     ]
 
 
@@ -174,6 +181,19 @@ def test_warm_server_spawned_with_codex_env_does_not_stamp_a_caller_lacking_it(m
         p = detect_agent_provenance(os.environ)
         assert p is not None and p.vendor == "codex" and p.session == "caller-thread"
     assert os.environ["CODEX_THREAD_ID"] == "spawner-thread"
+
+
+def test_a_commit_is_never_the_server_spawners(monkeypatch):
+    import os
+
+    from coordinator_core.warm.entry_seam import _environ_identity_borrow
+
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "spawner")
+    with _environ_identity_borrow({}, True, None):
+        assert "GIT_AUTHOR_NAME" not in os.environ
+    with _environ_identity_borrow({"GIT_AUTHOR_NAME": "caller"}, True, None):
+        assert os.environ["GIT_AUTHOR_NAME"] == "caller"
+    assert os.environ["GIT_AUTHOR_NAME"] == "spawner"
 
 
 def test_c7_widened_machine_constant_names_are_borrow_mode():
@@ -225,6 +245,13 @@ def test_per_caller_facts_are_exactly_the_caller_mode_entries():
         "ANTIGRAVITY_APP_DATA_DIR",
         "GROK_HOME",
         "CODEX_HOME",
+        "VIBE_SESSION_ID",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_DATE",
     ]
 
 

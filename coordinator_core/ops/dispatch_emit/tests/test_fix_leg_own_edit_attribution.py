@@ -64,18 +64,19 @@ def live(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo
 
 
-def _hook(root: Path, agent: str, tool: str, tool_input: dict, session: str = SESSION) -> None:
-    """One subagent tool call as the hooks see it: PreToolUse journal, then PostToolUse print."""
+def _hook(root: Path, agent: str, tool: str, tool_input: dict, session: str = SESSION, data: bytes | None = None) -> None:
+    """One subagent tool call as the hooks see it: PreToolUse journal, the tool's own write of `data`, PostToolUse print."""
     payload = {"tool_name": tool, "tool_input": tool_input, "session_id": session, "agent_id": agent, "cwd": str(root)}
     record_run_own_edit.check(payload)
+    if data is not None:
+        Path(tool_input["file_path"]).write_bytes(data)
     run_write_prints.record_write(
         root, session, agent, tool_input["file_path"], tool_input if tool == "Edit" else None
     )
 
 
 def _executor_writes(root: Path, text: bytes) -> None:
-    (root / SHARED).write_bytes(text)
-    _hook(root, EXECUTOR, "Write", {"file_path": str(root / SHARED), "content": text.decode("utf-8")})
+    _hook(root, EXECUTOR, "Write", {"file_path": str(root / SHARED), "content": text.decode("utf-8")}, data=text)
 
 
 def _fix_leg_edits(root: Path, old: str, new: str, session: str = SESSION) -> None:

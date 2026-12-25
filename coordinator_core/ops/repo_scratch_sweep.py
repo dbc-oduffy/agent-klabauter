@@ -21,7 +21,7 @@ Negative spec:
       its own lstat mtime is aged. A young link is counted under ``skipped.link``.
     - The only process spawned is the deletion journal's one ``git grep``, on a run
       that deletes something. One scandir walk per entry, stopping at the first
-      mtime inside the threshold. Directory mtimes are ignored when the tree holds
+      mtime inside the threshold, and a second for an entry about to go. Directory mtimes are ignored when the tree holds
       any non-directory entry: deleting children bumps the parent's mtime, which
       would make a half-swept tree look young to the next cycle.
     - Windows liveness probe: rename the aged entry to a sibling tombstone and back;
@@ -31,6 +31,8 @@ Negative spec:
     - Every unlink/rmdir counts against the batch; the call stops at the cap.
     - ``scratch/codex-home`` and ``scratch/codex-tmp`` are kept (counted under
       ``skipped.held``) while a Codex worker runs in the repo.
+    - An entry with a git repository inside is ``skipped.held`` without asking git;
+      ``repo_byproduct_prune`` and ``fleet.scratch_hygiene`` remove a clean, pushed one.
 
 A real run records each entry through ``DeletionJournal`` before its first removal
 and merges ``named_inputs``, ``tracked_deleted`` and ``log_unwritable`` into the result.
@@ -47,6 +49,7 @@ from typing import Dict, List, Optional, Tuple
 
 from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch_in_use
 from coordinator_core.ops.records_off_switch import prune_held
+from coordinator_core.ops.unique_git_work import holds_repository
 from coordinator_core.session import record_homes
 
 DEFAULT_MAX_AGE_DAYS = 7
@@ -285,6 +288,9 @@ def sweep_repo_scratch(
             skipped["held"] += 1
             continue
         files, dirs = walked
+        if dirs and holds_repository(path, lambda: False):
+            skipped["held"] += 1
+            continue
         if not dry_run:
             held, tomb = _held_probe(path)
             if tomb:

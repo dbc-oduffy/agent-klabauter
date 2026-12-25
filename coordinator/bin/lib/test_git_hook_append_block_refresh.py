@@ -255,14 +255,17 @@ def test_block_extent_matches_markers_only_on_their_own_line() -> None:
 # hashing it would make this pass only on the box that last updated the constant.
 
 _EXPECTED_APPEND_BLOCK_CHECKSUM = (
-    "bac6921d8bf6001919e1caa69760efd045af72ea80f7e78b54e0f10572643697"
+    "7510c6049746ba99ce5ad724f57d2697605472ebc0d81744f6bd21eb8887a5fd"
 )
 
 
 def _normalize_baked_py(body: str) -> str:
     import re
 
-    return re.sub(r'^(_PY=")[^"]*(")$', r"\1<BAKED-INTERPRETER>\2", body, flags=re.M)
+    # The publish-rewritten names go too, so one checksum holds on every mirror.
+    body = re.sub(r'^(_PY=")[^"]*(")$', r"\1<BAKED-INTERPRETER>\2", body, flags=re.M)
+    body = re.sub(r"(?<=machine-local )repos\.[a-z_]+", "repos.<ENGINE-REPO>", body)
+    return re.sub(r"(?<=/)\.[a-z]+(?:-[a-z]+)*-root\b", ".<ROOT-POINTER>", body)
 
 
 def test_stamp_bump_is_required_for_append_block_shape_changes(monkeypatch: pytest.MonkeyPatch) -> None:

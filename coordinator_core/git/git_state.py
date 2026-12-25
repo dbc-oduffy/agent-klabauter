@@ -1,75 +1,32 @@
-"""coordinator_core.git.git_state -- an in-process reader for the pieces of
-git state a commit-path caller actually needs (staged index, HEAD sha, HEAD
-tree blobs). `head_blobs` routes through `read_tree_spine`'s in-process
-tree-spine walk rather than spawning `git ls-tree` -- see that function's
-own call site in `head_blobs` for the mode-admission rule a caller needs
-(gitlink `160000` is a blob-equivalent leaf, not a directory to descend
-into).
+"""coordinator_core.git.git_state -- an in-process reader for the pieces of git state a commit-path caller needs
+(staged index, HEAD sha, HEAD tree blobs). It parses `.git/index` (v2/v3/v4) and `.git/HEAD` itself: plain file
+reads, no spawn.
 
-This module hand-parses `.git/index` (v2/v3/v4) and `.git/HEAD` directly: plain file reads, no spawn.
+Path resolution routes through `coordinator_core.git.git_dir`, never a hand-joined `<repo_root>/.git/...`: `index`
+and `HEAD` are WORKTREE-PRIVATE (`resolve_git_dir`), `refs/heads/*` and `packed-refs` live in the SHARED common dir
+(`resolve_git_common_dir`). The wrong one works on a plain clone and mis-resolves silently in a linked worktree.
 
-MANDATORY REUSE, BLOCKING:
-    - Path resolution routes through `coordinator_core.git.git_dir`, never a
-      hand-joined `<repo_root>/.git/...`. `index` and `HEAD` are
-      WORKTREE-PRIVATE (`resolve_git_dir`); `refs/heads/*` (loose) and
-      `packed-refs` both live in the SHARED common dir
-      (`resolve_git_common_dir`) -- using the private dir for either lookup
-      works on a plain clone (private == common there) and mis-resolves
-      silently only in a linked worktree.
-
-THE WORKTREE HASH DOES NOT WORK, FOR RAW BYTES -- measured, not suspected.
-This module never hashes on-disk bytes AS-IS and compares the result to a
-git OID (`core.autocrlf`/`core.filemode`/smudge filters make that NAIVE
-comparison wrong for a meaningful fraction of paths on this repo -- 326 of
-400 clean tracked files MISMATCH here under `core.autocrlf=true`). No
-`worktree_blob()` is provided in THIS module, deliberately: a caller here
-needing a worktree-vs-git answer keeps its spawn.
-
-SATISFIED, NOT LIFTED, ELSEWHERE: what is forbidden is hashing RAW worktree
-bytes. `coordinator_core.git.content_hash.content_matches_index_sha` hashes
-NORMALIZED bytes -- git's own `core.autocrlf=true`, default-attribute
-checkin-side transform, reproduced in process and verified byte-identical
-against real `git hash-object` over 14 shapes -- which is a different
-operation with a different correctness argument, and it DECLINES (returns
-`None`, caller keeps its spawn) for every path outside the exact
-precondition set that verification covers (`autocrlf` not resolved to
-exactly `true`, any repo-local `text`/`-text`/`eol=` attribute pin, any
-`filter=` clean pipeline, or a read failure).
-`coordinator_core/git/divergence.py :: diverging_paths` is the one
-consumer, settling only its stat-mismatch "candidate" paths this way and
-falling back to the spawn for every DECLINE. Do not re-open the RAW-bytes
-question this section still forbids, and do not add a stat-based worktree
-comparison to THIS module -- the normalize-then-hash path lives in
-`content_hash.py`, not here, and stays scoped to the one caller above.
+THE WORKTREE HASH DOES NOT WORK, FOR RAW BYTES. Never hash on-disk bytes as they are and compare with a git OID:
+`core.autocrlf`, `core.filemode` and smudge filters make that wrong (326 of 400 clean tracked files mismatched under
+`core.autocrlf=true`). This module offers no `worktree_blob()` and no stat-based worktree comparison; a caller that
+needs a worktree-vs-git answer keeps its spawn. `coordinator_core.git.content_hash.content_matches_index_sha` hashes
+NORMALIZED bytes instead and declines every case outside its verified preconditions; its one consumer is
+`divergence.py :: diverging_paths`.
 
 Negative-spec:
-    - NO process-lifetime cache, NO memoisation keyed on repo root. A caller
-      needing a second observation (a compare-and-swap, e.g.
-      `_agree_branch_cas_refusal`) takes its pre-state as a value parameter
-      and calls this module fresh for the current side; a process-lifetime
-      cache here would collapse that CAS into a single stale look with the
-      guard still reading green. `read_index` therefore stats the index
-      file FRESH on every call BY DEFAULT (see `IndexSnapshot.stat_identity`).
-    - The ONE exception: `index_read_cache_scope()` opens a cache scoped to
-      a single call's lifetime (a `contextvars.ContextVar`), for callers
-      that read the SAME on-disk index multiple times within one op. Every
-      hit is validated against the index file's stat identity, so a write
-      inside the scope is observed. A scope that opens empty is seeded from
-      `_INDEX_PROCESS_LRU`, a bounded process-lifetime store keyed by the
-      full stat identity, so an unchanged index is not reparsed across ops. A caller that needs the CAS
-      re-observation passes
-      `read_index(repo, fresh=True)`, which always stats+parses regardless
-      of an open scope and never populates it --
-      `_agree_branch_cas_refusal` is the one production caller that does
-      this, by design.
-    - Does NOT return `{}` on any parse failure. Signature mismatch,
-      unsupported version, a split index, or any unmerged (`stage > 0`)
-      entry all RAISE `IndexParseError` -- an empty dict reads as "nothing
-      is staged", the worst possible wrong answer for every caller here.
-    - The SECOND per-call exception: `head_sha` memoises under
-      `call_io_scope.HEAD_NAMESPACE` while a `call_io_scope()` is open (ref
-      writers invalidate it); `head_sha(repo, fresh=True)` bypasses it, same
-      contract as `read_index(fresh=True)`.
+    - NO process-lifetime cache, NO memoisation keyed on repo root. A caller needing a second observation (a
+      compare-and-swap, e.g. `_agree_branch_cas_refusal`) takes its pre-state as a value parameter and reads the
+      current side fresh; a cache would collapse that CAS into one stale look with the guard still green.
+      `read_index` stats the index file FRESH on every call by default (see `IndexSnapshot.stat_identity`).
+    - Exception: `index_read_cache_scope()` opens a cache scoped to a single call's lifetime (a
+      `contextvars.ContextVar`). Every hit is validated against the index file's stat identity, so a write inside
+      the scope is observed. A scope that opens empty is seeded from `_INDEX_PROCESS_LRU`, a bounded
+      process-lifetime store keyed by the full stat identity. `read_index(repo, fresh=True)` always stats and
+      parses and never populates the scope.
+    - Exception: `head_sha` memoises under `call_io_scope.HEAD_NAMESPACE` while a `call_io_scope()` is open (ref
+      writers invalidate it); `head_sha(repo, fresh=True)` bypasses it.
+    - Does NOT return `{}` on any parse failure. Signature mismatch, unsupported version, a split index, or any
+      unmerged (`stage > 0`) entry all RAISE `IndexParseError`: an empty dict reads as "nothing is staged".
 """
 
 from __future__ import annotations
@@ -829,37 +786,15 @@ def digest_ref_tips(head: Optional[str], loose: Dict[str, str], packed: Dict[str
 
 
 def source_sha_suffix(repo: Union[str, Path]) -> str:
-    """The mirror-currency stamp every percolate commit subject carries:
-    `" [source-head <sha12>]"` for `repo`'s HEAD, or `""` when HEAD does
-    not resolve.
+    """The mirror-currency stamp every percolate commit subject carries: `" [source-head <sha12>]"` for `repo`'s
+    HEAD, or `""` when HEAD does not resolve. Never raises, no spawn.
 
-    THE STAMP NAMES HEAD; IT DOES NOT NAME THE PUBLISHED BYTES. publish.py
-    materializes every row from the round-pinned committed ref
-    (`_round_pin_source_sha` -> `_git_materialize_ref`), not the worktree.
+    trap: the stamp names the source's HEAD at publish time, not the published bytes: publish.py materializes from
+    the round-pinned ref. So `merge-base --is-ancestor <fix> <stamp>` tells whether the fix was in the source's
+    history, not whether it was published. Do not shorten `-head` to `[source <sha>]`, which reads as provenance.
 
-    THE SPELLING IS THE FIX AND IS LOAD-BEARING. Do NOT shorten `-head` to
-    `[source <sha>]`: that spelling reads as a claim about provenance of the
-    bytes, which this stamp cannot make. What it asserts is exactly what it
-    can know -- the source repo's HEAD at publish time.
-
-    With the sha in the subject, `git -C <mirror> log -1` names the source commit the round ran from.
-
-    IT DOES NOT ESTABLISH THAT A GIVEN FIX IS IN THE PUBLISHED BYTES. A
-    `git -C <source> merge-base --is-ancestor <fix> <stamp>` query answers
-    only whether the fix was in the SOURCE's history at publish time, which
-    is a different question from whether the published bytes contain it --
-    see the block above. Do not claim it answers that question exactly.
-
-    Lives here, beside `head_sha`, rather than in any one publish CLI: all
-    three legs that write mirror history (`publish.py`, `percolate-round.py`,
-    `percolate-mirror.py`) must emit a byte-identical stamp, because a signal
-    present on only SOME publish commits is worse than none -- a consumer
-    reading an unstamped commit cannot tell "old publisher" from "this leg
-    never stamps". Two of those legs are spawned standalone and share no
-    module import path with each other, so the only reach point common to all
-    three is the engine they each already bootstrap.
-
-    Degrades to `""` on an unresolvable HEAD, never raising. Zero-spawn.
+    It lives here because all three legs that write mirror history (`publish.py`, `percolate-round.py`,
+    `percolate-mirror.py`) must emit a byte-identical stamp and share no other import path.
     """
     return format_source_sha_suffix(head_sha(repo))
 

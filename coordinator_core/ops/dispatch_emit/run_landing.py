@@ -129,8 +129,11 @@ def _claim_token(root: Path, params: dict):
     from coordinator_core.ops.dispatch_emit import run_token, terminal_commit_reconcile
 
     args = (root, params.get("run_id"), raw, params.get("script_path"))
-    if run_token.redeem(*args):
-        return True
+    try:
+        if run_token.redeem(*args):
+            return True
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
     landed = terminal_commit_reconcile.already_landed_reply(*args)
     if landed is not None:
         return landed
@@ -1369,7 +1372,7 @@ def _commit(root: Path, present: list, deleted: list, scans: dict, spine: dict, 
     if dispatch_abandon.is_abandoned():
         return _error("dispatch gave up before the ref update; the commit object is left unreferenced",
                       refused="dispatch-abandoned", sha=None)
-    index_bytes = _spliced_index(gitdir / "index", index_new)
+    index_bytes = _spliced_index(gitdir / "index", index_new, root)
     if index_bytes is None:
         return _fallback_commit(root, present, deleted, message, {})
     lock = gitdir / "index.lock"
@@ -1449,13 +1452,14 @@ def _write_trees(trees: dict, pending: dict) -> str:
     return root_sha
 
 
-def _spliced_index(index_path: Path, index_new: dict) -> Optional[bytes]:
+def _spliced_index(index_path: Path, index_new: dict, root: Path) -> Optional[bytes]:
     """RL-05: the current index with the landed entries replaced (an entry of None is a removal), so the
     index matches the committed tree for every landed path. None when the index is not the v2 shape
     this writer rebuilds."""
     from coordinator_core.git import index_write as iw
 
     try:
+        index_mtime_ns = index_path.stat().st_mtime_ns
         raw = index_path.read_bytes()
     except OSError:
         return None
@@ -1463,6 +1467,7 @@ def _spliced_index(index_path: Path, index_new: dict) -> Optional[bytes]:
         return None
     count = struct.unpack_from(">I", raw, 8)[0]
     starts, body_end = iw._walk_entries(raw, count)
+    raw = iw.reopen_racy_entries(raw, starts, root, index_mtime_ns)
     bounds = [*starts, body_end]
     merged = {iw._entry_name(raw, s): raw[s:bounds[i + 1]] for i, s in enumerate(starts)}
     for key, value in index_new.items():

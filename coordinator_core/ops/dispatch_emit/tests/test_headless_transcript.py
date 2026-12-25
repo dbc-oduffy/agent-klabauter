@@ -49,6 +49,13 @@ def _codex_call(item_id, *, server="project-rag", failure=None):
     return [{"type": "item.started", "item": item}, {"type": "item.completed", "item": done}]
 
 
+def _codex_split_call(item_id, server, tool, arguments):
+    item = {"type": "mcp_tool_call", "id": item_id, "server": server, "tool": tool, "arguments": arguments,
+            "status": "in_progress", "error": None, "result": None}
+    done = {**item, "status": "completed", "result": {"content": [], "structured_content": None}}
+    return [{"type": "item.started", "item": item}, {"type": "item.completed", "item": done}]
+
+
 def _vibe_call(status="completed", name="mcp_project_rag.project_symbol"):
     state = {
         "completed": {"status": "completed", "output": {"type": "success", "content": []}},
@@ -585,3 +592,59 @@ def test_journal_events_drops_a_trailing_line_without_newline():
     assert headless_transcript._journal_events(b'{"a": 1}\n{"b": 2}\n{"c"') == [{"a": 1}, {"b": 2}]
     assert headless_transcript._journal_events(b'{"a": 1}') == []
     assert headless_transcript._journal_events(b'{"a": 1}\n{"b": 2}\n') == [{"a": 1}, {"b": 2}]
+
+
+_SPLIT_CALLS = [
+    ("this-repo", "symbol", {"name": "X"}),
+    ("reference-library", "search", {"query": "q", "source": "unreal"}),
+    ("reference-library", "outline", {"path": "a.h", "source": "openusd"}),
+    ("index-builder", "job", {}),
+]
+
+
+def _counts(row):
+    return row["rag_calls"], row["structural_calls"], row["ue_calls"]
+
+
+def test_codex_counts_split_server_calls(tmp_path):
+    calls = [event for i, call in enumerate(_SPLIT_CALLS) for event in _codex_split_call(f"item_{i}", *call)]
+    other = _codex_split_call("item_9", "github", "search", {"source": "unreal"})
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, *calls, *other, {"type": "turn.completed"}])
+    row = _read(tmp_path)
+    assert _counts(row) == (4, 2, 1)
+    assert [e["tool"] for e in row["rag_evidence"]] == ["symbol", "search", "outline", "job"]
+    raw = "".join(json.dumps(event) + "\n" for event in [*calls, *other]).encode()
+    assert _counts(headless_transcript._codex_partial(raw)) == (4, 2, 1)
+
+
+def test_claude_counts_split_server_calls_in_either_spelling(tmp_path):
+    events = [*_claude_call("t1", "mcp__this-repo__symbol"), *_claude_call("t2", "mcp__reference_library__search"),
+              *_claude_call("t3", "mcp__github__search"), _CLAUDE_RESULT]
+    _make_fire(tmp_path, "claude", events)
+    row = _read(tmp_path)
+    assert _counts(row) == (2, 1, 1)
+    assert [e["tool"] for e in row["rag_evidence"]] == ["symbol", "search"]
+
+
+def test_vibe_counts_split_server_calls(tmp_path):
+    first, second = _vibe_call(name="mcp_this_repo.relations"), _vibe_call(name="mcp_another.search")
+    second["toolCallId"] = "call-2"
+    _make_fire(tmp_path, "mistral", [first, second])
+    row = _read(tmp_path)
+    assert _counts(row) == (1, 1, 0) and row["tool_calls"] == 2
+
+
+def test_codex_rollout_counts_split_server_calls(tmp_path):
+    sid = "0199aaaa-0000-7000-8000-000000000001"
+    code = "await tools.mcp__this_repo__symbol({}); await tools.mcp__project_rag__project_symbol({}); tools.mcp__github__search({})"
+    path = tmp_path / f"rollout-x-{sid}.jsonl"
+    _stream(path, [
+        {"type": "session_meta", "payload": {"id": sid}},
+        {"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "c1", "input": code}},
+        {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c1", "output": "ok"}},
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "c2", "name": "mcp__index_builder__build"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c2", "output": "ok"}},
+    ])
+    row, reason = headless_transcript.read_codex_rollout(path, sid)
+    assert reason is None
+    assert (row["rag_calls"], row["structural_calls"]) == (3, 2)

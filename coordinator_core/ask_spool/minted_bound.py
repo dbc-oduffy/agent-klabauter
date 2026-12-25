@@ -436,12 +436,13 @@ def _sweep_minted_blocker_waiters(repo_root: str, now: float) -> None:
 
 
 def _run_sweeps(repo_root: str, now: float) -> None:
-    from coordinator_core.ask_spool import drain
+    from coordinator_core.ask_spool import drain, record
     from coordinator_core.ops import warp_run_deliverable as wrd
 
     with wrd.one_listing_per_sweep(), _one_listing_per_tick():
-        drain._sweep_minted_without_dispatch(repo_root, now)
-        drain._sweep_stalled_launcher_children(repo_root, now)
+        if not record.native_owner():
+            drain._sweep_minted_without_dispatch(repo_root, now)
+            drain._sweep_stalled_launcher_children(repo_root, now)
         _sweep_ended_blocker_waiters(repo_root, now)
         _sweep_minted_blocker_waiters(repo_root, now)
 

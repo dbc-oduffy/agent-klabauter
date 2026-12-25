@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core import warp_live
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
 
 def _norm(path: str) -> PurePosixPath:
@@ -39,6 +39,8 @@ def _ancestors_s(n: str) -> Iterator[str]:
 
 def _footprint(root: Path, run_id: str) -> Optional[frozenset[str]]:
     manifest = warp_live._read_json(root / RUN_DIR_ROOT / run_id / "manifest.json")
+    if manifest is None:  # a run whose record moved to the state folder keeps its manifest there
+        manifest = warp_live._read_json(root / RECORD_DIR_ROOT / run_id / "manifest.json")
     return None if manifest is None else manifest_footprint(manifest)
 
 

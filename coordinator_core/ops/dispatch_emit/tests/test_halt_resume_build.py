@@ -311,8 +311,9 @@ def test_recompose_script_runs_the_real_build_and_ensure_twin_stages_from_it(rep
 def _stamp_script(kept: Path, text: str) -> None:
     from coordinator_core.ops.dispatch_emit import emission_receipt
 
+    binding = emission_receipt._read_receipt(kept)["inventory_sha256"]
     kept.write_text(text, encoding="utf-8")
-    assert emission_receipt._write_emission_receipt(kept, None, {})
+    assert emission_receipt._write_emission_receipt(kept, None, {}, extras={"inventory_sha256": binding})
 
 
 def _kept_script_run(repo, monkeypatch, engine) -> Path:

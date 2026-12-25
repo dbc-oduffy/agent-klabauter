@@ -123,7 +123,6 @@ _BASH_DENIED = [
     "rm -rf /c",
     "rm -rf /d/",
     "rm -rf /mnt/c",
-    "rm -rf '\\\\server\\share'",
     "rm -rf /c/*",
     "rm -rf ~",
     "rm -rf ~/",
@@ -185,8 +184,13 @@ _BASH_DENIED = [
     "env -C build rm -rf ~",
     "bash -lc \"sh -c 'rm -rf ..'\"",
 ]
+
+_SHARE_ROOTS = [
+    "rm -rf '\\\\server\\share'",
+    "rm -rf //server/share",
+]
 if os.name == "nt":
-    _BASH_DENIED.append("rm -rf //server/share")
+    _BASH_DENIED.extend(_SHARE_ROOTS)
 
 
 @pytest.mark.parametrize("template", _BASH_DENIED)
@@ -315,6 +319,8 @@ _ALLOWED = [
     "rm -rf build 2>/dev/null",
     "cd docs && pushd ~ && popd && rm -rf *",
 ]
+if os.name != "nt":
+    _ALLOWED.extend(_SHARE_ROOTS)
 
 
 @pytest.mark.parametrize("template", _ALLOWED)

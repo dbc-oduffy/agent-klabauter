@@ -52,6 +52,7 @@ _PINS = {
     "run-token-in-flight": _TESTS + "test_terminal_commit_claim_wait_bounded.py",
     "run-token-adopted": _TESTS + "test_land_run_adopted_claim_refusal.py",
     "run-token-claim-denied": _TESTS + "test_land_run_adopted_claim_refusal.py",
+    "run-token-unreadable": _TESTS + "test_run_token_unreadable.py",
     "chain-kept-off-head": _TESTS + "test_halt_refire.py",
     "halt-no-cause": _THIS,
     "mode-ambiguous": _TESTS + "test_land_run_contract.py",

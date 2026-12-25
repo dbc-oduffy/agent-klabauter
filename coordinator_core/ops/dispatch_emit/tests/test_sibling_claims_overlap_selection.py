@@ -19,6 +19,7 @@ from coordinator_core import atomic_replace
 from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit import (
     halted_hold_release,
+    halted_holder_lookup,
     halted_run,
     halted_withheld_index,
     run_token,
@@ -142,6 +143,8 @@ def test_halted_run_naming_no_landing_path_opens_no_record(repo, monkeypatch):
     _halt(repo, run_id, ("far/x.py",), withheld=("far/x.py",))
     assert sibling_claims._unlanded_run_ids(repo, OWN) == [run_id]
     call_io_scope.invalidate()
+    # The holder lookup's first build reads every record once, on a thread of its own; only the landing is counted.
+    monkeypatch.setattr(halted_holder_lookup, "_start_rebuild", lambda _root: None)
     opened = _Opened(monkeypatch, run_id + os.sep)
     assert _unlanded(repo, "other/b.py") == []
     assert sibling_claims.sibling_run_claims(repo, OWN, ["other/b.py"]) == {}

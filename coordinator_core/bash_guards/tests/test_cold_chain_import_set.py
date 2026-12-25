@@ -60,11 +60,8 @@ _IDENTITY_PROBE = textwrap.dedent(
 )
 
 _IDENTITY_GUARDS = {
-    "block-subagent-plan-body-bash-write": "block_subagent_plan_body_bash_write",
     "block-reviewer-bash-outside-allowlist": "block_reviewer_bash_outside_allowlist",
     "block-subagent-commit": "block_subagent_commit",
-    "guard-host-subagent-bash-ban": "guard_host_subagent_bash_ban",
-    "guard-host-subagent-bash-spawn-shapes": "guard_host_subagent_bash_spawn_shapes",
     "guard-subagent-heavy-ue-launch": "guard_subagent_heavy_ue_launch",
 }
 _SUBAGENT_SIGNALS = (

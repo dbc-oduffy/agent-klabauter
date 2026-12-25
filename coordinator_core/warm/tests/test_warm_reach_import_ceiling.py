@@ -56,6 +56,7 @@ distinguishing a parent from a sibling.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from typing import Dict, List, NamedTuple
@@ -130,8 +131,11 @@ def _find(nodes: List[_Node], name: str) -> int:
 
 
 def _importtime_run() -> List[_Node]:
+    # The suite's hub witness loads itself, `socket` and `multiprocessing` into every child; production never does.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COORDINATOR_HUB_WITNESS")}
     proc = subprocess.run(
         [sys.executable, "-X", "importtime", "-c", IMPORT_STMT],
+        env=env,
         capture_output=True,
         text=True,
         check=True,

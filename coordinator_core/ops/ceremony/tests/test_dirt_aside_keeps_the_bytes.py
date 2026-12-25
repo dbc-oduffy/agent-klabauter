@@ -165,6 +165,7 @@ def test_an_old_text_copy_beyond_ascii_is_refused_and_the_blob_asked_again(tmp_p
 @pytest.mark.parametrize("old", [False, True])
 @pytest.mark.parametrize("key, value", [
     ("diff.noprefix", "true"), ("color.diff", "always"), ("diff.external", "no-such-diff-tool"),
+    ("diff.context", "0"),
 ])
 def test_the_users_diff_settings_do_not_change_the_patch(tmp_path, key, value, old):
     repo = tmp_path / "repo"
@@ -228,3 +229,183 @@ def test_a_refused_patch_touches_nothing_and_keeps_the_record(tmp_path, monkeypa
     assert record_id in note and PLAN in note and "push.restore_dirt_aside" in note
     assert (repo / PLAN).read_bytes() == before
     assert [r["restored"] for r in dirt_aside.list_records(repo)] == [False]
+
+
+def _text(top: bytes, last: bytes = b"h") -> bytes:
+    return b"\n".join([top, *LINES[1:-1], last]) + b"\n"
+
+
+def _two_commits(tmp_path, names):
+    repo = tmp_path / "repo"
+    _init(repo)
+    for name in names:
+        old = _commit(repo, name, _text(b"a"))
+    for name in names:
+        new = _commit(repo, name, _text(b"a", b"h-up"))
+    _git(["checkout", "-q", old], repo)
+    return repo, old, new
+
+
+def test_an_edit_of_a_linked_worktree_returns_there_whoever_asks(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    linked = tmp_path / "linked"
+    _git(["worktree", "add", "-q", "--detach", str(linked), old], repo)
+    (linked / PLAN).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(linked, [PLAN], old)
+    _git(["checkout", "-q", new], linked)
+    _git(["checkout", "-q", new], repo)
+
+    result = dirt_aside.restore(repo, record_id)
+
+    assert result["restored"] == [PLAN] and result["conflicted"] == []
+    assert Path(result["worktree"]) == linked.resolve()
+    assert (linked / PLAN).read_bytes() == _text(b"a-edit", b"h-up")
+    assert (repo / PLAN).read_bytes() == _text(b"a", b"h-up")
+
+
+def test_an_edit_whose_worktree_is_gone_touches_no_other_and_names_the_patch(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    linked = tmp_path / "linked"
+    _git(["worktree", "add", "-q", "--detach", str(linked), old], repo)
+    (linked / PLAN).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(linked, [PLAN], old)
+    _git(["worktree", "remove", str(linked)], repo)
+    _git(["checkout", "-q", new], repo)
+
+    with pytest.raises(ValueError, match="is gone") as refused:
+        dirt_aside.restore(repo, record_id)
+
+    held = Path(str(refused.value).split("the patch files are in ", 1)[1])
+    assert b"+a-edit" in (held / "edit.patch").read_bytes()
+    assert (repo / PLAN).read_bytes() == _text(b"a", b"h-up")
+
+
+def test_staged_content_that_differs_from_the_file_is_staged_again(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    (repo / PLAN).write_bytes(_text(b"a-staged"))
+    _git(["add", "--", PLAN], repo)
+    (repo / PLAN).write_bytes(_text(b"a-later"))
+    record_id = dirt_aside.set_aside(repo, [PLAN], old)
+    _git(["checkout", "-q", new], repo)
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": []}
+
+    assert (repo / PLAN).read_bytes() == _text(b"a-later", b"h-up")
+    assert _git(["show", f":{PLAN}"], repo) == _text(b"a-staged", b"h-up").decode()
+
+
+def test_staged_content_that_no_longer_applies_is_named_and_kept(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    (repo / PLAN).write_bytes(_text(b"a", b"h-mine"))
+    _git(["add", "--", PLAN], repo)
+    (repo / PLAN).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(repo, [PLAN], old)
+    _git(["checkout", "-q", new], repo)
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": [], "staged_left": [PLAN]}
+
+    assert (repo / PLAN).read_bytes() == _text(b"a-edit", b"h-up")
+    assert _git(["show", f":{PLAN}"], repo) == _text(b"a", b"h-up").decode()
+    assert dirt_aside.list_records(repo)[0]["staged_left"] == [PLAN]
+    assert b"+h-mine" in (repo / ".git" / "coordinator" / "dirt-aside" / record_id / "staged.patch").read_bytes()
+
+
+def test_one_file_edited_since_holds_back_only_itself_and_a_repeat_takes_it(tmp_path):
+    names = [PLAN, "odd [1].md"]
+    repo, old, new = _two_commits(tmp_path, names)
+    for name in names:
+        (repo / name).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(repo, names, old)
+    _git(["checkout", "-q", new], repo)
+    (repo / names[1]).write_bytes(b"someone else\n")
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": [names[1]]}
+    assert (repo / PLAN).read_bytes() == _text(b"a-edit", b"h-up")
+    assert (repo / names[1]).read_bytes() == b"someone else\n"
+    assert not dirt_aside.list_records(repo)[0]["restored"]
+
+    (repo / names[1]).write_bytes(_text(b"a", b"h-up"))
+    assert dirt_aside.restore(repo, record_id) == {"restored": [names[1]], "conflicted": []}
+    assert (repo / PLAN).read_bytes() == (repo / names[1]).read_bytes() == _text(b"a-edit", b"h-up")
+    assert dirt_aside.list_records(repo)[0]["restored"]
+
+
+def test_a_file_deleted_upstream_holds_back_only_itself(tmp_path):
+    repo, old, _ = _two_commits(tmp_path, [PLAN, "gone.md"])
+    for name in (PLAN, "gone.md"):
+        (repo / name).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(repo, [PLAN, "gone.md"], old)
+    _git(["rm", "-q", "gone.md"], repo)
+    _git(["commit", "-q", "-m", "drop"], repo)
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": ["gone.md"]}
+    assert (repo / PLAN).read_bytes() == _text(b"a-edit")
+    assert not (repo / "gone.md").exists()
+
+
+def test_a_record_that_cannot_be_written_leaves_the_edit_and_stops_the_merge(tmp_path, monkeypatch):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    (repo / PLAN).write_bytes(_text(b"a-edit"))
+
+    def full(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dirt_aside, "attribute", lambda _root, paths: {p: {"holders": ["x"], "dead": True} for p in paths})
+    monkeypatch.setattr(dirt_aside, "_write_record", full)
+
+    kept, record_id = push_mod._aside_dead_session_dirt(repo, old, new)
+
+    assert record_id is None and "No space left" in kept
+    assert (repo / PLAN).read_bytes() == _text(b"a-edit")
+
+
+def test_a_leftover_folder_of_a_removed_worktree_is_no_worktree(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    linked = repo / "inside" / "linked"
+    _git(["worktree", "add", "-q", "--detach", str(linked), old], repo)
+    (linked / PLAN).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(linked, [PLAN], old)
+    (linked / ".git").unlink()
+    _git(["checkout", "-q", new], repo)
+
+    with pytest.raises(ValueError, match="is gone"):
+        dirt_aside.restore(repo, record_id)
+    assert not dirt_aside.list_records(repo)[0]["restored"]
+
+
+def test_a_file_taken_out_of_the_index_is_refused_and_stays(tmp_path):
+    repo, old, _ = _two_commits(tmp_path, [PLAN])
+    (repo / PLAN).write_bytes(_text(b"a-edit"))
+    _git(["rm", "-q", "-f", "--cached", PLAN], repo)
+
+    with pytest.raises(RuntimeError, match="not in the index"):
+        dirt_aside.set_aside(repo, [PLAN], old)
+    assert (repo / PLAN).read_bytes() == _text(b"a-edit")
+
+
+def test_a_change_only_in_the_index_is_staged_again(tmp_path):
+    repo, old, new = _two_commits(tmp_path, [PLAN])
+    (repo / PLAN).write_bytes(_text(b"a-staged"))
+    _git(["add", "--", PLAN], repo)
+    (repo / PLAN).write_bytes(_text(b"a"))
+    record_id = dirt_aside.set_aside(repo, [PLAN], old)
+    _git(["checkout", "-q", new], repo)
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": []}
+    assert (repo / PLAN).read_bytes() == _text(b"a", b"h-up")
+    assert _git(["show", f":{PLAN}"], repo) == _text(b"a-staged", b"h-up").decode()
+
+
+def test_a_file_staged_since_holds_back_only_itself(tmp_path):
+    names = [PLAN, "b.md"]
+    repo, old, new = _two_commits(tmp_path, names)
+    for name in names:
+        (repo / name).write_bytes(_text(b"a-edit"))
+    record_id = dirt_aside.set_aside(repo, names, old)
+    _git(["checkout", "-q", new], repo)
+    (repo / "b.md").write_bytes(b"someone else\n")
+    _git(["add", "--", "b.md"], repo)
+    (repo / "b.md").write_bytes(_text(b"a", b"h-up"))  # only the index still holds it
+
+    assert dirt_aside.restore(repo, record_id) == {"restored": [PLAN], "conflicted": ["b.md"]}
+    assert _git(["show", ":b.md"], repo) == "someone else\n"

@@ -19,7 +19,6 @@ from coordinator_core import machine_profile
 
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import block_noncanonical_branch_creation
-from coordinator_core.bash_guards import block_subagent_plan_body_bash_write
 from coordinator_core.bash_guards import check_raw_pid_liveness
 from coordinator_core.bash_guards import block_dev_repo_sentinel_removal
 
@@ -66,11 +65,6 @@ class TestBlockNoncanonicalBranchCreation:
         monkeypatch.setattr(
             block_noncanonical_branch_creation, "_is_hazard_repo", lambda git_root: True
         )
-        # block-topic-branch runs earlier in the chain and denies the same
-        # command; this class probes the noncanonical guard's own band.
-        from coordinator_core.bash_guards import block_topic_branch
-
-        monkeypatch.setattr(block_topic_branch, "check", lambda payload: None)
 
     def test_denies_through_dispatch(self):
         out = _evaluate(_payload_dict("git branch bad-name"))
@@ -82,34 +76,6 @@ class TestBlockNoncanonicalBranchCreation:
         machine_profile.reset_cache()
         out = _evaluate(_payload_dict("git branch bad-name"))
         _assert_advisory_not_deny(out, must_contain="branch")
-
-
-class TestBlockSubagentPlanBodyBashWrite:
-    _WRITE_CMD = 'echo "in progress" >> docs/plans/2026-07-30-x.md'
-
-    def _stub(self, monkeypatch, subagent_type="coordinator:executor"):
-        monkeypatch.setattr(
-            block_subagent_plan_body_bash_write, "resolve_git_root", lambda cwd: "/fake/git-root"
-        )
-        monkeypatch.setattr(
-            block_subagent_plan_body_bash_write,
-            "_resolve_subagent_identity",
-            lambda raw, session: "deadbeef0123",
-        )
-        monkeypatch.setattr(
-            block_subagent_plan_body_bash_write,
-            "_read_backpointer_subagent_type",
-            lambda git_root, agent_id, **kw: subagent_type,
-        )
-        monkeypatch.setattr(
-            block_subagent_plan_body_bash_write, "_write_block_log", lambda *a, **kw: None
-        )
-
-    def test_fires_deny_through_dispatch(self, monkeypatch):
-        self._stub(monkeypatch)
-        out = _evaluate(_payload_dict(self._WRITE_CMD, agent_id="deadbeef0123"))
-        # block-subagent-plan-body-bash-write: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403).
-        _assert_advisory_not_deny(out, must_contain="coordinator:executor")
 
 
 class TestCheckRawPidLiveness:

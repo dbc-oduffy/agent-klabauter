@@ -1,6 +1,4 @@
-"""A subagent running the coordinator-invoke repo.provision_local command line is denied by none of
-bump-outside-repo-write, bump-foreign-repo-write or block-subagent-destructive-action: the op does
-its mkdir and git init in-process, so no write sink or destructive verb is in the command."""
+"""Provisioning a sibling repo invokes an op without shell writes or destructive verbs."""
 
 from __future__ import annotations
 
@@ -34,7 +32,7 @@ def test_bump_guards_admit_the_invocation(repos, monkeypatch: pytest.MonkeyPatch
     _set_anchor(monkeypatch, repos, _SID)
     cwd = str(repos["anchor"])
     payload = {"agent_id": "deadbeef0123", "session_id": _SID}
-    assert outside.check_bump_outside_repo_write(cmd, _SID, cwd, payload) is None
+    assert outside.check_memory_write(cmd, _SID, cwd, payload) is None
     assert foreign.check_bump_foreign_repo_write(cmd, _SID, cwd, payload) is None
 
 

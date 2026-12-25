@@ -360,6 +360,23 @@ def test_ue_calls_counts_addon_tools_and_engine_band_inputs(tmp_path: Path) -> N
     assert (row["rag_calls"], row["ue_calls"]) == (4, 3)
 
 
+def test_split_server_calls_count_as_code_index_calls(tmp_path: Path) -> None:
+    lines = [
+        _tool_msg("m1", "r1", [
+            {"type": "tool_use", "id": "a", "name": "mcp__this-repo__symbol", "input": {"name": "X"}},
+            {"type": "tool_use", "id": "b", "name": "mcp__reference-library__search", "input": {"source": "unreal"}},
+            {"type": "tool_use", "id": "c", "name": "mcp__reference-library__search", "input": {"source": "openusd"}},
+            {"type": "tool_use", "id": "d", "name": "mcp__github__search", "input": {"source": "unreal"}},
+        ], _u(1, 1, 0, 0)),
+        *({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": False, "content": '{"results": []}'}]}} for tid in "ab"),
+    ]
+    (tmp_path / "agent-s.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    _journal(tmp_path, [("s", "s")])
+    row = scan_run(str(tmp_path))["agents"][0]
+    assert (row["rag_calls"], row["rag_positions"], row["ue_calls"], row["rag_empty"]) == (3, [0, 1, 2], 1, 1)
+
+
 def test_rag_uptake_ratio_none_without_searchers(tmp_path: Path) -> None:
     _agent(tmp_path, "a", [("m1", "r1", OPUS, _u(1, 1, 0, 0))])
     _journal(tmp_path, [("a", "a")])

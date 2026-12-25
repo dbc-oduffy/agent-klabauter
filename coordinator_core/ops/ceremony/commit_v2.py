@@ -593,100 +593,23 @@ def _pre_commit_gates(
     grandfathered: Optional[list] = None,
     report: Optional[list] = None,
 ) -> Optional[str]:
-    """Run the gates `run_commit_pipeline` ran before landing, returning a
-    refusal string or None. TWO of its four, and the omissions are the point.
+    """Run the pre-commit gates in order; the first refusal string, or None. No gate spawns a process.
 
-    Runs now, in order: `declared_deletion_gate`, `carry_gate`, `residue_gate`,
-    `op_scope_coverage_gate`, `leak_gate`, `registration_quad_gate`,
-    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `reparse_advisory_gate`, `scratch_input_advisory_gate`, `scratch_citation_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
-    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): every gate
-    handed it judges the tree this commit lands, never the worktree or the index.
-
-    `run_commit_pipeline` ran four; C3 repointed every caller onto this op,
-    which ran none, and the resulting capability drop was filed as a P1
-    (`the-commit-v2-route-runs-none-of-the-fou`). The spike that P1 asked for
-    measured all four in this exact call shape:
+    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): every gate handed it judges the
+    tree this commit lands, never the worktree or the index. The budget is `PROCESS_TIME_TARGET_MS`; costs:
     docs/research/spike-verdicts/2026-08-30-what-the-four-commit-gates-actually-cost.md.
-    All four together cost 71.6ms at one path and 99.0ms at 35, with ZERO
-    process spawns, so the budget objection the P1 anticipated never applied --
-    the brightline is about process creation, and these create none.
 
-    WHY `deletion_block_gate` IS NOT HERE, and it is not an oversight or a
-    budget call. It is the cheapest of the four to justify dropping and the
-    most expensive mistake to include. Its Assertion-3 refuses a commit whose
-    IN-SCOPE staged deletions are not accounted for by a "Step 2.67" block in
-    the commit body -- a `workstream-complete` CEREMONY convention, not a
-    general commit convention. `run_commit_pipeline` was the ceremony
-    committer and could assume it; `ceremony.commit_v2` is the general
-    committer every session and the dispatchable `git-commit-agent` route
-    through, and cannot. Measured against this repo's own history before
-    wiring: 346 of the last 400 commits delete a path and NONE carries a Step
-    2.67 block, so reinstating it here would have refused roughly 86% of this
-    repo's commits across every concurrent session. Verified it genuinely
-    fires rather than no-oping in this shape -- a staged deletion in scope
-    with an ordinary message returns passed=False -- so this is a real
-    exclusion, not a gate that would have sat inert.
+    Do not add `deletion_block_gate`: its Assertion-3 refuses an in-scope staged deletion without a "Step 2.67"
+    block in the commit body, a `workstream-complete` convention that about 86% of this repo's commits do not
+    follow. It runs from `commit_gates.main()`. Here `declared_deletion_gate` covers deletions: it compares
+    `params.deleted_paths` with staged reality.
 
-    That check still HAS a live home on the ceremony path it was written for:
-    `commit_gates.main()`, reached by
-    `coordinator/bin/check-workstream-complete-deletion-blocks`. What it lost
-    in the repoint was an in-commit caller on the ceremony route, and putting
-    it on the general route is not the way to give it one back.
+    Do not add `dirty_tree_gate`: the one case a scoped caller can reach, an unstaged deletion, is refused earlier
+    by `commit_paths`. trap: swapping its `read_index` for `parse_index_identity(unmerged_out=...)` to make it cheap
+    would turn a mid-merge-conflict refusal into a pass.
 
-    Deletion accountability itself is NOT skipped, though -- it is covered by
-    a DIFFERENT oracle, `declared_deletion_gate` (docs/plans/2026-08-30-
-    deletion-accountability-without-the-cere.md), called explicitly below
-    rather than through the loop. `commit_v2` receives `params.deleted_paths`
-    as a structured declaration of what this commit removes -- a parameter
-    the ceremony committer never had, which is exactly why the ceremony gate
-    had to parse the commit body instead. The new gate compares that
-    declaration against staged reality directly: every in-scope staged
-    deletion must appear in `deleted_paths`, no prose required. So the ~86%
-    figure above stays true of `deletion_block_gate` specifically -- its
-    prose-body oracle is still the wrong shape for this route -- but the gap
-    it left, an undeclared deletion landing unnoticed, is now closed.
-
-    WHY `dirty_tree_gate` IS NOT HERE EITHER, and this one is redundancy
-    rather than blast radius. DR-227's vacuity argument already proves that
-    for a SCOPED caller the only case-(c) member reachable at all is an
-    unstaged deletion -- an in-scope path with an index entry whose worktree
-    file has vacated. Through THIS op that path does not survive to the gate:
-    `commit_paths` reads every non-deleted member's bytes to build the tree
-    and refuses before anything lands. The axis is already covered, louder
-    and earlier, by the committer itself.
-
-    QUOTE THE MESSAGE FROM THE RAISE SITE, NOT FROM HERE. This paragraph
-    used to say the refusal reads `cannot read <path>`, which stopped being
-    true at `62fe8736d1`: a named path that git still tracks and the
-    worktree no longer has now refuses with "<path> is gone from the
-    worktree but still tracked -- pass it in `deleted_paths` to commit the
-    deletion", and only a path git does not track falls through to the
-    errno-shaped `cannot read`. The stale quote cost a real reader real
-    time -- coordinator-content-repo-em read it on 2026-08-31 while verifying a cross-repo
-    memo, concluded the refusal gave the caller no route, and filed an ask
-    for a fix that had landed in the very tree they were reading. A
-    docstring that quotes a message verbatim is a copy that goes stale
-    silently; `coordinator_core/git/commit.py::commit_paths` is the
-    authority.
-
-    It is also the one that could not be made cheap. Its scoped branch calls
-    `read_index` unscoped -- 35.16ms of the ~40ms it costs -- and the obvious
-    swap to `parse_index_identity` (1.95-3.91ms, and what `commit_paths`
-    already uses) does NOT preserve behaviour: `read_index` raises
-    `IndexParseError` on an unmerged index and `parse_index_identity` raises
-    it too unless handed `unmerged_out`; a swap that passed `unmerged_out`
-    would silently turn a mid-merge-conflict refusal into a
-    pass -- the exact regression this gate's own F1 code-review finding
-    exists to prevent. Reinstating it as written would also put this op over
-    `PROCESS_TIME_TARGET_MS` (50.0), the standing budget its own gate asserts.
-
-    `carry_gate` and `op_scope_coverage_gate` are free (zero spawns) and catch two things
-    nothing else on this route catches: a staged handoff whose `carried_items` declare
-    undeclared state, and a registry-map change registering an op with no scope coverage.
-
-    `leak_gate` (`coordinator_core/authoring_leaks`) runs every detector in
-    `authoring_leaks.WIRED_DETECTORS` over one shared `HeadView`, with zero spawns; a
-    detector that fails to import or raises refuses the commit.
+    `leak_gate` runs every detector in `authoring_leaks.WIRED_DETECTORS` over one shared `HeadView`; a detector that
+    fails to import or raises refuses the commit.
     """
     gate_paths = list(paths) + list(deleted_paths)
     if not gate_paths:
@@ -1637,93 +1560,50 @@ def _rederive_unlandable(
 def _parse_params(params: dict, repo_root: Optional[Path]) -> "_Parsed | dict":
     """Validate `params` of "ceremony.commit_v2": a `_Parsed`, or the structured-error dict.
 
-    Mutating, sync handler contract.
-
-    Sync (not async): `commit_paths` does synchronous filesystem I/O only
-    (zero git spawns on the common shapes); ipc.py offloads sync handlers via
-    asyncio.to_thread (commit_exec_bit / commit_anchors pattern).
+    Mutating, sync handler contract: `commit_paths` does synchronous filesystem I/O only, and ipc.py offloads sync
+    handlers via asyncio.to_thread.
 
     Params:
-        repo_root (str, optional)   -- D3 consistency assertion only
-                                       (check_repo_root); NEVER the
-                                       worktree-resolution source.
-        paths     (list[str], required) -- repo-relative paths to commit.
-                                       At least one of `paths`/`deleted_paths`
-                                       must be non-empty (an empty pathspec is
-                                       refused by `commit_paths` itself --
-                                       it commits the WHOLE INDEX otherwise).
-        deleted_paths (list[str], optional) -- repo-relative paths to record
-                                       as removed in this commit. A path still
-                                       present in the worktree is refused.
-        untracked_paths (list[str], optional) -- paths this commit removes from HEAD and the index
-                                       while the worktree keeps the file (`git rm --cached`).
-                                       Declared, never inferred: the phantom-deletion refusal cannot
-                                       tell this from a stale shared index.
-        message   (str, required)   -- the commit message.
-        prefer_staged (list[str], optional) -- paths whose STAGED bytes are
-                                       committed in preference to differing
-                                       worktree bytes (commit_paths invariant
-                                       1 -- a deliberate partial stage,
-                                       declared, never inferred).
-        prefer_deliberate_stage (bool, optional, DEFAULT FALSE) -- the
-                                       blanket form of `prefer_staged`
-                                       (DR-379): preserve the staged bytes of
-                                       every path in this call that has them,
-                                       without naming the paths up front. The
-                                       shared-branch case, where the diverging
-                                       content is a peer's and cannot be
-                                       enumerated in advance. Default stays
-                                       False -- see the backlog row
-                                       `commit-v2-prefers-worktree-over-index`
-                                       for why it is not flipped.
-        allow_empty (bool, optional, DEFAULT FALSE) -- land ONE marker commit (tree equal to
-                                       HEAD's) when every declared path already matches HEAD.
-                                       Tried only after nothing-to-commit and no recent commit
-                                       carries this message. A mixed set lands at most one marker.
-        finish_merge (bool, optional, DEFAULT FALSE) -- with MERGE_HEAD present and every conflict
-                                       resolved, land the merge as one two-parent commit over
-                                       `paths`, never split into halves; reply has `merge_parent`.
-        one_commit (bool, optional, DEFAULT FALSE) -- land a mixed product/process set as ONE
-                                       commit under `message`, skipping the process split.
-        session_id (str, optional)  -- canonical UUID (8-4-4-4-12 hex,
-                                       case-insensitive) threaded into
-                                       `apply_missing_trailers` as
-                                       `session_id_override`, taking
-                                       precedence over the env-ladder
-                                       resolution for the Session-Id trailer.
-                                       Malformed (present but not UUID-
-                                       shaped) refuses the whole call rather
-                                       than silently falling back to the env
-                                       ladder. Absent -- behaviour unchanged
-                                       from before this parameter existed.
-                                       Exists because dispatched git-commit-
-                                       agent commits were landing with no
-                                       Session-Id trailer under the env-
-                                       ladder alone, blinding the review-
-                                       brightline gate (coordinator-claude#52a).
-        declared_reverts (list[str], optional) -- paths deliberately reverted to an older exact blob;
-                                       excluded from `commit_paths`'s staged-rollback check
-                                       (`detect_rollback=True`), which otherwise raises
-                                       `StagedRollbackRefused`, returned as a structured refusal.
-        ignored_untracked (list[str], optional) -- caller-read subset of `paths` that is gitignored and
-                                       untracked; when present no `check-ignore` runs.
+        repo_root (str, optional) -- D3 consistency assertion only (check_repo_root); NEVER the
+            worktree-resolution source.
+        paths (list[str], required) -- repo-relative paths to commit. At least one of `paths`/`deleted_paths` must
+            be non-empty: an empty pathspec would commit the WHOLE INDEX, so `commit_paths` refuses it.
+        deleted_paths (list[str], optional) -- repo-relative paths to record as removed. A path still present in the
+            worktree is refused.
+        untracked_paths (list[str], optional) -- paths this commit removes from HEAD and the index while the
+            worktree keeps the file (`git rm --cached`). Declared, never inferred: the phantom-deletion refusal
+            cannot tell this from a stale shared index.
+        message (str, required) -- the commit message.
+        prefer_staged (list[str], optional) -- paths whose STAGED bytes are committed in preference to differing
+            worktree bytes (commit_paths invariant 1: a deliberate partial stage, declared, never inferred).
+        prefer_deliberate_stage (bool, optional, DEFAULT FALSE) -- `prefer_staged` for every path in this call that
+            has staged bytes (DR-379), for a shared branch where the diverging content is a peer's and cannot be
+            named in advance. Why the default stays False: backlog row `commit-v2-prefers-worktree-over-index`.
+        allow_empty (bool, optional, DEFAULT FALSE) -- land ONE marker commit (tree equal to HEAD's) when every
+            declared path already matches HEAD. Tried only after nothing-to-commit and no recent commit carries
+            this message. A mixed set lands at most one marker.
+        finish_merge (bool, optional, DEFAULT FALSE) -- with MERGE_HEAD present and every conflict resolved, land the
+            merge as one two-parent commit over `paths`, never split into halves; reply has `merge_parent`.
+        one_commit (bool, optional, DEFAULT FALSE) -- land a mixed product/process set as ONE commit under
+            `message`, skipping the process split.
+        session_id (str, optional) -- canonical UUID (8-4-4-4-12 hex, case-insensitive) for the Session-Id trailer,
+            ahead of the env ladder. Malformed refuses the whole call. Dispatched git-commit-agent commits need
+            it: under the env ladder alone they carry no trailer.
+        declared_reverts (list[str], optional) -- paths deliberately reverted to an older exact blob; excluded from
+            `commit_paths`'s staged-rollback check, which otherwise raises `StagedRollbackRefused`, returned as a
+            structured refusal.
+        ignored_untracked (list[str], optional) -- caller-read subset of `paths` that is gitignored and untracked;
+            when present no `check-ignore` runs.
     Returns:
         {"committed": True, "sha": str, "tree": str|None (tree of the landed commit), "staged_preferred": [str, ...],
          "worktree_over_staged": [str, ...], "warnings": [str, ...],
-         "guard_class_relay": {"transitions": [...], "skips": [...]}} on
-        success -- `warnings` is non-empty exactly when
-        `worktree_over_staged` is, and says the same thing in the register
-        an operator reads. `guard_class_relay` is the C2 step (docs/plans/
-        2026-08-29-a-guard-class-flip-announces-itself.md): a detected
-        `write_guards` module CLASS transition in this commit, per path
-        under `coordinator_core/write_guards/`. It never gates or delays
-        the commit above -- a step failure degrades to a `skips` entry.
-        `warnings` also carries one entry per named path a live peer session holds a touch-claim on;
-        never a refusal (see `_peer_claim_warnings`).
-        Or
-        {"committed": False, "sha": None, "error": str} on any
-        structured refusal (an empty pathspec, a directory in `paths`, an unresolvable CAS ref, a lost
-        CAS race, or a path needing a checkin conversion neither this module nor its `blob_fallback` can reproduce).
+         "guard_class_relay": {"transitions": [...], "skips": [...]}} on success. `warnings` says
+        `worktree_over_staged` in the operator's register, plus one entry per named path a live peer session holds a
+        touch-claim on (`_peer_claim_warnings`), never a refusal. `guard_class_relay` names each `write_guards`
+        module whose CLASS this commit changes; it never gates the commit, a step failure becomes a `skips` entry.
+        {"committed": False, "sha": None, "error": str} on any structured refusal (an empty pathspec, a directory in
+        `paths`, an unresolvable CAS ref, a lost CAS race, or a path needing a checkin conversion neither this module
+        nor its `blob_fallback` can reproduce).
 
     on_main_reason (str, optional) -- the one explicit door past the refusal of a commit while HEAD is
     `main` and a remote is configured; a non-empty reason admits, never ambient. In-process callers of
@@ -1743,11 +1623,8 @@ def _parse_params(params: dict, repo_root: Optional[Path]) -> "_Parsed | dict":
     "blob_drift": [{"path", "basis", "expected", "actual"}, ...]}; `actual` is null when the
     committed bytes are not worktree bytes read here. A mixed process/product call gives each
     half only the keys in its own paths. Absent, the reply is unchanged.
-    supplied_blobs ({path: git blob sha}, optional, in-process callers) -- committed in place of the
-    worktree bytes for each path, forwarded to `commit_paths`; split per half like the expectations.
-
-    supplied_blobs ({path: git blob sha}, optional) -- the blob to commit for each path in place of
-    its worktree bytes; the worktree is left byte-identical. Each sha must already be a stored blob,
+    supplied_blobs ({path: git blob sha}, optional) -- the blob to commit for each path in place of its worktree
+    bytes, which stay byte-identical; split per half like the expectations. Each sha must already be a stored blob,
     else the call refuses {"refused": "supplied-blob-missing"} before any write.
 
     run_id (string) + blobs_from ("withheld-own-delta") -- lands exactly the blobs the run's

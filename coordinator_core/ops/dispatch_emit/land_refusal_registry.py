@@ -173,6 +173,7 @@ _CLASSES: dict = {
     "detached-head": _harm("refusal", HEAD_INTEGRITY, _TCI),
     "run-token": _harm("refusal", HEAD_INTEGRITY, _e(_TC, "_handler"), "a stale token would land onto another run's head"),
     "run-token-in-flight": _harm("refusal", HEAD_INTEGRITY, _e(_TC, "_redeem_or_answer")),
+    "run-token-unreadable": _harm("refusal", HEAD_INTEGRITY, _LI, "an unread token cannot show whose landing this is; the same call answers again"),
     "run-token-adopted": _harm("refusal", HEAD_INTEGRITY, _LI),
     "run-token-claim-denied": _harm("refusal", HEAD_INTEGRITY, _LI, "an unwritten claim admits a second landing"),
     "chain-kept-off-head": _harm("refusal", HEAD_INTEGRITY, _LI, "an already-landed reply over work HEAD lacks"),

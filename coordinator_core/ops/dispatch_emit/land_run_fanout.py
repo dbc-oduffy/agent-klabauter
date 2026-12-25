@@ -58,7 +58,11 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
 
     token = params.get("run_token")
     script_path = params.get("script_path")
-    if token is not None and not run_token.redeem(worktree_root, run_id, token, script_path):
+    try:
+        redeemed = token is None or run_token.redeem(worktree_root, run_id, token, script_path)
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
+    if not redeemed:
         receipt = run_token.spent_receipt(worktree_root, run_id, token, script_path)
         if receipt is not None:
             return {"committed": True, "sha": receipt.get("sha"), "already_landed": True}

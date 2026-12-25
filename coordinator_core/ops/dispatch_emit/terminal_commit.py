@@ -2289,6 +2289,16 @@ CLAIM_WAIT_LEG = "run-token-claim-wait"
 
 
 def _redeem_or_answer(worktree_root: Path, run_id: object, token: str, script_path: object) -> Optional[dict]:
+    """`_redeem_or_answer_read`; a token record that stalls is refused ``run-token-unreadable``."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    try:
+        return _redeem_or_answer_read(worktree_root, run_id, token, script_path)
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
+
+
+def _redeem_or_answer_read(worktree_root: Path, run_id: object, token: str, script_path: object) -> Optional[dict]:
     """Redeem the run token; None when this call holds the claim, else the reply that ends it.
 
     A failed redeem answers ``already_landed`` from the spent receipt when its sha is on HEAD.

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from coordinator_core import launch_records as _launch_records_mod
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit import run_token as _run_token
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED as _STATUS_HALTED
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
@@ -170,7 +171,7 @@ def _token_record(repo_root: Path, run_id: str) -> Optional[dict]:
 
 def _read_json(path: Path) -> Optional[dict]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(path))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -624,7 +625,9 @@ def runner_unproven(
         root = Path(repo_root)
         if record is None or record.get("run_id") != run_id:
             record = _token_record(root, run_id)
-        if record is None or not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
+        if record is None or _run_token.is_unreadable(record):
+            return False
+        if not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
             return False
         if _fire_hosts_run(root, run_id):
             return False
@@ -979,6 +982,8 @@ def size_stage_run(
     for record in _token_records(root):
         if record.get("session_id") != session_id or record.get("kind", "ask") != "ask":
             continue
+        if _run_token.is_unreadable(record):
+            continue
         run_id = record["run_id"]
         submission = _read_json(_submission_path(root, run_id)) or {}
         if record.get("sizing_rel") is not None or submission.get("sizing_rel"):
@@ -994,7 +999,8 @@ def size_stage_run(
 
 
 def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict], dirs: list[str]) -> bool:
-    """True when the run's submission record or a non-pending launch record is newer than `since`."""
+    """True when the run's submission record or a non-pending launch record is newer than `since`, or the token record
+    that names the launch could not be read."""
     try:
         if _submission_path(root, run_id).stat().st_mtime > since:
             return True
@@ -1002,6 +1008,8 @@ def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict
         pass
     if record is None:
         record = _token_record(root, run_id)
+    if _run_token.is_unreadable(record):
+        return True
     session_id = (record or {}).get("session_id")
     script = (record or {}).get("script_path")
     if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):
@@ -1077,7 +1085,10 @@ def _has_launch(record: dict, dirs: list[str]) -> bool:
 
 def _unfired(root: Path, record: dict, dirs: list[str]) -> bool:
     """True for a token with no submission record and no launch, whether or not `run.json` was
-    written: nothing ever fired it, so it holds no claim on its sizing. Never spends the token."""
+    written: nothing ever fired it, so it holds no claim on its sizing. Never spends the token. A record that could
+    not be read names no launch to look for, so it is never unfired."""
+    if _run_token.is_unreadable(record):
+        return False
     run_id = record["run_id"]
     if _read_json(_submission_path(root, run_id)):
         return False
@@ -1104,6 +1115,8 @@ def _record_live(
         return False
     if not ended_on_evidence and run_has_no_runner(root, run_id, record=record):
         return False
+    if _run_token.is_unreadable(record):
+        return not ended_on_evidence
     submission = _read_json(_submission_path(root, run_id)) or {}
     run_session = submission.get("session_id") or record.get("session_id")
     transcript = submission.get("transcript_path") or (
@@ -1283,7 +1296,8 @@ def live_run_for_session(
         if _record_live(root, record, session_id, transcript_path, dirs):
             answer = record["run_id"]
             break
-        _remember_not_live(root, record, cache_key, read)
+        if not _run_token.is_unreadable(record):
+            _remember_not_live(root, record, cache_key, read)
     if scope is not None:
         scope[memo_key] = answer
     return answer

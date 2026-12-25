@@ -21,9 +21,12 @@ This module:
        - commits-clean : commits ahead, no dirty files (salvageable)
        - dirty         : uncommitted changes present outside the allowlist
                            (PM must handle)
+       - unreadable    : git did not answer; never read as clean or as zero
+                           commits ahead, and never removed
   3. With --reap: removes empty-clean and dirty-benign worktrees; cherry-picks
      commits-clean worktrees onto the active branch then removes them; warns
-     and leaves dirty worktrees alone.
+     and leaves dirty worktrees alone. An ignored folder holding a git
+     repository with work that exists only there keeps its worktree.
   4. Emits one line per worktree (JSON or text, per --format) describing the
      worktree, its classified state, the action taken, and a detail string.
 
@@ -105,6 +108,7 @@ import datetime
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -270,31 +274,33 @@ def _is_agent_worktree(path: str) -> bool:
     return _AGENT_WORKTREE_MARKER in path
 
 
-def _commits_ahead(wt_path: str, compare_ref: str) -> int:
+def _commits_ahead(wt_path: str, compare_ref: str) -> Optional[int]:
+    """None when git did not answer: unknown, never zero."""
     if not compare_ref:
         return 0
     try:
         proc = _run(["git", "-C", wt_path, "rev-list", "--count", f"{compare_ref}..HEAD"])
     except (OSError, subprocess.TimeoutExpired):
         print(f"skip: _commits_ahead: git rev-list --count failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return 0
+        return None
     if proc.returncode != 0:
-        return 0
+        return None
     try:
-        return int(proc.stdout.strip() or "0")
+        return int(proc.stdout.strip() or "")
     except ValueError:
-        print(f"skip: _commits_ahead: return int(proc.stdout.strip() or \"0\") failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return 0
+        print(f"skip: _commits_ahead: return int(proc.stdout.strip()) failed: {sys.exc_info()[1]}", file=sys.stderr)
+        return None
 
 
-def _status_porcelain_lines(wt_path: str) -> List[str]:
+def _status_porcelain_lines(wt_path: str) -> Optional[List[str]]:
+    """None when git did not answer: unknown, never clean."""
     try:
         proc = _run(["git", "-C", wt_path, "status", "--porcelain"])
     except (OSError, subprocess.TimeoutExpired):
         print(f"skip: _status_porcelain_lines: proc = _run([\"git\", \"-C\", wt_path, \"status\", \"--porcelain\"]) failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return []
+        return None
     if proc.returncode != 0:
-        return []
+        return None
     out = proc.stdout
     return [line for line in out.splitlines() if line]
 
@@ -330,6 +336,8 @@ class Classification:
 def classify_worktree(wt_path: str, compare_ref: str) -> Classification:
     commits_ahead = _commits_ahead(wt_path, compare_ref)
     dirty_lines = _status_porcelain_lines(wt_path)
+    if commits_ahead is None or dirty_lines is None:
+        return Classification("unreadable", commits_ahead or 0, len(dirty_lines or ()))
     dirty_count = len(dirty_lines)
     benign_only = dirty_count > 0 and _is_benign_only(dirty_lines)
 
@@ -391,6 +399,35 @@ def _emit(
     return emit_json(path, branch, state, action, detail, lock_reason)
 
 
+_IGNORED_SCAN_SECS = 1.0
+
+
+def _ignored_work(wt_path: str) -> str:
+    """Why an ignored folder in the worktree must stay, or ''. `git status` lists none of them, and
+    `git worktree remove --force` deletes them all, a clone with unpushed work included."""
+    try:
+        proc = _run([
+            "git", "-C", wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
+        ])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"ignored files not listed: {exc}"
+    if proc.returncode != 0:
+        return "ignored files not listed"
+    from coordinator_core.ops.unique_git_work import TooBig, work_only_in
+
+    stop = time.monotonic() + _IGNORED_SCAN_SECS
+    for rel in proc.stdout.split("\0"):
+        if not rel.endswith("/"):
+            continue
+        try:
+            reason = work_only_in(os.path.join(wt_path, rel.rstrip("/")), lambda: time.monotonic() >= stop)
+        except TooBig:
+            reason = f"{rel} is too big to check"
+        if reason:
+            return reason
+    return ""
+
+
 def _remove_worktree(repo_root: Path, wt_path: str, double_force: bool = False) -> bool:
     force = ["--force", "--force"] if double_force else ["--force"]
     try:
@@ -414,14 +451,15 @@ def _delete_branch_best_effort(repo_root: Path, branch: str) -> Optional[str]:
     return None
 
 
-def _commit_list_reverse(wt_path: str, active_branch: str) -> List[str]:
+def _commit_list_reverse(wt_path: str, active_branch: str) -> Optional[List[str]]:
+    """None when git did not answer."""
     try:
         proc = _run(["git", "-C", wt_path, "rev-list", "--reverse", f"{active_branch}..HEAD"])
     except (OSError, subprocess.TimeoutExpired):
         print(f"skip: _commit_list_reverse: git rev-list --reverse failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return []
+        return None
     if proc.returncode != 0:
-        return []
+        return None
     return [line for line in proc.stdout.splitlines() if line]
 
 
@@ -572,6 +610,25 @@ def _sweep_one(
         detail = f"ahead={classification.commits_ahead} dirty={classification.dirty_count}"
         return _emit(fmt, wt.path, wt.branch, state, "scan-only", detail, wt.lock_reason), 0
 
+    if state == "unreadable":
+        return (
+            _emit(
+                fmt, wt.path, wt.branch, state, "warned-skip",
+                "git did not answer for this worktree; nothing removed", wt.lock_reason,
+            ),
+            0,
+        )
+
+    kept_for = _ignored_work(wt.path) if state != "dirty" else ""
+    if kept_for:
+        return (
+            _emit(
+                fmt, wt.path, wt.branch, state, "warned-skip",
+                f"ignored folder holds work that exists only there: {kept_for}", wt.lock_reason,
+            ),
+            0,
+        )
+
     if state == "empty-clean":
         if _remove_worktree(repo_root, wt.path, double_force):
             branch_err = _delete_branch_best_effort(repo_root, wt.branch)
@@ -615,14 +672,16 @@ def _sweep_one(
         # conflicting sha's position on failure; it is never looped for a
         # per-item spawn.
         commits = _commit_list_reverse(wt.path, active_branch)
+        if not commits:
+            detail = f"ahead={classification.commits_ahead} but git listed no commits; nothing removed"
+            return _emit(fmt, wt.path, wt.branch, state, "warned-skip", detail, wt.lock_reason), 0
         pick_failed = ""
         picked = len(commits)
-        if commits:
-            ok, failed_sha = _cherry_pick_range(repo_root, active_branch, commits[-1], wt.path)
-            if not ok:
-                _cherry_pick_abort(repo_root)
-                pick_failed = failed_sha or "unknown"
-                picked = commits.index(failed_sha) if failed_sha in commits else 0
+        ok, failed_sha = _cherry_pick_range(repo_root, active_branch, commits[-1], wt.path)
+        if not ok:
+            _cherry_pick_abort(repo_root)
+            pick_failed = failed_sha or "unknown"
+            picked = commits.index(failed_sha) if failed_sha in commits else 0
         if pick_failed:
             detail = f"picked={picked}/{len(commits)} stopped_at={pick_failed} — worktree retained for PM"
             return _emit(fmt, wt.path, wt.branch, state, "salvage-conflict", detail, wt.lock_reason), 3

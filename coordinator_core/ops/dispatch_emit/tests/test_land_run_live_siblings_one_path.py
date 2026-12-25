@@ -51,9 +51,8 @@ DLV = "dlv-alpha-aaaaaa"
 PLAN = "docs/plans/p.md"
 NODE = "tests/test_a.py::test_x"
 CLOSED: list = []
-BASE = "base = 0\nkeep = 0\nlast = 0\n"
-SENIOR_ONLY = "base = 0\nsenior = 1\nkeep = 0\nlast = 0\n"
-BOTH_HUNKS = SENIOR_ONLY + "junior = 1\n"
+BASE = "base = 0\n"
+BOTH_HUNKS = "base = 0\nsenior = 1\njunior = 1\n"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -176,9 +175,9 @@ def siblings(repo):
     # trap: two runs of one sizing are a run and its refire, and a refire is never held by its predecessor
     _write(repo, JUNIOR_SIZING, (repo / SIZING).read_text(encoding="utf-8"))
     junior_token = _declare_run(repo, JUNIOR, (F, T), sizing=JUNIOR_SIZING)
-    # trap: each anchored on its own line of HEAD, so either hunk replays without the other
-    own_edit_journal.append(record_dir(repo, SENIOR), F, "edit", "base = 0\n", "base = 0\nsenior = 1\n")
-    own_edit_journal.append(record_dir(repo, JUNIOR), F, "edit", "last = 0\n", "last = 0\njunior = 1\n")
+    # trap: each anchored on HEAD's line, so either hunk replays without the other
+    own_edit_journal.append(record_dir(repo, SENIOR), F, "edit", BASE, BASE + "senior = 1\n")
+    own_edit_journal.append(record_dir(repo, JUNIOR), F, "edit", BASE, BASE + "junior = 1\n")
     _author(repo, F, BOTH_HUNKS)
     journaled_write(repo, JUNIOR, T, "def test_junior():\n    assert True\n")
     _author(repo, T, "def test_junior():\n    assert True\n")
@@ -201,6 +200,24 @@ def test_the_junior_is_refused_while_the_senior_holds_the_shared_path(siblings):
     assert not CLOSED
 
 
+def test_a_hold_seen_only_after_the_credit_gate_refuses_before_the_commit(siblings, monkeypatch):
+    repo, _senior_token, junior_token = siblings
+    head, real, calls = _head(repo), land_run._unlanded_pairs, []
+
+    def late(*args, **kwargs):
+        calls.append(1)
+        return [] if len(calls) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(land_run, "_unlanded_pairs", late)
+    out = _land(repo, JUNIOR, junior_token)
+
+    assert len(calls) > 1, "the hold was not looked for again"
+    assert out.get("refused") == shared_path_landing.SHARED_PATH_SIBLING_HELD, out
+    assert F in out["error"] and f"held by {SENIOR}" in out["error"], out
+    assert not {F, T} & _landed_since(repo, head), "a test landed without its product"
+    assert run_token.admits(repo, JUNIOR, junior_token, f"{JUNIOR}.mjs")
+
+
 def test_the_senior_lands_its_own_line_of_the_shared_file_past_the_junior_declaration(siblings):
     repo, senior_token, junior_token = siblings
 
@@ -210,7 +227,7 @@ def test_the_senior_lands_its_own_line_of_the_shared_file_past_the_junior_declar
     assert out["committed"] is True, out
     assert out.get("refused") != peer_hunk_gate.PEER_HUNKS_CO_DECLARED, out
     assert F in _landed_since(repo, head)
-    assert _git(repo, "show", f"HEAD:{F}") == SENIOR_ONLY
+    assert _git(repo, "show", f"HEAD:{F}") == BASE + "senior = 1\n"
     assert F in _dirty(repo), "the junior's line stays in the tree"
     assert T in _dirty(repo)
     assert CLOSED and CLOSED[-1].get("ledger_met")

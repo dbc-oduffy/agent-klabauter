@@ -62,7 +62,7 @@ def test_a_cold_guard_op_resolves_within_the_process_time_budget_and_imports_no_
 
     probe = (
         "import sys,time;from coordinator_core import ipc;"
-        "h=ipc.get_op_handler('hooks.guard_host_subagent_bash_ban');"
+        "h=ipc.get_op_handler('hooks.block_unenumerated_agent_type');"
         "print(h is not None, time.process_time(),"
         " 'coordinator_core.ops.post_run_finish' in sys.modules)"
     )

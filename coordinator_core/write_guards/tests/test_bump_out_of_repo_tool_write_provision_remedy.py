@@ -59,14 +59,11 @@ def test_write_into_provisioned_target_advises_and_names_route(world) -> None:
     assert _reason(result).endswith(ROUTE_REMEDY)
 
 
-def test_write_into_absent_sibling_names_route_when_it_advises(world) -> None:
+def test_write_into_absent_sibling_is_silent(world) -> None:
     from coordinator_core.ops.sibling_repo_provision_contract import remedy_applies
 
     assert remedy_applies(world["absent"] / "a.txt", world["own"]) is True
-    result = guard.check(_payload(world["absent"] / "a.txt", world["own"]))
-    if result is not None:
-        assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
-        assert _reason(result).endswith(ROUTE_REMEDY)
+    assert guard.check(_payload(world["absent"] / "a.txt", world["own"])) is None
 
 
 def test_write_into_unmarked_sibling_repo_has_no_route(world) -> None:

@@ -152,26 +152,26 @@ class TestRealDiscoveryImportsNoGuardBody:
         assert imported == [], f"stage-one discovery imported guard bodies: {imported}"
 
     def test_real_evaluate_imports_the_firing_guard_only_on_reach(self) -> None:
-        _unload("block_illegal_filename")
+        _unload("block_dev_repo_sentinel_write")
 
-        out = engine.evaluate(_payload(file_path="/repo/bad:name.txt"))
+        out = engine.evaluate(_payload(file_path="/repo/.coordinator-dev-repo"))
 
-        assert out is not None, "expected block_illegal_filename to fire"
-        assert _module_key("block_illegal_filename") in sys.modules
+        assert out is not None, "expected block_dev_repo_sentinel_write to fire"
+        assert _module_key("block_dev_repo_sentinel_write") in sys.modules
 
 
 class TestCheapMetadataReadsRealGuardWithoutImporting:
     def test_reads_class_matchers_priority_from_source_only(self) -> None:
-        _unload("block_illegal_filename")
+        _unload("block_dev_repo_sentinel_write")
 
-        meta = engine._cheap_guard_metadata("block_illegal_filename")
+        meta = engine._cheap_guard_metadata("block_dev_repo_sentinel_write")
 
         assert meta is not None
         cls, matchers, priority = meta
         assert cls == "hard-deny"
         assert "Write" in matchers
         assert isinstance(priority, int)
-        assert _module_key("block_illegal_filename") not in sys.modules, (
+        assert _module_key("block_dev_repo_sentinel_write") not in sys.modules, (
             "reading metadata via AST must not import the module"
         )
 
@@ -190,7 +190,7 @@ class TestFullDiscoveryUnaffectedByLazyHotPath:
         names, import_failed = engine.discover_guard_names()
 
         assert calls == [1]
-        assert "block_illegal_filename" in names
+        assert "block_dev_repo_sentinel_write" in names
         assert import_failed == []
 
 

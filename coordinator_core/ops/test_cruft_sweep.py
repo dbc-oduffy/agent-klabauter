@@ -1510,6 +1510,29 @@ def test_sweep_scratch_prunes_pushed_clean_clone_and_spares_unrecoverable(tmp_pa
         assert clones[name].exists()
 
 
+@pytest.mark.parametrize("name", ["nested", "export", "damaged"])
+def test_sweep_scratch_spares_work_the_direct_clone_read_cannot_see(tmp_path, name):
+    where = {"nested": "fake/deep/clone", "export": "export/scratch/clone", "damaged": "damaged"}[name]
+    repo_root, clones = _scratch_clone_fixture(tmp_path, ["clone"])
+    clone = repo_root / "scratch" / where
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    clones["clone"].rename(clone)
+    _write(clone / "new.txt", "only here\n")
+    if name == "export":
+        _write(repo_root / "scratch" / "export" / "pyproject.toml", "")
+        _write(repo_root / "scratch" / "export" / "coordinator_core" / "x.py", "")
+    if name == "damaged":
+        (clone / ".git" / "objects").rename(tmp_path / "gone")
+        _write(repo_root / ".gitignore", "scratch/\n")
+        _git(repo_root, "add", ".gitignore")
+        _git(repo_root, "commit", "-q", "-m", "ignore")
+        _git(repo_root, "update-ref", "refs/remotes/origin/x", "HEAD")
+    for path in [*(repo_root / "scratch").rglob("*")]:
+        _age_path(path, 40 * 86400)
+    cruft_sweep.sweep_scratch(repo_root, 0, apply=True, json_mode=False, quiet=True)
+    assert (clone / "new.txt").exists()
+
+
 def test_sweep_scratch_reads_clones_through_scratch_run_git(tmp_path, monkeypatch):
     repo_root, clones = _scratch_clone_fixture(tmp_path, ["pushed"])
     _age_clones(clones)

@@ -60,10 +60,6 @@ def _module_level_names(tree: ast.Module) -> tuple[dict[str, ast.expr | None], b
 
 
 _ADVISORY_ONLY = (
-    "coordinator_core.bash_guards.guard_grep_via_bash",  # advisory-only, never denies
-    "coordinator_core.bash_guards.guard_powershell_via_bash",  # advisory-only, never denies
-    "coordinator_core.bash_guards.guard_multiprobe_banner",  # deny leg retired (DR-280)
-    "coordinator_core.bash_guards.guard_plumbing_and_loops",  # deny leg retired (DR-280)
 )
 
 

@@ -798,6 +798,14 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # success. There is no common argv to batch, and running every side in one go does more
         # work than the short-circuit it replaces.
         ('coordinator_core/ops/setup_chain_walker.py', 'command_succeeds_native', '_run_probe_argv', 0),
+        # 2026-12-24 -- # class: structural-floor. `unimatrix-pair main` (fetch by hand) asks the
+        # recorded addresses of ONE box in turn and stops at the first that returns a snapshot.
+        # Each try is a separate ssh connection, so no single call can cover two addresses.
+        ('coordinator/bin/unimatrix-pair.py', 'main', 'run', 0),
+        # 2026-12-24 -- # class: structural-floor. `reconcile_plugin` (install only) repeats
+        # `grok plugin uninstall` until the name is no longer registered: one call removes one
+        # registration, and the registry is read again before the next. Bounded by those found.
+        ('coordinator_core/install/host_install_grok.py', 'reconcile_plugin', 'run', 0),
         # 2026-10-07 -- # class: structural-floor. `central_run_due.main` counts universal lessons
         # per lessons file through DoE's `extract-lessons.py extract <one file>`, a single-file
         # CLI owned by DoE whose per-file `# record_count:` is the attribution the breakdown
@@ -1860,6 +1868,78 @@ class _FuncIndex:
     resolved_imports_by_file: dict[str, dict[str, set[tuple[str, str]]]] = dataclasses.field(
         default_factory=dict
     )
+    #: (module, module-level name) -> the methods of the repo class that name is an instance of,
+    #: for a class that starts no process (route e's receiver check).
+    inprocess_objects: dict[tuple[str, str], frozenset[str]] = dataclasses.field(
+        default_factory=dict
+    )
+
+
+def _inprocess_objects(
+    tree: ast.Module, spawning_enclosing: set[str]
+) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
+    """`(name, methods, callee names in the class)` for each module-level `NAME = Class(...)` whose
+    class stands in the same file, has no bases and holds no spawn site. A name bound more than
+    once, or declared `global` in a function, proves nothing and is left out."""
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef) and not n.bases and not n.keywords}
+    if not classes:
+        return ()
+    bound: dict[str, int] = {}
+    made: dict[str, ast.ClassDef] = {}
+    for node in _iter_stmts(tree):
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                bound[name] = bound.get(name, 0) + 2
+    for node in tree.body:
+        for sub in ast.walk(node) if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else ():
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                bound[sub.id] = bound.get(sub.id, 0) + 1
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            func = node.value.func
+            if isinstance(target, ast.Name) and isinstance(func, ast.Name) and func.id in classes:
+                made[target.id] = classes[func.id]
+    out = []
+    for name, cls in made.items():
+        if bound.get(name) != 1 or any(e == cls.name or e.startswith(cls.name + ".") for e in spawning_enclosing):
+            continue
+        called: set[str] = set()
+        for sub in ast.walk(cls):
+            if not isinstance(sub, ast.Call):
+                continue
+            if isinstance(sub.func, ast.Name):
+                called.add(sub.func.id)
+            elif isinstance(sub.func, ast.Attribute) and not (
+                isinstance(sub.func.value, ast.Name) and sub.func.value.id in ("self", "cls")
+            ):
+                called.add(sub.func.attr)
+        methods = {m.name for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        out.append((name, tuple(sorted(methods)), tuple(sorted(called))))
+    return tuple(out)
+
+
+def _calls_inprocess_object(index: _FuncIndex, relpath: str, call: ast.Call, scope_fns: list) -> bool:
+    """True when `call` is `<object>.<method>(...)` and the object is proven to be an instance from
+    `inprocess_objects`: `NAME.method` (own module or imported) or `module.NAME.method`. Route e
+    knows a runner by its bare name only, and a method of such an object is not that function."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return False
+    receiver = func.value
+    root = receiver.value if isinstance(receiver, ast.Attribute) else receiver
+    if not isinstance(root, ast.Name):
+        return False
+    for fn in scope_fns:
+        if root.id in _func_params(fn) or any(
+            isinstance(n, ast.Name) and n.id == root.id and isinstance(n.ctx, ast.Store) for n in _walk(fn)
+        ):
+            return False
+    pairs = index.resolved_imports_by_file.get(relpath, {}).get(root.id) or ()
+    if isinstance(receiver, ast.Attribute):
+        keys = [(f"{module}.{orig}", receiver.attr) for orig, module in pairs]
+    else:
+        keys = [(module, orig) for orig, module in pairs] or [(_relpath_to_module(relpath), root.id)]
+    return bool(keys) and all(func.attr in index.inprocess_objects.get(key, frozenset()) for key in keys)
 
 
 def _generic_runner_param(
@@ -2342,6 +2422,7 @@ class _FileSummary:
     raw_imports: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
     param_defaults: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
     funcs: tuple[_FuncSummary, ...]
+    objects: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
 
 
 def _flow_facts(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> _FlowFacts:
@@ -2466,6 +2547,7 @@ def _summarise(record: _FileRecord) -> _FileSummary:
             (scope, tuple(bound.items())) for (_rp, scope), bound in defaults.items()
         ),
         funcs=tuple(funcs),
+        objects=_inprocess_objects(tree, spawning_enclosing),
     )
 
 
@@ -2503,6 +2585,11 @@ def _merge_summaries(summaries: list[_FileSummary]) -> _FuncIndex:
                     index.verb_gated_spawn_verbs[(relpath, name)] = frozenset(func.verb_gated)
             if func.runner_param is not None and name not in index.runner_shaped_funcs:
                 index.runner_shaped_funcs[name] = func.runner_param
+
+    for summary in summaries:
+        for name, methods, called in summary.objects:
+            if not any(callee in index.direct_spawn_funcs for callee in called):
+                index.inprocess_objects[(_relpath_to_module(summary.relpath), name)] = frozenset(methods)
 
     module_to_relpath = {_relpath_to_module(s.relpath): s.relpath for s in summaries}
     index.resolved_imports_by_file = _resolve_imports_by_file(raw_imports_by_file, module_to_relpath)
@@ -5296,6 +5383,7 @@ def _file_verdicts(
                 route is None
                 and callee in index.runner_shaped_funcs
                 and _call_arg_is_argv_shaped(node, 0)
+                and not _calls_inprocess_object(index, relpath, node, scope_fns)
             ):
                 route = "e-generic-runner"
 
@@ -6893,6 +6981,57 @@ def test_route_e_generic_runner_positive_non_git_argv(tmp_path: Path) -> None:
     matches = [v for v in violations if v.route == "e-generic-runner"]
     assert len(matches) == 1
     assert matches[0].callee == "_run"
+
+
+_GATE_CLASS_SRC = (
+    "class Gate:\n"
+    "    def run(self, key, fn):\n"
+    "        return fn()\n"
+    "GATE = Gate()\n"
+)
+_RUN_WRAPPER_SRC = "import subprocess\n\ndef run(argv):\n    return subprocess.run(argv)\n"
+
+
+def _route_e_sites(tmp_path: Path, gate_src: str, caller_src: str) -> list[AmpSite]:
+    (tmp_path / "runner_mod.py").write_text(_RUN_WRAPPER_SRC, encoding="utf-8")
+    (tmp_path / "gate_mod.py").write_text(gate_src, encoding="utf-8")
+    (tmp_path / "caller.py").write_text(caller_src, encoding="utf-8")
+    return [v for v in find_unbatched_per_item_spawns((tmp_path,)) if v.route == "e-generic-runner"]
+
+
+def _loop(head: str, call: str, params: str = "items") -> str:
+    return f"{head}\ndef check({params}):\n    for item in items:\n        {call}(('k', item), lambda: 1)\n"
+
+
+@pytest.mark.parametrize("caller", [
+    _loop("from gate_mod import GATE\n", "GATE.run"),
+    _loop("from gate_mod import GATE as G\n", "G.run"),
+], ids=["name", "alias"])
+def test_route_e_ignores_a_method_of_an_object_that_starts_no_process(tmp_path: Path, caller: str) -> None:
+    assert _route_e_sites(tmp_path, _GATE_CLASS_SRC, caller) == []
+
+
+def test_route_e_ignores_such_an_object_in_the_calling_module(tmp_path: Path) -> None:
+    assert _route_e_sites(tmp_path, "", _loop(_GATE_CLASS_SRC, "GATE.run")) == []
+
+
+@pytest.mark.parametrize("gate_src, caller", [
+    ("", _loop("import runner_mod\n", "runner_mod.run")),
+    ("import subprocess\n" + _GATE_CLASS_SRC.replace("return fn()", "return subprocess.run(['x', key])"),
+     _loop("from gate_mod import GATE\n", "GATE.run")),
+    ("import runner_mod\n" + _GATE_CLASS_SRC.replace("return fn()", "return runner_mod.run(['x', key])"),
+     _loop("from gate_mod import GATE\n", "GATE.run")),
+    (_GATE_CLASS_SRC + "import runner_mod\nGATE = runner_mod\n", _loop("from gate_mod import GATE\n", "GATE.run")),
+    (_GATE_CLASS_SRC, _loop("from gate_mod import GATE\n", "GATE.run", "items, GATE")),
+    (_GATE_CLASS_SRC.replace("def run", "def other"), _loop("from gate_mod import GATE\n", "GATE.run")),
+], ids=["real-runner", "method-spawns", "method-calls-a-spawner", "rebound", "parameter-of-that-name", "no-such-method"])
+def test_route_e_still_reports_a_run_that_may_start_a_process(tmp_path: Path, gate_src: str, caller: str) -> None:
+    assert [v.callee for v in _route_e_sites(tmp_path, gate_src, caller)] == ["run"]
+
+
+def test_the_idle_tick_gate_is_no_per_item_spawn() -> None:
+    sites = {(s.path, s.enclosing) for s in _gate_violations() if s.callee == "run"}
+    assert not [s for s in sites if s[0] == "coordinator_core/ops/dispatch_emit/stranded_wait.py"]
 
 
 def test_route_e_negative_argument_not_argv_shaped(tmp_path: Path) -> None:

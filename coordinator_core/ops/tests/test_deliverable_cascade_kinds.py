@@ -92,7 +92,8 @@ def _init_repo(repo: Path) -> None:
     import tempfile
 
     repo.mkdir(parents=True, exist_ok=True)
-    if not _REPO_TEMPLATE or not _REPO_TEMPLATE[0].is_dir():
+    # trap: pytest clears the folder of the test that built it, and Windows can leave part of the template behind.
+    if not _REPO_TEMPLATE or not (_REPO_TEMPLATE[0] / ".git" / "HEAD").is_file():
         tpl = Path(tempfile.mkdtemp(prefix="cascade-tpl-", dir=repo.parent)) / "repo"
         tpl.mkdir()
         _git(tpl, "init")

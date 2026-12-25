@@ -455,3 +455,32 @@ def test_main_exits_zero_on_unexpected_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sir, "refresh", boom)
     assert sir.main(["--root", str(tmp_path)]) == 0
     assert "skipped" in capsys.readouterr().out
+
+
+def _export_command(tmp_path, monkeypatch, registered):
+    """The command `run_and_record` starts when the registry names `registered` as the index repo's python."""
+    from coordinator_core import machine_resolver
+
+    seen = []
+
+    def popen(cmd, **kwargs):
+        seen.append(cmd)
+        raise OSError("not started")
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: registered if key == "example_retrieval_repo.python" else None)
+    monkeypatch.setattr(sir, "_python", lambda: "own-python")
+    monkeypatch.setattr(sir.subprocess, "Popen", popen)
+    sir.run_and_record(Path("/rag"), tmp_path)
+    return seen[0]
+
+
+def test_export_runs_under_the_index_repos_registered_interpreter(tmp_path, monkeypatch):
+    registered = tmp_path / "python3.14"
+    registered.write_text("", encoding="utf-8")
+    cmd = _export_command(tmp_path, monkeypatch, str(registered))
+    assert cmd[0] == str(registered) and cmd[2] == "ensure"
+
+
+@pytest.mark.parametrize("registered", [None, "", "/gone/python3.14"])
+def test_export_falls_back_to_the_launchers_interpreter(tmp_path, monkeypatch, registered):
+    assert _export_command(tmp_path, monkeypatch, registered)[0] == "own-python"

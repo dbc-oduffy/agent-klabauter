@@ -43,7 +43,7 @@ COLD_PARTIAL = {
 }
 
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell", "exec_command", "shell"})
-_RM_WORDS = frozenset({"rm", "remove-item", "ri", "rd", "del", "erase"})
+_RM_WORDS = frozenset({"rm", "remove-item", "ri", "rd", "rmdir", "del", "erase"})
 _FILL_WORDS = frozenset({
     "cp", "rsync", "dd", "truncate", "tar", "zip", "copy-item", "copy", "cpi", "robocopy", "xcopy", "fsutil",
 })
@@ -153,9 +153,13 @@ def _check_in(name: str) -> Callable[[Dict[str, Any], str], Any]:
 
 
 def _invoke_rm(payload: Dict[str, Any], command: str) -> Any:
-    # The spawn-free `.git` walk classifier the launcher-timeout backstop also uses; the full guard spawns git.
+    from coordinator_core import protected_rm_target
     from coordinator_core.host_hooks import backstop
 
+    # The git walk alone cannot see protected targets outside a repository.
+    reason = protected_rm_target.native_refusal(payload)
+    if reason:
+        return {"decision": "deny", "reason": reason}
     return {"decision": "deny", "reason": backstop.RM_DENY_REASON} if backstop._recursive_rm(command, str(payload.get("cwd") or "")) else None
 
 

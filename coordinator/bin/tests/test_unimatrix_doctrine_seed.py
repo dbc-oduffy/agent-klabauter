@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
 pytestmark = pytest.mark.complete
@@ -850,8 +851,9 @@ def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path, monkey
 
 
 @pytest.fixture
-def klabauter_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[ModuleType, Path]":
-    """The installer copied beside its lib/ and seeder under tmp_path (outside every repo), with no global-doctrine sibling."""
+def klabauter_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "Iterator[tuple[ModuleType, Path]]":
+    """The installer copied beside its lib/ and seeder under tmp_path (outside every repo), with no global-doctrine sibling.
+    The copy's modules and sys.path entries leave with the test: a later file would import from the deleted mirror."""
     import shutil
     bin_dir = tmp_path / "mirror" / "bin"
     bin_dir.mkdir(parents=True)
@@ -864,13 +866,20 @@ def klabauter_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[
     monkeypatch.setenv("CLAUDE_HOME", str(home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    modules, path = dict(sys.modules), list(sys.path)
     spec = importlib.util.spec_from_file_location("unimatrix_install_mirror", bin_dir / "unimatrix-install.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     (mod.SKILLS_ROOT / "required").mkdir(parents=True)
     (mod.SKILLS_ROOT / "required" / "SKILL.md").write_text("# required\n", encoding="utf-8")
     (mod.SKILLS_ROOT / "codex-core-skills.txt").write_text("required\n", encoding="utf-8")
-    return mod, home
+    yield mod, home
+    sys.path[:] = path
+    for name, loaded in list(sys.modules.items()):
+        if str(getattr(loaded, "__file__", None) or "").startswith(str(bin_dir)):
+            del sys.modules[name]
+            if name in modules:
+                sys.modules[name] = modules[name]
 
 
 def _seed_agy(mod, tmp_path):

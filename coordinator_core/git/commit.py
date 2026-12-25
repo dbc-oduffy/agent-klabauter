@@ -1267,7 +1267,7 @@ def _sign_commit_in_process(
         return None
     gpgsig = "gpgsig " + armored.rstrip("\n").replace("\n", "\n ") + "\n"
     signed = head_b + gpgsig.encode("ascii") + b"\n" + msg
-    return write_object(resolve_git_dir(repo), b"commit", signed)
+    return write_object(resolve_git_common_dir(repo), b"commit", signed)
 
 
 def _sign_commit_tree(
@@ -1675,6 +1675,8 @@ def commit_paths(
 
     root = Path(repo)
     gitdir = resolve_git_dir(repo)
+    # trap: a linked worktree's own `gitdir` holds HEAD and the index, never objects; git does not read any there.
+    store = resolve_git_common_dir(repo)
     supplied = dict(supplied_blobs or {})
 
     root_s = str(root)
@@ -1801,7 +1803,7 @@ def commit_paths(
                     on_disk.write_text(regenerated, encoding="utf-8", newline="")
                 else:
                     supplied[portable_rel] = write_object(
-                        gitdir, b"blob", regenerated.encode("utf-8")
+                        store, b"blob", regenerated.encode("utf-8")
                     )
                 if portable_rel not in path_list:
                     path_list.append(portable_rel)
@@ -2022,7 +2024,7 @@ def commit_paths(
             if p in exp_content:
                 content_digest[p] = eol_folded_sha256(data)
             try:
-                blob = _worktree_blob(gitdir, root, p, data, created_blobs, autocrlf_cached)
+                blob = _worktree_blob(store, root, p, data, created_blobs, autocrlf_cached)
             except FilterUnsupported:
                 # COLLECT, don't explode. A refusal is "this module cannot
                 # compute this path's blob", not "this commit fails" -- the
@@ -2285,7 +2287,7 @@ def commit_paths(
     derived_parent: Dict[str, Tuple[int, str]] = {}
     if derived_pages is not None and old_head is not None and merge_view is None:
         derived = _derived_page_entries(
-            repo, gitdir, old_head, derived_pages, assembled, spine, _ABSENT
+            repo, store, old_head, derived_pages, assembled, spine, _ABSENT
         )
     if derived:
         unmerged: set = set()
@@ -2332,7 +2334,7 @@ def commit_paths(
     filled = _synthesize_absent_spine_dirs(spine, assembled)
     if filled is not None:
         spine = filled
-    root_tree = _rewrite_head_spine(gitdir, spine, assembled)
+    root_tree = _rewrite_head_spine(store, spine, assembled)
     if root_tree is None:
         raise CommitRefused(
             "the tree spine could not be rewritten for this pathspec -- a "
@@ -2390,7 +2392,7 @@ def commit_paths(
     if commit_sha is None:
         # Unsigned: the commit object is queued into the batch, so blobs, trees
         # and commit land as ONE pack. The flush precedes the ref CAS below.
-        commit_sha = write_object(gitdir, b"commit", body.encode("utf-8", "surrogateescape"))
+        commit_sha = write_object(store, b"commit", body.encode("utf-8", "surrogateescape"))
     flush_object_batch()
 
     target = _cas_target(repo) or unborn_target
@@ -2923,7 +2925,7 @@ def stage_paths_in_process(
     and all a shared tree should ever accept.
     """
     root = Path(repo)
-    gitdir = resolve_git_dir(repo)
+    store = resolve_git_common_dir(repo)
     updates: Dict[str, object] = {}
     staged = []
     refused: list = []
@@ -2959,7 +2961,7 @@ def stage_paths_in_process(
         entry = existing.get(p)
         mode = entry.mode if entry is not None else _mode_for(root / p)
         try:
-            updates[p] = (mode, _worktree_blob(gitdir, root, p, data, None, autocrlf_cached))
+            updates[p] = (mode, _worktree_blob(store, root, p, data, None, autocrlf_cached))
         except FilterUnsupported:
             refused.append(p)
             continue

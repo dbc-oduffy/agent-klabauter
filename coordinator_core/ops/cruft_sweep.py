@@ -2465,6 +2465,17 @@ def _stale_export_trees(
     return trees, entries, walk_skip
 
 
+def _git_work_only_in(path: Path) -> str:
+    """Why `path` must stay for a git repository inside it, or ''; too big to check stays."""
+    from coordinator_core.ops.unique_git_work import TooBig, work_only_in
+
+    stop = time.monotonic() + 1.0
+    try:
+        return work_only_in(str(path), lambda: time.monotonic() >= stop)
+    except TooBig:
+        return "too big to check"
+
+
 def sweep_scratch(
     repo_root: Path,
     scratch_age_days: int,
@@ -2678,6 +2689,17 @@ def sweep_scratch(
                 if str(c[0]) in held:
                     emit_jsonl("scratch", str(c[0]), c[1], c[4], c[2], "skip", "kept: live codex worker or state/scratch-keep.yaml", emit_fn=emit_fn)
         scratch_candidates = [c for c in scratch_candidates if str(c[0]) not in held]
+
+    going = []
+    for c in scratch_candidates:
+        # The clone read above sees only a direct child of scratch/ and lets a damaged one borrow this
+        # repository's answer; a cache entry is the engine's own sealed export.
+        reason = "" if str(c[0]) in cache_entry_shas else _git_work_only_in(c[0])
+        if not reason:
+            going.append(c)
+        elif json_mode:
+            emit_jsonl("scratch", str(c[0]), c[1], c[4], c[2], "skip", f"git work that exists only here: {reason}", emit_fn=emit_fn)
+    scratch_candidates = going
 
     scratch_delete_results: dict = {}
     if apply:

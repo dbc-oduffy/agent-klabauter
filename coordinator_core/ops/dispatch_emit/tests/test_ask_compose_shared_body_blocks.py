@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, compose_size, emit, prompt_fragments
 from coordinator_core.ops.dispatch_emit.ask_compose import ASK_MANIFEST_MARKER, _share_body_blocks
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import _decode, _literal_runs
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -147,6 +147,12 @@ def test_every_run_time_string_of_a_composed_ask_script_is_unchanged_and_the_scr
     assert [r for r in _resolved(shared) if r] == [r for r in _resolved(plain) if r]
 
 
+@pytest.fixture
+def _real_overflow_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # trap: the package conftest raises this limit to 10**9, and `_overflow_script` pads past it: one gigabyte per script.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", compose_size.ASK_SCRIPT_CEILING_BYTES)
+
+
 def _overflow_script(*lines: str, objective: bool = False) -> str:
     pad = "const pad = " + _lit("p" * (ask_compose._OVERFLOW_TEXT_BYTES + 1)) + ";\n"
     gate = "async function _objectiveGate() {}\n" if objective else ""
@@ -156,6 +162,7 @@ def _overflow_script(*lines: str, objective: bool = False) -> str:
 _MID = "A mid-sized shared sentence that is spelled out in full at each of its several uses.\n"
 
 
+@pytest.mark.usefixtures("_real_overflow_bytes")
 def test_a_repeat_under_the_floor_is_named_only_in_an_over_size_script_without_objective_legs() -> None:
     assert ask_compose._BODY_BLOCK_OVERFLOW_MIN_BYTES <= len(_MID) < _FLOOR
     lines = tuple(f"const s{i} = {_lit(f'Lead {i}. ' + _MID)};" for i in range(4))
@@ -169,6 +176,7 @@ def test_a_repeat_under_the_floor_is_named_only_in_an_over_size_script_without_o
     assert _share_body_blocks(held) == held
 
 
+@pytest.mark.usefixtures("_real_overflow_bytes")
 def test_a_repeat_under_the_overflow_floor_stays_inline_in_an_over_size_script() -> None:
     short = "b" * (ask_compose._BODY_BLOCK_OVERFLOW_MIN_BYTES - 2) + "\n"
     big = _overflow_script(*(f"const s{i} = {_lit(f'Lead {i}. ' + short)};" for i in range(6)))

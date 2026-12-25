@@ -205,12 +205,6 @@ def classify_haystack(haystack: str) -> str:
 #    DOES honor `COORDINATOR_OVERRIDE_SUBAGENT_PLAN_BODY`), declared in a docstring rather
 #    than a constant. Forcing it into the registry to make this guard green was explicitly
 #    ruled out by the plan's Anti-scope; waiving is the correct disposition.
-# 2. Registry-scope family — `COORDINATOR_SCHEMA_STRICT` in
-#    `test_validate_frontmatter_schema_advisory.py`. This is a genuine agent-facing withhold
-#    on the frontmatter-validation guard path, but the registry deliberately covers exactly
-#    ONE path today (`percolate.destination-lock-refusal`) — this path is not in scope for
-#    the registry, which is a different standing than an unregistered withhold on a covered
-#    path. Settled by EM decision 2026-09-04; not registered, not provisional.
 # 3. Row-scoping assertion — `COORDINATOR_DISPATCH_ROW` in
 #    `test_ask_stage_declared_delete_clause.py`. The marker is shown to executor rows when the
 #    channel is live; the test's `not in briefs[...]` asserts which rows get it, not a withhold.
@@ -232,8 +226,6 @@ _WAIVERS: Dict[Tuple[str, str], str] = {
         "synthetic knob in a renderer unit test, not a real knob",
     ("coordinator_core/bash_guards/tests/test_commit_tripwires.py", "COORDINATOR_OVERRIDE_PATHSPEC_DIVERGENCE"):
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
-    ("coordinator_core/bash_guards/tests/test_guard_grep_via_bash.py", "COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD"):
-        "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/bash_guards/tests/test_guard_message_register_lint.py", "COORDINATOR_OVERRIDE_NO_VERIFY"):
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/bash_guards/tests/test_operator_override_note_no_assignment_form.py", "COORDINATOR_ALLOW_BARE_NAME_CHECK"):
@@ -242,10 +234,6 @@ _WAIVERS: Dict[Tuple[str, str], str] = {
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/write_guards/tests/test_block_confined_agent_write.py", "COORDINATOR_OVERRIDE_CONFINED_AGENT_WRITE"):
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
-    ("coordinator_core/write_guards/tests/test_validate_frontmatter_schema_deny.py", "COORDINATOR_OVERRIDE_OWN_INBOX"):
-        "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
-    ("coordinator_core/write_guards/tests/test_validate_frontmatter_schema_advisory.py", "COORDINATOR_SCHEMA_STRICT"):
-        "withhold on a path the registry does not cover (registry covers percolate.destination-lock-refusal only)",
     ("coordinator_core/ops/dispatch_emit/tests/test_ask_stage_declared_delete_clause.py", "COORDINATOR_DISPATCH_ROW"):
         "declared-delete marker shown to executor rows when the channel is live; absence asserts row scoping, not a withhold",
     ("coordinator_core/bash_guards/tests/test_block_subagent_destructive_action.py", "COORDINATOR_DISPATCH_ROW"):

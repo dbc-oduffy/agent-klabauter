@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies imp
     _land,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -43,6 +44,7 @@ def _setup(root, body=PASSING, measured_offset=-600, carried=CARRIED) -> dict:
     _author(root, TEST_FILE, PASSING)
     _git(["add", "coordinator.local.md", TEST_FILE], root)
     _git(["commit", "-q", "-m", "base"], root)
+    journaled_write(root, RUN, TEST_FILE, body + "# edited\n")
     _author(root, TEST_FILE, body + "# edited\n")
     _declare(root, [("C1", [TEST_FILE])])
     measured = datetime.fromtimestamp(time.time() + measured_offset, timezone.utc).isoformat()
@@ -132,6 +134,10 @@ def test_an_edit_made_while_the_retest_runs_is_measured_again(repo, launched):
     assert _land(repo, **extra)["refused"] is None
 
     _run_child(launched)
+    edited = (repo / TEST_FILE).read_text(encoding="utf-8")
+    assert edited.endswith("# mid-run\n")
+    (repo / TEST_FILE).write_text(edited.removesuffix("# mid-run\n"), encoding="utf-8", newline="\n")
+    journaled_write(repo, RUN, TEST_FILE, edited)
     out = _land(repo, **extra)
 
     assert out["refused"] is None and out["awaiting"]["awaiting"] == "retest", out

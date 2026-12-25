@@ -34,10 +34,6 @@ from coordinator_core.write_guards.guard_class_relay import (
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_GUARD_MODULE = (
-    _REPO_ROOT / "coordinator_core" / "write_guards"
-    / "validate_frontmatter_schema_deny.py"
-)
 _REFERENCE_DOC = _REPO_ROOT / "docs" / "reference" / "guard-class-relay.md"
 
 # The C15 shape: a branch-contract change inside a module (the strict-mode
@@ -137,93 +133,33 @@ def test_invalid_class_value_is_not_a_transition():
 # two touched files (engine.py, guard_class_relay.py) is itself a guard
 # module read by this scan, and no guard module's own source changed as
 # part of C1, this snapshot is valid as a pre/post comparison baseline.
-#
-# TWO ROWS POSTDATE THE CAPTURE (`block_foreign_family_sidecar_write` and
-# `block_hand_set_test_verdict`, 465e15a8d) and their provenance is therefore
-# different. For the first, `block_foreign_family_sidecar_write` was added 2026-09-01 (614ca6cda7), after
-# the extraction, so no pre-extraction value for it exists or could. Its triple
-# was read from TODAY's `_cheap_guard_metadata`, which means it proves nothing
-# about the C1 extraction — it cannot, for a module that did not exist then.
-# It is here because `test_golden_snapshot_covers_every_module_in_pkg_dir`
-# requires the snapshot to cover the live module set, and that coverage rule is
-# the thing keeping this file from silently validating a stale subset; the row
-# still earns its place as a change-detector going forward. A future guard
-# added post-extraction gets the same treatment and the same caveat.
 # ---------------------------------------------------------------------------
 
 _GOLDEN_SNAPSHOT = json.loads(
     """
 {
-"block_completion_monolith_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 171],
 "block_confined_agent_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 48],
-"block_consumed_handoff_edit": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 50],
 "block_cross_repo_agent_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 51],
-"block_cutover_phase_hand_edit": ["hard-deny", ["Write", "Edit", "MultiEdit"], 112],
-"block_derived_global_doctrine_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 10],
-"block_hand_set_test_verdict": ["hard-deny", ["Write", "Edit", "MultiEdit"], 32],
 "block_dev_repo_sentinel_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 122],
-"block_dev_side_mirror_wiki": ["hard-deny", ["Write", "Edit", "NotebookEdit"], 172],
 "block_disarm_marker_sentinel_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 130],
-"block_duplicate_decision_record_id": ["hard-deny", ["Write", "Edit", "MultiEdit"], 137],
-"block_fleet_delegation_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 49],
-"block_foreign_family_sidecar_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 31],
-"block_goals_log_hand_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 65],
-"block_hand_authored_handoff_creation": ["hard-deny", ["Write", "Edit", "MultiEdit"], 61],
-"block_hand_authored_sidecar_creation": ["hard-deny", ["Write"], 60],
-"block_hand_set_test_verdict": ["hard-deny", ["Write", "Edit", "MultiEdit"], 32],
 "block_drive_root_new_dir_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 134],
-"block_home_dir_memo_delivery": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 125],
-"block_home_root_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 133],
-"block_illegal_filename": ["hard-deny", ["Write", "Edit", "NotebookEdit"], 20],
-"block_memo_status_hand_edit": ["hard-deny", ["Write", "Edit", "MultiEdit"], 56],
-"block_oss_mirror_memo_delivery": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 132],
-"block_priority_ledger_edit": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 114],
 "block_published_engine_mirror_write": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 227],
-"block_sizing_object_schema_violation": ["hard-deny", ["Write", "Edit", "MultiEdit"], 4],
-"block_subagent_archive_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 30],
 "block_subagent_grant_record_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 46],
 "block_subagent_guard_grant_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 47],
-"block_subagent_plan_body_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 40],
 "block_unauthorized_claude_md_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 45],
 "block_worktree_sentinel_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 129],
 "bump_out_of_repo_tool_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 135],
-"check_claude_md_size": ["hard-deny", ["Write", "Edit", "MultiEdit"], 106],
-"guard_abs_path_literal_on_write": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 2],
 "guard_class_relay": null,
-"guard_concrete_path_citations": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 111],
 "guard_doctrine_surface_edits": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 127],
 "guard_memory_store_cap": ["hard-deny", ["Write", "Edit", "MultiEdit"], 136],
 "guard_settings_json_write": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 131],
-"nudge_authoring_leak": ["advisory", ["Write", "Edit", "MultiEdit"], 226],
-"nudge_baton_body_bar": ["advisory", ["Write", "Edit", "MultiEdit"], 130],
-"nudge_dangling_sizing_citation": ["advisory", ["Write", "Edit", "MultiEdit"], 224],
 "nudge_em_code_dispatch": ["hard-deny", ["Write", "Edit", "MultiEdit"], 95],
-"nudge_executor_added_comment": ["advisory", ["Write", "Edit", "MultiEdit"], 109],
-"nudge_handoff_ac_shape": ["advisory", ["Write", "Edit", "MultiEdit"], 220],
-"nudge_handoff_author_lint": ["advisory", ["Write", "Edit", "MultiEdit"], 225],
-"nudge_improvement_queue_write": ["hard-deny", ["Write", "Edit", "MultiEdit"], 120],
-"nudge_outbox_draft_frontmatter_shape": ["advisory", ["Write", "Edit", "MultiEdit"], 210],
 "nudge_peer_notice_unread": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 101],
-"nudge_plan_sidecar_family_split": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 141],
-"nudge_private_git_fact_resolver": ["advisory", ["Write", "Edit", "MultiEdit"], 200],
-"nudge_prose_queue_append": ["advisory", ["Write", "Edit", "MultiEdit"], 170],
-"nudge_prose_queue_creation": ["hard-deny", ["Write"], 119],
 "nudge_scratch_needed_file": ["advisory", ["Write", "Edit", "MultiEdit"], 228],
-"nudge_sentinel_retained_review_sidecar": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 76],
-"nudge_session_display_name_as_identifier": ["advisory", ["Write", "Edit", "MultiEdit"], 221],
-"nudge_shell_shaped_spawn": ["advisory", ["Write", "Edit", "MultiEdit"], 190],
-"nudge_tasks_state_folder_split": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 140],
-"nudge_terminal_artifact_edit": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 150],
-"nudge_unattributed_process_time_figure": ["advisory", ["Write", "Edit", "MultiEdit"], 223],
-"nudge_unmarked_spawning_test": ["advisory", ["Write", "Edit", "MultiEdit"], 191],
-"nudge_windows_subprocess_popup": ["advisory", ["Write", "Edit", "MultiEdit"], 110],
 "p4_checkout_before_edit": ["hard-deny", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 41],
 "record_run_own_edit": ["advisory", ["Write", "Edit", "MultiEdit", "NotebookEdit"], 1],
 "refuse_session_child_running_custody": ["hard-deny", ["Write", "Edit", "MultiEdit"], 63],
-"tests": null,
-"validate_frontmatter_schema_advisory": ["advisory", ["Write", "Edit", "MultiEdit"], 100],
-"validate_frontmatter_schema_deny": ["hard-deny", ["Write", "Edit", "MultiEdit"], 5],
-"wiki_changelog_prose_advisory": ["advisory", ["Write", "Edit", "MultiEdit"], 222]
+"tests": null
 }
 """
 )

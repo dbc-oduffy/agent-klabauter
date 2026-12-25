@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,24 @@ def test_identical_resubmit_mints_once_and_returns_the_first_script(repo) -> Non
     assert second["args"]["run_token"]
     assert f"reused run {FIRST}" in env["hookSpecificOutput"]["permissionDecisionReason"]
     assert not (repo / "state" / "scratch" / "bug-blitz" / SECOND).exists()
+
+
+def test_a_resubmit_is_refused_while_the_first_runs_token_cannot_be_read(repo, monkeypatch) -> None:
+    mints = _Mints()
+    first = _updated(_submit(repo, mints, FIRST))
+    record = run_token._record_path(repo, FIRST)
+    before = record.read_bytes()
+
+    def stalled(*a, **k):
+        raise run_token.TokenUnreadable(record)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_token, "mint", stalled)
+        env = _submit(repo, mints, SECOND)
+    hso = env["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny" and "could not be read" in json.dumps(env), env
+    assert mints.calls == [FIRST] and record.read_bytes() == before
+    assert _updated(_submit(repo, mints, SECOND))["scriptPath"] == first["scriptPath"]
 
 
 def test_the_submit_key_is_on_disk_before_the_mint_and_before_emit(repo) -> None:

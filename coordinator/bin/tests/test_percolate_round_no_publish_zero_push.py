@@ -22,6 +22,7 @@ from . import test_percolate_round as base
 
 pytestmark = pytest.mark.complete
 REAL_SOURCE_PREFLIGHT = True
+REAL_SHIPPED_SHA = True
 
 _mod = base._mod
 _NC = no_console_creationflags()

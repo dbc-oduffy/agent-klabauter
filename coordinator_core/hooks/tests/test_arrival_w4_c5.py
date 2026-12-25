@@ -1,36 +1,4 @@
-"""coordinator_core/hooks/tests/test_arrival_w4_c5.py — the W4-C5 arrival
-gate for "Doctrine-surface guards and their helpers".
-
-Subject: the ten modules `docs/plans/2026-09-18-doe-holds-no-scripts.md`'s
-W4-C5 row lands under `coordinator_core/hooks/` --
-`claude_md_ledger.py`, `doctrine_changelog_prose.py`,
-`doctrine_surface_netting.py`, `guard_doctrine_surface_bash_write.py`,
-`guard_doctrine_surface_ratio.py`, `guard_doctrine_surface_ratio_precommit.py`,
-`guard_doctrine_changelog_prose.py`, `check_claude_md_size.py`,
-`derive_global_doctrine_live_copy.py`, `derive_setup_copies.py`.
-
-Three of these (`guard_doctrine_surface_ratio_precommit.py` and its W4-C7
-sibling shape, plus every native git pre-commit hook) carry NO `register_op`
--- see each module's own `# guard-not-a-hook-entrypoint` marker. The other
-five (`guard_doctrine_surface_bash_write`, `guard_doctrine_surface_ratio`,
-`guard_doctrine_changelog_prose`, `check_claude_md_size`) register a
-`hooks.<name>` op; `claude_md_ledger`/`doctrine_changelog_prose`/
-`doctrine_surface_netting` are plain support libraries a sibling guard
-imports; `derive_global_doctrine_live_copy`/`derive_setup_copies` register
-their own PostToolUse-shaped ops.
-
-This file focuses on the row's OWN five writes not already covered by an
-earlier arrival gate (`claude_md_ledger`, `doctrine_changelog_prose`,
-`doctrine_surface_netting`, `guard_doctrine_surface_ratio`,
-`guard_doctrine_changelog_prose` each shipped with the working tree already
-carrying substantial coverage from a prior attempt at this chunk) --
-`check_claude_md_size`, `derive_global_doctrine_live_copy`,
-`derive_setup_copies`, `guard_doctrine_surface_ratio_precommit`, and
-`guard_doctrine_surface_bash_write` (a byte-faithful port of a 1748-line
-Coordinator-content-repo source; this file spot-checks the security-relevant carve-outs
-named in its own module docstring rather than reproducing DoE's full
-regression suite).
-"""
+"""Doctrine and setup derivation hooks and the precommit wrapper."""
 
 from __future__ import annotations
 
@@ -39,14 +7,13 @@ import time
 
 import pytest
 
-from coordinator_core.hooks import check_claude_md_size as ccms
 from coordinator_core.hooks import derive_global_doctrine_live_copy as dgdlc
 from coordinator_core.hooks import derive_setup_copies as dsc
 from pathlib import Path
 
 
 # ---------------------------------------------------------------------------
-# Cold-import budget -- all five modules, per-module, well under the plan's
+# Cold-import budget, per-module, well under the plan's
 # 500ms brightline for a single op fire.
 # ---------------------------------------------------------------------------
 
@@ -54,7 +21,6 @@ from pathlib import Path
 @pytest.mark.parametrize(
     "mod_name",
     [
-        "coordinator_core.hooks.check_claude_md_size",
         "coordinator_core.hooks.derive_global_doctrine_live_copy",
         "coordinator_core.hooks.derive_setup_copies",
         "coordinator_core.hooks.guard_doctrine_surface_ratio_precommit",
@@ -71,12 +37,6 @@ def test_cold_import_is_fast(mod_name) -> None:
 # ---------------------------------------------------------------------------
 # op-registration shape
 # ---------------------------------------------------------------------------
-
-
-def test_check_claude_md_size_registers_its_op() -> None:
-    from coordinator_core.ipc import _REGISTRY
-
-    assert "hooks.check_claude_md_size" in _REGISTRY
 
 
 def test_derive_global_doctrine_live_copy_registers_its_op() -> None:
@@ -98,39 +58,6 @@ def test_guard_doctrine_surface_ratio_precommit_is_not_a_hook_op() -> None:
 
     assert not hasattr(gdsrp, "register_op")
     assert hasattr(gdsrp, "main")
-
-
-# ---------------------------------------------------------------------------
-# check_claude_md_size — evaluate() core
-# ---------------------------------------------------------------------------
-
-
-def test_check_claude_md_size_allows_ungoverned_write() -> None:
-    result = ccms.evaluate(
-        {
-            "tool_name": "Write",
-            "tool_input": {"file_path": "/tmp/some/unrelated/file.md", "content": "hello"},
-        }
-    )
-    assert result is None
-
-
-def test_check_claude_md_size_non_write_tool_is_noop() -> None:
-    assert ccms.evaluate({"tool_name": "Read", "tool_input": {}}) is None
-
-
-def test_check_claude_md_size_bootstrap_admission_denies_growth(tmp_path: Path) -> None:
-    target = tmp_path / "CLAUDE.md"
-    result = ccms.evaluate(
-        {
-            "tool_name": "Write",
-            "tool_input": {"file_path": str(target), "content": "x" * 50},
-        }
-    )
-    assert result is not None
-    message, channel = result
-    assert channel == ccms._CHANNEL_DENY
-    assert "has no ledger yet" in message.prose
 
 
 # ---------------------------------------------------------------------------

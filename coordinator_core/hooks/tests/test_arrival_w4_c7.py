@@ -9,7 +9,6 @@ from coordinator_core.hooks import (
     guard_handoff_summary_cap_on_write,
     guard_phantom_staged_deletion_precommit,
     guard_posix_invocation_doctrine_write,
-    guard_python_syntax_on_write,
     guard_repo_setup_claude_home_refusal,
     guard_test_tree_git_fixture_spawn,
     nudge_plan_test_surface_tier,
@@ -22,7 +21,6 @@ from pathlib import Path
 
 _OP_MODULES = {
     "preuse_write_dispatch": preuse_write_dispatch,
-    "guard_python_syntax_on_write": guard_python_syntax_on_write,
     "guard_posix_invocation_doctrine_write": guard_posix_invocation_doctrine_write,
     "guard_test_tree_git_fixture_spawn": guard_test_tree_git_fixture_spawn,
     "guard_handoff_summary_cap_on_write": guard_handoff_summary_cap_on_write,
@@ -74,45 +72,6 @@ def test_preuse_write_dispatch_fails_open_on_engine_exception(monkeypatch: pytes
 
     monkeypatch.setattr(preuse_write_dispatch, "evaluate", _raise)
     result = preuse_write_dispatch._handler({"tool_name": "Write", "tool_input": {}})
-    assert result == {}
-
-
-def test_python_syntax_guard_scope_predicate() -> None:
-    from pathlib import Path
-
-    assert guard_python_syntax_on_write.is_in_scope(
-        Path("/repo/coordinator_core/hooks/foo.py")
-    )
-    assert not guard_python_syntax_on_write.is_in_scope(Path("/repo/coordinator_core/hooks/foo.md"))
-    assert not guard_python_syntax_on_write.is_in_scope(Path("/repo/docs/foo.py"))
-
-
-def test_python_syntax_guard_allows_wrong_tool() -> None:
-    result = guard_python_syntax_on_write._handler({"tool_name": "Read", "tool_input": {}})
-    assert result == {}
-
-
-def test_python_syntax_guard_denies_unparseable_write(tmp_path: Path) -> None:
-    target = tmp_path / "coordinator_core" / "hooks" / "broken.py"
-    target.parent.mkdir(parents=True)
-    params = {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target), "content": "def broken(:\n    pass\n"},
-    }
-    result = guard_python_syntax_on_write._handler(params)
-    hso = result["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert hso["additionalContext"].startswith("Advisory: ")
-
-
-def test_python_syntax_guard_allows_valid_write(tmp_path: Path) -> None:
-    target = tmp_path / "coordinator_core" / "hooks" / "fine.py"
-    target.parent.mkdir(parents=True)
-    params = {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target), "content": "def fine():\n    return 1\n"},
-    }
-    result = guard_python_syntax_on_write._handler(params)
     assert result == {}
 
 

@@ -168,7 +168,7 @@ def test_home_rules(world) -> None:
     _, home, work = world
     assert _denied(_enveloped(guard.check)(_payload("mkdir -p ~/newdir/a", "Bash", work)))
     assert _denied(_enveloped(guard.check)(_payload("mkdir $HOME/newdir/a", "Bash", work)))
-    assert _enveloped(guard.check)(_payload("mkdir ~/newdir", "Bash", work)) is None  # depth 1: block-home-root-bash-write owns it
+    assert _enveloped(guard.check)(_payload("mkdir ~/newdir", "Bash", work)) is None
     assert _enveloped(guard.check)(_payload("echo x > ~/f.txt", "Bash", work)) is None
 
 

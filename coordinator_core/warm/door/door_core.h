@@ -229,6 +229,35 @@ void door_format_token_skew_detail(char *dst, size_t cap, const buf_t *message);
 
 int door_env_value_is_falsy(const char *value);
 
+/* The folder of `coordinator_core/native/` built for this system; empty when none is. */
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+#define DOOR_NATIVE_TARGET "windows-x64"
+#elif defined(__APPLE__) && defined(__aarch64__)
+#define DOOR_NATIVE_TARGET "macos-arm64"
+#elif defined(__linux__) && defined(__x86_64__)
+#define DOOR_NATIVE_TARGET "linux-x64"
+#else
+#define DOOR_NATIVE_TARGET ""
+#endif
+#define DOOR_NATIVE_ROUTES_MAX 65536
+
+/* 1 when this call goes to the native engine, by the release's routes.txt (`sha256 <hex>`, `route <op>`
+ * and `command <name>` lines). `name` is this image's own name. Under the default name argv[1] must be
+ * a routed op and every other argument one the native engine takes. Under any other name that name must
+ * be a routed command; the engine finds it in argv[0], so that must say the same. Fills `digest`, the
+ * installed copy's name. Anything unsure is 0, and the Python engine answers. */
+int door_native_takes(const char *name, int argc, const char *const *argv, const char *routes, char digest[65]);
+
+/* The native program answers a hook call that the server did not, before cold Python is asked. Only
+ * `hooks.dispatch_event`, and only a call that may be judged twice (door_hook_call_reverdicts_cold). */
+#define DOOR_NATIVE_HOOK_COMMAND "hook-run"
+#define DOOR_NATIVE_HOOK_OP "hooks.dispatch_event"
+#define DOOR_NATIVE_HOOK_MS 1500
+int door_native_answers_hook(const char *op, const char *payload, size_t plen);
+
+/* 0 when the program itself says that it checked nothing and refuses nothing: Python is asked then. */
+int door_native_hook_judged(const char *answer, size_t len);
+
 
 #define DOOR_STDIN_MAX_BYTES (1024u * 1024u)
 

@@ -8,7 +8,9 @@ import builtins
 import collections
 import io
 import os
+import threading
 import time
+from unittest import mock
 
 import pytest
 
@@ -18,17 +20,49 @@ RUNS = 60
 DIRTY = 160
 
 
-def _counted_call(monkeypatch, parent, name: str, paths: int):
+class _Opens:
+    """Opens of peer run records by path: `found` and `absent` of the calling thread, `build` of any other thread."""
+
+    def __init__(self) -> None:
+        self.found, self.absent, self.build = (collections.Counter() for _ in range(3))
+
+    def add(self, text: str) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.build[text] += 1
+        else:
+            (self.found if os.path.exists(text) else self.absent)[text] += 1
+
+    @property
+    def call(self) -> collections.Counter:
+        return self.found + self.absent
+
+
+def _join_build() -> None:
+    from coordinator_core.ops.dispatch_emit import halted_holder_lookup
+
+    for thread in list(halted_holder_lookup._REBUILDS.values()):
+        thread.join(30)
+        assert not thread.is_alive()
+
+
+def _counted_call(monkeypatch, parent, name: str, paths: int, times: int = 1, age: int = 0):
     fx = bench.build_fixture(parent, name, dirty=DIRTY, runs=RUNS, paths=paths)
+    if age:  # the lookup never stores a record written this moment
+        past = time.time() - age
+        for home, dirs, files in os.walk(fx["root"]):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            for leaf in (*files, *dirs):
+                os.utime(os.path.join(home, leaf), (past, past))
     call = bench._handler_call(fx)
-    opened: collections.Counter = collections.Counter()
+    opened = _Opens()
     real_open = io.open
 
     def counting(file, *args, **kwargs):
         text = file if isinstance(file, str) else (os.fspath(file) if not isinstance(file, int) else "")
         posix = text.replace(os.sep, "/")
         if "bench-peer" in posix or "halt-withheld" in posix:  # peer run records and the withheld index; not the focal run's own
-            opened[text] += 1
+            opened.add(text)
         return real_open(file, *args, **kwargs)
 
     spawns: list = []
@@ -36,15 +70,18 @@ def _counted_call(monkeypatch, parent, name: str, paths: int):
         m.setattr(io, "open", counting)
         m.setattr(builtins, "open", counting)
         with bench._spawn_counter(spawns.append):
-            result = call()
+            for _ in range(times):
+                result = call()
+                _join_build()
     return result, opened, spawns
 
 
 @pytest.fixture(scope="module")
 def warmed(tmp_path_factory):
-    bench.declare_benchmark_origin()
-    warm = bench.build_fixture(tmp_path_factory.mktemp("warm"), "warmup", dirty=8, runs=4, paths=4)
-    bench._handler_call(warm)()
+    with mock.patch.dict(os.environ):
+        bench.declare_benchmark_origin()
+        warm = bench.build_fixture(tmp_path_factory.mktemp("warm"), "warmup", dirty=8, runs=4, paths=4)
+        bench._handler_call(warm)()
     return tmp_path_factory.mktemp("fx")
 
 
@@ -52,16 +89,27 @@ def test_measured_rev_run_record_scan_is_bounded_and_spawn_free(warmed, monkeypa
     result, opened, spawns = _counted_call(monkeypatch, warmed, "wide", 24)
     assert bench._outcome(result) == "ok"
     assert spawns == []
-    assert max(opened.values()) <= 5, opened.most_common(3)
-    assert sum(opened.values()) <= 4 * RUNS, sum(opened.values())
-    markers = sum(n for name, n in opened.items() if name.endswith("halted.json"))
+    assert max(opened.call.values()) <= 2, opened.call.most_common(3)
+    assert sum(opened.found.values()) <= 4 * RUNS, sum(opened.found.values())
+    assert sum(opened.absent.values()) <= 5 * RUNS, sum(opened.absent.values())
+    markers = sum(n for name, n in opened.call.items() if name.endswith("halted.json"))
     assert markers <= RUNS, markers  # a halted run's marker is answered from its claim row, not re-read per leg
+
+
+def test_the_background_build_reads_a_settled_record_once_over_three_calls(warmed, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_holder_lookup
+
+    monkeypatch.setattr(halted_holder_lookup, "PASS_GAP_SECONDS", 0.0)  # a later pass may run; it must read no run again
+    _result, opened, _spawns = _counted_call(monkeypatch, warmed, "build", 24, times=3, age=3600)
+    records = {name: n for name, n in opened.build.items() if "bench-peer" in name}
+    assert records and max(records.values()) == 1, opened.build.most_common(3)
+    assert sum(opened.build.values()) <= 8 * RUNS, sum(opened.build.values())
 
 
 def test_run_record_opens_do_not_grow_with_measured_paths(warmed, monkeypatch):
     _r1, narrow, _s1 = _counted_call(monkeypatch, warmed, "narrow", 6)
     _r2, wide, _s2 = _counted_call(monkeypatch, warmed, "wide2", 24)
-    assert sum(wide.values()) <= 1.5 * sum(narrow.values()) + RUNS
+    assert sum(wide.call.values()) <= 1.5 * sum(narrow.call.values()) + RUNS
 
 
 def _halted_run(root, idx, halted_run, name: str, declared: list) -> object:

@@ -187,39 +187,7 @@ _VIOLATION_RE = re.compile(r"\bCOORDINATOR_(?:ALLOW|OVERRIDE|DISABLE)_[A-Z0-9_]+
 #: "COORDINATOR_OVERRIDE_FOO=1")`), not bare-filename as when only
 #: `bash_guards/` was scanned. Path is forward-slash-normalized (see the
 #: `rel` computation this compares against) regardless of host OS.
-#:
-#: Two entries as of the 2026-08-10 write_guards widening -- both a
-#: SHADOWED-NAME-AMBIGUITY false positive (module docstring "SHADOWED-NAME
-#: AMBIGUITY"), not a hand-written override clause:
-#:   - `write_guards/nudge_improvement_queue_write.py`: a local `hint`
-#:     is assigned `""`, `_TRIVIAL_JUSTIFICATION_HINT`, or
-#:     `_TRIVIAL_PUNT_HINT` across three branches of `check()`. The last of
-#:     those legitimately narrates the operator-only env var's NAME in
-#:     prose ("[hook] COORDINATOR_QUEUE_PUNT was also set but its value was
-#:     trivial ...") -- a mention, never a `NAME=1` instruction, and the
-#:     three values genuinely differ, so the detector's coarse
-#:     COORDINATOR-substring gate (deliberately checked BEFORE the precise
-#:     `=1` regex, per its own docstring) flags the reused name as
-#:     ambiguous. Read in full: no instruction is present at either
-#:     resolution.
-#:   - `write_guards/nudge_prose_queue_append.py`: the identical shape --
-#:     `hint`/`reason` locals reused across branches of the same
-#:     content-escape codepath, one branch's `hint` built via
-#:     `_TRIVIAL_HINT.format(env_var=_ESCAPE_HATCH_ENV_VAR)`, same
-#:     "narrates the name, issues no instruction" verdict on inspection.
-#: Neither site is routed through `operator_override_note` for the SAME
-#: reason `is_trivial_reason`'s own docstring gives for
-#: `COORDINATOR_QUEUE_PUNT`/`COORDINATOR_BATON_BODY_PUNT`: these are
-#: reason-shaped, human-authored-content escape hatches, not the flag-
-#: shaped `VAR=1` pattern this whole gate exists to police -- renaming
-#: either `hint` or `reason` purely to silence this detector, with no
-#: functional change, was rejected as a worse fix than naming the
-#: exception here (module docstring NEGATIVE SPEC: "do not... widen
-#: `_VIOLATION_RE`" -- true in spirit for a rename-to-dodge too).
-_ALLOWLIST: Set[tuple] = {
-    ("write_guards/nudge_improvement_queue_write.py", "<ambiguous-shadowed-binding>"),
-    ("write_guards/nudge_prose_queue_append.py", "<ambiguous-shadowed-binding>"),
-}
+_ALLOWLIST: Set[tuple] = set()
 
 #: The substring that marks a bound string value as "plausibly an env-var-
 #: name constant" for the shadowed-name ambiguity check -- see module

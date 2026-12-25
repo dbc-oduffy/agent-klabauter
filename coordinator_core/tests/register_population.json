@@ -1446,6 +1446,10 @@
     ],
     [
       "coordinator_core/bash_guards/tests/test_alternative_liveness_gate.py",
+      "_EM_RUNG_AB_FLOORS"
+    ],
+    [
+      "coordinator_core/bash_guards/tests/test_alternative_liveness_gate.py",
       "_INSTALLED_BINARY_GUARDS"
     ],
     [
@@ -1746,10 +1750,6 @@
     ],
     [
       "coordinator_core/bash_guards/tests/test_bump_write_confinement_matchers.py",
-      "_BASH_CORPUS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_bump_write_confinement_matchers.py",
       "_DEST_SETUP_BY_LEG"
     ],
     [
@@ -1775,14 +1775,6 @@
     [
       "coordinator_core/bash_guards/tests/test_bump_write_confinement_matchers.py",
       "_OLD_MATCHERS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_bx678_tail_placement.py",
-      "PLATFORM_GUARDS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_bx678_tail_placement.py",
-      "REWRITING_GUARDS"
     ],
     [
       "coordinator_core/bash_guards/tests/test_cd_prefix_bypass.py",
@@ -2242,22 +2234,6 @@
     ],
     [
       "coordinator_core/bash_guards/tests/test_folded_guard_transport_parity.py",
-      "_IDENTITY_GUARDS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_folded_guard_transport_parity.py",
-      "_IDENTITY_SHAPES"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_folded_guard_transport_parity.py",
-      "_INTENDED_DIVERGENCES"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_folded_guard_transport_parity.py",
-      "_SHAPE_COMMANDS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_folded_guard_transport_parity.py",
       "_SKIP_REASON"
     ],
     [
@@ -2299,10 +2275,6 @@
     [
       "coordinator_core/bash_guards/tests/test_guard_band_membership.py",
       "CONFINEMENT_DENY_NAMES"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_band_membership.py",
-      "PLATFORM_CONDITIONED_DENY_NAMES"
     ],
     [
       "coordinator_core/bash_guards/tests/test_guard_band_membership.py",
@@ -2721,10 +2693,6 @@
       "_UNLISTED"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_guard_host_subagent_bash_spawn_shapes_dialect_aware.py",
-      "_PS_FANOUT"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_guard_matchers_ratchet.py",
       "EXPECTED"
     ],
@@ -2765,32 +2733,8 @@
       "RATCHET_BASELINE_MEAN_PROSE_BYTES_PER_BAND"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_guard_multiprobe_banner.py",
-      "_BANNER_CMD"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_multiprobe_banner.py",
-      "_BANNER_CMD_CONFIRMED"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_guard_offer_invoke_params_stdin.py",
       "_HAZARDOUS_PAYLOAD"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
-      "_FOR_LOOP_FIND_EXEC_CMD"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
-      "_FOR_LOOP_FIND_EXEC_UNTRANSLATABLE_VERB_CMD"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
-      "_HEAD_TAIL_SINGLE_PROCESS_CMDS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_guard_powershell_via_bash.py",
-      "_LIVE_INCIDENT_CMD"
     ],
     [
       "coordinator_core/bash_guards/tests/test_guard_recursive_grep_repo_root_git_grep.py",
@@ -3061,14 +3005,6 @@
       "QUIET"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_plan_body_guard_roster_walk.py",
-      "_GUARDS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_plan_body_guard_roster_walk.py",
-      "_KNOWN"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_platform_conditioned_deny_reachability.py",
       "_CHAIN_SHADOWED"
     ],
@@ -3277,10 +3213,6 @@
       "_IDENTITY"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_record_audience_platform_band.py",
-      "_FIRING_CASES"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_record_audience_sentinel_family.py",
       "_ADVISORY_CASES"
     ],
@@ -3341,14 +3273,6 @@
       "_VERDICT_TABLE"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_sanctioned_remedy.py",
-      "_CHECKS"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_sanctioned_remedy.py",
-      "_TOOL"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_side_effect_guard_precedes_rewrites.py",
       "_KNOWN_REWRITING_GUARD_NAMES"
     ],
@@ -3357,24 +3281,12 @@
       "_SIDE_EFFECT_ONLY_GUARD_NAMES"
     ],
     [
-      "coordinator_core/bash_guards/tests/test_spawn_shapes_decline_predicate.py",
-      "_ANSWERABLE_BASH"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_spawn_shapes_decline_predicate.py",
-      "_UNANSWERABLE_BASH"
-    ],
-    [
       "coordinator_core/bash_guards/tests/test_stale_index_base.py",
       "_IDENT"
     ],
     [
       "coordinator_core/bash_guards/tests/test_stale_index_base_spawns.py",
       "_IDENT"
-    ],
-    [
-      "coordinator_core/bash_guards/tests/test_subagent_cohort_gate_identity_shapes.py",
-      "_DENY_SHAPES"
     ],
     [
       "coordinator_core/bash_guards/tests/test_subagent_commit_prefilter_and_flags.py",
@@ -6269,10 +6181,6 @@
       "TERMINAL"
     ],
     [
-      "coordinator_core/hooks/tests/test_host_subagent_hook_ops_render.py",
-      "_OPS"
-    ],
-    [
       "coordinator_core/hooks/tests/test_job_mode_prefire_deny.py",
       "CLI"
     ],
@@ -6379,18 +6287,6 @@
     [
       "coordinator_core/hooks/tests/test_post_compaction_bytes_pin.py",
       "FORBIDDEN"
-    ],
-    [
-      "coordinator_core/hooks/tests/test_post_executor_verification.py",
-      "_LEDGER"
-    ],
-    [
-      "coordinator_core/hooks/tests/test_post_executor_verification.py",
-      "_STAGE_HELPER"
-    ],
-    [
-      "coordinator_core/hooks/tests/test_post_executor_verification.py",
-      "_TRANSCRIPT_SCRIPT"
     ],
     [
       "coordinator_core/hooks/tests/test_postuse_advisory_dispatch_spawn_count.py",
@@ -23933,10 +23829,6 @@
       "_WALL_TOKENS"
     ],
     [
-      "coordinator_core/tests/test_nudge_windows_subprocess_popup_comments.py",
-      "_CASES"
-    ],
-    [
       "coordinator_core/tests/test_one_avail_mb_reader.py",
       "_ALLOWED"
     ],
@@ -26101,10 +25993,6 @@
       "_ENVELOPE"
     ],
     [
-      "coordinator_core/write_guards/tests/test_block_consumed_handoff_edit.py",
-      "_MATRIX_PAYLOAD_SHAPES"
-    ],
-    [
       "coordinator_core/write_guards/tests/test_casefold_bypass_lint.py",
       "_EXCLUDE_RELPATHS"
     ],
@@ -26165,20 +26053,8 @@
       "LABELED"
     ],
     [
-      "coordinator_core/write_guards/tests/test_guard_abs_path_literal_on_write.py",
-      "_PARITY_LINES"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_guard_abs_path_literal_on_write.py",
-      "_SHARED_RULES"
-    ],
-    [
       "coordinator_core/write_guards/tests/test_guard_class_relay.py",
       "MATCHERS"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_guard_class_relay.py",
-      "_GUARD_MODULE"
     ],
     [
       "coordinator_core/write_guards/tests/test_guard_classification.py",
@@ -26195,10 +26071,6 @@
     [
       "coordinator_core/write_guards/tests/test_guard_classification_agent_klabauter_corpus.py",
       "_PARITY_NOT_ARGUMENT_SENTENCE"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_guard_concrete_path_citations.py",
-      "_ROOT_CASES"
     ],
     [
       "coordinator_core/write_guards/tests/test_guard_doctrine_surface_edits.py",
@@ -26245,98 +26117,6 @@
       "_VERBS"
     ],
     [
-      "coordinator_core/write_guards/tests/test_nudge_baton_body_bar.py",
-      "_AUTHORED_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_baton_body_bar.py",
-      "_BARE_ROWS_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_baton_body_bar.py",
-      "_NARRATIVE_BULLETS_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_baton_body_bar.py",
-      "_TABLE_ONLY_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_handoff_ac_shape.py",
-      "_NO_HEADING_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_handoff_ac_shape.py",
-      "_PROSE_BODY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_handoff_author_lint.py",
-      "_LEDGER_FORMAT_COMMENT"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_outbox_draft_frontmatter_shape.py",
-      "_VALID_DRAFT"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_sentinel_retained_review_sidecar.py",
-      "SHARE_ROOTS"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_sentinel_retained_review_sidecar.py",
-      "_FINDINGS_FRONTMATTER"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_sentinel_retained_review_sidecar.py",
-      "_SENTINEL"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_shell_shaped_spawn.py",
-      "_PLAIN_SPAWN_CALL"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_shell_shaped_spawn.py",
-      "_SHELL_BINARY_CALL"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_shell_shaped_spawn.py",
-      "_SHELL_TRUE_CALL"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_spawning_test_registered_markers.py",
-      "_UNMARKED_SPAWN_TEST"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_spawning_test_registered_markers_agent_klabauter_corpus.py",
-      "_UNMARKED_SPAWN_TEST"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_terminal_artifact_edit.py",
-      "_CORRESPONDENCE_TEXT"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_unmarked_spawning_test.py",
-      "_FILE_WIDE_MARKED_SPAWN_TEST"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_unmarked_spawning_test.py",
-      "_MARKED_SPAWN_TEST"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_unmarked_spawning_test.py",
-      "_UNMARKED_SPAWN_TEST"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_windows_subprocess_popup.py",
-      "_DOCSTRING_ONLY"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_windows_subprocess_popup.py",
-      "_SUPPRESSED_CALL"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_nudge_windows_subprocess_popup.py",
-      "_UNSUPPRESSED_CALL"
-    ],
-    [
       "coordinator_core/write_guards/tests/test_plan_tasks_spine_sequence_parity.py",
       "_CLEAN"
     ],
@@ -26345,27 +26125,11 @@
       "_FRONTMATTER"
     ],
     [
-      "coordinator_core/write_guards/tests/test_plan_tasks_spine_sequence_parity.py",
-      "_MULTI_DEFECT_ORDERING_VALID"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_plan_tasks_spine_sequence_parity.py",
-      "_ORDERING_VIOLATING"
-    ],
-    [
       "coordinator_core/write_guards/tests/test_repo_root_shared_resolver.py",
       "_NO_CONSOLE"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_validate_frontmatter_schema_deny.py",
-      "_GRANTED_QUEUE_RECORD"
-    ],
-    [
-      "coordinator_core/write_guards/tests/test_validate_frontmatter_schema_handoff_kind_advisory_and_coercion.py",
-      "_VALID_FM"
     ]
   ],
-  "candidate_ids_sha256": "3d0f5096c47740308f2d36b24a8239bb797004fd5fc9b854b2073e970eaa4f29",
+  "candidate_ids_sha256": "345d9812565d05309356a33f2d7837c320afdc4445641bb751efcb77ba82e2ba",
   "candidate_roots": [
     "coordinator/tests",
     "coordinator_core"

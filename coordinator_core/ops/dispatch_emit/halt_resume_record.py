@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import os
 import queue
 import threading
 import time
@@ -53,6 +54,12 @@ OVERSIZE = _Sentinel("OVERSIZE")
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 
 
+#: An OSError that says the file is not there; any other one (Windows: the file is being replaced) is read again
+#: after each `DENIED_RETRY_S` pause before it counts as unreadable.
+NOT_THERE = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
+DENIED_RETRY_S = (0.005, 0.01, 0.02)
+
+
 def _read_file(path: Path) -> bytes:
     return path.read_bytes()
 
@@ -69,6 +76,19 @@ def _worker_loop(jobs: "queue.SimpleQueue") -> None:
         finally:
             with _idle_lock:
                 _idle_workers.append(jobs)
+
+
+def _forget_workers_after_fork() -> None:
+    """Trap: a forked child inherits the idle list but none of its threads, so a read handed to one stalls until
+    its deadline and a live record reads as absent."""
+    global _inflight_lock, _idle_lock
+    _inflight_lock, _idle_lock = threading.Lock(), threading.Lock()
+    _idle_workers.clear()
+    _inflight.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_workers_after_fork)
 
 
 def _run_on_worker(job) -> None:
@@ -105,16 +125,25 @@ def bounded_read(
         if not await_inflight or not pending.wait(max(deadline_ms, 0) / 1000.0):
             return STALLED
         remaining_ms = deadline_ms - (time.monotonic() - started) * 1000.0
-        return bounded_read(path, remaining_ms, max_bytes)
+        return bounded_read(path, remaining_ms, max_bytes, await_inflight=True)
     box: list = []
 
     def work() -> None:
         try:
-            if Path(key).stat().st_size > max_bytes:
-                box.append(OVERSIZE)
-            else:
-                data = _read_file(Path(key))
-                box.append(OVERSIZE if len(data) > max_bytes else data)
+            for pause_s in (*DENIED_RETRY_S, None):
+                try:
+                    if Path(key).stat().st_size > max_bytes:
+                        box.append(OVERSIZE)
+                    else:
+                        data = _read_file(Path(key))
+                        box.append(OVERSIZE if len(data) > max_bytes else data)
+                    break
+                except NOT_THERE:
+                    raise
+                except OSError:
+                    if pause_s is None:
+                        raise
+                    time.sleep(pause_s)
         except OSError:
             box.append(MISSING)
         except BaseException:

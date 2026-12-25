@@ -34,7 +34,7 @@ _EVENTS = (
 )
 
 #: The script legs of a non-tool event that stay scripts; each applies to every payload, so no door rule.
-_UNRULED_SCRIPT_LEGS = frozenset({"claude_external_registry", "hook-launch-select"})
+_UNRULED_SCRIPT_LEGS = frozenset({"claude_external_registry", "guard-home-root-write", "hook-launch-select"})
 
 #: The legs registered only on events other than PreToolUse and PostToolUse.
 _NON_TOOL_LEGS = frozenset(
@@ -149,10 +149,8 @@ def test_leg_entry_refuses_both_neither_and_a_placeholder_reason():
 def test_contract_dispositions_named_by_the_plan():
     ledger = PRODUCTION_LEG_LEDGER
     assert ledger["guard-family-stage-prompt-preamble"].native_op is None
-    assert ledger["guard-home-root-write"].native_ops == (
-        "bash_guards.block_home_root_bash_write",
-        "write_guards.block_home_root_write",
-    )
+    assert not ledger["guard-home-root-write"].native_ops
+    assert "plugin" in ledger["guard-home-root-write"].reason
     assert ledger["block-worktree-tool"].native_op == "hooks.block_worktree_tool"
     assert ledger["guard-runaway-spawn"].native_op is None
     assert ledger["preuse-write-dispatch"].native_op is None and ledger["preuse-write-dispatch"].reason
@@ -183,16 +181,16 @@ def test_grep_scope_and_bulk_priority_dispositions():
 def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     legs = {row.leg: row for row in RECORDED_DIVERGENCES}
     assert set(legs) == {
-        "guard-home-root-write", "guard-loop-arming-cadence",
+        "guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn",
         "preuse-monitor-dispatch", "preuse-agent-dispatch", "preuse-workflow-dispatch",
         "preuse-bash-dispatch", "postuse-subagent-compaction-warning", "em-presubmit-advisory"}
     for row in RECORDED_DIVERGENCES:
         assert row.leg in PRODUCTION_LEG_LEDGER
         # An empty marker matches every answer, so it needs a native side to bound it.
         assert (row.marker or row.native_marker or row.native_only) and row.reason.strip()
-    assert "ADVISORY_BY_RULING" in legs["guard-home-root-write"].reason
+    assert "plugin" in legs["guard-home-root-write"].reason
     assert legs["guard-home-root-write"].marker == "AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED"
-    assert legs["guard-home-root-write"].native_marker
+    assert legs["guard-home-root-write"].native_marker is None
     assert legs["guard-loop-arming-cadence"].marker == "loop-arming-cadence:"
     assert legs["guard-loop-arming-cadence"].native_marker is None
 

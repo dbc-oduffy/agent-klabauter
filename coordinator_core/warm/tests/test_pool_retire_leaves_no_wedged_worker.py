@@ -11,6 +11,7 @@ import gc
 import multiprocessing
 import multiprocessing.queues
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -80,9 +81,13 @@ def _retire(path: str, ctx, pool, claim: Path, holder) -> None:
 
 
 def _live_children(baseline: set) -> set:
-    """Live children since `baseline`, without the interpreter's one resource tracker: it serves every pool and ends with this process."""
-    tracker = multiprocessing.resource_tracker._resource_tracker._pid
-    return {c.pid for c in psutil.Process().children(recursive=True) if c.is_running()} - baseline - {tracker}
+    """Live children since `baseline`, without the interpreter's one resource tracker and one fork server: they serve
+    every pool and end with this process. Killing the fork server orphans the workers of every later pool."""
+    shared = {multiprocessing.resource_tracker._resource_tracker._pid}
+    fork_server = sys.modules.get("multiprocessing.forkserver")  # loaded only where pools use it, never on Windows
+    if fork_server is not None:
+        shared.add(fork_server._forkserver._forkserver_pid)
+    return {c.pid for c in psutil.Process().children(recursive=True) if c.is_running()} - baseline - shared
 
 
 @pytest.mark.parametrize("path", _PATHS)

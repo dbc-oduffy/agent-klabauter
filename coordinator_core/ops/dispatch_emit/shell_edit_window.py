@@ -822,12 +822,15 @@ def step_entries(image: str, before: str, after: str) -> Optional[list]:
 
 
 def whole_write_entries(root: Path, run_id: str, rel: str, new: str) -> Optional[list]:
-    """What a Write of `new` over the present file changes, as `edit` entries, when the file holds the last state
-    the run recorded for it. None when it does not, so the caller journals the `write` itself, which replays only as
-    the first entry of a path HEAD holds."""
+    """What a Write of `new` over the present file changes, as `edit` entries: at the run's first write of a path
+    whose file differs from HEAD, and at a later one when the file holds the last state the run recorded. None
+    otherwise, so the caller journals the `write` itself, which replays only as the first entry of a path HEAD holds.
+
+    invariant: a first write over a changed file is never journaled whole; the text would claim every line another
+    writer left there. Edits that do not apply to HEAD make the landing refuse the path."""
     try:
         if not _journal_entries(root, run_id, rel):
-            return None
+            return _first_write_entries(root, rel, new)
         image, tracked = run_image(root, run_id, rel)
         data = _read(root / rel)
         if image is None or not tracked or data is None:
@@ -839,6 +842,23 @@ def whole_write_entries(root: Path, run_id: str, rel: str, new: str) -> Optional
         return step_entries(image, before, _lf(new))
     except Exception:  # noqa: BLE001 -- the caller journals the plain write
         return None
+
+
+def _first_write_entries(root: Path, rel: str, new: str) -> Optional[list]:
+    """None when the file is absent, untracked or as HEAD holds it. Text that is not UTF-8 gives one edit whose old
+    text matches nothing in HEAD."""
+    from coordinator_core.authoring_leaks import HeadView
+
+    data, head = _read(root / rel), HeadView(root, [rel])
+    if data is None or head.entry(rel) is None:
+        return None
+    base = head.head_bytes(rel)
+    if base is not None and data.replace(b"\r\n", b"\n") == base.replace(b"\r\n", b"\n"):
+        return None
+    try:
+        return _edits(_lf(data.decode("utf-8")), _lf(new))
+    except UnicodeDecodeError:
+        return [_entry("edit", data.decode("utf-8", "replace"), _lf(new))]
 
 
 def _journaled_since(root: Path, record: dict, rel: str) -> list:

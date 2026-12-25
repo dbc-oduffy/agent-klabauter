@@ -337,6 +337,10 @@ def reap_untracked_if_due(
     now = time.time() if now is None else now
     if not reap_is_due(repo_root, now=now, interval_s=interval_s):
         return 0
+    from coordinator_core.ops.records_off_switch import prune_held
+
+    if prune_held(repo_root):
+        return 0
     stamp = _stamp_path(repo_root)
     root = share_root(repo_root)
     if not os.path.isdir(root):

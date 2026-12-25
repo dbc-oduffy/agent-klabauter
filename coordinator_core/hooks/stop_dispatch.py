@@ -13,8 +13,7 @@ its fan-in of folded scripts every Stop, fleet-wide. This module is the
 engine-side op that registration can eventually point at (per this plan's
 own exit criterion — the `type`/`url` edit itself is DoE's, not ours).
 
-Legs beyond DoE's REGISTRY: `guard_manufactured_blocker` surfaces its own output;
-`guard_terminal_review`, `deferred_release_drain`, `pm_directive_unmapped` and
+The `deferred_release_drain`, `pm_directive_unmapped` and
 `paused_runs` can only advise. Where a note below says a leg blocks, that is the
 leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per leg:
 
@@ -36,13 +35,6 @@ leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per le
      a payload carrying `transcript_path` (a Stop payload's own shape, no
      `tool_name`) routes to `_handle_stop` — the Stop leg is already built.
      Called here via the same `_handler({"payload": payload})` shape.
-
-  3. `guard_manufactured_blocker` — COMPOSED by importing its `_handler`
-     (`coordinator_core/hooks/guard_manufactured_blocker.py`), placed after
-     `watchdog_undischarged_next_move` as DoE's REGISTRY places it. Its deny
-     folds into the aggregate deny; its per-session
-     fired marker bounds a replayed Stop payload to one deny. A guard that
-     cannot run allows and says so (DR-402).
 
   5. `stop_em_report_altitude` — COMPOSED via a thin `@register_op` wrapper.
      `coordinator_core/hooks/em_report_altitude.py` already carries the
@@ -72,18 +64,10 @@ leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per le
      (it reads the state that sensor writes). A PRODUCER like leg 8: its
      return value is not folded.
 
-  9. `guard_terminal_review` — COMPOSED, its own registered op
-     (`hooks.guard_terminal_review`, `coordinator_core/hooks/
-     guard_terminal_review.py`). Its own handler refuses the EM's Stop when this
-     session's code-diff commits are not covered by a reviewer receipt, a
-     reviewer window, or a valid `Inline-Review:` trailer — see that
-     module's own docstring for the three credit arms. In this fan-in that
-     refusal is shown as an advisory (effect `advise`).
-
   12. `guard_drive_root_new_dir` — PORTED from DoE's `guard-drive-root-new-dir.py`
      (no agent-klabauter body existed): every stray drive-root folder
      (`hooks.drive_root_strays`) is named at each Stop until gone, chained Stops
-     too, advisory only. Composed after `guard_terminal_review`.
+     too, advisory only.
 
   11. `workflow_stall_resume` — COMPOSED, a foldable Stop leg
      (`_workflow_stall_stop_handler` below). A stalled workflow run in this
@@ -141,10 +125,6 @@ from coordinator_core.hooks.stop_producers import (
 from coordinator_core.hooks.support.friction_log import record_friction
 from coordinator_core.hooks.em_report_altitude import op as _em_report_altitude_op
 from coordinator_core.hooks.group_em_park_spool import _handler as _group_em_park_spool_handler
-from coordinator_core.hooks.guard_manufactured_blocker import _handler as _guard_manufactured_blocker_handler
-from coordinator_core.hooks.guard_terminal_review import (
-    _guard_terminal_review_handler,
-)
 from coordinator_core.hooks.nudge_harness_directive_dispatch import (
     op as _nudge_harness_directive_dispatch_op,
 )
@@ -357,8 +337,6 @@ def _park_leg(check, params: dict) -> dict:
 _FOLDED_LEGS = (
     ("runtime_tripwire_em_check", lambda p: _runtime_tripwire_em_check_handler(p)),
     ("watchdog_undischarged_next_move", lambda p: _watchdog_undischarged_next_move_handler(p)),
-    ("guard_manufactured_blocker", lambda p: _guard_manufactured_blocker_handler(p)),
-    ("guard_terminal_review", lambda p: _guard_terminal_review_handler(p)),
     ("guard_drive_root_new_dir", lambda p: _guard_drive_root_new_dir_handler(p)),
     ("stop_em_report_altitude", lambda p: _stop_em_report_altitude_handler(p)),
     ("nudge_harness_directive_dispatch", lambda p: _nudge_harness_directive_dispatch_handler(p)),
@@ -388,7 +366,6 @@ _LEG_EFFECTS = {
     "workflow_stall_resume": ("record", "stop-workflow-stall.py"),
     "stop_park_names_blocker": ("record", "stop-park-names-blocker.py"),
     "stop_refuse_false_pm_park": ("context", "stop-refuse-false-pm-park.py"),
-    "guard_terminal_review": ("advise", "guard_terminal_review"),
     "deferred_release_drain": ("advise", "deferred_release_drain"),
     "pm_directive_unmapped": ("advise", "pm_directive_unmapped"),
     "paused_runs": ("advise", "paused_runs"),

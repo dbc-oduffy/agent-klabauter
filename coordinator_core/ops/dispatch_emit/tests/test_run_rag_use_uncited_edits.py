@@ -294,3 +294,13 @@ def test_installed_plugin_names_scan_once_then_rescan_on_manifest_change(tmp_pat
     names = rag_use._installed_plugin_names()
     assert "other-plugin" in names and "holodeck-control" not in names
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("tool,reason", [
+    ("mcp__reference-library__symbol", None), ("mcp__this-repo__symbol", None),
+    ("mcp__github__symbol", "no_example_retrieval_repo_call"),
+])
+def test_a_split_server_call_backs_its_citation(env, tool, reason):
+    call = [_assistant(_use("r1", tool, name="AMyActor", source="unreal")), _result("r1")]
+    env.add("a1", "work", call + _edit() + [_assistant(_text("Changed Source/Foo/MyActor.cpp [rag: symbol AMyActor]"))])
+    assert _rows(env()) == ({("Source/Foo/MyActor.cpp", "a1"): reason} if reason else {})

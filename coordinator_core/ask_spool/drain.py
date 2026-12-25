@@ -381,6 +381,55 @@ def _run_at_minted(root: Path, run_id: str) -> bool:
         return False
 
 
+def _emitter_died(root: Path, run_id: str) -> bool:
+    """True when the process that was to write the script of `run_id` is gone and left neither a script nor a failure.
+
+    It is the holder of the run's emit record, or, where a kill struck before there was one, the launcher its token names."""
+    from coordinator_core.group_em.session_registry import pid_alive
+    from coordinator_core.ops.dispatch_emit import emit_failure, minted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, read_run_stage
+
+    if (
+        (root / RUN_DIR_ROOT / run_id).is_dir() or (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file()
+        or read_run_stage(root, run_id) or emit_failure.read(root, run_id)
+    ):
+        return False
+    path = minted_run._emit_record_path(root, run_id)
+    held = minted_run._read_emit_record(path) if path is not None else None
+    if held is not None:
+        return not minted_run._holder_live(held)
+    token = next((rec for rec in run_token.live_records(root) if rec.get("run_id") == run_id), {})
+    pid, minted_at = token.get("launcher_pid"), token.get("minted_at")
+    return (
+        isinstance(pid, int) and isinstance(minted_at, (int, float))
+        and time.time() - minted_at > minted_run.EMIT_MINT_GRACE_SECS and not pid_alive(pid)
+    )
+
+
+def _gave_up_dead_mint(root: Path, run_id: object) -> bool:
+    """True when `run_id` was a mint whose process died before it wrote a script, or the params to emit one from later:
+    nothing could ever start it, and it is abandoned here, so that its ask is free to be minted."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    if not isinstance(run_id, str) or not run_id or not _emitter_died(root, run_id):
+        return False
+    return _deferred_params_for(root, run_id) is None and minted_run.abandon_dead_emit(root, run_id)
+
+
+def _emitted_after_all(root: Path, run_id: str, reemit: Callable[[Path, dict], dict], left: list, now: float) -> bool:
+    """True when `run_id`, whose emitter died, has its script now, made from the params that were saved for it."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if not _emitter_died(root, run_id):
+        return False
+    def accepted(at: Path, params: dict) -> dict:
+        # trap: a deferral saves `emit_kind` for the detached emitter; `dispatch.emit` refuses params that hold it.
+        return reemit(at, {key: value for key, value in params.items() if key != "emit_kind"})
+
+    rd = record_dir(root, run_id)
+    return _reemit_never_emitted(root, run_id, rd, _read_json_file(rd / _NEVER_LAUNCHED_FILE), accepted, left, now) == _REEMIT_READY
+
+
 def _is_own_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
     """True when `run_id` is the run this very entry already names or stamped: a spool row never yields to its own run."""
     if not isinstance(run_id, str) or not run_id:
@@ -2226,7 +2275,7 @@ def _retire_landed(root: Path, sid: str, path: str, header: dict, payload: bytes
 
 def _fire_minted(
     repo_root: str, fire: Optional[Callable[[Path, str], dict]], now: float,
-    owed: Optional[dict] = None, handled: Optional[dict] = None,
+    owed: Optional[dict] = None, handled: Optional[dict] = None, only: Optional[str] = None,
 ) -> None:
     """Fire each run this drain minted that no launcher holds: at most once per run, bounded retries on a typed failure.
 
@@ -2256,8 +2305,12 @@ def _fire_minted(
     except OSError:
         return
     names += [sid for sid in owed if sid not in names]
+    if only is not None:
+        names = [only]
     do_fire = fire or _default_fire
     for sid in names:
+        if record.native_owner():
+            return
         if sid in handled:
             continue
         read_header: Optional[dict] = None
@@ -2576,6 +2629,8 @@ def settle_owner_resumed_hold(root: Path, run_id: str) -> None:
     """Reconcile the resumed run's one stamped spool entry, including aged holds."""
     from coordinator_core.locked_write import LockTimeout
 
+    if record.native_owner():
+        return
     sid = (_read_submission(root, run_id) or {}).get("spool_id")
     if not isinstance(sid, str) or re.fullmatch(r"[a-f0-9]{16}", sid) is None:
         return
@@ -3997,6 +4052,8 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     from coordinator_core.warm import idle_watch
     from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
 
+    if record.native_owner():
+        return False
     moment = time.time() if now is None else now
 
     def one_repo(root: str) -> bool:
@@ -4059,6 +4116,9 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
 _PARKED_WARNED: dict[str, int] = {}  # repo root -> parked count last warned, so a parked root logs once per change; unlocked, a race costs one duplicate or missed warning
 
 
+_NO_COUNTS = {"minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0}
+
+
 def run(
     repo_root: str,
     *,
@@ -4083,12 +4143,87 @@ def run(
     only the submit op that mints a pending ask reads the roots afresh."""
     from coordinator_core.ops import warp_run_deliverable as wrd
 
+    if record.native_owner():
+        return dict(_NO_COUNTS)
     with wrd.one_listing_per_sweep():
         _reconcile_once_per_drain(Path(repo_root))
         return _run(repo_root, evaluate=evaluate, stale_after_s=stale_after_s, now=now, fire=fire, reemit=reemit)
 
 
 _LEGACY_ADOPTED_MARK = ".legacy-adopted"
+
+
+def serve(
+    repo_root: str,
+    spool_id: Optional[str] = None,
+    *,
+    cleared: bool = False,
+    evaluate: Optional[Evaluate] = None,
+    now: Optional[float] = None,
+    fire: Optional[Callable[[Path, str], dict]] = None,
+    reemit: Optional[Callable[[Path, dict], dict]] = None,
+) -> dict:
+    """One piece of a drain that the native engine runs, at its order: the entry `spool_id`, pending or minted, as `run` treats
+    it, its launch included; without one, what belongs to no entry (the sweeps, remote failover, continuations).
+
+    `cleared` says that the caller judged the entry's blockers; else they are judged here, which raises the PM flag of a dead one.
+    The caller frees dead claims, chooses what is due, and runs one piece at a time per spool."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    with record.for_native(), wrd.one_listing_per_sweep():
+        if spool_id is None:
+            _reconcile_once_per_drain(Path(repo_root))
+        return _run(repo_root, evaluate=evaluate, now=now, fire=fire, reemit=reemit, only=spool_id or "", cleared=cleared)
+
+
+def _held_work(repo_root: str, now: float) -> tuple[dict, dict]:
+    """`(run by coalesce key, run by normalized bare-ask hash)` of the entries minted in the last `MINTED_DISPATCH_DEADLINE_SECONDS`
+    whose run has not ended: what one long pass remembers, for `serve`, which sees one entry."""
+    from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
+
+    root = Path(repo_root)
+    by_key: dict = {}
+    by_ask: dict = {}
+    try:
+        with os.scandir(record.spool_dir(repo_root)) as it:
+            names = sorted(
+                (e.stat().st_mtime, e.path) for e in it
+                if e.name.endswith(record.MINTED_SUFFIX) and now - e.stat().st_mtime <= MINTED_DISPATCH_DEADLINE_SECONDS
+            )
+    except OSError:
+        return by_key, by_ask
+    for _, path in names:
+        try:
+            header, payload = record.read_entry(path)
+            parsed = json.loads(payload)
+            spec = header.get("fire")
+            run_id = header.get("run_id")
+            if (
+                "recovery_event" in header or isinstance(spec, dict) and spec.get("issued_deadline")
+                or not isinstance(run_id, str) or _run_not_live(root, run_id)
+            ):
+                continue
+            key = record.coalesce_key(parsed)
+            if key:
+                by_key.setdefault(key, run_id)
+            elif _raw_ask_text(parsed):
+                by_ask.setdefault(normalized_ask_hash(_raw_ask_text(parsed)), run_id)
+        except Exception:  # noqa: BLE001 - an unreadable entry holds no work
+            continue
+    return by_key, by_ask
+
+
+def _unsettled_runs(repo_root: str, owed: dict) -> list:
+    """The runs `_reconcile_held_fires` would settle: no sweep may touch them."""
+    runs = []
+    for sid in owed:
+        try:
+            header, _ = record.read_entry(record.entry_path(repo_root, sid, record.MINTED_SUFFIX))
+        except (OSError, ValueError):
+            continue
+        if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
+            runs.append(header.get("run_id"))
+    return runs
 
 
 def _reconcile_once_per_drain(root: Path) -> None:
@@ -4127,13 +4262,15 @@ def _run(
     now: Optional[float] = None,
     fire: Optional[Callable[[Path, str], dict]] = None,
     reemit: Optional[Callable[[Path, dict], dict]] = None,
+    only: Optional[str] = None,
+    cleared: bool = False,
 ) -> dict:
-    """One drain pass; `run` is its public entry and opens the shared listing block around it."""
+    """One drain pass; `run` is its public entry and opens the shared listing block around it. `serve` gives `only`: one entry, or "" for none."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     repo_root = str(repo_root)
     root = Path(repo_root)
-    counts = {"minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0}
+    counts = dict(_NO_COUNTS)
     from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
 
     if not repo_root_is_checkout(root):
@@ -4147,7 +4284,8 @@ def _run(
                 "y" if len(parked) == 1 else "ies", repo_root,
             )
         return counts
-    _reclaim_stale(repo_root, stale_after_s, time.time() if now is None else now)
+    if only is None:
+        _reclaim_stale(repo_root, stale_after_s, time.time() if now is None else now)
     taken: set = set()
     by_key: dict = {}
     by_ask: dict = {}  # normalized bare-ask hash -> the run this drain holds, so an identical entry joins it
@@ -4155,8 +4293,14 @@ def _run(
     attempted: set = set()
     recovery_reemits_left = [NEVER_LAUNCHED_FIRES_PER_DRAIN]
     clock = time.time() if now is None else now
-    for sid in itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key)):
-        if _held_waiting(repo_root, sid, clock) or _foreign_entry(repo_root, sid):
+    if only:
+        by_key, by_ask = _held_work(repo_root, clock)
+    if only is None:
+        due: Iterable[str] = itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key))
+    else:
+        due = [only] if only else []
+    for sid in due:
+        if (not cleared and _held_waiting(repo_root, sid, clock)) or _foreign_entry(repo_root, sid):
             continue
         path = record.claim(repo_root, sid)
         if path is None:
@@ -4298,6 +4442,8 @@ def _run(
                             root, header, parsed.get("tool_use_id"), taken, key, None if key else _raw_ask_text(parsed),
                             exact_spool=scope is not None,
                         )
+                        if only and _gave_up_dead_mint(root, run_id):
+                            run_id, coalesced = None, False
                 if scope is None and key and coalesced and key not in by_key:
                     superseded = _live_token_run(root, key, set())
                 elif scope is None and run_id is None and not key and _raw_ask_text(parsed):
@@ -4366,6 +4512,8 @@ def _run(
                                 f"{MINTED_CHILD_NO_RUN_DIR} ({run_id}): recomposing it left no run dir; a launcher or "
                                 "deferred submission starts only inside a session"
                             )
+                    elif only and _emitted_after_all(root, run_id, reemit or _default_reemit, recovery_reemits_left, clock):
+                        header = {**header, "minted_here": True}  # its dead emitter was to launch it: the engine fires it
                     else:
                         raise RuntimeError(
                             f"run {run_id} {_NO_RUN_DIR}: a launcher or deferred submission starts only inside a session; "
@@ -4446,9 +4594,19 @@ def _run(
             counts["notified"] += 1
         record.mark_minted(repo_root, sid)
         counts["coalesced" if coalesced else "minted" if minted_now else "skipped"] += 1
+    if record.native_owner():  # it took over during this pass
+        return counts
     sweep_now = time.time() if now is None else now
     owed = _owed_fires(repo_root)
-    handled = _reconcile_held_fires(root, owed, sweep_now)
+    if only:
+        owed = {sid: at for sid, at in owed.items() if sid == only}
+        _fire_minted(repo_root, fire, sweep_now, owed, _reconcile_held_fires(root, owed, sweep_now), only)
+        return counts
+    if only == "":
+        _drain_remote_failover(root)
+        handled = dict(enumerate(_unsettled_runs(repo_root, owed)))
+    else:
+        handled = _reconcile_held_fires(root, owed, sweep_now)
     from coordinator_core.ops import warp_run_deliverable as wrd
 
     with wrd.one_listing_per_sweep():
@@ -4457,7 +4615,8 @@ def _run(
         swept = _sweep_minted_never_launched(repo_root, sweep_now, fire, reemit, protected_runs=handled.values())
     if swept["never_launched"] or swept["closed"]:
         counts.update(swept)
-    _fire_minted(repo_root, fire, sweep_now, owed, handled)
+    if only is None:
+        _fire_minted(repo_root, fire, sweep_now, owed, handled)
     _sweep_continuations(repo_root, sweep_now, counts, attempted)
     return counts
 

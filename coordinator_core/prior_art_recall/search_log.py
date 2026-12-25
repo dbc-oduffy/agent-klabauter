@@ -12,6 +12,8 @@ from typing import Any
 
 import yaml
 
+from coordinator_core.rag_servers import RAG_SERVER, SPLIT_TOOLS, split_tool
+
 ALWAYS_ON_CORPORA = (
     "project-wikis",
     "global-wikis",
@@ -146,6 +148,12 @@ def _check_queue(log: dict[str, Any], errors: list[str]) -> None:
         errors.append("improvement_queue enumerated 0 entries without empty_reason")
 
 
+def _is_rag_tool(tool: str) -> bool:
+    """True for a example-retrieval-repo tool by its bare name, or a tool of the servers it is split into by either name."""
+    server, bare = split_tool(tool) or (None, tool)
+    return tool.startswith(RAG_TOOL_PREFIX) or (server != RAG_SERVER and bare in SPLIT_TOOLS)
+
+
 def _check_anchors(log: dict[str, Any], plan_text: str | None, errors: list[str]) -> None:
     ca = log.get("code_anchors")
     if not isinstance(ca, dict):
@@ -161,7 +169,7 @@ def _check_anchors(log: dict[str, Any], plan_text: str | None, errors: list[str]
         for i, ck in enumerate(checks):
             ok = (
                 isinstance(ck, dict)
-                and str(ck.get("tool", "")).startswith(RAG_TOOL_PREFIX)
+                and _is_rag_tool(str(ck.get("tool", "")))
                 and ck.get("anchor")
                 and ck.get("result")
             )

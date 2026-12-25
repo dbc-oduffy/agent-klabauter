@@ -1072,6 +1072,48 @@ int main(int argc, char **argv) {
                       "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"SendMessage\",\"tool_input\":{}}", 1);
     }
 
+    {
+        static const char routes[] =
+            "sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n"
+            "source abc\ncommand mint-it\nroute records.query\nroute git.head\n";
+        static const struct { const char *label; const char *argv[7]; int argc; int want; } cases[] = {
+            {"native/listed", {"x", "records.query", "{}"}, 3, 1},
+            {"native/last_line", {"x", "git.head"}, 2, 1},
+            {"native/not_listed", {"x", "records.quer", "{}"}, 3, 0},
+            {"native/longer_name", {"x", "records.query2", "{}"}, 3, 0},
+            {"native/known_options", {"x", "git.head", "--repo", "-r", "--bare", "--params-file", "-"}, 7, 1},
+            {"native/unknown_option", {"x", "git.head", "--describe"}, 3, 0},
+            {"native/option_without_value", {"x", "git.head", "--repo"}, 3, 0},
+            {"native/two_params", {"x", "git.head", "{}", "{}"}, 4, 0},
+            {"native/no_op", {"x"}, 1, 0},
+        };
+        char digest[65];
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            check_int(cases[i].label, door_native_takes("coordinator-invoke", cases[i].argc, cases[i].argv, routes, digest), cases[i].want);
+        }
+        check_str("native/digest", digest, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        const char *call[] = {"x", "git.head"};
+        check_int("native/no_routes", door_native_takes("coordinator-invoke", 2, call, NULL, digest), 0);
+        check_int("native/short_digest", door_native_takes("coordinator-invoke", 2, call, "sha256 01\nroute git.head\n", digest), 0);
+        check_int("native/no_digest", door_native_takes("coordinator-invoke", 2, call, "route git.head\n", digest), 0);
+        static const struct { const char *label; const char *name; const char *argv0; int want; } commands[] = {
+            {"native/command", "mint-it", "mint-it", 1},
+            {"native/command_by_path", "mint-it", "/a/b/mint-it", 1},
+            {"native/command_on_windows", "mint-it", "C:\\b\\mint-it.EXE", 1},
+            {"native/command_started_under_another_name", "mint-it", "/a/other", 0},
+            {"native/command_longer_argv0", "mint-it", "mint-item", 0},
+            {"native/command_not_listed", "mint", "mint", 0},
+            {"native/an_op_is_no_command", "git.head", "git.head", 0},
+        };
+        for (size_t i = 0; i < sizeof commands / sizeof commands[0]; i++) {
+            const char *own[] = {commands[i].argv0, "--anything", "--slug", "x"};
+            check_int(commands[i].label, door_native_takes(commands[i].name, 4, own, routes, digest), commands[i].want);
+            check_int(commands[i].label, door_native_takes(commands[i].name, 1, own, routes, digest), commands[i].want);
+        }
+        const char *as_op[] = {"coordinator-invoke", "mint-it"};
+        check_int("native/a_command_is_no_op", door_native_takes("coordinator-invoke", 2, as_op, routes, digest), 0);
+    }
+
     check_int("hook_plan/probe_constant", DOOR_HOOK_PROBE_MS, 500);
     check_int("hook_plan/live_constant", DOOR_HOOK_LIVE_READ_MS, 8000);
     check_int("hook_plan/guard_first_read_is_probe", door_hook_first_read_ms("hooks.preuse_bash_dispatch"), 500);

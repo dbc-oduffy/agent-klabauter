@@ -1247,7 +1247,7 @@ from coordinator_core.bash_guards._helpers import (
     _read_backpointer_subagent_type,
     emit_kind_resolution_failure_signal,
 )
-from coordinator_core.write_guards.block_subagent_plan_body_write import (
+from coordinator_core.write_guards._subagent_identity import (
     _resolve_subagent_identity,
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES

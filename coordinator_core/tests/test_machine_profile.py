@@ -360,9 +360,7 @@ def test_out_of_repo_write_block_explicit_wins_on_both_profiles(reg, tmp_path: P
     "name",
     [
         "bump-foreign-repo-write",
-        "bump-outside-repo-write",
         "bump-out-of-repo-tool-write",
-        "block-home-root-bash-write",
     ],
 )
 @pytest.mark.parametrize("block", ["on", "off"])
@@ -448,9 +446,7 @@ def test_envelope_records_floor_and_unregistered_returns_a_nudge(reg, monkeypatc
 
 _OFF_LIST_OUT_OF_REPO = (
     "bump-foreign-repo-write",
-    "bump-outside-repo-write",
     "bump-out-of-repo-tool-write",
-    "block-home-root-bash-write",
 )
 
 

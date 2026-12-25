@@ -5446,7 +5446,7 @@ def _end_refused_run(root: Path, run_id: str) -> None:
     from coordinator_core.ops.dispatch_emit import live_run_index, run_token
 
     try:
-        if run_token.escrowed(root, run_id) is None:
+        if run_token.escrowed(root, run_id) is None and not run_token.escrow_unknown(root, run_id):
             run_token.discard(root, run_id)
         live_run_index.remove(root, run_id)
     except Exception:  # noqa: BLE001 -- cleanup must not mask the refusal

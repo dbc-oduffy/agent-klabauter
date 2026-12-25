@@ -1,6 +1,4 @@
-"""bump_out_of_repo_tool_write under the out-of-repo write block: a Write/Edit
-outside the session repo is denied with an in-repo alternative, no marker or
-level clears it, and each sanctioned destination still passes."""
+"""Author mode keeps the cross-repo check. Targets outside Git are silent."""
 
 from __future__ import annotations
 
@@ -69,7 +67,7 @@ def _assert_in_repo_alternative(reason: str, own: Path) -> None:
 
 
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
-def test_no_repo_directory_outside_the_repo_only_warns_for_every_caller(
+def test_no_repo_directory_outside_the_repo_is_silent_for_every_caller(
     tmp_path, monkeypatch, tool
 ):
     sid = "sess-hard-norepo"
@@ -79,10 +77,7 @@ def test_no_repo_directory_outside_the_repo_only_warns_for_every_caller(
 
     for agent_id in ("", "abcdef123456789012"):
         out = guard.check(_payload(tool, outside / "x.txt", sid, own, agent_id=agent_id))
-        assert out is not None
-        hso = out["hookSpecificOutput"]
-        assert hso["permissionDecision"] == "allow"
-        assert hso["additionalContext"].startswith("Advisory: ")
+        assert out is None
 
 
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
@@ -93,7 +88,13 @@ def test_peer_repo_is_denied_without_the_key_and_cleared_by_it(
     own = _session(tmp_path, monkeypatch, sid)
     peer = _repo(tmp_path, "peer-repo")
 
-    _reason(guard.check(_payload(tool, peer / "n.txt", sid, own)))
+    target = peer / "n.txt"
+    reason = _reason(guard.check(_payload(tool, target, sid, own)))
+    assert reason == guard.render_bump_message(
+        agent_class="em", target_repo=str(peer), session_repo=str(own),
+        gitdir=marker.resolve_gitdir(str(peer)), session_id=sid, raw_target=str(target),
+        surface=guard.SURFACE_TOOL,
+    )
     # The key lives in the target repo's git dir.
     (marker.resolve_gitdir(str(peer)) / marker.marker_basename(sid)).touch()
     assert guard.check(_payload(tool, peer / "n.txt", sid, own)) is None
@@ -103,7 +104,7 @@ def test_unwritable_marker_gitdir_no_longer_opens_the_door(tmp_path, monkeypatch
     sid = "sess-hard-unwritable"
     own = _session(tmp_path, monkeypatch, sid)
     peer = _repo(tmp_path, "peer-repo")
-    monkeypatch.setattr(guard, "marker_gitdir_is_writable", lambda _g: False)
+    monkeypatch.setattr(marker, "marker_gitdir_is_writable", lambda _g: False)
 
     _reason(guard.check(_payload("Write", peer / "n.txt", sid, own)))
 
@@ -249,4 +250,4 @@ def test_a_session_launched_in_an_exempt_root_may_write_from_inside_the_other_re
     else:
         monkeypatch.setattr(gem_home, "resolve_home", lambda: own)
     result = guard.check(payload)
-    assert result is None or result["hookSpecificOutput"].get("permissionDecision") != "deny"
+    assert result is None

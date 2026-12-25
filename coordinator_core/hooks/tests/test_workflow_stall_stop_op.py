@@ -98,8 +98,6 @@ def test_stop_dispatch_composes_exactly_these_legs_in_order() -> None:
     assert tuple(n for n, _ in sd._FOLDED_LEGS) == (
         "runtime_tripwire_em_check",
         "watchdog_undischarged_next_move",
-        "guard_manufactured_blocker",
-        "guard_terminal_review",
         "guard_drive_root_new_dir",
         "stop_em_report_altitude",
         "nudge_harness_directive_dispatch",

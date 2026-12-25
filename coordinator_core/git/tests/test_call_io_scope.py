@@ -316,3 +316,23 @@ def test_unbounded_read_never_touches_bounded_io(tmp_path: Path, monkeypatch: py
     f = tmp_path / "x"
     f.write_bytes(b"ab")
     assert cis.read_bytes(f) == b"ab"
+
+
+def test_record_text_reads_once_only_in_a_records_scope(tmp_path: Path, opens) -> None:
+    f, gone = tmp_path / "r.json", tmp_path / "gone.json"
+    f.write_bytes(b"one")
+    with cis.call_io_scope(records=True):
+        for _ in range(3):
+            assert cis.record_text(f) == "one"
+            with pytest.raises(FileNotFoundError):
+                cis.record_text(gone)
+    assert (_count(opens, f), _count(opens, gone)) == (1, 1)
+
+
+def test_record_text_sees_a_rewritten_record_in_a_plain_scope(tmp_path: Path) -> None:
+    f = tmp_path / "r.json"
+    f.write_bytes(b"one")
+    with cis.call_io_scope():
+        assert cis.record_text(f) == "one"
+        f.write_bytes(b"two")
+        assert cis.record_text(f) == "two"

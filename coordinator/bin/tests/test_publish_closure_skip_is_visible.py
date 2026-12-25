@@ -1,9 +1,11 @@
 """A row the import-closure gate cannot grade says so in the publish output."""
 import importlib.util
+import sys
 from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location("publish_closure_skip", Path(__file__).resolve().parents[1] / "publish.py")
 publish = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = publish  # a dataclass looks its module up here while the file loads
 _SPEC.loader.exec_module(publish)
 
 

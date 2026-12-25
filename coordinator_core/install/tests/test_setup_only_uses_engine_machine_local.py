@@ -65,6 +65,7 @@ def test_setup_only_beside_a_replaceless_plugin_reader(
     monkeypatch.chdir(foreign)
     monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test-checkout"))
     monkeypatch.setattr(substrate, "_door_engine_root", lambda: None)
+    monkeypatch.setattr(substrate, "_door_only_platform", lambda: False)  # no engine root, so no .exe family
     monkeypatch.setattr(substrate, "_run_hardware_audit", lambda *a, **k: None)
 
     rc = substrate.main(["--setup-only"])

@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.testing import git_setup
+from coordinator_core.testing.home_sandbox import sandbox_home
 
 import pytest
 
@@ -334,8 +335,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             monkeypatch.setenv("COORDINATOR_CUSTODY_FORCE_REFUSED", "1")
         if guard == "bump-out-of-repo-tool-write":
             from coordinator_core.bash_guards import _write_bump_session_start as session_start
-            from coordinator_core.testing.home_sandbox import sandbox_home
-
             sandbox_home(monkeypatch, tmp_path / "bump-home")
             session_start.write_session_start_record(
                 "sess-deny-bump-out-of-repo-tool-write", launch_cwd=str(world["repo"])
@@ -364,11 +363,17 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             win_mod = importlib.import_module("coordinator_core.bash_guards." + guard.replace("-", "_"))
             monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
             monkeypatch.delenv("COORDINATOR_ALLOW_CODEX_EXEC_WITHOUT_UNELEVATED_SANDBOX", raising=False)
+        if guard == "guard-heavy-command-admission":
+            from coordinator_core.bash_guards.tests.guard_message_corpus import pin_short_memory
+
+            pin_short_memory(tmp_path, monkeypatch)
         if guard == "guard-disk-fill":
             from coordinator_core.bash_guards import guard_disk_fill
 
             monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda path: SimpleNamespace(free=0))
         if guard == "guard-doctrine-surface-bash-write":
+            home = sandbox_home(monkeypatch, tmp_path / "doctrine-home")
+            (home / ".claude" / "rules").mkdir(parents=True)
             monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
         if guard == "p4-verb-fence":
             (world["repo"] / "coordinator.local.md").write_text(
@@ -427,8 +432,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             machine_profile.reset_cache()
         if guard == "bump-foreign-repo-write":
             from coordinator_core.bash_guards import _write_bump_session_start as session_start
-            from coordinator_core.testing.home_sandbox import sandbox_home
-
             sandbox_home(monkeypatch, tmp_path / "bump-home")
             session_start.write_session_start_record(
                 f"sess-deny-{guard}", launch_cwd=str(world["repo"])

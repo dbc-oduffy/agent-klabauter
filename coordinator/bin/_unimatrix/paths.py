@@ -36,6 +36,12 @@ def state_dir(home=None) -> Path:
     return Path(home if home is not None else settings_home()) / "unimatrix"
 
 
+def native_router(state=None) -> bool:
+    """True when `<unimatrix state dir>/router/native-owner` exists: the native engine routes for this box, so nothing
+    here starts, stops or replaces a router. The native engine writes the file, and removes it to hand the box back."""
+    return (Path(state if state is not None else state_dir()) / "router" / "native-owner").exists()
+
+
 def sessions_dir() -> Path:
     """Claude Code session registry directory (~/.claude/sessions)."""
     return Path.home() / ".claude" / "sessions"

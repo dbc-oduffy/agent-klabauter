@@ -4,17 +4,21 @@ stands or is dropped."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_hold_release, own_hunk_candidate as ohc
-from coordinator_core.ops.dispatch_emit import halted_phantom_release, live_run_index, peer_hunk_gate
+from coordinator_core.ops.dispatch_emit import halted_phantom_release, land_run, live_run_index, peer_hunk_gate
+from coordinator_core.ops.dispatch_emit import release_halted_path, restore_evicted_op
 from coordinator_core.ops.dispatch_emit import run_token, run_write_prints, sibling_claims
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.test_undeclared_and_created_files_land_only_with_proof import _stage
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -59,8 +63,8 @@ def _rdir(root: Path, run_id: str) -> Path:
 
 
 def _print(root: Path, run_id: str, text: str, *, since: float | None = None) -> None:
-    """The real write ledger: `run_id` wrote X as `text`."""
-    prod._write(root, X, text)
+    """The real write records: `run_id` wrote X as `text`, in its edit journal and its print ledger."""
+    journaled_write(root, run_id, X, text)
     _rdir(root, run_id)
     run_write_prints.record(root, run_id, [X], window_start=since)
 
@@ -84,9 +88,23 @@ def _two_runs(root: Path) -> None:
     _print(root, prod.RUN, BOTH, since=time.time())
 
 
+def _blob(root: Path, text: str) -> str:
+    prod._write(root, "peer.tmp", text)
+    sha = prod._git(["hash-object", "-w", "--", "peer.tmp"], root).strip()
+    (root / "peer.tmp").unlink()
+    return sha
+
+
 def _candidate(root: Path, tree: str = BOTH) -> bytes:
     head = prod._git(["show", f"HEAD:{X}"], root).encode()
     return ohc.candidate(root, prod.RUN, X, head, tree.encode(), declared=True).get("bytes", head)
+
+
+@pytest.fixture(autouse=True)
+def _gates(monkeypatch):
+    """These tests judge whose lines land, not the verdict or the test gate."""
+    monkeypatch.setattr(land_run, "_ledger_gate", lambda *a, **k: (None, None, []))
+    monkeypatch.setattr(land_run, "_new_red_gate", lambda *a, **k: {})
 
 
 @pytest.fixture
@@ -153,8 +171,7 @@ def test_a_peer_with_a_kept_blob_and_no_print_ledger_keeps_its_line(seeded):
     """The run's earlier print holds the peer's line only because a print is the whole file."""
     _print(seeded, prod.RUN, BOTH, since=time.time())
     _print(seeded, prod.RUN, OWN_ONLY, since=time.time())
-    prod._write(seeded, "peer.tmp", PEER_ONLY)
-    sha = prod._git(["hash-object", "-w", "--", "peer.tmp"], seeded).strip()
+    sha = _blob(seeded, PEER_ONLY)
     (_rdir(seeded, PEER) / "kept.json").write_text(json.dumps({"chunks": {"C1": {"paths": {X: sha}}}}), encoding="utf-8")
     _halt(seeded)
 
@@ -179,7 +196,8 @@ def _holders(root: Path) -> list:
 
 def _land(root: Path) -> tuple:
     prod._author(root, X, (root / X).read_text(encoding="utf-8"))
-    prod._declare(root, X)
+    # trap: without its stage manifest a landing takes whole files, so it refuses one that holds a peer's line.
+    _stage(root, X)
     prod._record_dir(root)
     out = prod._land(root)
     return prod._git(["show", f"HEAD:{X}"], root), out
@@ -251,15 +269,23 @@ def test_a_hold_released_upstream_still_lands_only_the_landing_runs_lines(seeded
     assert out["withheld"] == {X: f"withheld by {PEER}"}, out
 
 
-def test_lines_the_peer_released_by_name_land_with_the_run(seeded, monkeypatch):
+def test_a_line_the_peer_released_lands_once_the_run_accepts_it(seeded, monkeypatch):
+    """The release ends the hold; the line becomes the run's own with the acceptance the landing prints."""
     _holder(seeded, monkeypatch, live=False, peer=FRESH)
-    marker = _rdir(seeded, PEER) / "halted.json"
-    body = json.loads(marker.read_text(encoding="utf-8"))
-    body[halted_hold_release.RELEASED_PATHS_FIELD] = {X: {"reason": "adopted by the landing run"}}
-    marker.write_text(json.dumps(body), encoding="utf-8")
+    (_rdir(seeded, PEER) / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {X: _blob(seeded, PEER_ONLY)}}}}), encoding="utf-8")
+    freed = release_halted_path._handler(
+        {"run_id": PEER, "path": X, "reason": "adopted by the landing run"}, repo_root=seeded)
+    assert freed["released"] is True, freed
 
     landed, out = _land(seeded)
-    assert landed == BOTH, out
+    assert landed == OWN_ONLY, out
+    assert (seeded / X).read_text(encoding="utf-8") == BOTH
+
+    call = json.loads(re.search(r"dispatch\.restore_evicted '(\{.*?\})'", out["unlanded_lines"]).group(1))
+    assert "refused" not in restore_evicted_op._handler(call, repo_root=seeded)
+    again = prod._land(seeded)
+    assert prod._git(["show", f"HEAD:{X}"], seeded) == BOTH, again
 
 
 def test_a_landing_beside_no_halted_run_takes_the_whole_file(seeded):

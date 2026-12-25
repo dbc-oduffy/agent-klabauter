@@ -126,11 +126,8 @@ RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
         event="PreToolUse",
         tool_regex="Write|Edit|MultiEdit|NotebookEdit",
         marker="AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED",
-        native_marker="DENY: file created directly in the home dir",
-        reason=(
-            "deny_registry ADVISORY_BY_RULING lists block-home-root-write as recoverable clutter at "
-            "the home root, so the engine answers its own advisory where production denies."
-        ),
+        native_marker=None,
+        reason="The plugin refuses writes to the home root. The engine has no corresponding write guard.",
     ),
     RecordedDivergence(
         leg="guard-loop-arming-cadence",
@@ -232,9 +229,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "Its deny is the script's own: the deny registry admits only irreversible-class engine "
         "entries, so no engine guard carries it.",
     ),
-    "guard-home-root-write": _op(
-        "bash_guards.block_home_root_bash_write+write_guards.block_home_root_write"
-    ),
+    "guard-home-root-write": _why("The plugin enforces its own home-root write policy."),
     "guard-runaway-spawn": _hosted(
         "guard-runaway-spawn",
         "It gates launches of the engine's own processes, so it is judged in a host process, not in "
@@ -405,11 +400,20 @@ _DROPPED_LEG = "the plugin no longer registers it under --when-applies; the engi
 RETIRED_HOOK_OPS: Mapping[str, str] = {
     f"hooks.{name}": _REMOVED_OP
     for name in (
+        "check_claude_md_size",
         "em_submit_injection",
+        "flag_em_poll_in_flight",
+        "guard_doctrine_changelog_prose",
         "guard_doctrine_surface_bash_write",
+        "guard_doctrine_surface_ratio",
         "guard_em_prefire_survey",
+        "guard_host_subagent_bash_ban",
+        "guard_host_subagent_bash_spawn_shapes",
         "guard_kira_verdict_routed",
+        "guard_manufactured_blocker",
+        "guard_python_syntax_on_write",
         "guard_review_integrator_sidecar_intake",
+        "guard_terminal_review",
         "nudge_em_code_dispatch",
         "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",

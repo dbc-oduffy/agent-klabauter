@@ -570,6 +570,7 @@ def _start_token(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]
 
 
 REFUSAL_STALE_ENGINE = "script-stale-engine"
+REFUSAL_TOKEN_UNREADABLE = "run-token-unreadable"
 REFUSAL_NO_RUN_TOKEN = "no-run-token"
 
 
@@ -755,7 +756,10 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
         if not admitted:
             return reply(run_id, ACTION_START, refusal=f"{REFUSAL_NO_RUN_TOKEN}: no admitted initial token for {run_id}")
     else:
-        token = _start_token(repo_root, run_id, script_rel) if mint else run_token.escrowed(repo_root, run_id)
+        try:
+            token = _start_token(repo_root, run_id, script_rel) if mint else run_token.escrowed(repo_root, run_id)
+        except run_token.TokenUnreadable as exc:
+            return reply(run_id, ACTION_START, refusal=f"{REFUSAL_TOKEN_UNREADABLE}: {exc}")
     if mint and not token and not initial_only:
         return reply(run_id, ACTION_START, refusal=(
             f"{REFUSAL_NO_RUN_TOKEN}: no admitted run token is escrowed for {run_id}; a start without one is refused, "
@@ -1008,7 +1012,10 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
         if held is None:
             # Trap: a mint waits on its own locks (2 s), so it stays outside the stage section; it runs after the driver
             # record because only the one winner may mint: a racing re-mint could drop the token the winner was given.
-            token = run_token.bind_resume_token(repo_root, run_id, args["script_path"])
+            try:
+                token = run_token.bind_resume_token(repo_root, run_id, args["script_path"])
+            except run_token.TokenUnreadable:
+                token = None
             if token is None and not _release_initial_claim(repo_root, run_id, before, claimed):
                 return _initial_refusal(run_id)
             if (rd / HALTED_FILE).exists():
@@ -1093,7 +1100,11 @@ def _refresh(repo_root: Path, run_id: str, dry_run: bool) -> dict:
         return reply(run_id, ACTION_REFRESH, refusal=f"{REFUSAL_NO_SCRIPT}: no {script_rel} to bind a token to")
     if dry_run:
         return reply(run_id, ACTION_REFRESH, note="dry-run: token not rebound")
-    prior = run_token._read_rec(repo_root, run_id) or {}
+    try:
+        with run_token._patient():
+            prior = run_token._read_rec(repo_root, run_id) or {}
+    except run_token.TokenUnreadable as exc:
+        return reply(run_id, ACTION_REFRESH, refusal=f"{REFUSAL_TOKEN_UNREADABLE}: {exc}")
     try:
         token = run_token.mint(
             repo_root, run_id, script_rel, session_id=prior.get("session_id"),
@@ -1218,7 +1229,7 @@ def _restore_token(repo_root: Path, run_id: str, held: Optional[dict], held_toke
     """Restore the discarded live record and available escrow when no replacement or claim exists."""
     from coordinator_core.ops.dispatch_emit import run_token
 
-    if held is None or any(run_token._present(repo_root, run_id, **kind) for kind in ({}, {"claimed": True}, {"spent": True})):
+    if held is None or run_token.is_unreadable(held) or any(run_token._present(repo_root, run_id, **kind) for kind in ({}, {"claimed": True}, {"spent": True})):
         return False
     path = run_token._record_path(repo_root, run_id)
     if path is None:
@@ -1257,6 +1268,8 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
 
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
     held = run_token._read_rec(repo_root, run_id)
+    if run_token.is_unreadable(held) or run_token.escrow_unknown(repo_root, run_id):
+        return reply(run_id, ACTION_RECOMPOSE, refusal=f"{REFUSAL_TOKEN_UNREADABLE}: nothing was changed for {run_id}; call again")
     held_token = run_token.escrowed(repo_root, run_id)
     prior = held or {}
     # Trap: a held unfired token for the same ask makes the emit answer the existing script as a resend;

@@ -15,12 +15,12 @@ from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as
 from coordinator_core.ops.dispatch_emit.code_lookup import (
     CODE_LOOKUP_MARK,
     ENGINE_CORPUS_ONLY,
-    SERVER_PREFIX,
     marked_commit,
     resolve,
     withheld_reason,
 )
-from coordinator_core.ops.workflow_fire.rag_tools import RAG_SERVER, SETTING, repo_opts_out
+from coordinator_core.ops.workflow_fire.rag_tools import SETTING, repo_opts_out
+from coordinator_core.rag_servers import RAG_SERVER, split_tool
 
 GUARD_NAME = "guard-engine-corpus-only"
 
@@ -142,7 +142,7 @@ def _refusal(payload: dict) -> Optional[str]:
     if not isinstance(tool_name, str):
         return None
     tool_input = payload.get("tool_input")
-    names_rag = bool(SERVER_PREFIX.match(tool_name)) or (
+    names_rag = split_tool(tool_name) is not None or (
         tool_name in _SHELL_TOOLS and isinstance(tool_input, dict)
         and bool(_NAMED.search(str(tool_input.get("command") or "").replace("\\\n", ""))))
     if names_rag and payload.get("agent_id") and repo_opts_out(_root(payload.get("cwd"))):
@@ -154,7 +154,7 @@ def _refusal(payload: dict) -> Optional[str]:
         if not (isinstance(command, str) and _NAMED.search(command.replace("\\\n", ""))):
             return None
         reason = "This command runs the code index, which can reach this repo's code."
-    elif SERVER_PREFIX.match(tool_name):
+    elif split_tool(tool_name) is not None:
         reason = withheld_reason(tool_name, tool_input)
         if reason is None:
             return None

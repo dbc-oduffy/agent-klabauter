@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
 
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit.own_hunk_stage import OwnHunkRefused
 from coordinator_core.ops.dispatch_emit.release_halted_path import _release_suffix
 
@@ -187,7 +188,7 @@ class RunInvariants:
 
             def record_prints(pred: str) -> dict:
                 try:
-                    data = json.loads((record_dir(self.root, pred) / "withheld-prints.json").read_text(encoding="utf-8"))
+                    data = json.loads(call_io_scope.record_text(record_dir(self.root, pred) / "withheld-prints.json"))
                 except (OSError, ValueError):
                     return {}
                 return data if isinstance(data, dict) else {}
@@ -334,7 +335,7 @@ def recorded_unlandable(root: Path, run_id: str) -> list:
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
         from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 
-        doc = json.loads((record_dir(Path(root), run_id) / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
+        doc = json.loads(call_io_scope.record_text(record_dir(Path(root), run_id) / WITHHELD_OWN_DELTA_FILE))
         return [
             PurePosixPath(rel.replace("\\", "/")).as_posix()
             for rel in (doc.get("unlandable") or []) if isinstance(rel, str) and rel
@@ -956,7 +957,7 @@ def _peer_blocks(root: Path, common: Path, rid: str, path: str, head: list, shar
     if not delta:  # a kept blob is the staged worktree image: a recorded own delta replaces it
         blobs.update(kept_work.kept_fingerprints(rdir).get(path, ()))
     try:
-        withheld = json.loads((rdir / "withheld-prints.json").read_text(encoding="utf-8"))
+        withheld = json.loads(call_io_scope.record_text(rdir / "withheld-prints.json"))
         held = {run_write_prints._norm(k): v for k, v in withheld.items()}.get(path)
         blobs.add(held if isinstance(held, str) else None)
     except FileNotFoundError:
@@ -1049,7 +1050,7 @@ def _write_record_holds(root: Path, owner: str, path: str) -> Optional[bool]:
         common = resolve_git_common_dir(root)
         blobs: set = set()
         try:
-            prints = json.loads((rdir / run_write_prints.PRINTS_FILE).read_text(encoding="utf-8"))
+            prints = json.loads(call_io_scope.record_text(rdir / run_write_prints.PRINTS_FILE))
         except FileNotFoundError:
             prints = {}
         current = {run_write_prints._norm(k): v for k, v in prints.items()}.get(path)
@@ -1069,7 +1070,7 @@ def _write_record_holds(root: Path, owner: str, path: str) -> Optional[bool]:
             # a kept blob is the staged worktree image, peer hunks included: a recorded own delta replaces it
             blobs.update([delta] if delta else kept_work.kept_fingerprints(rdir).get(path, ()))
             try:
-                withheld = json.loads((rdir / "withheld-prints.json").read_text(encoding="utf-8"))
+                withheld = json.loads(call_io_scope.record_text(rdir / "withheld-prints.json"))
             except FileNotFoundError:
                 withheld = {}
             held = {run_write_prints._norm(k): v for k, v in withheld.items()}.get(path)
@@ -1162,7 +1163,7 @@ def _malformed_hold_record(rdir: Path) -> bool:
 
     def load(name: str) -> object:
         try:
-            return json.loads((rdir / name).read_text(encoding="utf-8"))
+            return json.loads(call_io_scope.record_text(rdir / name))
         except FileNotFoundError:
             return {}
 
@@ -1975,7 +1976,7 @@ def _resumed_holder(root: Path, run_id: str, path: str) -> Optional[str]:
             marker = halted_run.read_strict(record_dir(root, rid))
             if not marker or marker.get("status") != halted_run.STATUS_RESUMED:
                 continue
-            manifest = json.loads((record_dir(root, rid) / "manifest.json").read_text(encoding="utf-8"))
+            manifest = json.loads(call_io_scope.record_text(record_dir(root, rid) / "manifest.json"))
             footprint = live_run_writes.manifest_footprint(manifest) if isinstance(manifest, dict) else None
             if footprint is None or path not in footprint or closure_recovery.run_landed_sha(root, rid) is not None:
                 continue

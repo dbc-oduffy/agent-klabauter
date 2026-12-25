@@ -169,7 +169,7 @@ class TestUnlockNotConsumedWhenSuppressionWouldHaveAllowedAnyway:
     dispatch untouched."""
 
     def test_sentinel_survives_non_windows_dispatch_of_suppressible_guard(self) -> None:
-        sentinel = gus.sentinel_path("sess-1", "plumbing-and-loops")
+        sentinel = gus.sentinel_path("sess-1", "find-exec-rewrite")
         sentinel.write_text("", encoding="utf-8")
         payload = _payload("sess-1", command="cat some_file.txt | head -50")
         out = dispatch.evaluate_payload_json(

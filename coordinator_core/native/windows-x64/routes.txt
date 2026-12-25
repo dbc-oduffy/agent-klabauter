@@ -1,0 +1,10 @@
+sha256 caf23d2f0ac69a8afd5d1e6e4ca5f58336c63d353501c211777a1c37b5ec7af3
+source b8b08365e8d4ecf25fafc55feaddbcccf33b61ba
+command engine-roll
+command hook-run
+command mint-deliverable-id
+route engine.converge
+route records.query
+serve
+starter 9e8d99ae19fdf470976c0fe8038cb89cca9de20452d282ca4986089f2ede06ac
+note Trial set. Do not run install or uninstall from this program on a box with real repositories.

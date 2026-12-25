@@ -3580,7 +3580,8 @@ def token_retired(root: Path, run_id: str) -> bool:
     refire resumes it.
 
     A claim carrying a `deadline` still in the future is a lander in flight and is not retired; a
-    claim without one cannot be told from a stranded one and reads as retired.
+    claim without one cannot be told from a stranded one and reads as retired. A claim that could not be
+    read may be a lander in flight and is not retired.
     """
     from coordinator_core.ops.dispatch_emit import run_token
 
@@ -3589,6 +3590,8 @@ def token_retired(root: Path, run_id: str) -> bool:
     if not run_token._RUN_ID_RE.match(run_id or "") or run_token.is_live(root, run_id):
         return False
     claim = run_token._read_rec(root, run_id, claimed=True)
+    if run_token.is_unreadable(claim):
+        return False
     if claim is not None:
         deadline = claim.get("deadline")
         return not (isinstance(deadline, (int, float)) and time.time() <= deadline)

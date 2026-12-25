@@ -91,7 +91,7 @@ READ_ONLY_GETTEMPDIR = frozenset(
         # Reads the Temp root to detect a nested redirect and set the watch roots; creates nothing.
         ("coordinator_core/testing/fs_containment.py", "pytest_configure"),
         # Path classifiers: compare a path against the temp root, write nothing.
-        ("coordinator_core/bash_guards/guard_post_executor_verification.py", "_is_probe_script"),
+
         ("coordinator_core/hooks/_em_write_budget.py", "_is_scratch_or_tmp"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "_in_session_scratchpad"),
         ("coordinator_core/ops/dispatch_emit/cross_repo_write_refusal.py", "in_session_scratchpad"),
@@ -162,7 +162,6 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         ("coordinator_core/ops/worker_cleanup.py", "remove_scratch"),
         ("coordinator_core/publish/dry_refire_gate.py", "_stage"),
         ("coordinator_core/rea_ingest/ghidra_runner.py", "ingest"),
-        ("coordinator_core/write_guards/validate_frontmatter_schema_deny.py", "_capture_guard_forensics"),
         # Engine writers rooted at gettempdir()-derived paths that the READ_ONLY_GETTEMPDIR
         # reasons already name: a one-file sentinel dir and the isolated codex child home.
         ("coordinator_core/lifecycle.py", "global_sentinel_dir"),

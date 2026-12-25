@@ -24,15 +24,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import os
-import subprocess
 
 import pytest
 
 from coordinator_core.authz.classification import OpClass, classify
-from coordinator_core.testing import git_setup
 from coordinator_core.warm.hook_http import HOOK_PATH, op_for_path
 from coordinator_core.session import machinery_paths
-from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -86,66 +83,6 @@ def test_stop_dispatch_op_registers_and_resolves_through_op_for_path() -> None:
 
 def test_classification_matches_each_legs_write_semantics() -> None:
     assert classify("hooks.stop_dispatch") == OpClass.MUTATING
-    assert classify("hooks.guard_terminal_review") == OpClass.COMPUTE_ONLY
-
-
-def test_guard_terminal_review_is_composed_into_the_fold() -> None:
-    module = importlib.import_module(_MODULE)
-    assert hasattr(module, "_guard_terminal_review_handler")
-
-
-def _git(repo, *args, env=None):
-    return git_setup.run(
-        ["git", *args],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-        **no_console_creationflags(),
-    )
-
-
-def _git_repo_with_unreviewed_code_commit(tmp_path, session_id: str) -> str:
-    """A fixture repo whose HEAD commit is an uncredited code-diff commit for
-    `session_id` — the guard_terminal_review block case (no receipt, no
-    window, no Inline-Review trailer)."""
-    repo = tmp_path / "repo"
-    repo.mkdir(parents=True)
-    _git(repo, "init", "-q")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "t")
-    (repo / "coordinator" / "x.py").parent.mkdir(parents=True, exist_ok=True)
-    (repo / "coordinator" / "x.py").write_text("x = 1\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    env = os.environ.copy()
-    env["GIT_AUTHOR_DATE"] = "2026-01-01T00:00:00+00:00"
-    env["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00+00:00"
-    _git(
-        repo,
-        "commit",
-        "-q",
-        "-m",
-        f"work\n\nSession-Id: {session_id}",
-        env=env,
-    )
-    return str(repo)
-
-
-@pytest.mark.cadence
-@pytest.mark.spawns_process
-def test_aggregate_stop_dispatch_folds_guard_terminal_review_block(tmp_path) -> None:
-    from coordinator_core.hooks.stop_dispatch import _handler
-
-    session_id = "sess-terminal-review-1"
-    repo_root = _git_repo_with_unreviewed_code_commit(tmp_path, session_id)
-    payload = {"cwd": repo_root, "session_id": session_id}
-
-    result = asyncio.run(_handler({"payload": payload}))
-    assert "decision" not in result
-    assert "unreviewed code commit" in result["systemMessage"]
-
-
 def test_stop_em_report_altitude_wrapper_suppresses_on_subagent_stop() -> None:
     from coordinator_core.hooks.stop_dispatch import _stop_em_report_altitude_handler
 
@@ -163,8 +100,6 @@ def test_aggregate_stop_dispatch_no_signal_returns_no_advisory(tmp_path) -> None
 
     result = asyncio.run(_handler({"payload": payload}))
     assert result == {}
-
-
 
 
 # --- CONCATENATE-ALL aggregation parity -------------------------------------
@@ -215,10 +150,10 @@ def test_two_firing_advisory_legs_both_appear_not_just_the_first(monkeypatch):
     mod = importlib.import_module(_MODULE)
     _silence_all_legs(monkeypatch, mod)
     monkeypatch.setattr(
-        mod, "_guard_manufactured_blocker_handler",
+        mod, "_deferred_release_stop_handler",
         lambda _p: post_advisory("ALPHA-LEG-TEXT"), raising=True)
     monkeypatch.setattr(
-        mod, "_guard_terminal_review_handler",
+        mod, "_paused_runs_stop_handler",
         lambda _p: post_advisory("BRAVO-LEG-TEXT"), raising=True)
 
     _mod, result = _aggregate({"cwd": "", "session_id": "", "transcript_path": ""})
@@ -236,11 +171,11 @@ def test_two_blocking_legs_both_reasons_appear(monkeypatch):
 
     mod = importlib.import_module(_MODULE)
     _silence_all_legs(monkeypatch, mod)
+    monkeypatch.setattr(mod, "_FOLDED_LEGS", mod._FOLDED_LEGS + (
+        ("surface", lambda _p: deny("Stop", "BLOCK-REASON-ONE")),
+    ))
     monkeypatch.setattr(
-        mod, "_guard_manufactured_blocker_handler",
-        lambda _p: deny("Stop", "BLOCK-REASON-ONE"), raising=True)
-    monkeypatch.setattr(
-        mod, "_guard_terminal_review_handler",
+        mod, "_paused_runs_stop_handler",
         lambda _p: deny("Stop", "BLOCK-REASON-TWO"), raising=True)
 
     _mod, result = _aggregate({"cwd": "", "session_id": "", "transcript_path": ""})
@@ -253,7 +188,6 @@ def test_two_blocking_legs_both_reasons_appear(monkeypatch):
 # --- op-only checks cannot deny ----------------------------------------------
 
 _OP_ONLY_GLOBALS = {
-    "guard_terminal_review": "_guard_terminal_review_handler",
     "deferred_release_drain": "_deferred_release_stop_handler",
     "pm_directive_unmapped": "_pm_directive_unmapped_handler",
     "paused_runs": "_paused_runs_stop_handler",
@@ -320,9 +254,8 @@ _LEG_GLOBALS = {
 
 def _silence_op_only_legs(monkeypatch, mod):
     for name in (
-        "_guard_manufactured_blocker_handler",
-        "_guard_terminal_review_handler",
         "_deferred_release_stop_handler",
+        "_pm_directive_unmapped_handler",
         "_paused_runs_stop_handler",
     ):
         monkeypatch.setattr(mod, name, lambda _p: mod_no_advisory(), raising=True)
@@ -414,7 +347,7 @@ def test_false_pm_park_continues_the_turn_without_a_decision(monkeypatch, tmp_pa
     mod = importlib.import_module(_MODULE)
     _silence_op_only_legs(monkeypatch, mod)
     payload = _park_payload(tmp_path, "I am waiting on you.")
-    monkeypatch.setattr(mod, "_guard_terminal_review_handler",
+    monkeypatch.setattr(mod, "_paused_runs_stop_handler",
                         lambda _p: post_advisory("SURFACED-TEXT"), raising=True)
 
     _mod, result = _aggregate(payload)
@@ -431,8 +364,9 @@ def test_surfaced_block_wins_and_carries_the_park_text(monkeypatch, tmp_path) ->
 
     mod = importlib.import_module(_MODULE)
     _silence_op_only_legs(monkeypatch, mod)
-    monkeypatch.setattr(mod, "_guard_manufactured_blocker_handler",
-                        lambda _p: deny("Stop", "REAL-BLOCK"), raising=True)
+    monkeypatch.setattr(mod, "_FOLDED_LEGS", mod._FOLDED_LEGS + (
+        ("surface", lambda _p: deny("Stop", "REAL-BLOCK")),
+    ))
 
     _mod, result = _aggregate(_park_payload(tmp_path, "I am waiting on you."))
 
@@ -452,48 +386,6 @@ def test_unanchored_park_is_recorded_not_shown(monkeypatch, tmp_path) -> None:
     assert [r["guard_id"] for r in _friction_rows(payload["cwd"])] == ["stop-park-names-blocker.py"]
 
 
-def _blocker_payload(tmp_path, session_id="sess-mb"):
-    import json
-
-    repo = _make_repo(tmp_path)
-    transcript = tmp_path / "t.jsonl"
-    entry = {
-        "type": "assistant",
-        "message": {"content": [{"type": "text", "text": "Done. This is genuinely yours."}]},
-    }
-    transcript.write_text(json.dumps(entry) + "\n", encoding="utf-8")
-    return {"cwd": repo, "session_id": session_id, "transcript_path": str(transcript)}
-
-
-def test_guard_manufactured_blocker_deny_folds_through(monkeypatch) -> None:
-    from coordinator_core.hooks._envelope import deny
-
-    mod = importlib.import_module(_MODULE)
-    _silence_all_legs(monkeypatch, mod)
-    monkeypatch.setattr(
-        mod, "_guard_manufactured_blocker_handler",
-        lambda _p: deny("Stop", "MB-BLOCK"), raising=True)
-
-    _mod, result = _aggregate({"cwd": "", "session_id": "", "transcript_path": ""})
-    assert result["decision"] == "block"
-    assert "MB-BLOCK" in result["reason"]
-
-
-def test_replayed_stop_payload_fires_blocker_at_most_once(tmp_path, monkeypatch) -> None:
-    from coordinator_core.hooks import guard_manufactured_blocker as gmb
-
-    monkeypatch.setattr(gmb, "resolve_posture", lambda _r: "default", raising=True)
-    payload = _blocker_payload(tmp_path)
-
-    fired = 0
-    for _ in range(2):
-        _mod, result = _aggregate(dict(payload))
-        assert "decision" not in result
-        if "hands the PM nothing actionable" in result.get("systemMessage", ""):
-            fired += 1
-    assert fired == 1
-
-
 def test_park_spool_runs_after_receiver_state_sensor(monkeypatch) -> None:
     mod = importlib.import_module(_MODULE)
     _silence_all_legs(monkeypatch, mod)
@@ -509,10 +401,6 @@ def test_park_spool_runs_after_receiver_state_sensor(monkeypatch) -> None:
 
     monkeypatch.setattr(mod, "_receiver_state_sensor_handler", _sensor, raising=True)
     monkeypatch.setattr(mod, "_group_em_park_spool_handler", _spool, raising=True)
-    monkeypatch.setattr(mod, "_guard_manufactured_blocker_handler",
-                        lambda _p: mod_no_advisory(), raising=True)
-    monkeypatch.setattr(mod, "_guard_terminal_review_handler",
-                        lambda _p: mod_no_advisory(), raising=True)
 
     _aggregate({"cwd": "", "session_id": "", "transcript_path": ""})
     assert calls == ["sensor", "spool"]
@@ -528,8 +416,6 @@ def _stall_aggregate(monkeypatch, tmp_path, text, **payload_extra):
     real = mod._workflow_stall_stop_handler
     _silence_all_legs(monkeypatch, mod)
     monkeypatch.setattr(mod, "_workflow_stall_stop_handler", real, raising=True)
-    for name in ("_guard_manufactured_blocker_handler", "_guard_terminal_review_handler"):
-        monkeypatch.setattr(mod, name, lambda _p: mod_no_advisory(), raising=True)
     monkeypatch.setattr(mod, "workflow_stall_resume_text", lambda *_a: text, raising=True)
     payload = {"cwd": _make_repo(tmp_path), "session_id": "sess-ws", "transcript_path": "", **payload_extra}
     return _aggregate(payload)[1]
@@ -602,8 +488,6 @@ def _pm_aggregate(monkeypatch, tmp_path, **payload_extra):
     real = mod._pm_directive_unmapped_handler
     _silence_all_legs(monkeypatch, mod)
     monkeypatch.setattr(mod, "_pm_directive_unmapped_handler", real, raising=True)
-    for name in ("_guard_manufactured_blocker_handler", "_guard_terminal_review_handler"):
-        monkeypatch.setattr(mod, name, lambda _p: mod_no_advisory(), raising=True)
     payload = {"cwd": _make_repo(tmp_path), "session_id": _PM_SID, "transcript_path": "",
                **payload_extra}
     return _aggregate(payload)[1]
@@ -613,7 +497,10 @@ def test_stop_leg_is_registered_last_in_the_fold() -> None:
     mod = importlib.import_module(_MODULE)
     assert mod._FOLDED_LEGS[-1][0] == "paused_runs"
     assert mod._FOLDED_LEGS[-2][0] == "pm_directive_unmapped"
-    assert len(mod._FOLDED_LEGS) == 14
+    assert len(mod._FOLDED_LEGS) == 12
+    assert {"guard_manufactured_blocker", "guard_terminal_review"}.isdisjoint(
+        name for name, _ in mod._FOLDED_LEGS
+    )
     assert "deferred_release_drain" in [n for n, _ in mod._FOLDED_LEGS]
 
 

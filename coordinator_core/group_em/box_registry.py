@@ -24,6 +24,7 @@ from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
 
 SCHEMA_VERSION = 1
+RETIRED_DIR = "retired-boxes"
 KIND = "group-em-box"
 LOCAL_BOX_ID = "local"
 MINT_LOG_NAME = "box-identity.log"
@@ -322,6 +323,26 @@ def register(
         record["transport"] = dict(transport)
     _write(_boxes_dir(directory) / (box_id + ".json"), record)
     return record
+
+
+def retire(box_id: str, reason: str, directory: Optional[Path] = None) -> dict:
+    """Take the row of ``box_id`` out of the registry by moving it, unchanged, to ``retired-boxes/`` beside ``boxes/``;
+    returns ``{"row", "note"}``, the two kept paths. Moving the row back registers the box again. Peer keys and the
+    member list are not touched. Raises ValueError for an unsafe or unregistered id and for this box's own."""
+    if not _valid_id(box_id):
+        raise ValueError(f"invalid box id: {box_id!r}")
+    if same_box(box_id, local_box_id()):
+        raise ValueError(f"{box_id} is this box")
+    source = _boxes_dir(directory) / (box_id + ".json")
+    if not source.is_file():
+        raise ValueError(f"no registry row for {box_id}")
+    kept = source.parent.parent / RETIRED_DIR
+    kept.mkdir(parents=True, exist_ok=True)
+    stem = f"{box_id}-{time.time_ns()}"
+    row, note = kept / f"{stem}.json", kept / f"{stem}.note.json"
+    _write(note, {"box_id": box_id, "reason": reason, "retired_at": time.time(), "from": os.fspath(source)})
+    os.replace(source, row)
+    return {"row": os.fspath(row), "note": os.fspath(note)}
 
 
 def _parse(raw: str) -> Optional[dict]:

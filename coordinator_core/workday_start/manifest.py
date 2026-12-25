@@ -171,7 +171,7 @@ def structural_index_refresh_admitted(repo_root: Path) -> tuple[int, str]:
     peak_gib = post_close_admission.DECLARED_PEAK_MB["structural-index"] / 1024
     try:
         admit = _run_windowless(
-            [sys.executable, str(_bin_script("box-memory-snapshot")), "--admit-peak", f"{peak_gib:g}"],
+            [sys.executable, str(_bin_script("box-memory-snapshot")), "--admit-peak", f"{peak_gib:g}", "--local"],
             _ADMIT_TIMEOUT_SECS,
         )
     except (OSError, subprocess.SubprocessError) as exc:

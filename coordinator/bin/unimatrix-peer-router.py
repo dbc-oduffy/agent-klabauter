@@ -8230,6 +8230,9 @@ def cmd_serve(argv) -> int:
     p.add_argument("--state-dir", default=None)
     p.add_argument("--endpoint-dir", default=None)
     a = p.parse_args(argv)
+    if a.state_dir is None and _core_module("paths").native_router():
+        print("the native engine routes for this box; not started", file=sys.stderr)
+        return 0
     peers_file = a.peers or default_peers_file()
     try:
         unsupported = []

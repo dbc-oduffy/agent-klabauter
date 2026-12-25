@@ -958,7 +958,8 @@ def _launch_scratch_hygiene(repo_root: str, params: str) -> bool:
 def _scratch_size_banner(out: List[str], repo_root: Optional[str], source: str = "unknown") -> None:
     """Warn, and launch fleet.scratch_hygiene in the background, when scratch is over
     SCRATCH_WARN_BYTES, its read hit the entry bound, or the volume is under
-    SCRATCH_LOW_DISK_FREE_FRACTION free; silent and idle otherwise.
+    SCRATCH_LOW_DISK_FREE_FRACTION free; silent and idle otherwise. A held repo gets the hold and its
+    end in place of the remedy, and no launch.
 
     Both reads are bounded (read_scratch, one statvfs); at most one launch per
     SCRATCH_TRIGGER_INTERVAL_SECS.
@@ -989,6 +990,12 @@ def _scratch_size_banner(out: List[str], repo_root: Optional[str], source: str =
         head = f"Scratch holds over {WALK_ENTRY_LIMIT} entries"
     else:
         head = f"Scratch read stopped at its time allowance ({read.entries} entries)"
+    from coordinator_core.ops.records_off_switch import hold_text
+
+    held = hold_text(repo_root)
+    if held:
+        out.append(f"── ⚠ {head} — {held}; nothing to run ──\n")
+        return
     lead = "resolve"
     if (over_size or low_disk) and _claim_scratch_trigger(repo_root):
         if _launch_scratch_hygiene(str(repo_root), params):

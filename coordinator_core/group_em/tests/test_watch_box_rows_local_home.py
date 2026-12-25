@@ -6,6 +6,8 @@ printed "box machine-a: unreachable" and "box Mac-mini: unreachable" for a live 
 """
 from __future__ import annotations
 
+import pytest
+
 from coordinator_core.group_em import box_heartbeat, box_registry
 from coordinator_core.group_em import watch
 
@@ -32,11 +34,13 @@ def test_a_far_name_rooted_at_this_home_is_flagged_misregistered(monkeypatch, tm
     assert "box Mac-mini: MISREGISTERED" in line and "unreachable" not in line
 
 
-def test_a_far_box_registered_with_a_transport_at_this_home_is_not_misregistered(monkeypatch, tmp_path):
-    row = {"box_id": "Machine-b", "root": str(tmp_path / "home"), "transport": {"kind": "ssh", "host": "h"}}
+@pytest.mark.parametrize("root", ["home", "a-folder-of-the-far-box"])
+def test_a_far_box_registered_with_a_transport_is_not_read_here_and_never_called_unreachable(monkeypatch, tmp_path, root):
+    row = {"box_id": "Machine-b", "root": str(tmp_path / root), "transport": {"kind": "ssh", "host": "h"}}
     _boxes(monkeypatch, tmp_path, [row])
     (got,) = watch.remote_box_rows()
     assert not got.get("misregistered") and got["via_transport"] == "ssh"
+    assert got["reachable"] is None and got["live"] is None
     line = watch.box_line({"repo_subscribed": 0, "repo_live": 0, "live": 0, "other_repos": {},
                            "unwatched": 0, "remote_boxes": [got]})
     assert "MISREGISTERED" not in line and "unreachable" not in line and "ssh transport" in line

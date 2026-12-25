@@ -498,10 +498,6 @@ def test_composed_seam_rewrites_via_opus_gate_when_pin_leg_is_silent(
     monkeypatch.setattr(unenumerated_mod, "resolve_roster", _fake_resolve_roster)
     _patch_pins(monkeypatch, {})
 
-    import coordinator_core.hooks.enforce_agent_model_pin as pin_mod
-
-    monkeypatch.setattr(pin_mod, "resolve_model_pins", lambda **_: ({}, None))
-
     transcript = _write_transcript(tmp_path, model="claude-opus-4-1-20250805")
     payload = {
         "tool_name": "Agent",
@@ -522,10 +518,6 @@ def test_composed_seam_rewrites_absent_subagent_type(
     )
     _patch_pins(monkeypatch, {})
 
-    import coordinator_core.hooks.enforce_agent_model_pin as pin_mod
-
-    monkeypatch.setattr(pin_mod, "resolve_model_pins", lambda **_: ({}, None))
-
     transcript = _write_transcript(tmp_path, model="claude-opus-5-5[1m]")
     payload = {
         "tool_name": "Agent",
@@ -535,7 +527,7 @@ def test_composed_seam_rewrites_absent_subagent_type(
     _assert_rewritten_to_sonnet(unenumerated_mod.check(payload), payload)
 
 
-def test_composed_seam_pin_is_advisory_so_the_opus_gate_rewrites(
+def test_composed_seam_rewrites_an_explicit_opus_request(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def _fake_resolve_roster(*, content_root=None, home=None):
@@ -544,13 +536,6 @@ def test_composed_seam_pin_is_advisory_so_the_opus_gate_rewrites(
 
     monkeypatch.setattr(unenumerated_mod, "resolve_roster", _fake_resolve_roster)
 
-    import coordinator_core.hooks.enforce_agent_model_pin as pin_mod
-
-    monkeypatch.setattr(
-        pin_mod,
-        "resolve_model_pins",
-        lambda **_: ({"coordinator:executor": {"model": "sonnet", "_source_path": "x"}}, None),
-    )
 
     payload = {
         "tool_name": "Agent",
@@ -575,10 +560,6 @@ def test_composed_seam_passes_clean_dispatch(monkeypatch: pytest.MonkeyPatch, tm
 
     monkeypatch.setattr(unenumerated_mod, "resolve_roster", _fake_resolve_roster)
     _patch_pins(monkeypatch, {})
-
-    import coordinator_core.hooks.enforce_agent_model_pin as pin_mod
-
-    monkeypatch.setattr(pin_mod, "resolve_model_pins", lambda **_: ({}, None))
 
     transcript = _write_transcript(tmp_path, model="claude-sonnet-4-5")
     payload = {

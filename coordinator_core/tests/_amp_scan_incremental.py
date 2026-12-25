@@ -50,6 +50,10 @@ _ANALYZER_SOURCES: tuple[pathlib.Path, ...] = (
     _TESTS_DIR / "__init__.py",
     _TESTS_DIR / "_amp_scan_store.py",
     _TESTS_DIR.parent / "atomic_replace.py",
+    _TESTS_DIR.parent / "win_portability.py",
+    _TESTS_DIR.parent / "testing" / "__init__.py",
+    _TESTS_DIR.parent / "testing" / "git_setup.py",
+    _TESTS_DIR.parent / "testing" / "git_template.py",
     pathlib.Path(__file__).resolve(),
 )
 
@@ -108,11 +112,12 @@ def _summary_to_obj(s):
             )
             for f in s.funcs
         ),
+        s.objects,
     )
 
 
 def _summary_from_obj(o):
-    relpath, spawn_linenos, imported, raw_imports, param_defaults, funcs = o
+    relpath, spawn_linenos, imported, raw_imports, param_defaults, funcs, objects = o
     return gate._FileSummary(
         relpath,
         spawn_linenos,
@@ -123,6 +128,7 @@ def _summary_from_obj(o):
             gate._FuncSummary(n, d, v, r, g, gate._FlowFacts(*flow))
             for n, d, v, r, g, flow in funcs
         ),
+        objects,
     )
 
 
@@ -155,6 +161,7 @@ _ALWAYS_FOREIGN = frozenset(
         "runner_shaped_funcs",
         "resolved_imports_by_file",
         "spawn_bearing_params",
+        "inprocess_objects",
     }
 )
 
@@ -232,6 +239,7 @@ _INDEX_FIELDS = (
     "funcs_by_name",
     "spawn_bearing_params",
     "resolved_imports_by_file",
+    "inprocess_objects",
 )
 
 
@@ -527,7 +535,7 @@ def _digest_only_merge(body, cached_summaries, new_summaries, summarised):
         changed = set()
         for relpath in summarised:
             old, new = cached_summaries[relpath][1], new_summaries[relpath][1]
-            if old is None or new is None or old[:5] != new[:5] or len(old[5]) != len(new[5]):
+            if old is None or new is None or old[:5] != new[:5] or old[6] != new[6] or len(old[5]) != len(new[5]):
                 return None
             for old_f, new_f in zip(old[5], new[5]):
                 if old_f[:4] != new_f[:4] or old_f[5] != new_f[5]:
@@ -547,7 +555,7 @@ def _cached_summary(cache, relpath, key):
         if entry[0] != key:
             return False, None
         obj = entry[1]
-        if obj is not None and (not isinstance(obj, tuple) or len(obj) != 6):
+        if obj is not None and (not isinstance(obj, tuple) or len(obj) != 7):
             return False, None
         return True, obj
     except Exception:

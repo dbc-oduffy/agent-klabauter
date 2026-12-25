@@ -428,6 +428,7 @@ Sending a mid-run revision to a warp run:
   pre_existing ([{nodeid, reason}]: failing tests ruled red at base, not this run's);
   base_ref (git ref every premise check of the run's plan evaluates against);
   bind_plan (str: repo-relative path of an approved plan under docs/plans; takes only run_id and from);
+  post_landing ([row id]: rows only seen working after the landing; stay open until ledger.post_serve_verdict);
   stop_after ("plan": park the run after planning; refused on a staged or halted run recorded XS; engine_ask.submit stop_after "none" clears it on resume);
   exit_criterion (str: replaces the exit criterion of the run's bound sizing);
   protest_pm_verbatim ({row_id, reasons}: replies the pm_verbatim_protest halt, changes no row); retract_note ({note_id, reason});

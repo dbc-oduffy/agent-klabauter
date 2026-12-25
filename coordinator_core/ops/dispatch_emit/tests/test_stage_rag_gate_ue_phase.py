@@ -155,6 +155,17 @@ def test_structural_call_counts_when_the_semantic_lane_is_not_ok(env, monkeypatc
     assert out["ue_phase"]["agents"][0]["retrievals"] == 1 and out["ue_phase"]["agents"][0]["structural_calls"] == 1
 
 
+@pytest.mark.parametrize("tool,counted", [
+    ("mcp__this-repo__outline", 1), ("mcp__this-repo__symbol", 1), ("mcp__reference-library__relations", 1),
+    ("mcp__this-repo__search", 0), ("mcp__index-builder__build", 0), ("mcp__github__symbol", 0),
+])
+def test_split_server_structural_calls_count_like_the_old_ones(env, monkeypatch, tool, counted):
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.rag_health.repo_verdict",
+                        lambda _root, **_kw: {"verdict": "down"})
+    env.add("a1", "coordinator:plan-author", [tool])
+    assert env("plan")["ue_phase"]["agents"][0]["structural_calls"] == counted
+
+
 @pytest.mark.parametrize("verdict", [None, "health_unreadable", "health_unknown_repo"])
 def test_structural_call_does_not_count_when_the_semantic_lane_is_ok_or_unjudged(env, monkeypatch, verdict):
     monkeypatch.setattr("coordinator_core.ops.dispatch_emit.rag_health.repo_verdict",

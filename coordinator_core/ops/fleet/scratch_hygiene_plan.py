@@ -14,7 +14,8 @@ not landed and the plan its sizing names is open: a refire starts from these fil
 ``scratch/codex-home`` and ``scratch/codex-tmp`` are ``skipped-live`` (``codex-worker-running``)
 while a Codex worker runs in the repo.
 
-Negative spec: never deletes, never follows a link, never spawns a process, never walks
+Negative spec: never deletes, never follows a link, spawns a process
+except to ask git about a repository inside an entry it would delete (``unique_git_work``), never walks
 scratch-hold, ``_fleet`` or system Temp. The deletion record's one ``git grep`` is made on the
 apply side, not here.
 """
@@ -36,6 +37,7 @@ from coordinator_core.install.junction import is_junction
 from coordinator_core.ops.deletion_journal import codex_scratch_in_use
 from coordinator_core.ops.fleet.scratch_hygiene_nag import hold_pending_marker
 from coordinator_core.ops.fleet.scratch_hygiene_records import purge_record
+from coordinator_core.ops.unique_git_work import TooBig, work_only_in
 from coordinator_core.run_plan_state import (
     OPEN,
     PLAN_STATUS_RE as _STATUS_RE,
@@ -314,6 +316,15 @@ def _walk(top: str, cutoff: float, deadline: Optional[float] = None) -> _Walk:
     return w
 
 
+#: Clones the benchmark helper makes and reaps itself; what they hold is never anyone's work.
+_DISPOSABLE_CLONES = "benchmark-clones"
+
+
+def _may_hold_repository(w: _Walk) -> bool:
+    inside = os.sep + ".git"
+    return any(p.endswith((os.sep + "HEAD", inside)) or inside + os.sep in p for p in w.paths)
+
+
 def _tree_totals(path: str) -> tuple[int, int]:
     w = _walk(path, float("inf"))
     return w.files, w.bytes
@@ -544,6 +555,14 @@ def classify_entry(
         return cut()
     if held:
         return rec("skipped-live", w, reason="open-handle")
+
+    if rel and _may_hold_repository(w) and _DISPOSABLE_CLONES not in rel.split("/"):
+        try:
+            only_here = work_only_in(entry, lambda: limit is not None and time.monotonic() >= limit)
+        except TooBig:
+            return cut()
+        if only_here:
+            return rec("skipped-live", w, reason=f"git-work-only-here:{only_here}")
 
     return rec("would-delete", w)
 

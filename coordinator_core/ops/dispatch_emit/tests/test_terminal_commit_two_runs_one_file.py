@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     StageManifest,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -94,8 +95,9 @@ def _halt_a(root: Path, seed: str, baseline: dict, *, withheld: bool, kept: bool
 
 def _build(
     tmp_path: Path, monkeypatch, *, b_declares: bool = True, withheld: bool = True, kept: bool = True,
-    b_baseline_sees_a: bool = True, b_baseline: bool = True,
+    b_baseline_sees_a: bool = True, b_baseline: bool = True, write: bool = True,
 ) -> Path:
+    """`write=False` leaves P clean, with both runs declared and run A halted."""
     root = tmp_path / "repo"
     root.mkdir(parents=True)
     _git(["init", "-q"], root)
@@ -112,13 +114,18 @@ def _build(
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     session_core.init(SELF, cwd=str(root))
     _halt_a(root, seed, wb.capture(root, [P]), withheld=withheld, kept=kept)
-    (root / P).write_text(_body(a=True), encoding="utf-8")
+    if write:
+        journaled_write(root, RUN_A, P, _body(a=True))
     if not b_baseline_sees_a:
         (root / P).write_text(_body(), encoding="utf-8")
     baseline = wb.capture(root, [P]) if b_baseline else None
     _declare(root, RUN_B, (P,) if b_declares else (Q,), baseline)
     run_token.mint(root, RUN_B, "run.mjs", session_id=SELF)
-    (root / P).write_text(_body(a=True, b=True), encoding="utf-8")
+    if not write:
+        return root
+    if not b_baseline_sees_a:
+        (root / P).write_text(_body(a=True), encoding="utf-8")
+    journaled_write(root, RUN_B, P, _body(a=True, b=True))
     return root
 
 

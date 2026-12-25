@@ -1,19 +1,22 @@
 """The claude argv `run_agent` builds for a marked and an unmarked worker prompt."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import code_lookup
 from coordinator_core.ops.workflow_fire import headless_agents
+from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, CLAUDE_WORKER_SPLIT_TOOLS
 from coordinator_core.ops.workflow_fire.tests.test_headless_agents import _RAG_ENTRY, _seed_user_mcp_servers
 
 MARKED = "Read the code.\n" + code_lookup.brief_line(code_lookup.CodeLookup("engine_corpus_only", "b" * 40, "param"))
 
 
-def _argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str, options: dict | None = None) -> list[str]:
-    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+def _argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str, options: dict | None = None,
+          servers: tuple[str, ...] = ("project-rag",)) -> list[str]:
+    _seed_user_mcp_servers({name: _RAG_ENTRY for name in servers})
     monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
     seen: list[list[str]] = []
 
@@ -74,3 +77,30 @@ def test_marked_prompt_with_no_mcp_servers_still_loads_no_server(
     assert "Bash(python -m project_rag*)" in code_lookup.SHELL_DENY_RULES
     assert not any("git" in rule for rule in code_lookup.SHELL_DENY_RULES)
     assert "--strict-mcp-config" in argv
+
+
+_ALL_SERVERS = ("project-rag", "this-repo", "reference-library", "index-builder")
+
+
+def _loaded(argv: list[str]) -> set[str]:
+    config = Path(argv[argv.index("--mcp-config") + 1])
+    return set(json.loads(config.read_text(encoding="utf-8"))["mcpServers"])
+
+
+def test_a_marked_worker_on_a_box_with_the_split_servers_loads_and_holds_none_of_them(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _argv(tmp_path, monkeypatch, MARKED, servers=_ALL_SERVERS)
+    assert _values(argv, "--allowedTools") == _qualified(code_lookup.ENGINE_ONLY_TOOLS)
+    assert _loaded(argv) == {"project-rag"} and "--strict-mcp-config" in argv
+    assert "mcp__project-rag__read" in _values(argv, "--disallowedTools")
+
+
+def test_an_unmarked_worker_gets_the_split_lookups_the_box_serves_and_never_the_build_server(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _argv(tmp_path, monkeypatch, "Read the code.", servers=_ALL_SERVERS)
+    assert _values(argv, "--allowedTools") == [*CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS]
+    assert _loaded(argv) == {"project-rag", "this-repo", "reference-library"}
+    (tmp_path / "split").mkdir()
+    argv = _argv(tmp_path / "split", monkeypatch, "Read the code.", servers=_ALL_SERVERS[1:])
+    assert _values(argv, "--allowedTools") == list(CLAUDE_WORKER_SPLIT_TOOLS)
+    assert _loaded(argv) == {"this-repo", "reference-library"}

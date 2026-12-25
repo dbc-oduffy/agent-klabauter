@@ -55,7 +55,7 @@ def test_trio_and_grep_primitives_are_defined_only_in_rewrite_support():
     homed = _defined(_tree("_rewrite_support.py"))
     for name in _TRIO + _GREP_FUNCS + _GREP_CONSTS:
         assert name in homed, name
-    for module in ("_dc_shell_text.py", "_dc_rewrites.py", "dispatch_checks.py", "guard_grep_via_bash.py"):
+    for module in ("_dc_shell_text.py", "_dc_rewrites.py", "dispatch_checks.py"):
         dupes = _defined(_tree(module)) & set(_TRIO + _GREP_FUNCS + _GREP_CONSTS)
         assert not dupes, (module, sorted(dupes))
 
@@ -76,10 +76,7 @@ def test_trio_still_imports_from_dc_shell_text_and_dispatch_checks():
         assert getattr(dispatch_checks, name) is getattr(_rewrite_support, name)
 
 
-def test_grep_guard_and_rewrites_take_the_primitives_from_rewrite_support():
-    guard_names = _imported_from(_tree("guard_grep_via_bash.py"), "_rewrite_support")
-    assert {"_bt_grep_flags_and_operands", "_bt_grep_python_rewrite"} <= guard_names
-    assert not _imported_from(_tree("guard_grep_via_bash.py"), "dispatch_checks")
+def test_grep_rewrites_take_the_primitives_from_rewrite_support():
     assert {"_bt_grep_flags_and_operands", "_bt_grep_python_rewrite"} <= _imported_from(
         _tree("_dc_rewrites.py"), "_rewrite_support"
     )

@@ -45,7 +45,6 @@ READ_ONLY_OR_PATH_ONLY = {
     "coordinator_core/provenance/contract.py": "path-only: declares ephemeral roots",
     "coordinator_core/session/scratch_citations.py": "read-only citation check",
     "coordinator_core/warm/recovery_roots.py": "path check only",
-    "coordinator_core/write_guards/guard_concrete_path_citations.py": "guard: its mkdir is a session sentinel",
 }
 
 

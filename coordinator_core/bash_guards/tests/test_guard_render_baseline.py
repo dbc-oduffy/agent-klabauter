@@ -47,17 +47,12 @@ _ROWS: List[CorpusRow] = CONFINEMENT_ROWS + ADVISORY_REWRITE_ROWS + PLATFORM_CON
 #: Guards with no EM-audience message branch, each with the reason it cannot speak.
 #: Exact-set pinned: a guard leaving this set needs a speaking row and a fixture entry.
 _SILENT_FOR_EM: Dict[str, str] = {
-    "block-subagent-plan-body-bash-write": "subagent-cohort guard",
     "deny-subagent-engine-fire": "fires only for a subagent caller",
     "block-reviewer-bash-outside-allowlist": "reviewer-cohort guard",
     "block-subagent-destructive-action": "subagent-cohort guard",
     "block-subagent-commit": "subagent-cohort guard",
-    "guard-host-subagent-bash-ban": "subagent-cohort guard",
-    "guard-host-subagent-bash-spawn-shapes": "subagent-cohort guard",
     "guard-subagent-heavy-ue-launch": "subagent-cohort guard",
-    "guard-post-executor-verification": "subagent-cohort guard",
     "reap-stale-git-lock": "side-effect only; always returns None",
-    "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
 }
 
 _SESSION_RE = re.compile(r"guard-message-corpus-audience-[a-z]+-[0-9a-f]{32}")

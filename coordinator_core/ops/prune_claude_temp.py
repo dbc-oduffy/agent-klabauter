@@ -10,7 +10,8 @@ default 15min); the coordinator Temp roots use idle age `temp_prune.coordinator_
 
 With a repo root, also prunes the repo's gitignored scratch spaces (`REPO_SPACES`) at
 unit depth 1: symlinks and junctions are never followed or deleted through, and any
-unit containing a git-tracked path is kept.
+unit containing a git-tracked path or a git repository is kept, as is one
+`state/scratch-keep.yaml` names. A held repo (`records_off_switch`) keeps all of them.
 
 Also prunes the fleet root and the repo's coordinator root (`temp_layout`) by mtime
 age, plus a top-level pass over the system Temp dir for legacy coordinator names and
@@ -35,6 +36,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
 
+from coordinator_core.ops.unique_git_work import holds_repository
 from coordinator_core.temp_layout import (
     FLEET_DIRNAME,
     coordinator_temp_root,
@@ -474,6 +476,10 @@ def _prune_level(
                     continue
             if _has_fresh_entry(child.path, cutoff):
                 continue
+            if tracked is not None and is_dir and holds_repository(
+                _long(child.path), lambda: budget is not None and budget.check()
+            ):
+                continue
             if share_repo and is_dir:
                 state = _unit_owner_state(child.path, child.name, share_repo, session_units)
                 if state == _ALIVE:
@@ -812,6 +818,12 @@ def _surface_over_bar(roots: "Optional[Sequence[Path]]", slice_seconds: "Optiona
     return True
 
 
+def _repo_held(repo_root: str) -> bool:
+    from coordinator_core.ops.records_off_switch import prune_held
+
+    return bool(repo_root) and prune_held(repo_root)
+
+
 def roots_due(
     roots: "Optional[list[tuple[Path, int, float]]]" = None,
     repo_root: str = "",
@@ -821,8 +833,9 @@ def roots_due(
         return True
     if roots is None and not stamp_is_fresh(_top_level_stamp_root()):
         return True
+    held = _repo_held(repo_root)
     return any(
-        r.is_dir() and not stamp_is_fresh(r)
+        r.is_dir() and not stamp_is_fresh(r) and not (held and _is_under(r, repo_root))
         for r, _d, _n in (default_roots(repo_root) if roots is None else roots)
     )
 
@@ -859,14 +872,17 @@ def prune(
 
 
 def _manifest_keep(root: Path, repo_root: str) -> "Optional[frozenset[str]]":
-    """The names under `root` that `state/scratch-keep.yaml` keeps; None when it cannot be read."""
+    """The names under the repo space `root` that `state/scratch-keep.yaml` keeps; None when it cannot be read."""
+    if not os.path.lexists(os.path.join(repo_root, "state", "scratch-keep.yaml")):
+        return frozenset()
     from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
 
     kept = kept_scratch_paths(Path(repo_root))
     if not kept:
         return kept
+    space = os.path.relpath(root, repo_root).replace(os.sep, "/")
     return frozenset(
-        name for name in os.listdir(root) if any(manifest_covers(k, f"scratch/{name}") for k in kept)
+        name for name in os.listdir(root) if any(manifest_covers(k, f"{space}/{name}") for k in kept)
     )
 
 
@@ -921,6 +937,7 @@ def _prune_all(
         )
         pytest_pending = _surface_over_bar(leg_roots, over_slice) or pytest_pending
     index = None
+    held = _repo_held(repo_root)
     # The claude root is the costly pass (live-session scratch walks); it runs last so it cannot
     # exhaust the shared budget ahead of the cheap repo spaces, which then never got reached.
     ordered = sorted(
@@ -941,13 +958,17 @@ def _prune_all(
             leaf_keep = frozenset(live)
         tracked = None
         if repo_root and _is_under(root, repo_root):
-            if _is_link(str(root)):
+            if held or _is_link(str(root)):
                 continue
             index = _read_index(repo_root) if index is None else index
             if index is None:
                 continue  # cannot prove nothing is tracked: keep everything
             tracked = (index, repo_root)
-        keep: "frozenset[str]" = frozenset()
+        keep: "Optional[frozenset[str]]" = frozenset()
+        if tracked is not None:
+            keep = _manifest_keep(root, repo_root)
+            if keep is None:
+                continue
         if root == fleet:
             keep = keep_live
         elif root.parent == coord_parent:
@@ -955,10 +976,7 @@ def _prune_all(
         elif repo_root and root == Path(repo_root, "scratch"):
             from coordinator_core.ops.scratch_delete import TOMBSTONE_DIRNAME
 
-            manifest_keep = _manifest_keep(root, repo_root)
-            if manifest_keep is None:
-                continue
-            keep = frozenset({TOMBSTONE_DIRNAME}) | _codex_keep(root, repo_root) | manifest_keep
+            keep |= frozenset({TOMBSTONE_DIRNAME}) | _codex_keep(root, repo_root)
             removed += _reap_tombstones(str(root / TOMBSTONE_DIRNAME), budget, journals)
         owner_space = next(
             (s for s in OWNER_SPACES if repo_root and root == Path(repo_root, *s.split("/"))), ""
@@ -987,7 +1005,7 @@ def _prune_all(
             _clear_cursor(root)
         elif resume.last is not None:
             _write_cursor(root, resume.last)
-    if repo_root and roots is None and not budget.stopped:
+    if repo_root and roots is None and not budget.stopped and not held:
         # Runs after the stamped roots: its cost came out of their shared budget and starved the repo spaces.
         try:
             from coordinator_core.benchmarks.clone_orphan_sweep import sweep as _sweep_clone_orphans

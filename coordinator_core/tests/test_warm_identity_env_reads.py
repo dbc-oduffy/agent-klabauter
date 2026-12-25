@@ -50,8 +50,7 @@ reachable from a ``@register_op`` handler's call graph, because
 ``warm.client.try_warm_dispatch`` takes any op message and applies no method
 allowlist. Import-presence is NOT the test and gets it wrong in both directions —
 ``baton_assemble`` is absent from the ops eager-import sweep yet is warm-reachable
-via a deliberate call-time import, while ``block_subagent_plan_body_write`` is
-imported into the op process yet only ever executes in a hook process.
+via a deliberate call-time import.
 """
 
 from __future__ import annotations
@@ -187,13 +186,10 @@ COHORT: dict[str, tuple[bool, str]] = {
         "Cold-only: `main(argv)` CLI entrypoint, no `register_op`, absent from the "
         "ops eager-import sweep. Same shape as check_em_environment.",
     ),
-    "coordinator_core/write_guards/block_subagent_plan_body_write.py": (
+    "coordinator_core/write_guards/_subagent_identity.py": (
         False,
-        "Hook-process-only today, but pinned read-free rather than cold-only: the "
-        "module's sole session-identity env read lived in a diagnostic emit probe "
-        "that is deleted, and the guard takes identity from the payload's "
-        "`session_id`. The read must not return; a ladder walk here would resolve "
-        "the spawner's identity if the guard were ever reached from a warm op.",
+        "The commit, reviewer and destructive-action checks resolve the subagent "
+        "from payload identity. A process environment read would identify the spawner.",
     ),
     "coordinator_core/install/forwarder_self_heal.py": (
         True,
@@ -265,6 +261,10 @@ COHORT: dict[str, tuple[bool, str]] = {
 #: and `test_gravestoned_members_stay_gone` re-fires the moment the path comes back,
 #: so a resurrection re-enters triage instead of landing silently outside the ratchet.
 GRAVESTONED: dict[str, str] = {
+    "coordinator_core/write_guards/block_subagent_plan_body_write.py": (
+        "DELETED at 24a750b1f79b432090778c80ae30ea03b08d80af in R6 W. The retained guards use "
+        "_subagent_identity to read payload identity. No diagnostic environment read remains."
+    ),
     "coordinator_core/ops/review_trail_write.py": (
         "DELETED at ae9607e410 (2026-08-29, 'C3: Delete review_trail.write writer "
         "module and all dependent CLIs and tests'). Was warm-reachable as the "

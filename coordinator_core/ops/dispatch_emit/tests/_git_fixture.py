@@ -77,6 +77,8 @@ def journaled_write(root: Path, run_id: str, rel: str, text: str) -> None:
             continue
         if i1 == i2 and i1:
             i1, j1 = i1 - 1, j1 - 1
+        elif i1 == i2 and old:
+            i2, j2 = i2 + 1, j2 + 1
         own_edit_journal.append(home, rel, "edit", "".join(old[i1:i2]), "".join(new[j1:j2]))
 
 

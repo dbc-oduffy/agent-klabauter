@@ -379,6 +379,7 @@ from coordinator_core.ops.review_mint.execute_review import (
     REVIEW_MISSING_HALT,
     REVIEW_REJECTED_HALT,
     SLICE_ID_UNKNOWN_HALT,
+    TEST_LEG_INDETERMINATE_HALT,
     _prep_incomplete_js,
     compose_execute_review,
     guard_file_cap,
@@ -7637,15 +7638,48 @@ _REVIEW_NOOP_EXIT = "return { halted: 'no-op',"
 _REVIEW_NOOP_TAIL = "wave: null, integration: null }; }"
 _REVIEW_MISSING_GUARD = "  if (_waveRaw.some(r => r && r.prep && !r.prep.error"
 _REVIEW_PREP_BIND = "  _reviewPrep = (() => {\n"
+_BRIEF_ABSENT_EXIT = "  if (typeof _briefAbsent === 'string') return "
+#: The re-dispatches between two brief checks of the wave.
+_REVIEW_RETRY_GUARDS = ("  if (_emptyAt.length) {", "  if (_incompleteAt.length) {", "  if (_foreignAt.length) {")
 _REVIEW_SLICES_GUARD = "  if (!_reviewPrep || (!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && !_verifyOnly)) {"
 
 
+def _brief_absent_halts(blocks: list[str]) -> list[str]:
+    """The review blocks with each brief-absent `return` turned into a `_halted` assignment: the wave's
+    re-dispatches after it, and every block after one that ends on it, run under `if (!_halted)`.
+    """
+    prep, *rest = blocks
+    at = prep.find(_BRIEF_ABSENT_EXIT)
+    if at < 0:
+        return blocks
+    exit_line = prep[at:].split("\n", 1)[0]
+    halt = exit_line[len(_BRIEF_ABSENT_EXIT):]
+    check = "  _briefHalt();"
+    prep = prep.replace(
+        exit_line, f"  const _briefHalt = () => {{ if (typeof _briefAbsent === 'string') _halted = {halt} }};\n{check}", 1
+    ).replace(exit_line, check)
+    for guard in _REVIEW_RETRY_GUARDS:
+        prep = prep.replace(guard, guard.replace("if (", "if (!_halted && ", 1), 1)
+    out = [prep]
+    opened = 0
+    for block in rest:
+        halts = block.count(exit_line)
+        out.append(block.replace(exit_line, check))
+        if halts and block is not rest[-1]:
+            out[-1] += "\n  if (!_halted) {"
+            opened += 1
+    if opened:
+        out[-1] += "\n  }" * opened
+    return out
+
+
 def _single_exit_review(blocks: list[str]) -> str:
-    """The review blocks with the prep guards' no-op `return` turned into a `_halted` assignment.
+    """The review blocks with every halt `return` turned into a `_halted` assignment.
 
     The guards sit in the review-wave block (`prep_in_wave`), so every later block runs under
-    `if (!_halted)` and the no-op reaches the terminal return like any other halt.
+    `if (!_halted)` and a halt reaches the terminal return. A halt `return` no rewrite knows is refused.
     """
+    blocks = _brief_absent_halts(blocks)
     prep = blocks[0]
     if prep.count(_REVIEW_NOOP_EXIT) != 1 or _REVIEW_NOOP_TAIL not in prep or _REVIEW_SLICES_GUARD not in prep:
         raise AskComposeRefused("review prep block no longer has the no-op exit shape single-exit composition rewrites")
@@ -7682,7 +7716,13 @@ def _single_exit_review(blocks: list[str]) -> str:
     prep = prep.replace(_REVIEW_NOOP_EXIT, "_halted = { halted: 'no-op',")
     prep = prep.replace(_REVIEW_SLICES_GUARD, "  if (!_halted && (!_reviewPrep || (!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && !_verifyOnly))) {", 1)
     prep = prep.replace("return { halted: _prepHead + ", "_halted = { halted: _prepHead + ", 1)
+    test_leg_exit = f"return {{ halted: '{TEST_LEG_INDETERMINATE_HALT}'"
+    prep = prep.replace(test_leg_exit, test_leg_exit.replace("return ", "_halted = _halted ?? ", 1), 1)
     rest = "\n\n".join(blocks[1:])
+    for text in (prep, rest):
+        if "return { halted:" in text:
+            left = text[text.index("return { halted:"):][:120]
+            raise AskComposeRefused(f"review block has a halt exit single-exit composition does not rewrite: {left}")
     return prep + (
         "\n\n  if (!_halted && !_alreadyDelivered) {\n  if (!_metBySkipped) {\n" + rest + "\n  }\n  }" if rest else ""
     )

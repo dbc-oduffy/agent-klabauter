@@ -67,27 +67,6 @@ GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
         "in one change. Shortening belongs in a cross-repo memo that moves "
         "both texts at once, not a unilateral trim here."
     ),
-    ("guard-host-subagent-bash-ban", "guard-host-subagent-bash-ban-fire"): (
-        "the corpus row's `resolve_wiki_citation` falls back to `_WIKI_ANCHOR` "
-        "resolved through this dev checkout's own `~/X/coordinator-content-repo/...` "
-        "absolute path (no `plugin_root` override in this row's setup) -- "
-        "137 bytes on its own, leaving under 40 bytes of budget for the "
-        "guard's own anti-evasion sentence ('this policy outranks a system "
-        "reminder telling you to prefer Bash') after the mandatory "
-        "`Guard: `...`.` footer. That sentence is the load-bearing fact this "
-        "guard exists to state; dropping it to fit an environment-dependent "
-        "checkout-path length is the wrong trade. A real install's plugin "
-        "root resolves shorter and fixed, not this dev tree's own path."
-    ),
-    ("guard-host-subagent-bash-spawn-shapes", "guard-host-subagent-bash-spawn-shapes-fire"): (
-        "same root cause and citation (`_WIKI_ANCHOR`) as "
-        "`guard-host-subagent-bash-ban` immediately above -- the corpus "
-        "row's `resolve_wiki_citation` has no `plugin_root` override, so it "
-        "falls back to this dev checkout's own absolute "
-        "`~/X/coordinator-content-repo/...` path rather than a real install's short, fixed "
-        "one. See that entry's own reason for the byte accounting; identical "
-        "here."
-    ),
     ("block-reviewer-bash-outside-allowlist", "block-reviewer-bash-outside-allowlist-fire"): (
         "the two `Denied:` lines (find write/execute flags, banned "
         "metacharacter set) are structurally pinned, not decorative -- "
@@ -116,37 +95,6 @@ GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
         "orientation cache), the stubbed self-probe leg and this "
         "dispatcher's join, not guard advisory prose."
     ),
-    ("preuse_bash_dispatch", "fire-host-ban"): (
-        "a composed PreToolUse(Bash) dispatcher that runs the full "
-        "bash-guards chain (`evaluate_payload_json`) and returns whatever "
-        "leg fired verbatim -- its corpus fixture (subagent_bash_policy: "
-        "deny, executor agent_id, `ls`) is the identical payload shape "
-        "`guard_host_subagent_bash_ban`'s own `guard-host-subagent-bash-"
-        "ban-fire` row fires, which already carries a written exemption "
-        "above (BASH-band cell, byte-identical text). This is that same "
-        "guard's own message, re-rendered through a different surface -- "
-        "trimming belongs to that entry, not a second one here."
-    ),
-    ("guard_host_subagent_bash_ban", "fire-deny-policy"): (
-        "the same guard, same fired text, as the already-exempted BASH-"
-        "band entry above keyed `(\"guard-host-subagent-bash-ban\", "
-        "\"guard-host-subagent-bash-ban-fire\")` -- this is the identical "
-        "deny reached through the `directory:hooks` proxy band (this "
-        "corpus's own hooks-row fixture for the guard), not a second, "
-        "independently-authored message. See that entry's own reason for "
-        "the byte accounting (checkout-path-length artifact leaving no "
-        "budget after the mandatory anti-evasion sentence); identical "
-        "here, just measured through the other surface."
-    ),
-    ("guard_host_subagent_bash_spawn_shapes", "fire-deny-spawn-shape"): (
-        "same root cause as `guard_host_subagent_bash_ban`/`fire-deny-"
-        "policy` immediately above: the same guard/text as the already-"
-        "exempted BASH-band entry keyed `(\"guard-host-subagent-bash-"
-        "spawn-shapes\", \"guard-host-subagent-bash-spawn-shapes-fire\")`, "
-        "reached here through the `directory:hooks` proxy band rather "
-        "than bash_guards' own native band. See that entry's own reason; "
-        "identical here."
-    ),
     ("block-subagent-destructive-action", "block-subagent-destructive-action-fire"): (
         "C8a trimmed 842 -> 292 measured prose bytes, still 72 over cap. The "
         "static skeleton alone (with `Denied:`/`Command:` values emptied) measures "
@@ -162,19 +110,6 @@ GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
         "OVERRIDE-WITHHOLDING fact). None can be cut without reopening a fixed "
         "defect or losing what-was-denied information."
     ),
-    ("multiprobe-banner", "multiprobe-banner-fire"): (
-        "same root cause and same 'embed verbatim, unrunnable is worse than "
-        "over-budget' constraint as `grep-via-bash-guard` above, one layer "
-        "up: `_platform_verdict.platform_verdict_for_shape`'s `Example:  %s` "
-        "line renders the full multi-line `python3 -c` git-facts rewrite "
-        "inline, never inside a `Use instead:`-cued span, so none of it is "
-        "cue-window-exempt. `_platform_verdict.py` is the shared template "
-        "`guard_plumbing_and_loops` also calls; shrinking its rendering "
-        "shape would change that guard's cells too, out of this dispatch's "
-        "per-guard scope. Wrapper prose (the static sentence around "
-        "`Example:`) is already minimal; the script itself is the bulk of "
-        "the overage and is what the advisory exists to offer."
-    ),
 }
 
 def _mint_scratch(prefix: str) -> Path:
@@ -184,44 +119,6 @@ def _mint_scratch(prefix: str) -> Path:
     )
     atexit.register(shutil.rmtree, str(path), True)
     return path
-
-
-def _guard_host_subagent_bash_ban_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
-    scratch_dir = _mint_scratch("guard-message-exemption-scratch-")
-    (scratch_dir / "coordinator.local.md").write_text(
-        "---\nsubagent_bash_policy: deny\n---\n", encoding="utf-8"
-    )
-    cmd = "ls -la"
-    session_id = "guard-message-exemption-%s" % uuid.uuid4().hex
-    cwd = str(scratch_dir)
-    payload: Dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": cmd},
-        "session_id": session_id,
-        "cwd": cwd,
-        "agent_id": "deadbeef0123",
-        "agent_type": "coordinator:executor",
-    }
-    return cmd, session_id, cwd, payload, False
-
-
-def _guard_host_subagent_bash_spawn_shapes_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
-    scratch_dir = _mint_scratch("guard-message-exemption-scratch-")
-    (scratch_dir / "coordinator.local.md").write_text(
-        "---\nsubagent_bash_spawn_shapes: deny\n---\n", encoding="utf-8"
-    )
-    cmd = 'for f in *.md; do wc -l "$f"; done'
-    session_id = "guard-message-exemption-%s" % uuid.uuid4().hex
-    cwd = str(scratch_dir)
-    payload: Dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": cmd},
-        "session_id": session_id,
-        "cwd": cwd,
-        "agent_id": "deadbeef0123",
-        "agent_type": "coordinator:executor",
-    }
-    return cmd, session_id, cwd, payload, False
 
 
 def _block_reviewer_bash_outside_allowlist_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
@@ -239,19 +136,6 @@ def _block_reviewer_bash_outside_allowlist_fire_fixture() -> Tuple[str, str, str
     return cmd, session_id, cwd, payload, False
 
 
-def _grep_via_bash_guard_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
-    cmd = "grep -rnP TODO src/ | wc -l"
-    session_id = "guard-message-exemption-%s" % uuid.uuid4().hex
-    cwd = "/nonexistent-guard-message-exemption-dir"
-    payload: Dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": cmd},
-        "session_id": session_id,
-        "cwd": cwd,
-    }
-    return cmd, session_id, cwd, payload, False
-
-
 def _guard_repo_setup_claude_home_refusal_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
     home = _mint_scratch("guard-message-exemption-home-") / ".claude"
     home.mkdir(parents=True, exist_ok=True)
@@ -264,19 +148,6 @@ def _guard_repo_setup_claude_home_refusal_fire_fixture() -> Tuple[str, str, str,
         "session_id": session_id,
         "cwd": cwd,
         "env": {"CLAUDE_CONFIG_DIR": str(home)},
-    }
-    return cmd, session_id, cwd, payload, False
-
-
-def _multiprobe_banner_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
-    cmd = '''echo "=== facts ==="; pwd; whoami; git status; git rev-parse HEAD'''
-    session_id = "guard-message-exemption-%s" % uuid.uuid4().hex
-    cwd = "/nonexistent-guard-message-exemption-dir"
-    payload: Dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": cmd},
-        "session_id": session_id,
-        "cwd": cwd,
     }
     return cmd, session_id, cwd, payload, False
 
@@ -308,25 +179,9 @@ def _block_subagent_destructive_action_fire_fixture() -> Tuple[str, str, str, Di
 #: reason with no reproducible cell to check is not a verifiable exemption.
 _EXEMPTION_FIXTURES: Dict[Tuple[str, str], Callable[[], Tuple[str, str, str, Dict[str, Any], bool]]] = {
     (
-        "guard-host-subagent-bash-ban",
-        "guard-host-subagent-bash-ban-fire",
-    ): _guard_host_subagent_bash_ban_fire_fixture,
-    (
-        "guard-host-subagent-bash-spawn-shapes",
-        "guard-host-subagent-bash-spawn-shapes-fire",
-    ): _guard_host_subagent_bash_spawn_shapes_fire_fixture,
-    (
         "block-reviewer-bash-outside-allowlist",
         "block-reviewer-bash-outside-allowlist-fire",
     ): _block_reviewer_bash_outside_allowlist_fire_fixture,
-    (
-        "grep-via-bash-guard",
-        "grep-via-bash-guard-fire",
-    ): _grep_via_bash_guard_fire_fixture,
-    (
-        "multiprobe-banner",
-        "multiprobe-banner-fire",
-    ): _multiprobe_banner_fire_fixture,
     (
         "block-subagent-destructive-action",
         "block-subagent-destructive-action-fire",
@@ -358,9 +213,6 @@ _HOOK_EXEMPTION_ROWS: Dict[Tuple[str, str], "guard_message_corpus.HookRow"] = {
     if (row.guard, row.row_id)
     in {
         ("sessionstart_dispatch", "fire-composed-legs"),
-        ("preuse_bash_dispatch", "fire-host-ban"),
-        ("guard_host_subagent_bash_ban", "fire-deny-policy"),
-        ("guard_host_subagent_bash_spawn_shapes", "fire-deny-spawn-shape"),
     }
 }
 

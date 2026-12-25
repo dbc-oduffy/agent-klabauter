@@ -173,7 +173,7 @@ def _write_landing(root: Path, run_id: str, present: list, deleted: list, scans:
     pending[commit_sha] = (b"commit", body)
     git_objects._flush_pack(common, pending)
     target = gc._cas_target(root)
-    index_bytes = rl._spliced_index(gitdir / "index", index_new)
+    index_bytes = rl._spliced_index(gitdir / "index", index_new, root)
     if target is None:
         return rl._fallback_commit(root, present, deleted, message, {})
     if index_bytes is None:

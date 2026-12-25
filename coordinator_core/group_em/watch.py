@@ -3310,11 +3310,18 @@ def _resolved(root: object) -> Optional[str]:
     return os.path.normcase(os.path.abspath(os.path.expanduser(root)))
 
 
+def _not_read_here(box: dict) -> dict:
+    return {"box_id": box.get("box_id"), "session_id": None, "run": None, "live": None, "reachable": None,
+            "via_transport": box["transport"].get("kind") or "remote"}
+
+
 def remote_box_rows(directory=None) -> list:
     """Per registered non-local box: its heartbeat liveness and open runs (START without END, last 64 KiB).
 
     Rows are {box_id, session_id, run, live, reachable}; a box with no open run yields one row with
-    session_id/run None. ``reachable`` is False when its heartbeat record cannot be read. Never raises,
+    session_id/run None. ``reachable`` is False when its heartbeat record cannot be read, and None, with
+    ``via_transport``, for a box reached only over a transport: no one asked it here, so read None as neither
+    yes nor no. Never raises,
     and never feeds `_current_agents`: an unreachable box must not report peers gone.
     """
     from pathlib import Path
@@ -3339,8 +3346,7 @@ def remote_box_rows(directory=None) -> list:
             if box_registry.same_box(box_id, host):
                 continue
             if isinstance(box.get("transport"), dict):
-                rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
-                             "reachable": False, "via_transport": box["transport"].get("kind")})
+                rows.append(_not_read_here(box))
             else:
                 rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
                              "reachable": False, "misregistered": True})
@@ -3353,6 +3359,9 @@ def remote_box_rows(directory=None) -> list:
         except Exception:
             beat, reachable, runs = {"live": False}, False, None
         live = bool(beat.get("live"))
+        if not reachable and isinstance(box.get("transport"), dict):
+            rows.append(_not_read_here(box))
+            continue
         if not reachable or not runs:
             rows.append(
                 {"box_id": box_id, "session_id": None, "run": None, "live": live, "reachable": reachable}

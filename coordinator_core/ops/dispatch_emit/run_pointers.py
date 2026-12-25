@@ -28,6 +28,7 @@ DIRTY_FILE = "coordinator-warp-run-pointers.dirty"
 SCHEMA = "run-pointers/1"
 STATES = ("live", "claimed", "spent")
 FIELDS = ("sizing_rel", "session_id", "ask_sha256", "minted_at")
+KNOWN_FIELDS_DEADLINE_MS = 50.0
 LOCK_SECONDS = 2.0
 
 #: `lister(root)` yields `(state, run_id, fields)` for every token record on disk; run_token registers its own.
@@ -200,6 +201,24 @@ def reconcile(root: Union[str, Path], lister: Lister) -> bool:
     except Exception:  # noqa: BLE001
         _mark_dirty(path)
         return False
+
+
+def known_fields(root: Union[str, Path], run_id: str, state: str) -> dict:
+    """The fields the pointer file holds for `run_id` in `state`, {} when it names none or cannot be read in time.
+    Never reconciles: it answers for a run whose own record could not be read."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_json_object
+
+    path = pointer_path(root)
+    if path is None:
+        return {}
+    cached = _cache.get(str(path))
+    if cached is not None:
+        entries = cached[1]
+    else:
+        data = bounded_json_object(path, KNOWN_FIELDS_DEADLINE_MS)
+        entries = data.get("entries") if data is not None and data.get("schema") == SCHEMA else None
+    row = (entries.get(state) or {}).get(run_id) if isinstance(entries, dict) else None
+    return _clean_fields(row) if isinstance(row, dict) else {}
 
 
 def held(root: Union[str, Path], states: Sequence[str] = STATES, *, lister: Optional[Lister] = None) -> list[dict]:

@@ -9,7 +9,15 @@ import pytest
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.hooks import preuse_bash_dispatch as mod
 
+_LOOPS_AND_PIPES = [
+    "for f in *.py; do wc -l $f; done",
+    "while read l; do echo $l; done < f",
+    "cat a.txt | head -5 | wc -l",
+]
+
 _ORDINARY = [
+    *_LOOPS_AND_PIPES,
+    "mv a a:b.txt",
     "git log --oneline -3",
     "git status --short",
     "for f in a b c d e f; do wc -l $f; done",
@@ -21,10 +29,6 @@ _ORDINARY = [
 ]
 
 _MISBEHAVING = [
-    "for f in *.py; do wc -l $f; done",
-    "while read l; do echo $l; done < f",
-    "cat a.txt | head -5 | wc -l",
-    "mv a a:b.txt",
     "grep -rn foo src",
 ]
 
@@ -34,10 +38,6 @@ def repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return tmp_path
-
-
-#: The leading `_MISBEHAVING` shapes cost a process spawn only on Windows and are silent elsewhere.
-_WINDOWS_COST_ONLY = _MISBEHAVING[:3]
 
 
 @pytest.fixture(autouse=True)
@@ -71,8 +71,8 @@ def test_misbehaving_call_advises_one_line_once_per_session(repo: Path, command:
     assert _context(command, repo, "misbehave-sess") == ""
 
 
-@pytest.mark.parametrize("command", _WINDOWS_COST_ONLY)
-def test_windows_cost_only_shape_is_silent_off_windows(repo: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+@pytest.mark.parametrize("command", _LOOPS_AND_PIPES)
+def test_loops_and_pipes_are_silent_off_windows(repo: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
     monkeypatch.setattr(dispatch, "_resolve_host_is_windows_public", lambda override=None: False)
     assert _context(command, repo, "off-windows-sess") == ""
 

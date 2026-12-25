@@ -436,13 +436,6 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/bash_guards/block_subagent_plan_body_bash_write.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/bash_guards/block_subagent_plan_body_bash_write.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
     "detail": "coordinator_core/bash_guards/commit_tripwires.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/bash_guards/commit_tripwires.py",
     "mutates": [],
@@ -459,20 +452,6 @@
   {
     "detail": "coordinator_core/bash_guards/guard_heavy_command_admission.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/bash_guards/guard_heavy_command_admission.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/bash_guards/guard_host_subagent_bash_ban.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/bash_guards/guard_host_subagent_bash_ban.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/bash_guards/guard_host_subagent_bash_spawn_shapes.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/bash_guards/guard_host_subagent_bash_spawn_shapes.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -2238,43 +2217,8 @@
     "verdict": null
   },
   {
-    "detail": "coordinator_core/write_guards/block_foreign_family_sidecar_write.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/write_guards/block_foreign_family_sidecar_write.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/write_guards/block_hand_set_test_verdict.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/write_guards/block_hand_set_test_verdict.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/write_guards/block_subagent_archive_write.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/write_guards/block_subagent_archive_write.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/write_guards/block_subagent_plan_body_write.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/write_guards/block_subagent_plan_body_write.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
     "detail": "coordinator_core/write_guards/guard_doctrine_surface_edits.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/write_guards/guard_doctrine_surface_edits.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/write_guards/validate_frontmatter_schema_deny.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/write_guards/validate_frontmatter_schema_deny.py",
     "mutates": [],
     "pairs": [],
     "verdict": null

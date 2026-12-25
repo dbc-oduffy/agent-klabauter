@@ -39,7 +39,6 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import dispatch
-from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.bash_guards.dispatch import GuardBand, GuardEntry
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.benchmarks.process_time import in_process_time_ms
@@ -174,12 +173,15 @@ def test_ac3_advisory_only_outcome_does_record(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     cmd = "cat > f.py <<'EOF'\nhello\nEOF"
 
-    def _real_advisory_entry():
-        return dc.check_cat_heredoc_write_advise(cmd, _SESSION_ID, {}, root)
+    def advisory():
+        return AlternativeRecord(
+            "advisory", "isolated advice", (ReadyCommand("true"),),
+            "move-from-inside-cwd", em_text="isolated advice",
+        )
 
     entry = GuardEntry(
-        "cat-heredoc-write-advise",
-        _real_advisory_entry,
+        "move-from-inside-cwd",
+        advisory,
         False,
         GuardBand.ADVISORY_REWRITE,
         AdvisoryValue.HOST_INDEPENDENT,
@@ -191,7 +193,7 @@ def test_ac3_advisory_only_outcome_does_record(tmp_path, monkeypatch):
     assert (
         isinstance(out, dict)
         and out.get("hookSpecificOutput", {}).get("permissionDecision") == "allow"
-    ), f"cat-heredoc-write-advise must fire as an advisory ALLOW: {out}"
+    ), f"move-from-inside-cwd must fire as an advisory ALLOW: {out}"
     assert "f.py" in _touched_paths(root), (
         "an advisory-allow outcome must still record the claim -- this is "
         "the exact shape the recorder exists for"

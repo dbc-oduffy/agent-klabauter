@@ -16,9 +16,6 @@ from coordinator_core.roadmap.blitz_land import mint_replan_baton
 from coordinator_core.ops.session import safe_commit_offer
 from coordinator_core.session import core
 from coordinator_core.subagent_sandbox.provision_report import _provision
-from coordinator_core.write_guards.validate_frontmatter_schema_deny import (
-    _capture_guard_forensics,
-)
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 pytestmark = [
@@ -97,20 +94,6 @@ def test_wrap_leaves_none_of_the_migrated_writer_tail_fixtures_dirty_and_refuses
     goal_log_rel = goal_log_abs.relative_to(repo).as_posix()
 
     with recording_declared_writes(cwd=str(repo)):
-        _capture_guard_forensics(
-            payload={"cwd": str(repo), "tool_name": "Write", "tool_input": {"file_path": "x.md"}},
-            forensics={"matched_schema_name": None, "schemas_dir": None},
-            capture_reason="c9-fixture",
-            deny_reason="c9-fixture-deny",
-        )
-    forensics_dir = repo / "state" / "scratch" / "write-guard-forensics"
-    forensics_files = list(forensics_dir.glob("*.json"))
-    assert len(forensics_files) == 1, (
-        f"fixture failure: expected exactly one forensics dump, found {forensics_files!r}"
-    )
-    forensics_rel = forensics_files[0].relative_to(repo).as_posix()
-
-    with recording_declared_writes(cwd=str(repo)):
         baton_result = mint_replan_baton(
             worktree_root=repo,
             source_baton_path="state/handoffs/2026-09-19-source.md",
@@ -141,11 +124,11 @@ def test_wrap_leaves_none_of_the_migrated_writer_tail_fixtures_dirty_and_refuses
     assert (repo / peer_rel).is_file()
 
     before = _dirty_status(repo)
-    for rel in (goal_log_rel, forensics_rel, baton_rel, peer_rel):
+    for rel in (goal_log_rel, baton_rel, peer_rel):
         assert rel in before, f"fixture failure: {rel!r} is not dirty before the wrap"
 
     offer = safe_commit_offer.compute_offer(session_id, cwd=str(repo))
-    for rel in (goal_log_rel, forensics_rel, baton_rel):
+    for rel in (goal_log_rel, baton_rel):
         assert rel in offer["safe_paths"], (
             f"{rel!r} did not reach safe_paths: safe_paths={offer['safe_paths']!r} "
             f"orphans={offer['orphans']!r} excluded={offer['excluded']!r}"
@@ -165,7 +148,7 @@ def test_wrap_leaves_none_of_the_migrated_writer_tail_fixtures_dirty_and_refuses
     assert report["failed_groups"] == [], report["failed_groups"]
 
     after = _dirty_status(repo)
-    for rel in (goal_log_rel, forensics_rel, baton_rel):
+    for rel in (goal_log_rel, baton_rel):
         assert rel not in after, (
             f"{rel!r} is STILL dirty after the wrap — the writer's claim did "
             f"not survive to a committable state: git status:\n{after}"
@@ -181,7 +164,7 @@ def test_wrap_leaves_none_of_the_migrated_writer_tail_fixtures_dirty_and_refuses
 
     committed_paths = {p for g in report["groups"] for p in g["paths"]}
     assert peer_rel not in committed_paths
-    assert {goal_log_rel, forensics_rel, baton_rel} <= committed_paths
+    assert {goal_log_rel, baton_rel} <= committed_paths
 
 
 if __name__ == "__main__":

@@ -46,8 +46,9 @@ def roots(tmp_path, monkeypatch):
 
 def _age(path: Path, secs: float = 7200) -> None:
     then = time.time() - secs
+    no_follow = {"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}  # not on Windows
     for p in (*sorted(path.rglob("*"), reverse=True), path):
-        os.utime(p, (then, then), follow_symlinks=False)
+        os.utime(p, (then, then), **no_follow)
 
 
 def _seed(parent: Path, mirror: str, *, idle: float = 7200) -> Path:

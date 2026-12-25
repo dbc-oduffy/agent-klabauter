@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.authoring_leaks import HeadView, import_closure
 from coordinator_core.ops.dispatch_emit import halted_record_eviction as ev
+from coordinator_core.ops.dispatch_emit import landing_reach
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 
 PRODUCT = "product/held.py"
@@ -126,16 +127,18 @@ def test_one_failed_read_does_not_fail_another_test(tree, monkeypatch) -> None:
     assert withheld["tests/test_t03.py"].endswith("(unanalysable)")
 
 
-def test_the_parse_scope_ends_with_its_outermost_exit(monkeypatch) -> None:
+def test_the_scan_scope_ends_with_its_outermost_exit(monkeypatch) -> None:
     text = "import os\n"
-    parses, _reads = _count(monkeypatch)
+    scans: list = []
+    real = landing_reach._scan_imports
+    monkeypatch.setattr(landing_reach, "_scan_imports", lambda source: (scans.append(source), real(source))[1])
     with ohc.shared_imports():
         with ohc.shared_imports():
             ohc._import_statements(text)
         ohc._import_statements(text)
-    assert len(parses) == 1
+    assert len(scans) == 1
     ohc._import_statements(text)
-    assert len(parses) == 2
+    assert len(scans) == 2
 
 
 def test_detect_parses_each_text_once_past_the_lru_bounds(tmp_path: Path, monkeypatch) -> None:
@@ -147,7 +150,7 @@ def test_detect_parses_each_text_once_past_the_lru_bounds(tmp_path: Path, monkey
     gate = [f"targets/t{i:03d}.py" for i in range(count)] + ["first.py", "second.py"]
     _write(tmp_path, "first.py", body + "from targets.t000 import ABSENT\n")
     _write(tmp_path, "second.py", body + "ORDINAL = 2\n")
-    import_closure._parse.cache_clear()
+    import_closure._parse_recent.cache_clear()
     import_closure._target_bound_names.cache_clear()
     monkeypatch.setattr(import_closure, "HeadView", HeadView)
     parses, _reads = _count(monkeypatch)

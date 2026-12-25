@@ -61,7 +61,8 @@ def test_started_router_reports_every_phase_through_the_control_endpoint(box, mo
     assert len(reply["cycles"]) >= 1
     cycle = reply["cycles"][0]
     assert cycle["skipped"] is False
-    assert tuple(cycle["phases"]) == PHASES
+    # The roster is published by a task beside the cycle: its phase is there or not when the reply is written.
+    assert tuple(p for p in cycle["phases"] if p != "publish_roster") == PHASES
     for name in PHASES:
         phase = cycle["phases"][name]
         assert phase["cpu_ms"] >= 0 and phase["files"] >= 0

@@ -81,7 +81,6 @@ from coordinator_core.write_guards import (
     guard_settings_json_write,
 )
 from coordinator_core.write_guards import _sentinel_write_guard
-from coordinator_core.write_guards import validate_frontmatter_schema_deny as vfs_deny
 from coordinator_core.hooks import _em_write_budget
 
 
@@ -312,19 +311,6 @@ def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, m
         },
     }
     assert guard_doctrine_surface_edits.check(payload) is None
-
-
-def test_to_repo_relative_normalizes_mixed_separators():
-    abs_path = "C:\\coordinator-content-repo\\state\\handoffs\\foo.md"
-    repo_root = "C:\\coordinator-content-repo"
-    rel = vfs_deny._to_repo_relative(abs_path, repo_root)
-    assert rel == "state/handoffs/foo.md"
-
-
-def test_to_repo_relative_mismatched_root_returns_none():
-    abs_path = "C:\\coordinator-content-repo\\state\\handoffs\\foo.md"
-    repo_root = "C:\\some-other-repo"
-    assert vfs_deny._to_repo_relative(abs_path, repo_root) is None
 
 
 @pytest.mark.skipif(

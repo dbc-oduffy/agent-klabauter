@@ -4,8 +4,6 @@ coordinator_core.hooks.nudge_em_code_dispatch — the PreToolUse(Write|Edit) ver
 The main EM writes product code by hand freely. `op()` answers only:
   - a size-stage spawn of a live run that has bound no sizing, writing a product file (deny);
   - an EM write to a path a live Workflow run owns (`_em_post_fire`; terminal recovery admits);
-  - an EM scratch `.py` that runs tests against repo code behind a reported executor
-    (`guard_post_executor_verification.after_executor_deny`);
   - every tenth code edit in a row without an engine submission (a reminder, never a deny).
 
 Consumed in-process by `write_guards.nudge_em_code_dispatch`; registers no op.
@@ -194,7 +192,7 @@ def _judge_edit(payload: dict) -> dict | None:
     A subagent or inside-engine worker payload (`is_non_em_worker_payload`) is judged only as a
     size-stage run spawn (`_size_stage_write_deny`). For the main EM, a path a live Workflow run
     owns draws `_post_fire_deny` unless terminal engine-failure recovery is authorized; a halted or
-    landed run owns nothing. A scratch `.py` goes to `after_executor_deny`. Every other write is
+    landed run owns nothing. Scratch Python edits do not advance the count. Every other write is
     admitted at every guard level; a code edit is counted (`_edit_count_reminder`).
     """
     from coordinator_core.session.engine_route_state import is_non_em_worker_payload
@@ -226,8 +224,6 @@ def _judge_edit(payload: dict) -> dict | None:
         return None
 
     if _is_scratch_py(file_path):
-        from coordinator_core.bash_guards.guard_post_executor_verification import after_executor_deny
-
-        return after_executor_deny(payload, file_path)
+        return None
 
     return None if recovering else _edit_count_reminder(payload, session_id, paths[0], root)

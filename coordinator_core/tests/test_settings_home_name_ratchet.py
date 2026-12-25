@@ -24,7 +24,6 @@ LEGACY_NAME = ".coordinator-claude-settings"
 
 _LEGACY_ONLY_ALLOWED = {
     ".abs-path-carve-outs.toml": "pinned fixture lines of tests that exercise the legacy directory; byte-identical by rule",
-    "coordinator_core/ops/fleet/_memo_push_pending.py": "maps receiver roots recorded under the retired home onto the current one, so it names the retired directory and takes the current name from the resolver",
 }
 
 _CODE_SUFFIXES = (".py", ".c", ".h", ".sh", ".ps1", ".cmd", ".bat", ".toml", ".json", ".yaml", ".yml", ".js", ".ts")

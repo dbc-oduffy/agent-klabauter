@@ -8,26 +8,10 @@ import pytest
 from coordinator_core.git import repo_root as _git_repo_root
 from coordinator_core.testing import git_setup
 from coordinator_core.write_guards import _repo_root
-from coordinator_core.write_guards import block_consumed_handoff_edit as _handoff_guard
-from coordinator_core.write_guards import (
-    block_cutover_phase_hand_edit as _cutover_guard,
-)
-from coordinator_core.write_guards import (
-    block_memo_status_hand_edit as _memo_status_guard,
-)
-from coordinator_core.write_guards import (
-    block_subagent_archive_write as _archive_guard,
-)
-from coordinator_core.write_guards import (
-    block_subagent_plan_body_write as _plan_body_guard,
-)
 from coordinator_core.write_guards import (
     bump_out_of_repo_tool_write as _bump_guard,
 )
 from coordinator_core.write_guards import guard_doctrine_surface_edits as _doctrine_guard
-from coordinator_core.write_guards import (
-    validate_frontmatter_schema_advisory as _advisory_guard,
-)
 from pathlib import Path
 
 pytestmark = [
@@ -190,36 +174,15 @@ class TestMigratedGuardVerdictsUnchanged:
         }
         assert _doctrine_guard.check(payload) is None
 
-    def test_advisory_resolve_repo_root_returns_repo_root_for_real_repo(self, scratch_repo) -> None:
-        resolved = _advisory_guard.resolve_repo_root(str(scratch_repo))
-        import os
-
-        assert os.path.realpath(resolved) == os.path.realpath(str(scratch_repo))
-
-    def test_advisory_resolve_repo_root_falls_back_to_cwd_outside_repo(self, tmp_path: Path) -> None:
-        outside = tmp_path / "not-a-repo"
-        outside.mkdir()
-        assert _advisory_guard.resolve_repo_root(str(outside)) == str(outside)
-
 
 class TestC3bMigratedGuardVerdictsUnchanged:
 
     @pytest.mark.parametrize(
         "guard_module",
         [
-            _handoff_guard,
-            _cutover_guard,
-            _memo_status_guard,
-            _archive_guard,
-            _plan_body_guard,
             _bump_guard,
         ],
         ids=[
-            "block_consumed_handoff_edit",
-            "block_cutover_phase_hand_edit",
-            "block_memo_status_hand_edit",
-            "block_subagent_archive_write",
-            "block_subagent_plan_body_write",
             "bump_out_of_repo_tool_write",
         ],
     )
@@ -233,19 +196,9 @@ class TestC3bMigratedGuardVerdictsUnchanged:
     @pytest.mark.parametrize(
         "guard_module",
         [
-            _handoff_guard,
-            _cutover_guard,
-            _memo_status_guard,
-            _archive_guard,
-            _plan_body_guard,
             _bump_guard,
         ],
         ids=[
-            "block_consumed_handoff_edit",
-            "block_cutover_phase_hand_edit",
-            "block_memo_status_hand_edit",
-            "block_subagent_archive_write",
-            "block_subagent_plan_body_write",
             "bump_out_of_repo_tool_write",
         ],
     )
@@ -253,74 +206,3 @@ class TestC3bMigratedGuardVerdictsUnchanged:
         outside = tmp_path / "not-a-repo"
         outside.mkdir()
         assert guard_module._resolve_git_root(str(outside)) is None
-
-    def test_memo_status_guard_git_common_dir_still_resolves_via_no_console_creationflags(
-        self, scratch_repo
-    ) -> None:
-        import os
-
-        resolved = _memo_status_guard._resolve_git_common_dir(str(scratch_repo))
-        assert resolved is not None
-        assert os.path.realpath(resolved) == os.path.realpath(
-            str(scratch_repo / ".git")
-        )
-
-    def test_plan_body_guard_git_dir_still_resolves_via_no_console_creationflags(
-        self, scratch_repo
-    ) -> None:
-        import os
-
-        resolved = _plan_body_guard._resolve_git_root(str(scratch_repo))
-        assert resolved is not None
-        assert os.path.realpath(resolved) == os.path.realpath(str(scratch_repo))
-
-    def test_handoff_guard_allows_unprotected_write_outside_any_handoff(self, scratch_repo) -> None:
-        payload = {
-            "tool_name": "Write",
-            "cwd": str(scratch_repo),
-            "tool_input": {
-                "file_path": str(scratch_repo / "some-ordinary-file.md"),
-                "content": "hello",
-            },
-        }
-        assert _handoff_guard.check(payload) is None
-
-    def test_archive_guard_allows_top_level_em_write(self, scratch_repo) -> None:
-        payload = {
-            "tool_name": "Write",
-            "cwd": str(scratch_repo),
-            "tool_input": {
-                "file_path": str(scratch_repo / "archive" / "x.md"),
-                "content": "hello",
-            },
-        }
-        assert _archive_guard.check(payload) is None
-
-
-class TestD4MigratedGitDirResolversUnchanged:
-
-    def test_memo_status_common_dir_resolves_absolute_inside_repo(self, scratch_repo) -> None:
-        import os
-
-        resolved = _memo_status_guard._resolve_git_common_dir(str(scratch_repo))
-        assert resolved is not None
-        assert os.path.isabs(resolved)
-        assert os.path.realpath(resolved) == os.path.realpath(str(scratch_repo / ".git"))
-
-    def test_memo_status_common_dir_none_outside_any_repo(self, tmp_path: Path) -> None:
-        outside = tmp_path / "not-a-repo"
-        outside.mkdir()
-        assert _memo_status_guard._resolve_git_common_dir(str(outside)) is None
-
-    def test_plan_body_git_dir_resolves_absolute_inside_repo(self, scratch_repo) -> None:
-        import os
-
-        resolved = _plan_body_guard._resolve_git_root(str(scratch_repo))
-        assert resolved is not None
-        assert os.path.isabs(resolved)
-        assert os.path.realpath(resolved) == os.path.realpath(str(scratch_repo))
-
-    def test_plan_body_git_dir_none_outside_any_repo(self, tmp_path: Path) -> None:
-        outside = tmp_path / "not-a-repo"
-        outside.mkdir()
-        assert _plan_body_guard._resolve_git_root(str(outside)) is None

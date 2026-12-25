@@ -70,13 +70,6 @@
 - Override: none found in the module
 - Channels: sentinel-eligible
 
-## gr:block-home-root-bash-write
-
-- Bash: `coordinator_core/bash_guards/block_home_root_bash_write.py` (band confinement-deny, fail-open)
-- Purpose: hard-deny twin of ``write_guards.block_home_root_write`` for the Bash and PowerShell surfaces.
-- Override: none found in the module
-- Channels: none
-
 ## gr:block-noncanonical-branch-creation
 
 - Bash: `coordinator_core/bash_guards/block_noncanonical_branch_creation.py` (band confinement-deny, fail-closed)
@@ -126,26 +119,12 @@
 - Override: none found in the module
 - Channels: sentinel-eligible
 
-## gr:block-subagent-plan-body-bash-write
-
-- Bash: `coordinator_core/bash_guards/block_subagent_plan_body_bash_write.py` (band confinement-deny, fail-closed)
-- Purpose: Python engine-ification of DoE's retired ``coordinator/hooks/scripts/block-subagent-plan-body-bash-write.sh`` PreToolUse(Bash) hook (deleted 2026-07-16, DoE ...
-- Override: `COORDINATOR_OVERRIDE_SUBAGENT_PLAN_BODY`
-- Channels: sentinel-eligible
-
 ## gr:block-symlink-escape-bash-write
 
 - Bash: `coordinator_core/bash_guards/block_symlink_escape_bash_write.py` (band confinement-deny, fail-open)
 - Purpose: hard-deny guard for the Bash surface against a shell write whose literal target is inside the repo, scratch, build or temp roots but whose effective target, ...
 - Override: none found in the module
 - Channels: none
-
-## gr:block-topic-branch
-
-- Bash: `coordinator_core/bash_guards/block_topic_branch.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse(Bash) advisory: remote-backed `main` commits.
-- Override: `COORDINATOR_OVERRIDE_BRANCH`, `COORDINATOR_OVERRIDE_TOPIC_BRANCH`
-- Channels: sentinel-eligible
 
 ## gr:block-whole-filesystem-scan
 
@@ -252,33 +231,12 @@
 - Override: `COORDINATOR_ALLOW_HEAVY_BOX_HOLD`, `COORDINATOR_ALLOW_HEAVY_IDENTITY`, `COORDINATOR_ALLOW_HEAVY_RAM_FLOOR`, `COORDINATOR_ALLOW_HEAVY_SESSION_CAP`
 - Channels: sentinel-eligible
 
-## gr:guard-host-subagent-bash-ban
-
-- Bash: `coordinator_core/bash_guards/guard_host_subagent_bash_ban.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse (Bash) hard-deny guard: make a host's subagent Bash ban executable, not prose.
-- Override: none found in the module
-- Channels: sentinel-eligible
-
-## gr:guard-host-subagent-bash-spawn-shapes
-
-- Bash: `coordinator_core/bash_guards/guard_host_subagent_bash_spawn_shapes.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse (Bash|PowerShell) hard-deny guard: make a host's ``subagent_bash_spawn_shapes: deny`` opt-in executable, not prose.
-- Override: none found in the module
-- Channels: sentinel-eligible
-
 ## gr:guard-msys-ps-wait
 
 - Bash: `coordinator_core/bash_guards/guard_msys_ps_wait.py` (band confinement-deny, fail-open)
 - Purpose: PreToolUse(Bash) hard-deny, on win32, for a ps/pgrep/pidof wait loop in Git Bash.
 - Override: none found in the module
 - Channels: none
-
-## gr:guard-post-executor-verification
-
-- Bash: `coordinator_core/bash_guards/guard_post_executor_verification.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse(Bash) hard-deny: the main EM re-verifying a dispatched executor's work itself.
-- Override: none found in the module
-- Channels: sentinel-eligible
 
 ## gr:guard-recursive-grep-repo-root
 
@@ -291,5 +249,47 @@
 
 - Bash: `coordinator_core/bash_guards/guard_repo_setup_claude_home_refusal.py` (band confinement-deny, fail-closed)
 - Purpose: PreToolUse(Bash|PowerShell) hard-deny guard making repo-setup's "never target ~/.claude" precondition executable rather than prose.
+- Override: none found in the module
+- Channels: sentinel-eligible
+
+## gr:guard-self-clone-into-repo
+
+- Bash: `coordinator_core/bash_guards/guard_self_clone_into_repo.py` (band confinement-deny, fail-open)
+- Purpose: PreToolUse(Bash, PowerShell) hard-deny for a `git clone` whose destination lies inside a git work tree.
+- Override: none found in the module
+- Channels: none
+
+## gr:guard-subagent-heavy-ue-launch
+
+- Bash: `coordinator_core/bash_guards/guard_subagent_heavy_ue_launch.py` (band confinement-deny, fail-closed)
+- Purpose: PreToolUse (Bash|PowerShell) hard-deny: a dispatched agent never launches an Unreal build or editor, an Electron app or dev server, or (Windows) a 3+ `&` ...
+- Override: none found in the module
+- Channels: sentinel-eligible
+
+## gr:guard-ue-automation-nullrhi
+
+- Bash: `coordinator_core/bash_guards/guard_ue_automation_nullrhi.py` (band confinement-deny, fail-closed)
+- Purpose: PreToolUse(Bash, PowerShell) hard-deny: an Unreal automation-test launch without `-nullrhi` and without `--render-reason <text>`.
+- Override: none found in the module
+- Channels: sentinel-eligible
+
+## gr:guard-uncapped-pytest-plugin
+
+- Bash: `coordinator_core/bash_guards/guard_uncapped_pytest_plugin.py` (band confinement-deny, fail-closed)
+- Purpose: PreToolUse(Bash, PowerShell) hard deny: a direct ``pytest -p <ad-hoc plugin>`` run carries no process cap.
+- Override: none found in the module
+- Channels: sentinel-eligible
+
+## gr:no-verify
+
+- Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band confinement-deny, fail-closed)
+- Purpose: Deny a git invocation carrying a hook-bypass flag.
+- Override: `COORDINATOR_OVERRIDE_NO_VERIFY`
+- Channels: sentinel-eligible
+
+## gr:p4-verb-fence
+
+- Bash: `coordinator_core/bash_guards/p4_verb_fence.py` (band confinement-deny, fail-closed)
+- Purpose: PreToolUse(Bash/PowerShell) hard-deny guard closing D6 (one p4 verb fence, fail-closed), D7 (git worktree-rewrite deny in a p4 workspace) and S4 (the fence is ...
 - Override: none found in the module
 - Channels: sentinel-eligible

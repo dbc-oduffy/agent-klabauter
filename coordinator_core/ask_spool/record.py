@@ -23,13 +23,15 @@ docs/reference/ask-spool.md):
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
 import secrets
 import sys
 import time
-from typing import Optional
+from typing import Iterator, Optional
 
 SPOOL_RELPATH = (".coordinator-local", "ask-spool")
 PENDING_SUFFIX = ".json"
@@ -46,6 +48,36 @@ CLAIM_STALE_S = 300.0
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 OP = "hooks.submit_engine_ask"
+
+
+NATIVE_KEY = "engine.native_asks"
+
+
+#: Set while this thread does one piece of the native engine's drain, at its order (`drain.serve`).
+_FOR_NATIVE: contextvars.ContextVar = contextvars.ContextVar("ask_spool_for_native", default=False)
+
+
+@contextlib.contextmanager
+def for_native() -> Iterator[None]:
+    token = _FOR_NATIVE.set(True)
+    try:
+        yield
+    finally:
+        _FOR_NATIVE.reset(token)
+
+
+def native_owner() -> bool:
+    """True when the setting `engine.native_asks` is `true`: the native engine drains this box's spools, and nothing here
+    claims, starts or sweeps an entry. Settings that cannot be read count as true: an entry then waits, and is never taken twice."""
+    from coordinator_core import machine_resolver
+
+    if _FOR_NATIVE.get():
+        return False
+    try:
+        value = machine_resolver.registry_get_strict(NATIVE_KEY)
+    except machine_resolver.RegistryUnreadable:
+        return True
+    return (value or "").strip().lower() == "true"
 
 
 def spool_dir(repo_root: str) -> str:
@@ -402,7 +434,9 @@ def list_pending(repo_root: str) -> list[str]:
 
 
 def claim(repo_root: str, spool_id: str) -> Optional[str]:
-    """Rename <id>.json to <id>.claimed; the claimed path, None if another drainer won."""
+    """Rename <id>.json to <id>.claimed; the claimed path, None if another drainer won or the native engine drains."""
+    if native_owner():
+        return None
     src = entry_path(repo_root, spool_id)
     dst = entry_path(repo_root, spool_id, CLAIMED_SUFFIX)
     for _ in range(2):

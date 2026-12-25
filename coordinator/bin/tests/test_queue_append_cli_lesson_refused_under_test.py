@@ -98,7 +98,7 @@ def test_legacy_writer_refuses_a_non_temporary_redirect(live_repo: Path) -> None
     result = _run(live_repo, redirect=target)
     assert result.returncode != 0, result.stdout
     assert "while a test is running" in result.stderr
-    assert str(target) in result.stderr
+    assert str(target) in result.stderr.replace("\\\\", "\\")  # the message quotes the path with repr
     assert list(target.iterdir()) == []
 
 

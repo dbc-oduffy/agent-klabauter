@@ -88,7 +88,6 @@ def _cwd_for(name, tmp_path, monkeypatch) -> str:
 _TRIGGERS = {
     "find-exec-rewrite": "find . -exec rm {} \\;",
     "head-tail-plumbing-rewrite": "ls -1 | head -n 5",
-    "plumbing-and-loops": "find . -type f | head -n 5",
     # host_independent (8)
     # A DEDICATED dir, never a bare `/tmp`: this box keeps live sockets and
     # ~50 peers' scratch under the shared tempdir, so `grep -rn TODO /tmp`
@@ -97,22 +96,8 @@ _TRIGGERS = {
     # `search/engine.py`, on the first socket it met). Still `-r` over a
     # real directory, so the tree-walk leg stays exercised.
     "inprocess-search": "grep -rn TODO /tmp/h6-search",
-    "cat-heredoc-write-advise": "cat > /tmp/h6-probe.txt <<'EOF'\nhello\nEOF",
-    "block-illegal-filename": "echo hi > file:name.txt",
-    "multiprobe-banner": 'echo "=== SESSION FACTS ==="; pwd; whoami; date',
     "multiprobe-banner-rewrite": 'echo "=== SESSION FACTS ==="; pwd; whoami; date',
     "grep-via-bash-rewrite": "grep -E '^status:|^deployment_state:|^closed_reason:' /tmp/h6-somefile.txt",
-    # `grep -rn` is substitutable residue that `grep-via-bash-rewrite`
-    # already claims (H11, 2026-07-30) -- this guard now returns None for
-    # it. `-P` is a genuinely GNU-only construct this guard still advises
-    # on (`_has_gnu_only_construct`); single segment, so it is not
-    # shadowed by the CHAINED-only partial-pipe path either. Reclassified
-    # WINDOWS_COST_ONLY -> HOST_INDEPENDENT in the same H11 dispatch: its
-    # surviving message is a BSD-vs-GNU (macOS) portability warning, not a
-    # Windows spawn-cost argument -- see dispatch.py's own registration
-    # comment on this guard's entry for why WINDOWS_COST_ONLY would have
-    # silenced it on exactly the host it targets.
-    "grep-via-bash-guard": "grep -Pn TODO src/",
     "offer-git-c": "cd /tmp && git status",
     "validate-commit": None,
     "git-commit-safe-commit-advise": "git commit -m 'h6 probe'",
@@ -131,13 +116,8 @@ _TRIGGERS = {
 _EXPECTED_VALUE = {
     "find-exec-rewrite": AdvisoryValue.WINDOWS_COST_ONLY,
     "head-tail-plumbing-rewrite": AdvisoryValue.WINDOWS_COST_ONLY,
-    "plumbing-and-loops": AdvisoryValue.WINDOWS_COST_ONLY,
     "inprocess-search": AdvisoryValue.HOST_INDEPENDENT,
-    "cat-heredoc-write-advise": AdvisoryValue.HOST_INDEPENDENT,
-    "block-illegal-filename": AdvisoryValue.HOST_INDEPENDENT,
-    "multiprobe-banner": AdvisoryValue.HOST_INDEPENDENT,
     "multiprobe-banner-rewrite": AdvisoryValue.HOST_INDEPENDENT,
-    "grep-via-bash-guard": AdvisoryValue.HOST_INDEPENDENT,
     "grep-via-bash-rewrite": AdvisoryValue.HOST_INDEPENDENT,
     "offer-git-c": AdvisoryValue.NOT_COST_ARGUED,
     "validate-commit": AdvisoryValue.NOT_COST_ARGUED,
@@ -162,12 +142,7 @@ def _isolated_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _trigger(name, tmp_path) -> str:
     """The trigger with its `/tmp/` files repointed under `tmp_path`: a guard that
-    stats the path finds it, and nothing is written outside the test's own dir.
-    `cat-heredoc-write-advise` is silent for a target outside every repo, so its
-    target sits in a `.git`-marked dir under `tmp_path` (the command is never run)."""
-    if name == "cat-heredoc-write-advise":
-        (tmp_path / "repo" / ".git").mkdir(parents=True, exist_ok=True)
-        return _TRIGGERS[name].replace("/tmp/", (tmp_path / "repo").as_posix() + "/")
+    stats the path finds it, and nothing is written outside the test's own dir."""
     return _TRIGGERS[name].replace("/tmp/", tmp_path.as_posix() + "/")
 
 

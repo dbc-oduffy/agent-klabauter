@@ -541,4 +541,8 @@ if __name__ == "__main__":
     # trap: run as a script, sys.path[0] is `warm/`, whose module names must not shadow anything.
     _here = Path(__file__).resolve().parent
     sys.path[:] = [str(_here.parents[1])] + [p for p in sys.path if Path(p or ".").resolve() != _here]
+    from coordinator_core.install.native_engine import run_instead
+
+    # The native roll starts the new server before it moves a file; it calls back here for a release without one.
+    run_instead(str(_here.parents[1]), "engine-roll", *sys.argv[1:], wait=True)
     sys.exit(main())

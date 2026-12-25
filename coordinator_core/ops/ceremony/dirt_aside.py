@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -26,8 +27,10 @@ UNATTRIBUTED = "unattributed"
 _RECORD_FILE = "record.json"
 #: The diff as git wrote it. Records older than this file hold only a text copy without its line endings.
 _PATCH_FILE = "edit.patch"
-#: A diff `git apply` can read whatever the user's git settings say (color, external tool, textconv, prefixes).
-_PLAIN_DIFF = ("--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+#: Beside it when the index held other content than the file.
+_STAGED_FILE = "staged.patch"
+#: A diff `git apply` can read whatever the user's git settings say (context, color, external tool, textconv, prefixes).
+_PLAIN_DIFF = ("--binary", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 class Holding(TypedDict):
@@ -144,6 +147,12 @@ def set_aside(worktree_root, paths, old_sha: str, holders: Optional[Dict[str, Li
     present = [p for p in paths if (root / p).is_file()]
     blobs: Dict[str, Optional[str]] = {p: None for p in paths}
     if present:
+        tracked = git_native._git(["ls-files", "-z", "--", *_literal(present)], cwd=root)
+        if not tracked.ok:
+            raise RuntimeError(f"dirt-aside ls-files failed: {tracked.stderr.strip()}")
+        loose = sorted(set(present) - set(_nul_paths(tracked.stdout)))
+        if loose:  # no diff carries the text of a file the index does not hold
+            raise RuntimeError(f"{', '.join(loose)} is there but not in the index; next step: add, commit or discard it by hand")
         hashed = git_native._git(["hash-object", "-w", "--", *present], cwd=root)
         shas = hashed.stdout.split()
         if not hashed.ok or len(shas) != len(present):
@@ -159,10 +168,20 @@ def set_aside(worktree_root, paths, old_sha: str, holders: Optional[Dict[str, Li
     )
     if not diff.ok or not patch.is_file():
         raise RuntimeError(f"dirt-aside diff failed: {diff.stderr.strip()}")
+    staged = record_dir / _STAGED_FILE
+    cached = git_native._git(
+        ["diff", "--cached", *_PLAIN_DIFF, f"--output={staged.as_posix()}", old_sha, "--", *_literal(paths)],
+        cwd=root, timeout=120.0,
+    )
+    if not cached.ok or not staged.is_file():
+        raise RuntimeError(f"dirt-aside staged diff failed: {cached.stderr.strip()}")
+    if staged.read_bytes() in (b"", patch.read_bytes()):
+        staged.unlink()
     record = {
         "record_id": record_id,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "old_sha": old_sha,
+        "worktree": root.resolve().as_posix(),
         "paths": {p: {"blob": blobs[p], "holders": list(holders.get(p, []))} for p in paths},
         "diff": patch.read_bytes().decode("utf-8", "surrogateescape"),
         "restored": False,
@@ -179,6 +198,23 @@ def set_aside(worktree_root, paths, old_sha: str, holders: Optional[Dict[str, Li
 
 def _load(worktree_root, record_id: str) -> dict:
     return json.loads((_records_root(worktree_root) / record_id / _RECORD_FILE).read_text(encoding="utf-8"))
+
+
+def _home(asked: Path, record: dict) -> Path:
+    """The worktree the edit came from. A record without one is from before it was written down."""
+    named = record.get("worktree")
+    if not named or Path(named) == asked.resolve():
+        return asked
+    home = Path(named)
+    # a leftover folder without its .git file would answer for the checkout around it
+    if not (home / ".git").exists() or git_common_dir(home).resolve() != git_common_dir(asked).resolve():
+        held = _records_root(asked) / record["record_id"]
+        raise ValueError(f"its worktree {named} is gone; the patch files are in {held.as_posix()}")
+    return home
+
+
+def _exclude(path: str) -> str:
+    return "--exclude=" + re.sub(r"([\\*?\[])", r"\\\1", path)
 
 
 def _rebuild_patch(root: Path, record: dict, patch: Path) -> bool:
@@ -225,31 +261,58 @@ def _patch_file(root: Path, record_id: str, record: dict) -> Optional[Path]:
 
 
 def restore(worktree_root, record_id: str) -> Dict[str, List[str]]:
-    """3-way-apply a record's diff as unstaged worktree dirt.
+    """3-way-apply a record's diff as unstaged worktree dirt, in the worktree it came from.
 
-    Returns `{restored, conflicted}`. A conflicting path is returned to HEAD
-    and listed; the record is kept, and marked restored once nothing conflicts.
-    When a path already differs from HEAD nothing is touched and every path is listed.
+    Returns `{restored, conflicted}`, with `worktree` when that is not the one asked and `staged_left` when the index
+    content of a path could not be staged again. A conflicting path is returned to HEAD and listed; a path that differs
+    from HEAD already, or that HEAD no longer has, is listed untouched. The record is kept, and marked restored once
+    every path is; a repeat takes only the paths still owed.
     """
-    root = Path(worktree_root)
-    record = _load(root, record_id)
-    paths = list(record["paths"])
-    edited = git_native._git(["diff", "--name-only", "HEAD", "--", *_literal(paths)], cwd=root)
-    if not edited.ok or edited.stdout.strip():
-        return {"restored": [], "conflicted": paths}
+    asked = Path(worktree_root)
+    record = _load(asked, record_id)
+    root = _home(asked, record)
+    result = _restore_in(root, record_id, record)
+    return result if root == asked else {**result, "worktree": root.as_posix()}
+
+
+def _restore_in(root: Path, record_id: str, record: dict) -> Dict[str, List[str]]:
+    done = list(record.get("done", []))
+    owed = [p for p in record["paths"] if p not in done]
+    edited = git_native._git(
+        ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no", "--", *_literal(owed)], cwd=root
+    )
+    tracked = git_native._git(["ls-files", "-z", "--", *_literal(owed)], cwd=root)
+    based = git_native._git(["ls-tree", "-z", "--name-only", record["old_sha"], "--", *owed], cwd=root)
+    if not edited.ok or not tracked.ok or not based.ok:
+        return {"restored": [], "conflicted": owed}
+    busy = {entry[3:] for entry in _nul_paths(edited.stdout)}
+    known, had = set(_nul_paths(tracked.stdout)), set(_nul_paths(based.stdout))
+    # `git apply` refuses the whole patch for one file it cannot place
+    paths = [p for p in owed if p not in busy and (p in known or (p not in had and not (root / p).exists()))]
+    skipped = [p for p in owed if p not in paths]
+    if not paths:
+        return {"restored": [], "conflicted": owed}
     patch = _patch_file(root, record_id, record)
     if patch is None:
-        return {"restored": [], "conflicted": paths}
-    applied = git_native._git(
-        ["apply", "--3way", "--binary", "--whitespace=nowarn", patch.as_posix()], cwd=root, timeout=120.0
-    )
+        return {"restored": [], "conflicted": owed}
+    leave = [_exclude(p) for p in (*skipped, *done)]
+    staged = _records_root(root) / record_id / _STAGED_FILE
+    if patch.stat().st_size:
+        applied = git_native._git(
+            ["apply", "--3way", "--binary", "--whitespace=nowarn", *leave, patch.as_posix()], cwd=root, timeout=120.0
+        )
+        if applied.returncode < 0:
+            raise RuntimeError(f"git apply did not finish: {applied.stderr.strip()}")
+        clean = applied.ok
+    else:
+        clean = staged.is_file()  # only the index differed; `git apply` refuses an empty patch
     unmerged = git_native._git(["ls-files", "-u", "-z"], cwd=root)
     conflicted: List[str] = []
     if unmerged.ok:
         unmerged_names = {e.split("\t", 1)[1] for e in unmerged.stdout.split("\0") if "\t" in e}
         conflicted = [p for p in paths if p in unmerged_names]
-    if not applied.ok and not conflicted:
-        return {"restored": [], "conflicted": paths}
+    if not clean and not conflicted:
+        return {"restored": [], "conflicted": owed}
     if conflicted:
         git_native._git(
             ["restore", "--source=HEAD", "--staged", "--worktree", "--", *_literal(conflicted)],
@@ -258,10 +321,20 @@ def restore(worktree_root, record_id: str) -> Dict[str, List[str]]:
     restored = [p for p in paths if p not in conflicted]
     if restored:
         git_native._git(["restore", "--staged", "--", *_literal(restored)], cwd=root)
-    if not conflicted:
-        record["restored"] = True
+    result = {"restored": restored, "conflicted": [p for p in owed if p not in restored]}
+    if restored and staged.is_file():
+        leave = [_exclude(p) for p in record["paths"] if p not in restored]
+        if not git_native._git(
+            ["apply", "--cached", "--3way", "--whitespace=nowarn", *leave, staged.as_posix()], cwd=root, timeout=120.0
+        ).ok:
+            git_native._git(["restore", "--staged", "--", *_literal(restored)], cwd=root)
+            result["staged_left"] = restored
+            record["staged_left"] = [*record.get("staged_left", []), *restored]
+    if restored:
+        record["done"] = [*done, *restored]
+        record["restored"] = not result["conflicted"]
         _write_record(_records_root(root) / record_id, record)
-    return {"restored": restored, "conflicted": conflicted}
+    return result
 
 
 def list_records(worktree_root) -> List[dict]:

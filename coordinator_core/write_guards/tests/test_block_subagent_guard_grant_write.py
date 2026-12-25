@@ -191,7 +191,6 @@ class TestSentinelLeg:
     def test_denies_regardless_of_sid_or_guard_name_pair(self, tmp_path):
         for sid, guard_name in (
             (_unique_sid(), "bump-foreign-repo-write"),
-            (_unique_sid(), "bump-outside-repo-write"),
             (_unique_sid(), "some-future-grantable-guard"),
         ):
             path = self._real_sentinel_path(sid, guard_name)

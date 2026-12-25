@@ -250,26 +250,20 @@ def _canon(errors):
 
 class TestPerRowCopiesAgree:
     """The per-row shape-then-cross-field sequence is run by the spine
-    driver (check_plan_tasks_source + both write guards) and by
+    driver (check_plan_tasks_source) and by
     plan_tasks_mutate._validate_row. One fixture matrix, every copy, same
     errors in the same order."""
 
     @pytest.mark.parametrize("row", _ROW_MATRIX)
     @pytest.mark.parametrize("created", ["2026-01-01", "2099-01-01"])
     @pytest.mark.parametrize("governed", [False, True])
-    def test_mutate_and_guards_agree_with_driver(self, row, created, governed):
+    def test_mutate_agrees_with_driver(self, row, created, governed):
         import yaml
 
         from coordinator_core.frontmatter.schema_validate import (
             _PLAN_TASKS_SCHEMA_DICT as base,
         )
         from coordinator_core.ops.plan_tasks_mutate import _validate_row
-        from coordinator_core.write_guards import (
-            validate_frontmatter_schema_advisory as advisory,
-        )
-        from coordinator_core.write_guards import (
-            validate_frontmatter_schema_deny as deny,
-        )
 
         fm = {"created": created}
         if governed:
@@ -282,11 +276,3 @@ class TestPerRowCopiesAgree:
         )
         mutate_errors = _validate_row(row, governed=governed, plan_created=created)
         assert _canon(driver_errors) == mutate_errors
-
-        schemas = {"plan-tasks": base}
-        assert _canon(deny._plan_tasks_spine_errors(source, schemas, fm)) == mutate_errors
-        advisory_errors = [
-            e for e in advisory._plan_tasks_spine_errors(source, schemas, fm)
-            if "D5" not in e.get("error", "")
-        ]
-        assert _canon(advisory_errors) == mutate_errors

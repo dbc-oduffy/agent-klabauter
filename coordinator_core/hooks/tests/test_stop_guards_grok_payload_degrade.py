@@ -12,9 +12,7 @@ import coordinator_core.ipc as ipc
 from pathlib import Path
 
 STOP_GUARD_OPS = (
-    "hooks.guard_manufactured_blocker",
     "hooks.guard_turn_intent",
-    "hooks.guard_terminal_review",
 )
 
 

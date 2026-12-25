@@ -404,11 +404,20 @@ _WHEN_APPLIES_PREFIX = "--when-applies="
 _RETIRED_HOOK_OPS = frozenset(
     "hooks." + name
     for name in (
+        "check_claude_md_size",
         "em_submit_injection",
+        "flag_em_poll_in_flight",
+        "guard_doctrine_changelog_prose",
         "guard_doctrine_surface_bash_write",
+        "guard_doctrine_surface_ratio",
         "guard_em_prefire_survey",
+        "guard_host_subagent_bash_ban",
+        "guard_host_subagent_bash_spawn_shapes",
         "guard_kira_verdict_routed",
+        "guard_manufactured_blocker",
+        "guard_python_syntax_on_write",
         "guard_review_integrator_sidecar_intake",
+        "guard_terminal_review",
         "nudge_em_code_dispatch",
         "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",

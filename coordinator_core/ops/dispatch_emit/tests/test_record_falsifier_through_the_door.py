@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.invoke.__main__ import _dispatch_argv
 from coordinator_core.ops.dispatch_emit import ask_compose, sizing_xs_mint
 from coordinator_core.ops.dispatch_emit.engine_falsifier import OP_NAME, RECORD_FILE
 from coordinator_core.testing import git_setup
@@ -61,3 +62,17 @@ def test_dispatch_still_refuses_a_key_the_op_does_not_read(tmp_path: Path) -> No
     reply = _send(tmp_path, {"run_id": RUN, "kind": "xs_none", "authored_by": "a", "reason": "r", "typo": 1})
     assert "typo" in reply["error"]["message"]
     assert not list(tmp_path.rglob(RECORD_FILE))
+
+
+def test_the_command_line_reports_a_recorded_falsifier_as_no_failure(tmp_path: Path) -> None:
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "test_missing.py").write_text(_FAILING, encoding="utf-8")
+    params = {"run_id": RUN, "kind": "xs_test", "authored_by": "a", "how": _HOW, "expected_when_true": "exit 0"}
+
+    out, err, code = _dispatch_argv(
+        [OP_NAME, json.dumps(params), "--repo", str(tmp_path)], str(tmp_path), allow_warm=False
+    )
+
+    assert code == 0 and "FAILED" not in err, err
+    result = json.loads(out)["result"]
+    assert result["recorded"] is True and result["falsifier_exit_code"] == 1

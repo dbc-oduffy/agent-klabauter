@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Optional, Tuple
 
 from coordinator_core._hook_envelope import no_advisory, payload_of, plain_stdout
 from coordinator_core.ipc import register_op
+from coordinator_core.rag_servers import ANY_TOOL_MATCHER, REGISTERED_TOOL_MATCHER
 
 OP_NAME = "hooks.dispatch_event"
 
@@ -65,17 +66,15 @@ def _advise_row(event: str, matcher: str, *ops: str) -> EventRow:
 
 
 _ANY_START = "startup|resume|clear|compact|fork"
-_RAG_TOOLS = "mcp__project-rag__.*"
 
 #: Not rows, on purpose. The frame blocks the session, so the async legs
 #: (`hooks.sessionstart_async_dispatch`, `hooks.session_start_codex_windowsapps_heal`) keep their
 #: own async registration, `hook-run --stdin-hook hooks.<op>`. `hooks.claude_external_registry`
 #: must run in a child of the session, so it stays a script.
-#: `hooks.guard_manufactured_blocker`, and on Stop the tripwire and watchdog ops, are composed by
-#: `hooks.stop_dispatch`; a row for any of them would run a leg twice.
+#: On Stop, `hooks.stop_dispatch` already composes the tripwire and watchdog ops.
 EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_dispatch"),
-    _deny_row("PreToolUse", f"Bash|PowerShell|{_RAG_TOOLS}|mcp__project_rag__.*", "hooks.guard_engine_corpus_only"),
+    _deny_row("PreToolUse", f"Bash|PowerShell|{ANY_TOOL_MATCHER}", "hooks.guard_engine_corpus_only"),
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.guard_git_merge_dirty_tree"),
     _deny_row("PreToolUse", "Agent", "hooks.guard_agent_route_admission"),
     _advise_row("PreToolUse", "Agent", "hooks.guard_ue_specialist_advisory"),
@@ -91,7 +90,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     ),
     _advise_row(
         "PreToolUse",
-        f"WebSearch|WebFetch|Workflow|{_RAG_TOOLS}|mcp__project_rag__.*",
+        f"WebSearch|WebFetch|Workflow|{ANY_TOOL_MATCHER}",
         "hooks.guard_corpus_first",
     ),
     _deny_row("PreToolUse", "Agent", "hooks.preuse_agent_dispatch"),
@@ -109,11 +108,6 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "hooks.preuse_write_dispatch"),
     _deny_row("PreToolUse", "EnterWorktree|ExitWorktree", "hooks.block_worktree_tool"),
     _advise_row("PreToolUse", "AskUserQuestion", "hooks.nudge_autonomous_askuserquestion"),
-    _advise_row(
-        "PreToolUse",
-        "TaskList|TaskGet|TaskOutput|ListAgents|ReadNotifications",
-        "hooks.flag_em_poll_in_flight",
-    ),
     _advise_row("PreToolUse", "TaskStop", "hooks.taskstop_reaper"),
     # Thread caps before priority: the priority op must see the capped command.
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_python_thread_caps"),
@@ -140,7 +134,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         "hooks.postuse_advisory_dispatch",
     ),
     _advise_row("PostToolUse", "Skill|Agent|Workflow", "hooks.watchdog_undischarged_next_move"),
-    _advise_row("PostToolUse", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("PostToolUse", REGISTERED_TOOL_MATCHER, "hooks.example_retrieval_repo_abort_banner"),
     # invariant: no row follows these in their event; one may wait to the hook deadline.
     _advise_row("PostToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_postuse_split_readme_autosync"),
     _advise_row("PostToolUse", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
@@ -166,7 +160,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("PreCompact", "", "hooks.context_pressure_precompact"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_cross_repo_memo_remediate"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_path_fault_advisory"),
-    _advise_row("PostToolUseFailure", _RAG_TOOLS, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("PostToolUseFailure", REGISTERED_TOOL_MATCHER, "hooks.example_retrieval_repo_abort_banner"),
     _advise_row("PostToolUseFailure", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
     _advise_row("CwdChanged", "", "hooks.nudge_cross_repo_cwd_boundary"),
     _advise_row("ConfigChange", "", "hooks.guard_config_change_hookstack_selfdefence"),

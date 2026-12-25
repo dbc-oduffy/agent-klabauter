@@ -205,6 +205,13 @@ def _stop_other_roots_if_asked(args, *, list_only: bool = False) -> int:
     return _EXIT_OK
 
 
+def _door_asks_in_vain() -> bool:
+    """A call that began cold may give up after a new server came; its restart would end that one."""
+    from coordinator_core.warm import breadcrumb
+
+    return breadcrumb._breadcrumb_pair_answers(_REPO_ROOT)
+
+
 def main(argv=None) -> int:
     _bootstrap_engine()
     parser = argparse.ArgumentParser(
@@ -226,6 +233,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="Plain stop with no successor (supervisor, front door, server); the default hands over.",
     )
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="For the door (door.c, door_posix.c): the default, except that a server which takes a connection is kept.",
+    )
     args = parser.parse_args(argv)
 
     from coordinator_core.warm import settings
@@ -242,6 +254,9 @@ def main(argv=None) -> int:
         )
         return _EXIT_PSUTIL_MISSING
 
+    if args.restart and _door_asks_in_vain():
+        print("the server answers; not restarted", file=sys.stderr)
+        return _EXIT_OK
     if not args.stop_only:
         restart = pair_stop.restart_warm_pair(_REPO_ROOT)
         outcome = restart.outcome
@@ -297,4 +312,11 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core.install.native_engine import run_instead
+
+    # Only the native engine can end a native server that does not answer.
+    if "--restart" not in sys.argv[1:] or not _door_asks_in_vain():
+        run_instead(str(_REPO_ROOT), "warm-engine-stop", "--root", str(_REPO_ROOT), "--python", sys.executable,
+                    *sys.argv[1:], wait=True)
     sys.exit(main())

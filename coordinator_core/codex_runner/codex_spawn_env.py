@@ -26,6 +26,7 @@ from coordinator_core.codex_runner.sandbox_preflight import (
 )
 from coordinator_core.content_root import installed_plugin_root
 from coordinator_core.install.plugin_root_trust import _is_cache_root, judge_plugin_root, registry_install_root
+from coordinator_core.rag_servers import SERVERS
 from coordinator_core.resolve_coordinator_clone import resolve_content_root_spawn_free
 from coordinator_core.trusted_root_guard import installed_cache_plugin_root
 
@@ -474,7 +475,8 @@ def _home_writable(home: Path) -> bool:
     return True
 
 
-_HOOK_STATE_HEADER = re.compile(r"^(\[hooks\.state\.')(.*?)(:[a-z_]+:\d+:\d+'\])", re.MULTILINE)
+# external-constraint: Codex writes the key in double quotes, and in single quotes where the path has backslashes.
+_HOOK_STATE_HEADER = re.compile(r"""^\[hooks\.state\.(['"])(.*?)(:[a-z_]+:\d+:\d+)\1\]""", re.MULTILINE)
 
 
 def rekey_hook_trust(config_text: str, old_hooks: Path, new_hooks: Path) -> str:
@@ -486,9 +488,12 @@ def rekey_hook_trust(config_text: str, old_hooks: Path, new_hooks: Path) -> str:
     old = os.path.normcase(os.path.normpath(str(old_hooks)))
 
     def swap(m: re.Match[str]) -> str:
-        if os.path.normcase(os.path.normpath(m.group(2))) != old:
+        quoted = m.group(2)
+        path = json.loads(f'"{quoted}"') if m.group(1) == '"' else quoted
+        if os.path.normcase(os.path.normpath(path)) != old:
             return m.group(0)
-        return f"{m.group(1)}{new_hooks}{m.group(3)}"
+        key = f"{new_hooks}{m.group(3)}"
+        return f"[hooks.state.{json.dumps(key, ensure_ascii=False)}]" if m.group(1) == '"' else f"[hooks.state.'{key}']"
 
     return _HOOK_STATE_HEADER.sub(swap, config_text)
 
@@ -555,19 +560,20 @@ def _split_mcp_tables(text: str) -> tuple[str, str]:
 
 
 def _without_rag_servers(text: str) -> str:
-    """Config text without its example-retrieval-repo server tables. A server left in another spelling raises ValueError."""
+    """Config text without its code-index server tables. A server left in another spelling raises ValueError."""
     kept: list[str] = []
     dropping = False
     for line in text.splitlines(keepends=True):
         m = _TABLE_HEADER.match(line.rstrip("\r\n"))
         if m:
             name = re.sub(r"[ \t\"']", "", m.group(1)).replace("_", "-")
-            dropping = name == "mcp-servers.project-rag" or name.startswith("mcp-servers.project-rag.")
+            dropping = any(f"{name}.".startswith(f"mcp-servers.{server}.") for server in SERVERS)
         if not dropping:
             kept.append(line)
     out = "".join(kept)
-    if any(str(name).replace("_", "-") == "project-rag" for name in tomllib.loads(out).get("mcp_servers", {})):
-        raise ValueError("codex config.toml declares the withheld server outside a [mcp_servers.project-rag] table")
+    left = [name for name in tomllib.loads(out).get("mcp_servers", {}) if str(name).replace("_", "-") in SERVERS]
+    if left:
+        raise ValueError(f"codex config.toml declares the withheld server outside a [mcp_servers.{left[0]}] table")
     return out
 
 
@@ -575,7 +581,7 @@ def _seed_home(real: Path, home: Path, *, drop_rag: bool = False) -> None:
     """Create `home` and seed it from the real codex home: auth, config (hook trust re-keyed), hooks, model catalogue.
 
     The real config's `[mcp_servers.*]` tables stay authoritative in the isolated config even when the mtime gate
-    skipped the full copy. With `drop_rag` no config written here ever holds the example-retrieval-repo server; a config
+    skipped the full copy. With `drop_rag` no config written here ever holds a code-index server; a config
     that cannot be cleared of it raises SandboxSetupRefused."""
     from coordinator_core.ops.workflow_fire.rag_tools import WITHHELD
 

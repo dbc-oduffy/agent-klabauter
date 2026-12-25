@@ -8,8 +8,15 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from coordinator_core.git.run import run_git
+from coordinator_core.rag_servers import (
+    RAG_SERVER,
+    REFERENCE_LIBRARY,
+    SPLIT_TOOLS,
+    is_engine_source,
+    split_tool,
+)
 
-_RAG = "project-rag"
+_RAG = RAG_SERVER
 _RAG_MODULE = "project_rag"
 EXAMPLE_RETRIEVAL_REPO_FIRST = f"{_RAG_MODULE}_first"
 ENGINE_CORPUS_ONLY = "engine_corpus_only"
@@ -171,8 +178,9 @@ _SOURCE_SCOPED_TOOLS = frozenset({
     "project_band_search",
 })
 
-#: Every other bare tool name the example-retrieval-repo server and its UE addon register.
-REPO_REACHING_TOOLS: tuple[str, ...] = tuple(sorted(_SOURCE_SCOPED_TOOLS)) + (
+#: Every other bare tool name the example-retrieval-repo server and its UE addon register, plus the names of the servers it is
+#: split into: a server still registered as example-retrieval-repo that answers one reads this repo.
+REPO_REACHING_TOOLS: tuple[str, ...] = tuple(sorted(_SOURCE_SCOPED_TOOLS)) + SPLIT_TOOLS + (
     "check_cook_compatibility",
     "check_cpp_structure_live",
     "check_gas_setup",
@@ -256,27 +264,49 @@ REPO_REACHING_TOOLS: tuple[str, ...] = tuple(sorted(_SOURCE_SCOPED_TOOLS)) + (
     "project_workstate_query",
 )
 
-SERVER_PREFIX = re.compile(r"^mcp__project[-_]rag__")
+# reference-library tools allowed only when the call itself names an engine source.
+_REFERENCE_SCOPED_TOOLS = frozenset({"search", "symbol", "relations", "outline", "read"})
+_SOURCE_NAME = re.compile(r"[\w.-]+")
 _ENGINE_SCOPES = ("domain", "unreal")
-_ENGINE_SOURCES = ("unreal", "engine", "ue_docs")
 _REMEDY = (
     f"This run reads this repo's code with git grep and git show at the pinned commit; {_RAG} is allowed "
     'only for Unreal source and documentation (search_scope="unreal" or an engine source=).'
 )
 
 
-def _is_engine_source(value: Any) -> bool:
-    return isinstance(value, str) and (value in _ENGINE_SOURCES or value.startswith("unreal_"))
-
-
 def withheld_reason(tool_name: str, tool_input: Any) -> Optional[str]:
-    """Why an engine-corpus-only worker may not make this example-retrieval-repo call, or None when it may.
+    """Why an engine-corpus-only worker may not make this code-index call, or None when it may.
     Anything not recognised is withheld. `tool_name` is bare or server-prefixed."""
-    name = SERVER_PREFIX.sub("", tool_name)
+    server, name = split_tool(tool_name) or (RAG_SERVER, tool_name)
+    if server == REFERENCE_LIBRARY:
+        return _reference_withheld_reason(name, tool_input)
+    if server != RAG_SERVER:
+        return f"{server} {name} can reach this repo's code. {_REMEDY}"
     if name.startswith("project_engine_") or name == f"{_RAG_MODULE}_instructions":
         return None
     if name not in _SOURCE_SCOPED_TOOLS:
         return f"{name} can reach this repo's code. {_REMEDY}"
+    return _unscoped_reason(name, tool_input)
+
+
+def _reference_withheld_reason(tool: str, tool_input: Any) -> Optional[str]:
+    """`withheld_reason` for a reference-library call. `status` with only `help=` is the server's manual."""
+    name = f"{REFERENCE_LIBRARY} {tool}"
+    args = tool_input if isinstance(tool_input, Mapping) else {}
+    if tool == "status" and set(args) == {"help"} and isinstance(args["help"], str) and args["help"].strip():
+        return None
+    if tool not in _REFERENCE_SCOPED_TOOLS:
+        return f"{name} can reach this repo's code. {_REMEDY}"
+    if tool == "symbol" and args.get("file"):
+        return f"{name} with file can read this repo's code. {_REMEDY}"
+    source = args.get("source")
+    if not (isinstance(source, str) and _SOURCE_NAME.fullmatch(source)):
+        return f"{name} names no engine source. {_REMEDY}"
+    return _unscoped_reason(name, tool_input)
+
+
+def _unscoped_reason(name: str, tool_input: Any) -> Optional[str]:
+    """Why the arguments of a source-scoped call do not hold it to the engine corpus, or None when they do."""
     if not isinstance(tool_input, Mapping):
         return f"{name} names no engine scope. {_REMEDY}"
     for key in ("repo", "project_root", "own_repo_only"):
@@ -288,9 +318,9 @@ def withheld_reason(tool_name: str, tool_input: Any) -> Optional[str]:
     bands = tool_input.get("bands")
     if scope is not None and scope not in _ENGINE_SCOPES:
         return f"{name} search_scope={scope!r} is not engine-only. {_REMEDY}"
-    if source is not None and not _is_engine_source(source):
+    if source is not None and not is_engine_source(source):
         return f"{name} source={source!r} is not an engine source. {_REMEDY}"
-    if bands is not None and not (isinstance(bands, list) and all(_is_engine_source(b) for b in bands)):
+    if bands is not None and not (isinstance(bands, list) and all(is_engine_source(b) for b in bands)):
         return f"{name} bands={bands!r} are not all engine bands. {_REMEDY}"
     if scope is None and source is None and not bands:
         return f"{name} names no engine scope. {_REMEDY}"

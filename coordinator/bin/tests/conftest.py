@@ -313,6 +313,9 @@ def _stub_fold_bar_verdict(request: pytest.FixtureRequest, monkeypatch: pytest.M
 
     monkeypatch.setattr(fold_bar, "verdict", lambda sha, repo_root: fold_bar.FoldBarResult(True, sha))
 
+    if getattr(request.module, "REAL_SHIPPED_SHA", False):  # a real source repo: the shipped sha resolves
+        return
+
     # Fixture source dirs carry no commit; the shipped-sha rev-parse in _resolve_shipped_sha would
     # refuse before the stubbed verdict runs. Only that one call shape falls back to a fixed sha
     # (every such rev-parse in these tests, not just the fold bar's).

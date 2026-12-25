@@ -481,19 +481,21 @@ def _find_unfired_mint(root: Path, session_id: str, key: str) -> Optional[tuple[
 
 def _reuse_envelope(root: Path, stamp: str, script: Path, session_id: str) -> dict:
     """The fire rewrite for an existing unfired run: its script, a fresh token that keeps the run's earlier
-    ones admitted, and nothing minted."""
+    ones admitted, and nothing minted. A deny when that run's token record could not be read: its runner may be alive."""
     fire_args = {
         "run_stamp": stamp,
         "script_path": str(script),
         "profile_dir": _profile_dir(),
         "repo_root": root.as_posix(),
     }
-    try:
-        from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit import run_token
 
+    try:
         fire_args["run_token"] = run_token.mint(
             root, stamp, str(script), session_id=session_id or None, kind="grind", carry_prior=True
         )
+    except run_token.TokenUnreadable as exc:
+        return deny("PreToolUse", f"run-token-unreadable: {exc}")
     except (OSError, ValueError):
         pass
     envelope = rewrite_input(

@@ -1745,7 +1745,9 @@ def _resume_run_id(ctx: JobContext) -> Optional[str]:
 def _scratch_reap(ctx: JobContext) -> LegResult:
     """Tombstone the run's ledgered scratch, and the halted predecessor's when this run resumed one."""
     from coordinator_core.ops.dispatch_emit import run_scratch, run_scratch_reap
+    from coordinator_core.ops.records_off_switch import hold_text
 
+    paused = hold_text(ctx.root)
     ids = [ctx.run_id]
     predecessor = _resume_run_id(ctx)
     if predecessor:
@@ -1761,6 +1763,8 @@ def _scratch_reap(ctx: JobContext) -> LegResult:
         if not owns:
             continue
         seen = True
+        if paused:
+            continue
         reply = run_scratch_reap.reap_run(ctx.root, rid)
         removed += len(reply["removed"])
         kept += len(reply["kept"])
@@ -1773,6 +1777,8 @@ def _scratch_reap(ctx: JobContext) -> LegResult:
     detail = f"scratch-reap: removed {removed}, kept {kept}, refused {refused}, run-scratch swept {swept}"
     if held:
         detail += f"; held: {', '.join(held)}"
+    if seen and paused:
+        detail += f"; {paused}"
     if sweep_error:
         detail += f"; run-scratch sweep failed: {sweep_error}"
     return _leg("ran", detail, ctx)

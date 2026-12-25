@@ -7193,7 +7193,11 @@ def _bind_plan(root: Path, params: dict) -> dict:
     sizing = run_token.normalize_sizing_rel(root, sizing)
     if not _sizing_path_exists(root, sizing):
         return {"error": f"workflow.revise bind_plan: the plan's sizing_object {sizing} is not a readable sizing"}
-    token_rec = run_token._read_rec(root, run_id)
+    try:
+        with run_token._patient():
+            token_rec = run_token._read_rec(root, run_id)
+    except run_token.TokenUnreadable as exc:
+        return {"error": f"workflow.revise bind_plan: {exc}"}
     if token_rec is None:
         return {"error": f"workflow.revise bind_plan: run {run_id} holds no run token to bind"}
     held = token_rec.get("sizing_rel")

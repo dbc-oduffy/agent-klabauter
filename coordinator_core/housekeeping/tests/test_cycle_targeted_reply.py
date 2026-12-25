@@ -46,7 +46,7 @@ def _repo(tmp_path: Path, named_state: str = "closed") -> Path:
     return root
 
 
-def _invoke(root: Path, params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def _invoke_reply(root: Path, params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
         p for p in (str(_SOURCE_ROOT), env.get("PYTHONPATH")) if p
@@ -57,7 +57,12 @@ def _invoke(root: Path, params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         cwd=str(_SOURCE_ROOT), env=env, capture_output=True, text=True,
         encoding="utf-8", timeout=120, **no_console_creationflags(),
     )
-    return proc.returncode, json.loads(proc.stdout)["result"]
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def _invoke(root: Path, params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    code, reply = _invoke_reply(root, params)
+    return code, reply["result"]
 
 
 def _transition(path: str = _NAMED) -> Dict[str, str]:
@@ -110,12 +115,12 @@ def test_missing_handoff_fails_and_exits_one(tmp_path):
 def test_unknown_param_is_refused_before_anything_runs(tmp_path, extra):
     root = _repo(tmp_path)
 
-    code, result = _invoke(root, {**extra, "transition": _transition()})
+    code, reply = _invoke_reply(root, {**extra, "transition": _transition()})
 
     assert code == 1
-    assert next(iter(extra)) in result["error"]
-    assert "nothing ran" in result["error"]
-    assert result["sweep_ran"] is False
+    assert "result" not in reply
+    assert next(iter(extra)) in reply["error"]["message"]
+    assert "nothing ran" in reply["error"]["message"].lower()
     assert (root / _NAMED).is_file()
     assert (root / _OTHER).is_file()
 

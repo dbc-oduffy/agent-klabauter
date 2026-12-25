@@ -1733,6 +1733,7 @@ def _land(
     land_deadline.mark("land_run_halt._land.eviction")
     from coordinator_core.ops.dispatch_emit.halted_record_eviction import plan_tree_eviction
 
+    causes = dict(withheld)  # the plan drops a path it would land from `withheld`
     eviction = plan_tree_eviction(
         root, record_dir_rel, run_written, own_changed, [*run_written, *owner, *declared], withheld, paths,
         halt_kind=halted.get("halted") if isinstance(halted, dict) else None,
@@ -1746,7 +1747,7 @@ def _land(
         and p not in landing
     ]
     if late_product:
-        withheld.update({p: HALT_RECORD_ONLY for p in late_product})
+        withheld.update({p: causes.get(p, HALT_RECORD_ONLY) for p in late_product})
         paths[:] = [p for p in paths if p not in late_product]
         deleted = [p for p in deleted if p not in late_product]
 

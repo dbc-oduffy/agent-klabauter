@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from coordinator_core.rag_servers import REFERENCE_LIBRARY, TOOL_PREFIXES, is_engine_reference, split_registered_tool
 from coordinator_core.session.record_homes import home_rel
 from coordinator_core.usage.price_table import TOKEN_FIELDS, estimate_usd
 from coordinator_core.usage.run_locate import _unsettled_agent_ids
@@ -192,7 +193,7 @@ def _names_engine_band(inp: Any) -> bool:
 
 
 def _tool_uses(raw: str, n: int) -> dict[Any, tuple[str, Optional[str], Optional[str], bool]]:
-    """{tool_use id: (name, input.file_path, input.command, names_engine_band)} of one transcript line's tool_use blocks."""
+    """{tool_use id: (name, input.file_path, input.command, reads_engine)} of one transcript line's tool_use blocks."""
     try:
         event = json.loads(raw)
     except ValueError:
@@ -210,11 +211,13 @@ def _tool_uses(raw: str, n: int) -> dict[Any, tuple[str, Optional[str], Optional
         cmd = inp.get("command") if isinstance(inp, dict) else None
         out[block.get("id") or ("line", n, i)] = (
             str(block.get("name") or ""), path if isinstance(path, str) else None,
-            cmd[:512] if isinstance(cmd, str) else None, _names_engine_band(inp))
+            cmd[:512] if isinstance(cmd, str) else None,
+            _names_engine_band(inp) or is_engine_reference(split_registered_tool(block.get("name")), inp))
     return out
 
 
 _UE_ADDON_PREFIXES = ("mcp__project-rag__project_engine_", "mcp__project-rag__project_cpp_symbol")
+_UE_REFERENCE_PREFIX = f"mcp__{REFERENCE_LIBRARY}__"
 
 _SEARCH_TOOLS = frozenset({"Grep", "Glob"})
 _SEARCH_COMMANDS = frozenset({"grep", "rg", "find"})
@@ -311,7 +314,7 @@ def _agent_row(run_dir: str, agent_id: str, label: str) -> dict[str, Any]:
         row["peak_context"] = max(row["peak_context"], sum(
             _num(usage, f) for f in
             ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")))
-        for tid, (name, fp, cmd, engine_band) in m["tools"].items():
+        for tid, (name, fp, cmd, reads_engine) in m["tools"].items():
             position = row["tool_calls"]
             row["tool_calls"] += 1
             if _is_grep_call(name, cmd):
@@ -320,12 +323,13 @@ def _agent_row(run_dir: str, agent_id: str, label: str) -> dict[str, Any]:
                 row["search_calls"] += 1
                 if rag_failed_seen:
                     row["rag_fallback"] += 1
-            if isinstance(name, str) and name.startswith("mcp__project-rag__"):
+            if isinstance(name, str) and name.startswith(TOOL_PREFIXES):
                 row["rag_calls"] += 1
                 row["rag_positions"].append(position)
-                if name.startswith(_UE_ADDON_PREFIXES) or engine_band:
+                ue_tool = name.startswith(_UE_ADDON_PREFIXES) or (reads_engine and name.startswith(_UE_REFERENCE_PREFIX))
+                if ue_tool or reads_engine:
                     row["ue_calls"] += 1
-                if name.startswith(_UE_ADDON_PREFIXES) and tid in empty:
+                if ue_tool and tid in empty:
                     row["rag_empty"] += 1
                 if tid in failed:
                     row["rag_failed"] += 1

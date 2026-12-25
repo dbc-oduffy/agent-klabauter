@@ -36,13 +36,11 @@ from coordinator_core.bash_guards import (
     guard_background_suite_mutex,
     guard_head_tail_rewrite,
     guard_headless_claude_plugin_dir,
-    guard_move_from_inside_cwd,
+    _dc_git_misc,
     guard_no_optional_locks,
     guard_offer_git_c,
     guard_offer_invoke_params_stdin,
-    guard_piped_pytest_exit,
     guard_reap_stale_git_lock,
-    guard_trailing_background_ampersand,
     multiprobe_banner_rewrite,
 )
 
@@ -55,35 +53,25 @@ TOKENIZED = "matches through the quote-aware tokenizer / segment resolver; pinne
 EXEMPT = {
     "block_approval_sentinel_creation": "matches file-write targets of the sentinel name, not a command word",
     "block_external_workspace_vcs_write": "classifies the cwd workspace, not command words",
-    "block_illegal_filename": "matches a written filename token, not a command word",
     "block_reviewer_bash_outside_allowlist": "tokenizes the head against an allowlist; unlisted heads are denied by design",
-    "block_subagent_plan_body_bash_write": "matches write targets under plan files, not command words",
     "block_worktree_sentinel_creation": "matches the sentinel path argument, not a command word",
     "guard_disk_fill": "matches a byte-count argument shape, not a command word",
     "guard_em_post_fire_shell_write": "matches write targets after a fire marker, not a command word",
     "guard_heavy_command_admission": "classifies the launch via the heavy-command allowlist, not a bare command word",
-    "guard_host_subagent_bash_ban": "gates on the caller identity, not on command text",
-    "guard_host_subagent_bash_spawn_shapes": "gates on caller identity plus spawn-shape classifier output",
-    "guard_post_executor_verification": "reads the hook payload's tool result, not command words",
     "guard_repo_setup_claude_home_refusal": "matches the setup entry path argument, not a command word",
     "guard_subagent_heavy_ue_launch": "matches UE launch binaries via the heavy-command classifier",
-    "guard_powershell_via_bash": "matches a shell-interpreter head via the tokenizer; dialect hop is its subject",
     "guard_doctrine_surface_bash_write": "matches write targets under governed surfaces; strips heredocs already",
     "guard_deploy_dirty_tree": "matches the deploy script path through resolve_command_positions",
     "guard_uncapped_pytest_plugin": "matches pytest flags through resolve_command_positions",
     "guard_ue_automation_nullrhi": "matches an Unreal automation argv through resolve_command_positions; strips heredocs already",
     "block_noncanonical_branch_creation": "tokenized via resolve_command_positions; needs live repo state to fire",
-    "block_topic_branch": "tokenized via resolve_command_positions; needs live repo state to fire",
     "block_held_push": "tokenized via resolve_command_positions; needs a held branch in repo state to fire",
     "block_push_pr_non_owned_remote": "tokenized via resolve_command_positions; needs a remote registry to fire",
-    "block_home_root_bash_write": "tokenized; fires on the machine home root, so no portable real command",
     "block_drive_root_new_dir_bash_write": "tokenized and already strips heredocs; fires on a machine drive root",
     "guard_recursive_grep_repo_root": "own quote-aware tokenizer strips heredoc bodies and quotes before matching; pinned by test_production_bash_leg_ports",
     "guard_self_clone_into_repo": "own quote-aware tokenizer strips heredoc bodies and quotes before matching; pinned by test_production_bash_leg_ports",
     "guard_msys_ps_wait": "own quote-aware tokenizer strips heredoc bodies and quotes before matching; fires only on win32",
     "guard_codex_exec_windows_sandbox": "own quote-aware tokenizer strips heredoc bodies and quotes before matching; fires only on win32",
-    "guard_grep_via_bash": "tokenized via segments_from_tokens; fires only on Windows hosts",
-    "guard_multiprobe_banner": "tokenized via the shape classifier; fires only on Windows hosts",
     "block_clone_shaped_cruft": "tokenized via resolve_command_positions; fires on a repo-root clone shape with live path state",
     "refuse_unrecordable_detached_spawn": "classifies the detach shape through the spawn ledger's detach_shape, not a bare command word",
     "block_symlink_escape_bash_write": "matches write sinks from the shared parse-only iterator and tokenizes ln, not a bare command word",
@@ -124,13 +112,9 @@ CLASSIFICATION: Dict[str, str] = {
     "guard_inprocess_search": TOKENIZED,
     "guard_no_optional_locks": TOKENIZED,
     "guard_offer_git_c": TOKENIZED,
-    "guard_plumbing_and_loops": TOKENIZED,
     "guard_reap_stale_git_lock": TOKENIZED,
     "guard_headless_claude_plugin_dir": TOKENIZED,
-    "guard_move_from_inside_cwd": TOKENIZED,
     "guard_offer_invoke_params_stdin": TOKENIZED,
-    "guard_piped_pytest_exit": TOKENIZED,
-    "guard_trailing_background_ampersand": TOKENIZED,
     "multiprobe_banner_rewrite": TOKENIZED,
     "rewrite_repo_root_search": TOKENIZED,
     **{name: f"EXEMPT: {why}" for name, why in EXEMPT.items()},
@@ -201,9 +185,9 @@ def _reap_spy(cmd: str, e: Env) -> bool:
     return bool(calls)
 
 
-def _move_cwd(cmd: str, e: Env) -> bool:
+def _remove_cwd(cmd: str, e: Env) -> bool:
     return _fired(
-        guard_move_from_inside_cwd.check_move_from_inside_cwd(
+        _dc_git_misc.check_removal_from_cwd(
             cmd, "s", payload=e.payload(cmd), cwd=e.root.as_posix()
         )
     )
@@ -265,13 +249,11 @@ GUARD_CASES = [
     GuardCase("deny_subagent_engine_fire", _payload_guard(deny_subagent_engine_fire.check, agent=True), "coordinator-invoke engine_ask.submit", "C2"),
     GuardCase("background_suite_mutex", _payload_guard(guard_background_suite_mutex.check_background_suite_mutex), "coordinator/bin/with-suite-mutex --wait", "C2"),
     GuardCase("headless_claude_plugin_dir", _headless, "claude -p x", "C2"),
-    GuardCase("trailing_background_ampersand", lambda c, e: _fired(guard_trailing_background_ampersand.check_trailing_background_ampersand(c, "s")), "sleep 1 &", "C2"),
-    GuardCase("piped_pytest_exit", lambda c, e: _fired(guard_piped_pytest_exit.check_piped_pytest_exit(c, "s")), "pytest tests | tail -5", "C2"),
     GuardCase("offer_invoke_params_stdin", lambda c, e: _fired(guard_offer_invoke_params_stdin.check_offer_invoke_params_stdin(c, "s")), _INVOKE, "C2"),
     GuardCase("find_exec_rewrite", lambda c, e: _fired(find_exec_rewrite.check_find_exec_rewrite(c, "s")), "find . -name x -exec grep foo {} \\;", "C3"),
     GuardCase("head_tail_rewrite", lambda c, e: _fired(guard_head_tail_rewrite.check_head_tail_plumbing_rewrite(c, "s")), "grep -rn foo src | head -5", "C3"),
     GuardCase("multiprobe_banner_rewrite", lambda c, e: _fired(multiprobe_banner_rewrite.check_multiprobe_banner_rewrite(c, "s")), _BANNER, "C3"),
-    GuardCase("move_from_inside_cwd", _move_cwd, "mv {ROOT} {ROOT}z", "C3"),
+    GuardCase("remove_from_inside_cwd", _remove_cwd, "rmdir {ROOT}", "C3"),
     GuardCase("bump_foreign_repo_write", lambda c, e: _candidates(bump_foreign_repo_write._iter_write_sink_candidates, c, e), "git -C {ROOT}x commit -m x", "C3"),
     GuardCase("bump_outside_repo_write", lambda c, e: _candidates(bump_outside_repo_write._iter_write_sink_candidates, c, e), "echo hi > {ROOT}x/p.txt", "C3"),
     GuardCase("stash_destruction", _payload_guard(block_stash_destruction.check), "git stash drop"),

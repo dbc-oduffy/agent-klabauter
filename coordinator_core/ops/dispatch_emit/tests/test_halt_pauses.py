@@ -179,8 +179,9 @@ def test_resume_paused_recomposes_after_the_plan_gains_claims_and_reuses_an_unch
     first_hash = hrr.read(rd, 1000)["fingerprint"]["plan_sha256"]
     from coordinator_core.ops.dispatch_emit import emission_receipt
 
+    named = {"inventory_sha256": emission_receipt._read_receipt(script)["inventory_sha256"]}
     script.write_text(script.read_text(encoding="utf-8") + "\n// kept marker\n", encoding="utf-8")
-    assert emission_receipt._write_emission_receipt(script, None, {})
+    assert emission_receipt._write_emission_receipt(script, None, {}, extras=named)
 
     again = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert again["exit_code"] == 0 and "// kept marker" in Path(again["script_path"]).read_text(encoding="utf-8")

@@ -506,12 +506,6 @@ _SPAWN_COUNT_HIGH_WATER = {
         },
     },
     "hooks.stop_dispatch": {
-        "terminal_review_session_walk": {
-            "ceiling": 1,
-            "reason": (
-                "First recorded 2026-10-06 at the value it entered with: the terminal-review session walk pays one spawn for the whole session set."
-            ),
-        },
         "detached_producer_children": {
             "ceiling": 2,
             "reason": (

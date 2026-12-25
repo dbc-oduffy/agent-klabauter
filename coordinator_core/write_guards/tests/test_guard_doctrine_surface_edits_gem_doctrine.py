@@ -11,7 +11,6 @@ import pytest
 from coordinator_core.group_em import nomination
 from coordinator_core.write_guards import _doctrine_surface_paths as dsp
 from coordinator_core.write_guards import _gem_doctrine_carve_out as co
-from coordinator_core.write_guards import block_derived_global_doctrine_write as derived
 from coordinator_core.write_guards import guard_doctrine_surface_edits as guard
 from pathlib import Path
 
@@ -78,8 +77,6 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return {"state": b.state, "holder": {"session_id": b.holder_sid, "name": HOLDER_NAME}}
 
     monkeypatch.setattr(nomination, "identify", identify)
-    monkeypatch.setattr(derived, "registry_get", lambda key: str(b.doe))
-    monkeypatch.setattr(derived, "_is_dev_install", lambda: True)
     yield b
     guard._content_root_memo.clear()
     co._content_root_memo.clear()
@@ -148,10 +145,6 @@ def test_derived_copy_edit_is_not_offered_to_the_live_gem(box) -> None:
     payload = box.payload(target)
     assert not _denied(guard.check(payload))
     assert guard.edit_admitted(payload, target) is False
-    # DR-475: the derived-copy guard is not registered to deny; it advises.
-    routed = derived.check(payload)
-    assert not _denied(routed)
-    assert "derived global-doctrine" in routed["hookSpecificOutput"]["additionalContext"]
 
 
 NON_GEM_STANDINGS = ["not_live", "pending", "unverified", "ended", "vacant"]
@@ -287,7 +280,7 @@ def test_edit_admitted_fails_closed_on_an_exception(box, monkeypatch: pytest.Mon
     def boom(*a, **k):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(derived, "_is_derived_live_copy", boom)
+    monkeypatch.setattr(guard, "is_derived_live_copy", boom)
     target = str(box.repo / "notes.md")
     assert guard.edit_admitted(box.payload(target), target) is False
 
@@ -305,3 +298,28 @@ def test_check_process_time_stays_under_the_one_process_bar(box, gem) -> None:
         guard.check(payload)
     per_call = (time.process_time() - start) / 200
     assert per_call < 0.2
+
+
+def test_doctrine_deny_label_covers_the_agents_md_source_template_copy_and_codex_slot(tmp_path):
+    from coordinator_core.write_guards import _doctrine_surface_paths as paths
+
+    for rel in (
+        "authoring/global-doctrine/AGENTS.md",
+        "authoring/coordinator/templates/global-doctrine/AGENTS.md",
+        "home/.codex/AGENTS.md",
+    ):
+        assert paths.doctrine_deny_label(str(tmp_path / rel)) is not None, rel
+
+
+@pytest.mark.parametrize("rel, admitted", [
+    ("AGENTS.md", False),
+    ("claude.MD", False),
+    ("direct.md", False),
+    ("rules/nested.md", True),
+    ("notes.txt", True),
+    (".md", True),
+])
+def test_live_settings_copy_edit_admission(tmp_path, monkeypatch, rel, admitted):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    target = str(tmp_path / "global-doctrine" / rel)
+    assert guard.edit_admitted({}, target) is admitted

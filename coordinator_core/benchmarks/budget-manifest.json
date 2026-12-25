@@ -361,17 +361,16 @@
       "_rationale": "Measured 2026-09-30 with coordinator_core/benchmarks/spawn_counter.py::_count_spawns_attributed (docs/plans/2026-07-19-engine-migration-high-traffic-strangle.md, B1) over the unit fixture coordinator_core/ops/memo/tests/test_memo_transition_commit_ownership.py::_setup_memo(_OPEN_FIXTURE) (tracked clean open memo in a tmp git repo), one `claim` through memo_transition._handler; exit_code 0, applied True; identical count on 3 runs. green_path=2: (1) `git hash-object -w` via git_native.py::_hash_object_stdin_bytes (a direct subprocess.run, reached from memo_transition._commit_terminal_write -> git_native.commit_authored_content; the counter attributes it `unattributed` because _hash_object_stdin_bytes is not one of its three attributed frames), (2) `git update-index --add --cacheinfo` via git_native.py::_git._invoke. Wall time of the same invocation 53-71ms, under the 200ms/500ms brightline. Enforced by coordinator_core/ops/memo/tests/test_memo_transition_whole_op_spawn_count.py. target_ms/tolerance copy the MUTATING class default and satisfy budget.py._validated_budget's required override shape only; spawn_count_budget is the enforced invariant."
     },
     "hooks.stop_dispatch": {
-      "_tier": "HOOK_PORT: deliberately shadowed -- the one bounded git spawn makes the 15ms warm-hook band unreachable, so this op is held to its own 300ms target and spawn_count_budget instead",
+      "_tier": "HOOK_PORT: deliberately shadowed -- a due producer's detached child makes the 15ms warm-hook band unreachable, so this op is held to its own 300ms target and spawn_count_budget instead",
       "target_ms": 300,
       "tolerance": {
         "kind": "relative",
         "value": 0.2
       },
       "spawn_count_budget": {
-        "terminal_review_session_walk": 1,
         "detached_producer_children": 2
       },
-      "_rationale": "One bounded `git log --numstat` over the session's own commits (guard_terminal_review._session_commits via git/run.py::run_git); it is the terminal-review gate's only source for which commits are this session's and what code they touch, and an ordinary Stop starts nothing else. Each due producer (stop_producers) adds one detached child: the disk-budget sweep once per 6 h, the freshness probes once per 6 h or per HEAD move at least 300 s after the last check. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality."
+      "_rationale": "An ordinary Stop starts no process. Each due producer (stop_producers) adds one detached child: the disk-budget sweep once per 6 h, the freshness probes once per 6 h or per HEAD move at least 300 s after the last check. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality."
     },
     "dispatch.record_halted_run_landed": {
       "target_ms": 300,

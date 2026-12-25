@@ -291,12 +291,12 @@ def test_budget_exhaustion_leaves_stamp_unwritten_and_runs_no_subprocess(tmp_pat
 
 
 def test_oversized_unit_is_removed_across_budget_exhausted_runs(tmp_path, monkeypatch):
-    big_cat = policy.Category("big", "scratch", "*", "transient", 7, 1, 100, "scratch/")
+    big_cat = policy.Category("big", "scratch", "**/pytest-of-*/pytest-*", "transient", 7, 1, 100, "scratch/")
     monkeypatch.setattr(policy, "CATEGORIES", (big_cat,))
     monkeypatch.setattr(prune, "_CHECK_EVERY", 1)
     root = _make_repo(tmp_path)
-    _unit(root, "scratch/new", 0, nbytes=10)
-    big = root / "scratch" / "big"
+    _unit(root, "scratch/pytest-of-u/pytest-1", 0, nbytes=10)
+    big = root / "scratch" / "pytest-of-u" / "pytest-0"
     for d in range(3):
         (big / f"d{d}").mkdir(parents=True)
         for i in range(100):
@@ -317,7 +317,7 @@ def test_oversized_unit_is_removed_across_budget_exhausted_runs(tmp_path, monkey
         assert counts[-1] < counts[-2], counts
     assert result["ran"] is True, counts
     assert not big.exists()
-    assert (root / "scratch/new/f0.bin").exists()
+    assert (root / "scratch/pytest-of-u/pytest-1/f0.bin").exists()
     assert _stamp(root).exists()
     assert not (root / ".coordinator-local" / prune.INFLIGHT_NAME).exists()
 
@@ -426,3 +426,84 @@ def test_stale_dangling_pytest_current_link_beyond_newest_is_removed(tmp_path, m
     assert result.get("error") is None, result
     assert not os.path.lexists(links[0])
     assert os.path.lexists(links[1])
+
+
+def _keep_file(root: Path, text: str) -> None:
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "scratch-keep.yaml").write_text(text, encoding="utf-8")
+
+
+def test_a_folder_on_the_keep_list_stays_until_its_date(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0, cap=0)
+    root = _make_repo(tmp_path)
+    for name in ("kept", "holder", "expired", "old"):
+        _unit(root, f"scratch/{name}", 100)
+    _keep_file(root, (
+        "keep:\n"
+        "  - {path: scratch/kept, keep_until: 2999-01-01, reason: r}\n"
+        "  - {path: scratch/holder/inner, keep_until: 2999-01-01, reason: r}\n"
+        "  - {path: scratch/expired, keep_until: 2001-01-01, reason: r}\n"
+    ))
+    result = prune.run_prune(root, now=NOW, force=True, budget=5.0)
+    assert result["ran"] is True, result
+    assert sorted(p.name for p in (root / "scratch").iterdir()) == ["holder", "kept"]
+
+
+def test_a_keep_list_that_cannot_be_read_keeps_all_of_scratch(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0)
+    root = _make_repo(tmp_path)
+    _unit(root, "scratch/old", 100)
+    _unit(root, "state/review-trail/old", 100)
+    _keep_file(root, "keep: [")
+    assert prune.run_prune(root, now=NOW, force=True, budget=5.0)["ran"] is True
+    assert (root / "scratch/old").exists()
+    assert not (root / "state/review-trail/old").exists()
+
+
+def _big_scratch_unit(tmp_path, monkeypatch) -> "tuple[Path, Path]":
+    monkeypatch.setattr(policy, "CATEGORIES", (policy.Category("big", "scratch", "*", "transient", 7, 0, 100, "scratch/"),))
+    monkeypatch.setattr(prune, "_CHECK_EVERY", 1)
+    monkeypatch.setattr(prune._deps()[3], "_CHECK_EVERY", 1)
+    root = _make_repo(tmp_path)
+    big = _unit(root, "scratch/big", 100, files=300)
+    _unit(root, "scratch/later", 101)
+    monkeypatch.setattr(prune, "_clock", _Clock(0.001))
+    return root, big
+
+
+def test_a_folder_too_big_to_check_stays_and_the_run_still_finishes(tmp_path, monkeypatch):
+    root, big = _big_scratch_unit(tmp_path, monkeypatch)
+    for _ in range(6):
+        result = prune.run_prune(root, now=NOW, budget=0.2)
+        if result["ran"]:
+            break
+    assert result["ran"] is True, result
+    assert len(list(big.iterdir())) == 300
+    assert not (root / "scratch/later").exists()
+    assert not (root / ".coordinator-local" / prune.KEPT_NAME).exists()
+
+
+def test_a_folder_whose_repository_search_outruns_every_budget_stays_and_the_run_finishes(tmp_path, monkeypatch):
+    root, big = _big_scratch_unit(tmp_path, monkeypatch)
+    monkeypatch.setattr(prune, "_scan_age", lambda u, cutoff, budget: [budget.expired() for _ in range(150)] and "old")
+    for _ in range(6):
+        result = prune.run_prune(root, now=NOW, budget=0.2)
+        if result["ran"]:
+            break
+    assert result["ran"] is True, result
+    assert len(list(big.iterdir())) == 300
+
+
+def test_a_delete_begun_by_an_engine_that_did_not_check_is_checked_before_it_goes_on(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0)
+    root = _make_repo(tmp_path)
+    for name in ("begun-unchecked", "begun-checked"):
+        (_unit(root, f"scratch/{name}", 0) / ".git").mkdir()
+    local = root / ".coordinator-local"
+    local.mkdir()
+    (local / prune.INFLIGHT_NAME).write_text(json.dumps(
+        [["scratch-top", "scratch/begun-unchecked"], ["scratch-top", "scratch/begun-checked", "checked"]]
+    ), encoding="utf-8")
+    assert prune.run_prune(root, now=NOW, force=True, budget=5.0)["ran"] is True
+    assert (root / "scratch/begun-unchecked").exists()
+    assert not (root / "scratch/begun-checked").exists()

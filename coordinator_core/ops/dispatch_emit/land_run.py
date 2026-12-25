@@ -2185,6 +2185,8 @@ def _redeem_or_answer(
             "Continue the issued landing on the owning host.",
             refused="run-token-claim-denied",
         )
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
     if won is not None:
         if token_state is not None:
             token_state["identity"] = won
@@ -2208,7 +2210,10 @@ def _redeem_or_answer(
         return landed
     if run_token.claim_pending(root, run_id, token, script_path):
         if _own_ended_claim_released(root, run_id, token, script_path):
-            won = run_token.redeem_claim(root, run_id, token, script_path, budget_secs=budget)
+            try:
+                won = run_token.redeem_claim(root, run_id, token, script_path, budget_secs=budget)
+            except run_token.TokenUnreadable as exc:
+                return _error(str(exc), refused="run-token-unreadable")
             if won is not None:
                 if token_state is not None:
                     token_state["identity"] = won
@@ -7704,6 +7709,18 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         unlanded_rows = {row for row, _p, _r in unlanded}
         credited_ids = [c.id for c in credited_chunks if c.id not in unlanded_rows]
         if ledger is not None:
+            held_product = shared_path_landing.sibling_held_product(
+                late, peer_held, root=root, own_session=session_id, own_run_id=str(sibling_run_id or rid),
+                own_plan=request.plan_path, own_sessions=_firing_sessions(root, rid, session_id),
+            )
+            if held_product:
+                _remove(root, receipt_paths)
+                return _error(
+                    shared_path_landing.refusal_message(held_product, str(sibling_run_id or rid), root),
+                    refused=shared_path_landing.SHARED_PATH_SIBLING_HELD,
+                    stranded={c: sorted(ps) for c, ps in stranded.items()},
+                    **_peer_held_left(peer_held),
+                )
             withheld_product = shared_path_landing.withheld_product_paths(unlanded)
             ledger_met = None
         _downgrade_ledger()

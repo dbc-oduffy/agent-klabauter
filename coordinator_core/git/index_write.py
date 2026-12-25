@@ -75,6 +75,7 @@ _EXT_FLAGS_LEN = 2
 _SUPPORTED_VERSIONS = (2, 3)
 _FLAG_EXTENDED = 0x4000
 _XFLAG_INTENT_TO_ADD = 0x2000
+_GITLINK_MODE = 0o160000
 
 
 _ZERO_STAT = SimpleNamespace(st_mtime=0, st_size=0)
@@ -434,6 +435,32 @@ def prepare_splice(
     return prepared
 
 
+def reopen_racy_entries(raw: bytes, starts: Collection[int], root: Union[str, Path], index_mtime_ns: int) -> bytes:
+    """`raw` with the size field zeroed on each entry whose file changed in the index's own second.
+
+    trap: git compares whole seconds under `core.checkStat=minimal` and re-reads a file only while its entry is not
+    older than the index file. A copy written later loses that: a same-size edit then reads clean for good. Size 0
+    is git's own mark for "compare the content" (`ce_smudge_racily_clean_entry`)."""
+    since = struct.pack(">I", max(index_mtime_ns // 1_000_000_000, 0) & 0xFFFFFFFF)
+    out: Optional[bytearray] = None
+    root_str = str(root).rstrip("\\/")
+    for start in [s for s in starts if raw[s + 8 : s + 12] >= since]:
+        sec, nsec = struct.unpack_from(">II", raw, start + 8)
+        size = struct.unpack_from(">I", raw, start + 36)[0]
+        if not size or struct.unpack_from(">I", raw, start + 24)[0] == _GITLINK_MODE:
+            continue
+        try:
+            st = os.lstat(root_str + os.sep + os.fsdecode(_entry_name(raw, start)))
+        except OSError:
+            continue
+        if st.st_size != size or divmod(st.st_mtime_ns, 1_000_000_000) == (sec, nsec):
+            continue
+        if out is None:
+            out = bytearray(raw)
+        out[start + 36 : start + 40] = bytes(4)
+    return raw if out is None else bytes(out)
+
+
 def _splice_locked(
     handle: IO[bytes],
     root: Path,
@@ -450,6 +477,7 @@ def _splice_locked(
     only_if = only_if or {}
     kept: list = []
     try:
+        index_mtime_ns = os.stat(index_path).st_mtime_ns
         raw = index_path.read_bytes()
     except FileNotFoundError:
         raw = b""
@@ -476,6 +504,7 @@ def _splice_locked(
             raise UnsupportedIndexShape(
                 f"{index_path}: split index (link extension) -- refused rather than guessed at"
             )
+        raw = reopen_racy_entries(raw, starts, root, index_mtime_ns)
 
     replacements: Dict[bytes, Optional[bytes]] = {}
     root_str = str(root).rstrip("\\/")

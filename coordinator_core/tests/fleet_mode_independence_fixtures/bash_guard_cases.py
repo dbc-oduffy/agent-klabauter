@@ -12,14 +12,12 @@ listed in the test's `_ADVISORY_ONLY`, not given fixtures.
 from __future__ import annotations
 
 import shutil
-import tempfile
 from collections import namedtuple
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.tests.fleet_mode_independence_fixtures import Case, GuardFixtures
 
 _G = "coordinator_core.bash_guards."
@@ -92,15 +90,6 @@ def _push(command: str) -> Case:
 
 
 # --- config-file driven guards ---------------------------------------------
-
-
-def _configured(command: str, frontmatter: str, *, tool: str = "Bash", agent_id: str | None = "dispatched-1") -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        (root / "coordinator.local.md").write_text(f"---\n{frontmatter}\n---\n", encoding="utf-8")
-        extra = {"agent_id": agent_id} if agent_id is not None else {}
-        return _cmd(command, tool, cwd=str(root), **extra)
-
-    return case
 
 
 # --- identity-stubbed guards -------------------------------------------------
@@ -195,37 +184,6 @@ def _heavy_identity(command: str, *, agent_id: str | None) -> Case:
     return case
 
 
-def _post_executor(*, executor_ran: bool) -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        from coordinator_core.hooks import nudge_em_code_dispatch as nd
-
-        g = _guard("guard_post_executor_verification")
-        sid = "sess-verify-1"
-        repo = root / "repo"
-        (repo / ".git").mkdir(parents=True)
-        (repo / "pkg").mkdir()
-        (repo / "pkg" / "__init__.py").write_text("")
-        (root / "tmp").mkdir()
-        mp.setattr(tempfile, "gettempdir", lambda: str(root / "tmp"))
-        mp.setattr(nd, "_is_bootstrap_or_out_of_repo", lambda p: False)
-        g._PKG_CACHE.clear()
-        if executor_ran:
-            d = session_dir_for(repo / ".git", sid)
-            d.mkdir(parents=True)
-            (d / "dispatched-agents.txt").write_text("abcdef0123456789\tsonnet\tcoordinator:executor\t1\n")
-        payload = {
-            "tool_name": "Bash",
-            "session_id": sid,
-            "cwd": str(repo),
-            "tool_input": {"command": "python -m pytest pkg"},
-        }
-        if executor_ran:
-            assert g.check(dict(payload)) is None  # the first verification run is free; the second denies
-        return payload
-
-    return case
-
-
 def _home_with_claude(command: str, *, in_claude_home: bool) -> Case:
     def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
         home = root / "home"
@@ -309,7 +267,6 @@ def _doctrine_surface(command: str) -> Case:
 
 
 _SCAFFOLD = "python3 -m coordinator_core.install.scaffold_structure --manifest-root x"
-_PLAN_WRITE = 'echo "in progress" >> docs/plans/2026-07-30-x.md'
 
 FIXTURES: dict[str, GuardFixtures] = {
     _G + "block_approval_sentinel_creation": {
@@ -335,10 +292,6 @@ FIXTURES: dict[str, GuardFixtures] = {
         "deny": [_external_workspace("git commit -m x", inside=True)],
         "allow": [_external_workspace("git commit -m x", inside=False), _external_workspace("git status", inside=True)],
     },
-    _G + "block_home_root_bash_write": {
-        "deny": [_under_root("echo x > {top}")],
-        "allow": [_under_root("echo x > {top}", existing=True), _under_root("ls {top}")],
-    },
     _G + "block_noncanonical_branch_creation": {
         "deny": [_hazard_repo("git checkout -b foo", hazard=True)],
         "allow": [_hazard_repo("git checkout -b foo", hazard=False), _hazard_repo("git status", hazard=True)],
@@ -362,13 +315,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "block_subagent_commit": {
         "deny": [_plain("git commit -m x", agent_id="a1", agent_type="general-purpose")],
         "allow": [_plain("git commit -m x"), _plain("git status", agent_id="a1", agent_type="general-purpose")],
-    },
-    _G + "block_subagent_plan_body_bash_write": {
-        "deny": [_identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "coordinator:executor")],
-        "allow": [
-            _identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "", agent_id=None),
-            _identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "coordinator:enricher"),
-        ],
     },
     _G + "block_whole_filesystem_scan": {
         "deny": [_plain("find / -name foo")],
@@ -443,24 +389,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "guard_heavy_command_admission": {
         "deny": [_heavy_identity("tsc --noEmit", agent_id="deadbeef0123")],
         "allow": [_heavy_identity("git status", agent_id=None), _heavy_identity("git status", agent_id="deadbeef0123")],
-    },
-    _G + "guard_host_subagent_bash_ban": {
-        "deny": [_configured("ls -la", "subagent_bash_policy: deny")],
-        "allow": [
-            _configured("ls -la", "subagent_bash_policy: deny", agent_id=None),
-            _configured("ls -la", "project_type: general"),
-        ],
-    },
-    _G + "guard_host_subagent_bash_spawn_shapes": {
-        "deny": [_configured("for f in *.py; do echo $f; done", "subagent_bash_spawn_shapes: deny")],
-        "allow": [
-            _configured("cat one-known-file.txt", "subagent_bash_spawn_shapes: deny"),
-            _configured("for f in *.py; do echo $f; done", "project_type: general"),
-        ],
-    },
-    _G + "guard_post_executor_verification": {
-        "deny": [_post_executor(executor_ran=True)],
-        "allow": [_post_executor(executor_ran=False)],
     },
     _G + "guard_repo_setup_claude_home_refusal": {
         "deny": [_home_with_claude(_SCAFFOLD, in_claude_home=True)],

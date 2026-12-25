@@ -109,6 +109,10 @@ FORWARD_SLASH_BASELINE: list[tuple[str, int, str]] = [
 
 # 2026-07-29 update: 13 of the original 18 BARE_OR_BASELINE sites fixed --
 BARE_OR_BASELINE: list[tuple[str, int, str]] = [
+    # The unset case goes to `Path.home()` in the `else` branch below the line, which the window of the lint does not hold.
+    ("coordinator_core/warm/client.py", 3187, 'claude_home = os.environ.get("CLAUDE_HOME", "")'),
+    ("coordinator/bin/coordinator-external-session.py", 79, "claude_home = os.environ.get('CLAUDE_HOME', '')"),
+    ("coordinator/bin/coordinator-host-session.py", 76, "claude_home = os.environ.get('CLAUDE_HOME', '')"),
     # Shape A -- explicit CLAUDE_HOME override; the unset case falls through to
     # content_root(), which owns the platform home resolution.
     (

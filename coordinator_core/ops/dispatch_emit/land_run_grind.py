@@ -177,7 +177,11 @@ def _commit_grind_rows(main_root: Path, repo_root: Path, params: dict, ledger_pa
 
     token = params.get("run_token")
     script_path = params.get("script_path")
-    if token is not None and not run_token.redeem(main_root, run_id, token, script_path):
+    try:
+        redeemed = token is None or run_token.redeem(main_root, run_id, token, script_path)
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
+    if not redeemed:
         receipt = run_token.spent_receipt(main_root, run_id, token, script_path)
         if receipt is None:
             minted_in = _minting_checkout(main_root, run_id, token, script_path)

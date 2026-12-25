@@ -121,3 +121,51 @@ def test_the_event_table_routes_shell_and_both_server_names_to_the_guard(tmp_pat
     assert "hooks.guard_engine_corpus_only" not in ed.ops_for("PreToolUse", "Read")
     out = ed.dispatch_event(_payload(tmp_path, *REPO_CALL))
     assert _decision(out) == "deny"
+
+
+_WITHHELD_SPLIT_CALLS = [
+    ("mcp__this-repo__read", {"path": "a.cpp"}),
+    ("mcp__this_repo__search", {"query": "q"}),
+    ("mcp__this-repo__search", {"query": "q", "source": "unreal"}),
+    ("mcp__this-repo__status", {"help": "tools"}),
+    ("mcp__index-builder__build", {}),
+    ("mcp__index_builder__inspect", {}),
+    ("mcp__reference-library__search", {"query": "q"}),
+    ("mcp__reference_library__search", {"query": "q", "source": "project"}),
+    ("mcp__reference-library__read", {"path": "a.h", "source": "unreal", "repo": "repos.x"}),
+    ("mcp__reference-library__status", {}),
+    ("mcp__reference-library__unreal_upgrade", {"source": "unreal"}),
+    ("mcp__reference-library__new_tool", {"source": "unreal"}),
+    ("mcp__project-rag__search", {"query": "q", "source": "unreal"}),
+]
+_ENGINE_SPLIT_CALLS = [
+    ("mcp__reference-library__search", {"query": "q", "source": "unreal"}),
+    ("mcp__reference_library__symbol", {"name": "AActor", "source": "unreal_5.8_runtime"}),
+    ("mcp__reference-library__read", {"path": "a.h", "source": "engine"}),
+    ("mcp__reference-library__status", {"help": "sources"}),
+]
+
+
+@pytest.mark.parametrize("tool,tool_input", _WITHHELD_SPLIT_CALLS)
+def test_marked_worker_loses_repo_reads_on_the_split_servers(tmp_path, tool, tool_input):
+    payload = _payload(tmp_path, tool, tool_input)
+    assert _decision(g._handler(payload)) == _decision(ed.dispatch_event(payload)) == "deny"
+    assert _decision(g._handler(_payload(tmp_path, tool, tool_input, prompt="Do the stage."))) == ""
+
+
+@pytest.mark.parametrize("tool,tool_input", _ENGINE_SPLIT_CALLS)
+def test_marked_worker_keeps_engine_sources_on_the_reference_library(tmp_path, tool, tool_input):
+    payload = _payload(tmp_path, tool, tool_input)
+    assert _decision(g._handler(payload)) == _decision(ed.dispatch_event(payload)) == ""
+
+
+@pytest.mark.parametrize("tool,tool_input", [*_WITHHELD_SPLIT_CALLS, *_ENGINE_SPLIT_CALLS])
+def test_a_repo_that_opts_out_denies_a_subagent_every_split_server_call(tmp_path, tool, tool_input):
+    (tmp_path / ".git").mkdir()
+    settings = tmp_path / "coordinator.local.md"
+    payload = _payload(tmp_path, tool, tool_input, prompt="Do it.")
+    main = {key: value for key, value in payload.items() if key != "agent_id"}
+    for value, expected in (("off", "deny"), ("on", "")):
+        settings.write_text(f"---\nworkflow_project_rag: {value}\n---\n", encoding="utf-8")
+        assert _decision(ed.dispatch_event(payload)) == expected
+        assert _decision(ed.dispatch_event(main)) == ""

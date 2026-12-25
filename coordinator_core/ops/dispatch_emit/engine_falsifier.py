@@ -138,7 +138,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Params `{run_id, kind, authored_by}` plus, for kind `criterion` or `xs_test`, `{how, expected_when_true}`
     (`how` carries one backticked command, run without a shell in the repo root, 20 s bound), or for kind
     `xs_none` a non-blank `reason` recording that no failing test is possible. Writes `falsifier.json` in the
-    run's record dir and replies `{recorded: true, path, exit_code}`. Refuses with `{recorded: false, error}`
+    run's record dir and replies `{recorded: true, path, falsifier_exit_code}`. Refuses with `{recorded: false, error}`
     and no write: no backticked command, an indeterminate run, a command that already passes, an `xs_test`
     that is not pytest exiting 1, an existing record, or a staged run (an XS record may still be made when
     the lineage has none)."""
@@ -201,7 +201,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             fh.write("\n")
     except FileExistsError:
         return _refuse(f"{run_id} already has a falsifier record, which is write-once; keep it")
-    return {"recorded": True, "path": path.relative_to(root).as_posix(), "exit_code": exit_code}
+    # trap: a nonzero top-level `exit_code` makes the command line print this success as FAILED in-band.
+    return {"recorded": True, "path": path.relative_to(root).as_posix(), "falsifier_exit_code": exit_code}
 
 
 def _find_record(root: Path, lineage: list[str], xs: bool) -> tuple[Optional[str], Optional[dict]]:

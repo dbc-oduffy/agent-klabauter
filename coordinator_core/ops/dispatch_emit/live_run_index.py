@@ -454,6 +454,8 @@ def run_is_stale(
             return True
         record, submission = _run_records(root, run_id, _shared)
         stage = warp_live._read_json(warp_live._ask_record_dir(root, run_id) / "run-stage.json") or {}
+        if warp_live._run_token.is_unreadable(record):
+            return False
         owner = submission.get("session_id") or record.get("session_id") or stage.get("session_id")
         if not (isinstance(owner, str) and owner):
             return False
@@ -487,6 +489,8 @@ def run_is_abandoned(root: Union[str, Path], run_id: str, _shared: Optional[dict
         if stage.get("stage") != "staged" or (record_dir / warp_live._HALTED_FILE).exists():
             return False
         record, submission = _run_records(root, run_id, _shared)
+        if warp_live._run_token.is_unreadable(record):
+            return False
         owner = submission.get("session_id") or record.get("session_id") or stage.get("session_id")
         if not (isinstance(owner, str) and owner):
             return False

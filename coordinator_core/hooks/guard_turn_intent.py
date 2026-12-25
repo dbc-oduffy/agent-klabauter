@@ -1,40 +1,4 @@
-"""
-coordinator_core.hooks.guard_turn_intent -- Stop-hook engine op, the EM
-turn-intent step.
-
-Purpose: engine port of the turn-intent step coordinator-content-repo folded into
-`coordinator/hooks/scripts/guard-manufactured-blocker.py`
-(`_turn_intent_step`, `_heuristic_turn_intent`, and `main`'s use of them). An
-EM under Cockpit ends every turn with `<turn-intent>{"needs_pm":bool,"ask":"..."}</turn-intent>`;
-this op records that tail to `<session hub>/<session>/turn-intent.json`
-and blocks a missing tail at most `BLOCK_CAP` times (own durable counter, never
-`stop_hook_active`), only in a session holding the EM role marker AND running
-under Cockpit. After the cap the record is labelled `source: heuristic`
-(label only, never a block). Helpers: `hooks.support.turn_intent`,
-`hooks.support.cockpit_session`.
-
-Own op, NOT composed into `hooks.stop_dispatch`'s fan-in: BLOCKING-class, the
-same reason `guard_manufactured_blocker` is excluded. `stop_hook_active` does
-not exit this step -- the second block lands on a re-entered stop.
-
-Op contract: `params` carries the Stop payload (`session_id`, `cwd`,
-`transcript_path`, `last_assistant_message`, `agent_id`, ...), wrapped as
-`params["payload"]` or flat; `_envelope.payload_of` reads both. Returns
-`deny("Stop", BLOCK_REASON)` when the tail is missing and the block arms,
-else the once-per-session go-ask `post_advisory` (Group EM live, go-ask in the
-last two sentences; a block wins), else `no_advisory()`. Fail-open on every error.
-
-Intent text: `last_assistant_message` when non-empty, else the transcript's
-final assistant text.
-
-Heuristic parity: the needs_pm label uses DoE's `_fires` predicate
-(negation within three words, status-line "waiting on you", quote, reported
-speech, third-party clause), reproduced here rather than the sibling
-guard's clause-split `_pattern_matches`, because the engine sibling's
-predicate has diverged from the DoE source.
-
-DoE source: coordinator/hooks/scripts/guard-manufactured-blocker.py
-"""
+"""Record turn intent at Stop, using the final assistant text for the fallback and a session marker for the go-ask advisory."""
 
 from __future__ import annotations
 
@@ -44,29 +8,209 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
+from coordinator_core import request_cwd
 from coordinator_core._hook_envelope import event_advisory
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of
-from coordinator_core.hooks.guard_manufactured_blocker import (
-    _HANDOFF_PATTERNS,
-    _OWNERSHIP_CUE_PATTERNS,
-    _POSSESSIVE_PATTERNS,
-    _QUOTE_CHARS,
-    _final_assistant_text,
-    _has_fired_this_session,
-    _mark_fired_this_session,
-    _repo_root,
-    _reported_speech,
-    _split_sentences,
-    _third_party_clause,
-)
 from coordinator_core.hooks.support import turn_intent as _turn_intent
 from coordinator_core.hooks.support.cockpit_session import under_cockpit
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
 from coordinator_core.hooks.support.session_hub import ensure_session_dir, session_id_is_real
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
+from coordinator_core.session_hub_path import session_dir_for
+
+_HANDOFF_PATTERNS = [
+    re.compile(r"\bwait(?:s|ing)?\s+on\s+you\b", re.IGNORECASE),
+    re.compile(r"\bblocks?\s+on\s+you\b", re.IGNORECASE),
+    re.compile(r"\byour\s+call\b", re.IGNORECASE),
+    re.compile(
+        r"\bneeds?\s+your\s+(?:look|go|yes|approval|review|eyes|decision|input|sign-off)\b",
+        re.IGNORECASE,
+    ),
+    # A softener ("genuinely", "still", "only") ahead of these never excuses
+    # them: it is the tell of a hand-up dressed as a courtesy.
+    re.compile(r"\bneeds?\s+you\b", re.IGNORECASE),
+    re.compile(r"\b(?:two|three|\d+)\s+things?\s+need\s+you\b", re.IGNORECASE),
+    re.compile(r"\bfor\s+you\s+to\s+(?:decide|approve|look)\b", re.IGNORECASE),
+    re.compile(r"\byes[- ](?:or|/)[- ]no\s+for\s+you\b", re.IGNORECASE),
+    re.compile(r"\bover\s+to\s+you\b", re.IGNORECASE),
+    re.compile(r"\bnow\s+wait\s+on\s+you\b", re.IGNORECASE),
+]
+_POSSESSIVE_PATTERNS = [
+    re.compile(r"\bgenuinely\s+yours\b", re.IGNORECASE),
+    re.compile(r"\bgenuinely\s+unresolved\b", re.IGNORECASE),
+    re.compile(r"\bstill\s+yours\b", re.IGNORECASE),
+    re.compile(r"\bone\s+item\s+that'?s\s+actually\s+yours\b", re.IGNORECASE),
+    re.compile(r"that'?s\s+a\s+PM\s+call,?\s*not\s+mine\b", re.IGNORECASE),
+    re.compile(r"\bis\s+yours\s+to\s+(?:decide|disposition|call)\b", re.IGNORECASE),
+]
+_OWNERSHIP_CUE_PATTERNS = [
+    re.compile(r"\b(?:is|'s)\s+yours\b", re.IGNORECASE),
+    re.compile(r"\byours\s+to\s+\w+", re.IGNORECASE),
+]
+_QUOTE_CHARS = "\"“”`"
+_ATTRIBUTION_RE = re.compile(
+    r"\b(?:ruled|rules|ruling|rulings|decided|determined|signed\s+off|"
+    r"approved|answered)\b"
+    r"|\bper\s+(?:the\s+)?[\w'-]+(?:\s+[\w'-]+)?\s+(?:call|decision|answer)\b"
+    r"|['’]s\s+(?:call|decision)\b",
+    re.IGNORECASE,
+)
+_PAST_COPULA_TAIL_RE = re.compile(r"\b(?:was|were|had\s+been)\s+$", re.IGNORECASE)
+_ATTRIBUTION_SCOPE_BOUNDARY_RE = re.compile(
+    r"[.!?;\n]|\b(?:but|however|though|although)\b", re.IGNORECASE
+)
+
+
+def _reported_speech(prefix: str) -> bool:
+    if _PAST_COPULA_TAIL_RE.search(prefix):
+        return True
+    boundaries = list(_ATTRIBUTION_SCOPE_BOUNDARY_RE.finditer(prefix))
+    scope = prefix[boundaries[-1].end():] if boundaries else prefix
+    return bool(_ATTRIBUTION_RE.search(scope))
+
+
+_THIRD_PARTY_OPENER_RE = re.compile(
+    r"^\W*(?:(?:the|that|a|another|your|their)\s+)?"
+    r"(?:(?=[\w-]*\d)[a-z][a-z0-9]*(?:-[a-z0-9]+){2,}|peers?|sessions?|group\s+ems?)\b",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_RE = re.compile(r"\b(?:I|we|this\s+session)\b|\b(?:I|we)['’]", re.IGNORECASE)
+
+
+def _third_party_clause(prefix: str) -> bool:
+    """Mirrors DoE b352ba90d's predicate byte-for-byte; keep the two in step.
+    A session name needs two hyphens and a digit, so "DR-242" is not one."""
+    boundaries = list(_ATTRIBUTION_SCOPE_BOUNDARY_RE.finditer(prefix))
+    clause = prefix[boundaries[-1].end():] if boundaries else prefix
+    return bool(_THIRD_PARTY_OPENER_RE.match(clause)) and not _FIRST_PERSON_RE.search(clause)
+
+
+_TAIL_WINDOW_BYTES = 200_000
+
+
+def _tail_text(path: str, max_bytes: int = _TAIL_WINDOW_BYTES) -> str:
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                fh.readline()
+            raw = fh.read()
+        return raw.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _final_assistant_text(transcript_path: str) -> str:
+    text = _tail_text(transcript_path)
+    if not text:
+        return ""
+    last_text = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            continue
+        msg = entry.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        parts = [
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        last_text = "\n".join(parts) if parts else ""
+    return last_text
+
+
+def _repo_root(payload: Mapping) -> "Optional[str]":
+    cwd = payload.get("cwd") or request_cwd.current()
+    if not isinstance(cwd, str):
+        return None
+    probe = os.path.abspath(cwd)
+    while True:
+        if os.path.exists(os.path.join(probe, ".git")):
+            return probe
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return None
+        probe = parent
+
+
+def _resolve_git_dir(dot_git: str) -> "Optional[str]":
+    if os.path.isdir(dot_git):
+        return dot_git
+    try:
+        with open(dot_git, "r", encoding="utf-8", errors="replace") as fh:
+            pointer = fh.read().strip()
+    except OSError:
+        return None
+    if not pointer.startswith("gitdir:"):
+        return None
+    target = pointer[len("gitdir:"):].strip()
+    if not target:
+        return None
+    if not os.path.isabs(target):
+        target = os.path.join(os.path.dirname(dot_git), target)
+    return os.path.normpath(target)
+
+
+def _split_sentences(text: str) -> "list[str]":
+    pieces = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [p.strip() for p in pieces if p.strip()]
+
+
+def _fired_marker_path(payload: Mapping, filename: str) -> "Optional[str]":
+    """Per-session has-fired sentinel path, mirroring
+    `em_report_altitude._tally_path`'s shape (git-common-dir
+    `.coordinator-local/coordinator-sessions/<session>/`, not `state/`, so this stays session
+    bookkeeping rather than tracked repo content). None when no home is
+    resolvable or `session_id` is unsafe as a path segment."""
+    session_id = payload.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return None
+    safe_session = session_id.strip()
+    if "/" in safe_session or "\\" in safe_session or safe_session.startswith("."):
+        return None
+    repo_root = _repo_root(payload)
+    if repo_root is None:
+        return None
+    git_dir = _resolve_git_dir(os.path.join(repo_root, ".git"))
+    if not git_dir:
+        return None
+    return os.path.join(str(session_dir_for(Path(git_dir), safe_session)), filename)
+
+
+def _has_fired_this_session(payload: Mapping, filename: str) -> bool:
+    path = _fired_marker_path(payload, filename)
+    if not path:
+        return False
+    try:
+        return os.path.isfile(path)
+    except OSError:
+        return False
+
+
+def _mark_fired_this_session(payload: Mapping, filename: str) -> None:
+    path = _fired_marker_path(payload, filename)
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("1")
+    except OSError:
+        pass
+
 
 _PATTERN_GROUPS = (_HANDOFF_PATTERNS, _POSSESSIVE_PATTERNS)
 

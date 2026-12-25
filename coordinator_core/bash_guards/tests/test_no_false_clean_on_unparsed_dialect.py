@@ -116,7 +116,6 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "block_dev_repo_sentinel_removal": (
         lambda mod: f"Remove-Item {mod._TARGET_BASENAME}"
     ),
-    "block_illegal_filename": lambda mod: 'Remove-Item "bad:name.txt"',
     # 1 PiB `fsutil file createnew`: the bulk-write estimate exceeds any volume's free space.
     "guard_disk_fill": lambda mod: "fsutil file createnew altlive_probe.img 1125899906842624",
     "block_held_push": lambda mod: "git push origin HEAD",
@@ -136,9 +135,6 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     ),
     "guard_heavy_command_admission": lambda mod: "tsc --noEmit",
     "guard_deploy_dirty_tree": lambda mod: "firebase deploy",
-    "block_subagent_plan_body_bash_write": (
-        lambda mod: 'Add-Content -Path docs/plans/test.md -Value "x"'
-    ),
     "block_worktree_creation": (
         lambda mod: "git worktree add ../wt-1 feature-branch"
     ),
@@ -147,23 +143,12 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     ),
     "check_raw_pid_liveness": lambda mod: "Get-Process -Id 12345",
     "check_test_suite_invocation": lambda mod: "pytest tests/",
-    "guard_post_executor_verification": lambda mod: "pytest tests/",
-    "guard_grep_via_bash": lambda mod: "Select-String -Pattern foo -Path bar.py",
     "guard_inprocess_search": lambda mod: "Select-String -Pattern foo -Path bar.py",
-    "guard_multiprobe_banner": (
-        lambda mod: "Get-Process; Get-Service; Get-ChildItem C:\\"
-    ),
-    "guard_plumbing_and_loops": (
-        lambda mod: "Get-Content foo.log | Select-Object -First 20"
-    ),
     "bump_foreign_repo_write": (
         lambda mod: "cross-repo-memo send --to peer --summary x"
     ),
     "bump_outside_repo_write": (
         lambda mod: "New-Item -Path C:/scratch-outside/file.txt -ItemType File"
-    ),
-    "block_home_root_bash_write": (
-        lambda mod: "Out-File ~/home-root-dialect-probe.txt"
     ),
     "block_drive_root_new_dir_bash_write": (
         lambda mod: "New-Item -Path ~/drive-root-dialect-probe/a -ItemType Directory"
@@ -202,7 +187,6 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
             + os.path.join(os.path.expanduser("~"), ".claude").replace("\\", "/")
         )
     ),
-    "guard_host_subagent_bash_spawn_shapes": lambda mod: "rg TODO",
     # A PowerShell-native write cmdlet at a governed surface. This one was
     # a MISS until 2026-08-30: the guard declared PowerShell but carried
     # only POSIX write markers, so `Set-Content <gov>` bare-cleaned. The
@@ -229,13 +213,9 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "block_whole_filesystem_scan": lambda mod: "find / -name x",
     "block_perforce_submit": lambda mod: "p4.exe submit -d msg",
     "block_external_workspace_vcs_write": lambda mod: "git.exe commit -m msg",
-    "block_topic_branch": lambda mod: "git commit -m wip-nonstandard-name",
     "block_push_pr_non_owned_remote": lambda mod: "git.exe push https://github.com/x/r.git main",
     # Dev-install-only guard: the monkeypatch below supplies the sentinel and root.
     "guard_headless_claude_plugin_dir": lambda mod: "claude -p hi",
-    "guard_piped_pytest_exit": lambda mod: "python -m pytest x | tail -3",
-    # Moving "." moves the directory the payload cwd is inside: advisory.
-    "guard_move_from_inside_cwd": lambda mod: "Move-Item . ../elsewhere",
     "block_clone_shaped_cruft": lambda mod: "git clone . dialect-probe-copy",
     "block_symlink_escape_bash_write": lambda mod: "New-Item -ItemType SymbolicLink -Path x -Target /etc/hosts",
     "block_doctrine_guard_lowering": lambda mod: "doctrine-guard-break-glass",
@@ -326,11 +306,6 @@ _MONKEYPATCH_FOR: Dict[str, Callable[[Any, pytest.MonkeyPatch], Dict[str, Any]]]
     "guard_headless_claude_plugin_dir": lambda mod, mp: (
         mp.setattr(mod, "_is_dev_install", lambda: True),
         mp.setattr(mod, "_plugin_root", lambda: "C:/plugin-root"),
-        {},
-    )[-1],
-    "guard_host_subagent_bash_spawn_shapes": lambda mod, mp: (
-        mp.setattr(mod, "_repo_config", lambda cwd=None: "structural-test-config"),
-        mp.setattr(mod, "_policy_is_deny", lambda config: True),
         {},
     )[-1],
     # `governed_surfaces` is a REQUIRED positional this guard's caller
@@ -448,21 +423,6 @@ def _call_guard(
     if extra_kwargs:
         kwargs.update(extra_kwargs)
     return fn(**kwargs)
-
-
-@pytest.fixture(autouse=True)
-def _topic_branch_judges_a_non_scratch_repo(
-    request: pytest.FixtureRequest, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """block_topic_branch exempts a clone under a repo's own `scratch/`, so a run whose cwd is
-    such a clone gets a bare clean; pin the cwd to a repo the guard judges."""
-    callspec = getattr(request.node, "callspec", None)
-    if callspec is None or callspec.params.get("short_name") != "block_topic_branch":
-        return
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-    (tmp_path / ".git" / "config").write_text('[remote "origin"]\n\turl = x\n', encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture(autouse=True)

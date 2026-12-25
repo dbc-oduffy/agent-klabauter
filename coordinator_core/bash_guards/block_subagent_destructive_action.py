@@ -479,7 +479,7 @@ from coordinator_core._settings_home import (
     settings_home,
     settings_home_basename,
 )
-from coordinator_core.write_guards.block_subagent_plan_body_write import (
+from coordinator_core.write_guards._subagent_identity import (
     _resolve_subagent_identity,
 )
 
@@ -489,7 +489,7 @@ from coordinator_core.write_guards.block_subagent_plan_body_write import (
 # `a<name>-<16hex>` agent_id instead of the bash-canonical `<name>@session-<short>` form.
 # For NAMED-TEAMMATE dispatches that keys the wrong back-pointer dir, subagent_type
 # resolves empty, and this guard FAILS OPEN where legacy bash DENIES. This module imports
-# the ALREADY-CORRECT canonical resolver (write_guards.block_subagent_plan_body_write._resolve_subagent_identity)
+# the ALREADY-CORRECT canonical resolver (write_guards._subagent_identity._resolve_subagent_identity)
 # instead, per the same workaround that guard already uses -- see its own docstring.
 CLASS = "advisory"
 

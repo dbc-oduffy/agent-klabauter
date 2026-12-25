@@ -47,7 +47,8 @@ def test_the_c_rows_equal_the_python_rows_field_by_field_and_in_order():
 
 def test_the_c_rows_cover_exactly_the_reason_only_legs():
     reason_only = {leg for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.reason is not None}
-    reason_only -= {"claude_external_registry", "hook-launch-select"}  # each applies to every payload: no rule
+    # each applies to every payload of its registration: no rule, so the door always starts it
+    reason_only -= {"claude_external_registry", "guard-home-root-write", "hook-launch-select"}
     ruled = {row[0] for row in _c_rows()}
     assert {leg for leg in PRODUCTION_LEG_LEDGER if any(fnmatchcase(leg, rule) for rule in ruled)} == reason_only
     assert not [rule for rule in ruled if not any(fnmatchcase(leg, rule) for leg in reason_only)]
@@ -88,6 +89,8 @@ def _bash(command: str, tool: str = "Bash") -> dict:
 
 
 _STATELESS = [
+    ("guard-home-root-write", _call("Write", {"file_path": "/r/a.py"}), 1),
+    ("guard-home-root-write", _bash("ls -la"), 1),
     (_SPAWN, _bash("ls -la"), 0),
     (_SPAWN, _bash("git status"), 0),
     (_SPAWN, _bash("python3 x.py"), 1),

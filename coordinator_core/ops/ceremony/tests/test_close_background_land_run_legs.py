@@ -72,6 +72,10 @@ _SPINE = """## Tasks
 """
 
 
+# The job defers legs past its CPU budget; these tests ask what the legs do, on a box of any load.
+_NO_BUDGET = 600_000.0
+
+
 def _git(root: Path, *args: str) -> str:
     done = git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
@@ -157,7 +161,7 @@ def test_landed_run_closes_plan_sizing_and_baton_in_one_commit_with_peer_dirt_le
     _job(root, sha, legs, claimed_batons=[BATON])
     before = _git(root, "rev-parse", "HEAD")
 
-    outcomes = cb.run_background(_ctx(root, batons=[BATON]))
+    outcomes = cb.run_background(_ctx(root, batons=[BATON]), budget_ms=_NO_BUDGET)
 
     assert {leg: r.status for leg, r in outcomes.items() if r.status == "failed"} == {}, outcomes
     assert {"review-stamp", "sizing-ship", "plan-reconciliation", "close-commit"} <= {leg for leg, r in outcomes.items() if r.status == "ran"}
@@ -193,7 +197,7 @@ def test_peer_commit_landed_before_the_close_commit_stays_under_the_close_commit
         return real(*args, **kwargs)
 
     monkeypatch.setattr(commit_mod, "commit_paths", racing)
-    outcomes = cb.run_background(_ctx(root))
+    outcomes = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
 
     assert outcomes["close-commit"].status == "ran", outcomes["close-commit"]
     assert len(calls) == 2
@@ -217,7 +221,7 @@ def test_close_commit_gives_up_after_the_retry_bound_naming_the_dirty_paths(tmp_
 
     monkeypatch.setattr(commit_mod, "commit_paths", always_lost)
     head = _git(root, "rev-parse", "HEAD")
-    outcomes = cb.run_background(_ctx(root))
+    outcomes = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
 
     assert outcomes["close-commit"].status == "failed"
     assert PLAN in outcomes["close-commit"].detail
@@ -246,7 +250,7 @@ def test_close_commit_without_a_written_path_is_not_applicable(tmp_path):
     root = tmp_path / "repo"
     sha = _build(root)
     _job(root, sha, ("close-commit",))
-    assert cb.run_background(_ctx(root))["close-commit"].status == "not-applicable"
+    assert cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["close-commit"].status == "not-applicable"
 
 
 def test_close_commit_never_stages_a_gitignored_plan(tmp_path):
@@ -271,7 +275,7 @@ def test_review_stamp_refusal_is_the_legs_failed_detail(tmp_path, monkeypatch):
 
     monkeypatch.setattr(review_stamp, "mint", refuse)
     _job(root, sha, ("review-stamp", "close-commit"))
-    outcomes = cb.run_background(_ctx(root))
+    outcomes = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     assert outcomes["review-stamp"].status == "failed" and "no terminal commit found" in outcomes["review-stamp"].detail
     assert outcomes["close-commit"].status == "not-applicable"
     assert not _status(root)
@@ -282,7 +286,7 @@ def test_a_minted_stamp_queues_the_review_leg_for_post_close(tmp_path, monkeypat
     sha = _build(root)
     monkeypatch.setattr(review_stamp, "mint", _fake_mint)
     _job(root, sha, ("review-stamp",))
-    cb.run_background(_ctx(root))
+    cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     record = run_close._load(root, RUN)
     assert record["review_receipt"] == PLAN and record["legs"]["review"]["status"] == "queued"
 
@@ -300,7 +304,7 @@ def test_coded_stamp_closes_the_credited_row_against_the_terminal_commit(tmp_pat
     root = tmp_path / "repo"
     sha = _build(root, spine=True, goal=False)
     _job(root, sha, ("coded-stamp", "close-commit"))
-    outcomes = cb.run_background(_ctx(root))
+    outcomes = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     rows = _rows(root)
     assert outcomes["coded-stamp"].status == "ran" and "1 row(s) coded" in outcomes["coded-stamp"].detail
     assert rows["C1"]["disposition"] == "coded" and rows["C1"]["disposition_ref"] == sha
@@ -312,7 +316,7 @@ def test_coded_stamp_explicit_credited_rows_override_the_commit_trailer(tmp_path
     root = tmp_path / "repo"
     sha = _build(root, spine=True, goal=False)
     _job(root, sha, ("coded-stamp",), inputs={"credited_rows": ["C2"]})
-    cb.run_background(_ctx(root))
+    cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     rows = _rows(root)
     assert rows["C2"]["disposition"] == "coded" and rows["C1"]["disposition"] == "open"
     assert rows["C2"].get("disposition_detail", "").startswith("resolved as a no-op")
@@ -328,7 +332,7 @@ def test_coded_stamp_closes_a_row_the_runs_own_checkpoint_landed(tmp_path):
     _write(root, "notes.txt", "terminal\n")
     sha = _commit(root, "terminal", "notes.txt")
     _job(root, sha, ("coded-stamp",), inputs={"credited_rows": ["C2"]})
-    cb.run_background(_ctx(root))
+    cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     row = _rows(root)["C2"]
     assert row["disposition"] == "coded" and row["disposition_ref"] == cp
 
@@ -341,7 +345,7 @@ def test_coded_stamp_closes_a_row_an_earlier_fire_checkpointed_though_this_run_c
     _write(root, "notes.txt", "terminal\n")
     sha = _commit(root, "terminal", "notes.txt")
     _job(root, sha, ("coded-stamp",), inputs={"credited_rows": []})
-    cb.run_background(_ctx(root))
+    cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     row = _rows(root)["C2"]
     assert row["disposition"] == "coded" and row["disposition_ref"] == cp
 
@@ -354,7 +358,7 @@ def test_coded_stamp_codes_a_resumed_halts_landed_rows_at_the_halt_commit(tmp_pa
     _write(root, "notes.txt", "terminal\n")
     sha = _commit(root, "terminal", "notes.txt")
     _job(root, sha, ("coded-stamp",), inputs={"credited_rows": [], "resume_halt_sha": halt})
-    cb.run_background(_ctx(root))
+    cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)
     row = _rows(root)["C2"]
     assert row["disposition"] == "coded" and row["disposition_ref"] == halt
 
@@ -371,7 +375,7 @@ def test_coded_stamp_review_only_row_closes_at_the_newest_commit_touching_its_wr
                                                      "rows": [{"id": "C2", "paths": ["src/b.py"]},
                                                               {"id": "C1", "paths": ["never.py"]}]}},
     )
-    out = cb.run_background(_ctx(root))["coded-stamp"]
+    out = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["coded-stamp"]
     rows = _rows(root)
     assert rows["C2"]["disposition_ref"] == fix and rows["C1"]["disposition"] == "open", sha_c1
     assert "C1" in out.detail
@@ -593,7 +597,7 @@ def test_coded_stamp_credits_rows_any_of_the_accepted_records_shas_landed(tmp_pa
     root = tmp_path / "repo"
     terminal, b_sha, a_sha = _split_landing(root)
     _job(root, terminal, ("coded-stamp",), inputs={"landed_shas": [terminal, b_sha, a_sha]})
-    out = cb.run_background(_ctx(root))["coded-stamp"]
+    out = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["coded-stamp"]
     rows = _rows(root)
     assert "2 row(s) coded" in out.detail
     assert (rows["C1"]["disposition"], rows["C1"]["disposition_ref"]) == ("coded", a_sha)
@@ -604,7 +608,7 @@ def test_coded_stamp_leaves_open_a_row_no_accepted_sha_proves(tmp_path):
     root = tmp_path / "repo"
     terminal, b_sha, _a = _split_landing(root)
     _job(root, terminal, ("coded-stamp",), inputs={"landed_shas": [terminal, b_sha]})
-    out = cb.run_background(_ctx(root))["coded-stamp"]
+    out = cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["coded-stamp"]
     rows = _rows(root)
     assert "1 row(s) coded" in out.detail
     assert rows["C2"]["disposition"] == "coded" and rows["C1"]["disposition"] == "open"
@@ -614,7 +618,7 @@ def test_coded_stamp_without_landed_shas_still_codes_nothing_the_terminal_does_n
     root = tmp_path / "repo"
     terminal, _b, _a = _split_landing(root)
     _job(root, terminal, ("coded-stamp",))
-    assert "0 row(s) coded" in cb.run_background(_ctx(root))["coded-stamp"].detail
+    assert "0 row(s) coded" in cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["coded-stamp"].detail
 
 
 def test_flip_does_not_count_an_incomplete_row_an_accepted_em_discharge_closes(tmp_path):

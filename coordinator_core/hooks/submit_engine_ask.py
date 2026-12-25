@@ -2811,7 +2811,10 @@ def _spent_after_ensure(root: Path, run_id: str) -> bool:
     from coordinator_core.ops.dispatch_emit import run_token
 
     try:
-        return not run_token.is_live(root, run_id) and run_token.escrowed(root, run_id) is None
+        return (
+            not run_token.is_live(root, run_id) and run_token.escrowed(root, run_id) is None
+            and not run_token.escrow_unknown(root, run_id)
+        )
     except (OSError, ValueError):
         return False
 
@@ -4621,7 +4624,7 @@ def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Opti
     The stored script is composed with its own repo-relative path (`script_rel`, the record dir's
     resume script) as `script_path`, and its commit leg presents that path to `run_token.admits` and
     `land_run`, so the token binds to it. A mint that cannot bind returns `{}`: the run hands its
-    commit back, as before."""
+    commit back, as before. `{"unreadable": <why>}` when the token record stalls: the caller starts nothing."""
     from coordinator_core.ops.dispatch_emit import run_token
 
     state, token = _write_leg(
@@ -4632,6 +4635,8 @@ def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Opti
     if state == "detached":
         return {"detached": ["run_token.mint"]}
     if state == "raised":
+        if isinstance(token, run_token.TokenUnreadable):
+            return {"unreadable": str(token)}
         if isinstance(token, (OSError, ValueError)):
             return {}
         raise token
@@ -5119,7 +5124,15 @@ def _resume_route(
             on_disk = False
         if on_disk is True and refusal is None:
             try:
-                absent = _bounded_call(("script-prompts", str(script)), lambda: _script_names_missing_prompt(script, rd, halted_id))
+                def needs_rebuild():
+                    from coordinator_core.ops.dispatch_emit import halt_resume_build
+
+                    reusable = halt_resume_build.stored_script_reusable(root, rd, stored)
+                    if reusable is None:
+                        return _script_names_missing_prompt(script, rd, halted_id)
+                    return not reusable
+
+                absent = _bounded_call(("script-prompts", str(script)), needs_rebuild)
             except OSError:
                 absent = True
             if absent is not False:  # a missing prompt or a stalled check: recompose, never launch
@@ -5130,6 +5143,8 @@ def _resume_route(
             if refusal is not None:
                 return _refuse(refusal), None
             fire = _resume_fire_args(root, halted_id, sizing_rel, session_id, script_rel)
+            if fire.get("unreadable"):
+                return _refuse(f"Run {halted_id} was not started: {fire['unreadable']}"), None
             if fire.get("detached"):
                 return deny(
                     "PreToolUse",
@@ -5177,6 +5192,8 @@ def _resume_route(
     composed_rel = _launched_resume_script(root, script, halted_id)
     if composed_rel is not None:
         fire = _resume_fire_args(root, halted_id, sizing_rel, session_id, composed_rel)
+        if fire.get("unreadable"):
+            return _refuse(f"Run {halted_id} was not started: {fire['unreadable']}"), None
         if fire.get("fire_args"):
             _record_refire(rd, root / composed_rel, "stored", None, payload.get("tool_use_id"))
             _mint_resume_parent(root, halted_id)

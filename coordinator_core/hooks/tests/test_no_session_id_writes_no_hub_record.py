@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 
 import pytest
@@ -15,7 +14,6 @@ from coordinator_core.hooks import nudge_unrouted_sizing as unrouted
 from coordinator_core.session import xs_lane_budget as xlb
 from coordinator_core.session.tests.test_xs_lane_budget import _make_repo
 from coordinator_core.session_hub_path import hub_for_common
-from coordinator_core.write_guards import guard_concrete_path_citations as concrete
 
 _ABSENT = object()
 _NO_ID = [_ABSENT, "", "   ", "!!!"]
@@ -39,8 +37,6 @@ def repo(tmp_path, monkeypatch):
     for mod in (em_code, leaf):
         monkeypatch.setattr(mod, "_is_bootstrap_or_out_of_repo", lambda path: False)
         monkeypatch.setattr(mod, "_is_scratch_or_tmp", lambda path: False)
-    monkeypatch.setattr(leaf, "_outside_session_repo", lambda payload, path: False)
-    monkeypatch.setattr(leaf, "_budget_exempt", lambda path, payload=None: False)
     return root
 
 
@@ -70,18 +66,9 @@ def _calls(root, sid) -> dict:
     return {
         "prose_edit": lambda: em_code.op(_edit(root, sid, "a.md", "a", "b")),
         "code_edit": lambda: em_code.op(_edit(root, sid, "a.py", "x = 1", "x = 2\ny = 3")),
-        "code_handler": lambda: asyncio.run(em_code._handler(_payload(root, sid, file_path=str(root / "a.py")))),
         "harness_stop": lambda: harness.op(_payload(root, sid, last_assistant_message=_TELL)),
         "unrouted_stop": lambda: unrouted.op(_payload(root, sid, last_assistant_message=_TELL)),
         "report_altitude": lambda: em_report_altitude.op(_payload(root, sid, last_assistant_message="word " * 300)),
-        "concrete_path": lambda: concrete.check(
-            _payload(
-                root,
-                sid,
-                tool_name="Write",
-                tool_input={"file_path": str(root / "scratch" / "n.txt"), "content": "repo at " + "X:" + r"\some-checkout" + "\n"},
-            )
-        ),
     }
 
 
@@ -98,23 +85,19 @@ def test_no_session_id_leaves_the_hub_unchanged(repo, sid) -> None:
 @pytest.mark.parametrize("sid", _NO_ID, ids=_NO_ID_NAMES)
 def test_advisories_still_reach_a_call_with_no_session_id(repo, sid) -> None:
     calls = _calls(repo, sid)
-    assert calls["code_handler"]()["hookSpecificOutput"]["additionalContext"]
     assert "may repeat" in calls["harness_stop"]()["message"]
     assert calls["report_altitude"]() is not None
-    assert calls["concrete_path"]() is not None
-    assert calls["concrete_path"]() is not None
 
 
 def test_a_real_session_id_still_writes_its_records(repo) -> None:
     calls = _calls(repo, "sess-real")
-    for name in ("prose_edit", "harness_stop", "report_altitude", "concrete_path"):
+    for name in ("code_edit", "harness_stop", "report_altitude"):
         calls[name]()
     written = _listing(repo)
     names = {os.path.basename(p) for p in written}
-    assert "xs-lane.json" in names
+    assert "code-edits.json" in names
     assert "harness-directive-nudge.fired" in names
     assert "em-report-altitude-tally.json" in names
-    assert concrete._SESSION_SENTINEL_NAME in names
 
 
 def test_tally_override_without_a_session_id_uses_a_fixed_directory(tmp_path, monkeypatch) -> None:
@@ -124,13 +107,12 @@ def test_tally_override_without_a_session_id_uses_a_fixed_directory(tmp_path, mo
 
 
 @pytest.mark.parametrize("sid", ["", "   "])
-def test_lane_writers_refuse_a_blank_id_without_raising(repo, sid) -> None:
+def test_lane_writers_write_nothing_for_a_blank_id(repo, sid) -> None:
     hub_for_common(repo / ".git").mkdir(parents=True, exist_ok=True)
     before = _listing(repo)
     assert xlb.open_xs_lane(repo, sid, "a" * 40) is False
-    assert xlb.open_residue_window(repo, sid, "a" * 40) is False
-    assert xlb.increment_prose_streak(repo, sid) == 0
-    assert xlb.increment_code_streak(repo, sid) == 0
+    with pytest.raises(RuntimeError, match="no session id"):
+        xlb.count_code_edit(repo, sid, None)
     assert xlb.read_lane(repo, sid) is None
     assert _listing(repo) == before
 

@@ -102,43 +102,8 @@ Two entrypoints:
 
 Spec backlink: pln-deny-unenumerated-agent-types-e56d1b § C1 / AC1-AC4 / AC10
 
-COMPOSITION WITH `enforce_agent_model_pin` (2026-08-11). Once this module's
-own enumeration verdict comes back clean (roster resolved AND `subagent_type`
-enumerated), `check()` delegates to `coordinator_core.hooks.
-enforce_agent_model_pin.check(payload)` and relays its return value verbatim.
-Order matters: an unenumerated type must still deny with THIS module's
-enumeration reason, never the pin module's reason -- the delegation only
-happens on the enumerated-pass leg, never on a deny leg. This module's own
-`COORDINATOR-OVERRIDE-UNENUMERATED-AGENT-TYPE:` marker short-circuits BEFORE
-the pin leg is ever reached (one hatch, one meaning) -- it already returns
-`None` earlier in `check()`, before the roster lookup that gates the
-delegation. WHY compose into this seam rather than register a second one:
-registration is DoE-side (`coordinator/hooks/hooks.json`), and reusing the
-one already-registered `PreToolUse(Agent)` entry lands the pin guard live
-with no cross-repo registration ask. The import is function-local inside
-`check()` -- `enforce_agent_model_pin` imports `resolve_model_pins` from
-this module, so a module-level import here would be circular.
-
-COMPOSITION WITH `block_ungranted_opus_subagent` (2026-09-18). A THIRD leg,
-chained after `enforce_agent_model_pin`, on the identical enumerated-pass
-condition: a pin-fidelity DENY from `enforce_agent_model_pin` short-circuits
-and returns immediately (that violation is reported, the Opus-tier gate
-never runs on top of it -- one deny per fire, and the pin violation is
-already the more specific fact); otherwise
-`block_ungranted_opus_subagent.check(payload)` runs and, if IT denies, that
-result wins over whatever `enforce_agent_model_pin` returned (including a
-non-blocking advisory-allow for a downward override -- a genuine Opus/Fable
-gate deny always outranks an advisory). If neither leg denies, the pin
-module's own result (`None` or an advisory-allow) is returned unchanged.
-Same "why compose here" reasoning as the pin leg: no new `PreToolUse(Agent)`
-registration needed, DoE-side wiring is untouched. See that module's own
-docstring for the Opus/Fable persona-or-grant rule it enforces.
-
-COMPOSITION WITH `hand_dispatch_deny`. `check()` runs
-`hooks.hand_dispatch_deny.hand_dispatch_deny` before the roster leg: a deny is
-returned at once (no roster read), a warn-level advisory is merged onto the
-later legs' result. The leg lives here because this is the one PreToolUse(Agent) engine leg DoE
-already runs; no new registration is needed.
+Sizing-scout dispatch is checked before the roster. An enumerated type
+continues to the Opus grant check.
 """
 
 from __future__ import annotations
@@ -1329,11 +1294,9 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     subagent_type = resolve_subagent_type(tool_input)
 
-    # A top-level sizing-scout or planner (plan-author, roadmap-planner) dispatch is hand-rolled;
-    # carried by this leg because it is the engine call DoE's PreToolUse(Agent) fan-in already makes.
-    from coordinator_core.hooks.hand_dispatch_deny import hand_dispatch_deny
+    from coordinator_core.hooks.sizing_scout_deny import sizing_scout_deny
 
-    scout = hand_dispatch_deny(payload, subagent_type)
+    scout = sizing_scout_deny(payload, subagent_type)
     if scout is None:
         return _gate_legs(payload, tool_input, subagent_type)
     if scout.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
@@ -1359,7 +1322,7 @@ def _with_context(result: Optional[Dict[str, Any]], carried: Dict[str, Any]) -> 
 def _gate_legs(
     payload: Dict[str, Any], tool_input: Dict[str, Any], subagent_type: str
 ) -> Optional[Dict[str, Any]]:
-    """Override marker, roster, model-pin and opus legs."""
+    """Override marker, roster and Opus grant."""
     prompt = tool_input.get("prompt")
     prompt_text = prompt if isinstance(prompt, str) else ""
     if prompt_text and _has_override_marker(prompt_text):
@@ -1372,22 +1335,10 @@ def _gate_legs(
         )
 
     if subagent_type in roster:
-        from coordinator_core.hooks.enforce_agent_model_pin import (
-            check as _enforce_model_pin_check,
-        )
-        from coordinator_core.hooks.block_ungranted_opus_subagent import (
-            check as _enforce_opus_gate_check,
-        )
+        from coordinator_core.hooks.block_ungranted_opus_subagent import check as check_opus
 
-        pin_result = _enforce_model_pin_check(payload)
-        if pin_result and pin_result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
-            return pin_result
+        return check_opus(payload)
 
-        opus_result = _enforce_opus_gate_check(payload)
-        if opus_result:
-            return opus_result
-
-        return pin_result
 
     return apply_guard_level(
         GUARD_NAME,
@@ -1410,9 +1361,7 @@ def _handler(params: dict, repo_root=None) -> dict:
     (module docstring, "FAIL CLOSED") is preserved verbatim — this wrapper
     adds no additional try/except around the call, since `check()` never
     raises by its own documented contract (every roster-load failure and
-    every downstream `enforce_agent_model_pin`/`block_ungranted_opus_
-    subagent` composition already resolves to a returned envelope or
-    `None`, not an exception).
+    the Opus grant check return an envelope or None).
     """
     params = payload_of(params)
     result = check(params)

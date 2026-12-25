@@ -190,6 +190,73 @@ int door_env_value_is_falsy(const char *value) {
 }
 
 
+static const char *door_line_value(const char **cursor, const char *key, size_t *len) {
+    size_t key_len = strlen(key);
+    while (**cursor) {
+        const char *line = *cursor;
+        size_t n = strcspn(line, "\r\n");
+        *cursor = line + n;
+        *cursor += strspn(*cursor, "\r\n");
+        if (n > key_len && strncmp(line, key, key_len) == 0) {
+            *len = n - key_len;
+            return line + key_len;
+        }
+    }
+    return NULL;
+}
+
+static int door_argv0_is(const char *argv0, const char *name) {
+    const char *own = argv0;
+    for (const char *c = argv0; *c; c++) if (*c == '/' || *c == '\\') own = c + 1;
+    size_t len = strlen(name);
+    if (strncmp(own, name, len) != 0) return 0;
+    const char *rest = own + len;
+    return !*rest || strcmp(rest, ".exe") == 0 || strcmp(rest, ".EXE") == 0;
+}
+
+int door_native_takes(const char *name, int argc, const char *const *argv, const char *routes, char digest[65]) {
+    if (!name || !routes || !argv || argc < 1 || !argv[0]) return 0;
+    int command = strcmp(name, "coordinator-invoke") != 0;
+    if (command ? !door_argv0_is(argv[0], name) : argc < 2 || !argv[1]) return 0;
+    int params = 0;
+    for (int i = 2; !command && i < argc; i++) {
+        const char *arg = argv[i];
+        if (!arg) return 0;
+        if (strcmp(arg, "--bare") == 0) continue;
+        if (strcmp(arg, "--repo") == 0 || strcmp(arg, DOOR_PARAMS_FILE_FLAG) == 0) {
+            if (++i >= argc) return 0;
+        } else if (arg[0] == '-' || params++) {
+            return 0;
+        }
+    }
+    size_t len = 0;
+    const char *cursor = routes;
+    const char *value = door_line_value(&cursor, "sha256 ", &len);
+    if (!value || len != 64 || strspn(value, "0123456789abcdef") != 64) return 0;
+    memcpy(digest, value, 64);
+    digest[64] = '\0';
+    cursor = routes;
+    const char *wanted = command ? name : argv[1];
+    while ((value = door_line_value(&cursor, command ? "command " : "route ", &len)) != NULL) {
+        if (strlen(wanted) == len && memcmp(wanted, value, len) == 0) return 1;
+    }
+    return 0;
+}
+
+int door_native_answers_hook(const char *op, const char *payload, size_t plen) {
+    return op && payload && strcmp(op, DOOR_NATIVE_HOOK_OP) == 0 && door_hook_call_reverdicts_cold(op, payload, plen);
+}
+
+static int door_holds(const char *text, size_t len, const char *word) {
+    size_t n = strlen(word);
+    for (size_t i = 0; i + n <= len; i++) if (memcmp(text + i, word, n) == 0) return 1;
+    return 0;
+}
+
+int door_native_hook_judged(const char *answer, size_t len) {
+    return !door_holds(answer, len, "Not checked:") || door_holds(answer, len, "\"permissionDecision\": \"deny\"");
+}
+
 int buf_init(buf_t *b, size_t initial_cap) {
     b->data = (char *)malloc(initial_cap);
     if (!b->data) return 0;
@@ -3677,6 +3744,7 @@ static int dg_pytest_deny(char **tok, size_t n, int mode, int depth) {
 
 #define PR_POINTER_BYTES 1500
 #define PR_REGISTRY_BYTES (1u << 20)
+#define PR_MOUNTS_BYTES (16u << 20)
 
 #ifdef _WIN32
 __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *path);
@@ -5299,11 +5367,18 @@ static char *pr_mount_word(char **at) {
 
 /* `_mounts`. */
 static void pr_read_mounts(pr_ctx_t *x) {
-    FILE *h = fopen("/proc/self/mountinfo", "rb");
-    char *text = h ? pr_alloc(x, PR_REGISTRY_BYTES) : NULL;
-    size_t got = text ? fread(text, 1, PR_REGISTRY_BYTES, h) : 0, rows = 0;
+    FILE *h = dc_open_read("/proc/self/mountinfo");
+    size_t cap = PR_REGISTRY_BYTES, got = 0, rows = 0;
+    char *text = h ? pr_alloc(x, cap) : NULL;
+    /* trap: each folder link met on a Windows share is a mount of its own; 5000 of them, 2.8 MB, were seen on one box. */
+    while (text && (got += fread(text + got, 1, cap - got, h)) == cap) {
+        char *more = cap < PR_MOUNTS_BYTES ? pr_alloc(x, cap * 2) : NULL;
+        if (more) memcpy(more, text, got);
+        text = more;
+        cap *= 2;
+    }
     if (h) fclose(h);
-    if (!text || got == PR_REGISTRY_BYTES) return;
+    if (!text) return;
     text[got] = '\0';
     for (const char *p = text; *p; p++) rows += *p == '\n';
     x->mounts = (pr_mount_t *)(void *)pr_alloc(x, (rows + 1) * sizeof *x->mounts);
@@ -7667,13 +7742,16 @@ static int wa_row_could_apply(const door_leg_rule_t *row, const wa_payload_t *p,
 /* RETIRED_HOOK_OPS and RETIRED_LEGS of production_leg_ledger.py as `|` lists. Trap: this file
  * publishes byte for byte, so a name holding a private repo name is written as a `*` glob. */
 static const char door_retired_hook_ops[] =
-    "hooks.em_submit_injection|hooks.guard_doctrine_surface_bash_write|"
-    "hooks.guard_em_prefire_survey|hooks.guard_kira_verdict_routed|"
-    "hooks.guard_review_integrator_sidecar_intake|hooks.nudge_em_code_dispatch|"
-    "hooks.nudge_em_turn_budget|hooks.nudge_harness_directive_dispatch|"
-    "hooks.nudge_improvement_queue_write|hooks.nudge_unrouted_sizing|"
-    "hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|hooks.session_heartbeat|"
-    "hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
+    "hooks.check_claude_md_size|hooks.em_submit_injection|hooks.flag_em_poll_in_flight|"
+    "hooks.guard_doctrine_changelog_prose|hooks.guard_doctrine_surface_bash_write|"
+    "hooks.guard_doctrine_surface_ratio|hooks.guard_em_prefire_survey|"
+    "hooks.guard_host_subagent_bash_ban|hooks.guard_host_subagent_bash_spawn_shapes|"
+    "hooks.guard_kira_verdict_routed|hooks.guard_manufactured_blocker|"
+    "hooks.guard_python_syntax_on_write|hooks.guard_review_integrator_sidecar_intake|"
+    "hooks.guard_terminal_review|hooks.nudge_em_code_dispatch|hooks.nudge_em_turn_budget|"
+    "hooks.nudge_harness_directive_dispatch|hooks.nudge_improvement_queue_write|"
+    "hooks.nudge_unrouted_sizing|hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|"
+    "hooks.session_heartbeat|hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
 static const char door_retired_beside_submit[] = "hooks.em_submit_injection";
 static const char door_retired_legs[] = "em-presubmit-advisory|guard-corpus-first";
 

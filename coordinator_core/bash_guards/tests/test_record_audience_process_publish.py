@@ -11,10 +11,7 @@ from coordinator_core.bash_guards import (
     guard_deploy_dirty_tree as deploy,
     guard_headless_claude_plugin_dir as headless,
     guard_heavy_command_admission as admission,
-    guard_piped_pytest_exit as piped,
-    guard_post_executor_verification as post_exec,
     guard_subagent_heavy_ue_launch as ue_launch,
-    guard_trailing_background_ampersand as ampersand,
 )
 from coordinator_core.guard_messages.alternative_record import (
     AlternativeRecord,
@@ -51,8 +48,6 @@ def test_editor_kill_offers_the_pid_form_and_still_allows_a_pid_kill() -> None:
     assert "Kill by the PID of your own launch" in _em(record)
     assert any("taskkill /PID <pid>" in getattr(m, "template", "") for m in record.members)
     assert kill.check(_bash("taskkill /F /PID 4242")) is None
-
-
 
 
 def test_perforce_submit_carries_a_route_that_survives_the_subagent_render(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,27 +103,6 @@ def test_headless_launch_rewrite_and_unresolved_root_advisory_are_records(monkey
     assert advisory.verdict_kind == "advisory" and "claude-author" in _em(advisory)
 
 
-def test_piped_pytest_names_both_dialect_fixes_and_stays_quiet_with_pipefail() -> None:
-    record = piped.check_piped_pytest_exit("pytest tests | tail -5")
-    _no_override(record)
-    text = _em(record)
-    assert "pipefail" in text and "$LASTEXITCODE" in text
-    assert piped.check_piped_pytest_exit("set -o pipefail; pytest tests | tail -5") is None
-
-
-def test_trailing_ampersand_offers_run_in_background_and_honours_the_skip() -> None:
-    record = ampersand.check_trailing_background_ampersand("sleep 1 &")
-    _no_override(record)
-    assert "run_in_background: true" in _em(record)
-    assert ampersand.check_trailing_background_ampersand("sleep 1") is None
-    assert (
-        ampersand.check_trailing_background_ampersand(
-            "sleep 1 &", payload={"env": {ampersand.OVERRIDE_ENV: "1"}}
-        )
-        is None
-    )
-
-
 def test_subagent_ue_launch_routes_to_the_slot_and_leaves_the_main_loop_alone() -> None:
     record = ue_launch.check(_bash("RunUAT.bat BuildCookRun", agent_id="a1"))
     _no_override(record)
@@ -148,30 +122,7 @@ def test_heavy_admission_denies_are_records_with_an_offer_or_route(monkeypatch: 
     assert admission._deny_reason(record) == text
 
 
-def test_post_executor_deny_is_a_record_and_the_write_hook_still_gets_an_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
-    record = post_exec._deny_record("sentinel.txt")
-    _no_override(record)
-    text = _em(record)
-    assert "coordinator:test-runner" in text and "benchmarks.measure" in text
-    assert "sentinel.txt" in text
-
-    from coordinator_core.hooks import dispatch_escape as nd
-
-    monkeypatch.setattr(post_exec, "_gate", lambda payload, subject: ("s", "/r", "deny"))
-    monkeypatch.setattr(post_exec, "written_text_verifies", lambda payload, subject, root: True)
-    monkeypatch.setattr(nd, "_take_escape", lambda *a, **k: False)
-    envelope = post_exec.after_executor_deny({"session_id": "s"}, "scratch/x.py")
-    # Not a deny_registry entry: the Write/Edit half advises only (eb064799e8).
-    assert isinstance(envelope, dict) and envelope["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert "Advisory" in envelope["hookSpecificOutput"]["additionalContext"]
-    assert envelope["guardLevel"] == "log"
-    monkeypatch.setattr(post_exec, "written_text_verifies", lambda payload, subject, root: False)
-    assert post_exec.after_executor_deny({"session_id": "s"}, "scratch/x.py") is None
-
-
-def test_em_render_is_the_legacy_text_and_rewrites_keep_the_allow_decision() -> None:
-    record = ampersand.check_trailing_background_ampersand("sleep 1 &")
-    assert _em(record).endswith("Use `run_in_background: true` instead.")
+def test_publish_rewrites_keep_the_allow_decision() -> None:
     rewrite = publish.check_background_publish(
         {"tool_name": "Bash", "tool_input": {"command": "python percolate-round.py --dest x"}}
     )

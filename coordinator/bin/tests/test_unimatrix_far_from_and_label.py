@@ -179,6 +179,9 @@ def roster_env(tmp_path, monkeypatch):
     monkeypatch.setattr(roster, "spawn", lambda cmd: P())
     monkeypatch.setattr(roster, "proc_start", lambda pid, platform=None: "1")
     monkeypatch.setattr(roster.time, "sleep", lambda s: None)
+    # The pids here are made up, and one can belong to a real process of this box.
+    monkeypatch.setattr(roster, "tree_kill_many", lambda pids: None)
+    monkeypatch.setattr(roster, "_signal_pid", lambda pid, sig: None)
     liveness = roster._liveness()
     monkeypatch.setattr(liveness, "pid_alive", lambda pid: roster.pid_alive(pid))
     monkeypatch.setattr(liveness, "supervisor_live", lambda rec: True)
@@ -324,3 +327,17 @@ def test_sync_scans_the_sessions_dir_once_per_pass_and_a_new_mirror_counts_as_a_
         bridges[s] = Live(500 + i)
     roster.sync(bridges, rows, cfg, lambda m: None)
     assert len(scans) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+@pytest.mark.parametrize("group", [0, 1])
+def test_a_pid_of_the_kernels_group_is_never_signalled(monkeypatch, group):
+    roster = load("roster")
+    sent = []
+    monkeypatch.setattr(roster.os, "getpgid", lambda pid: group)
+    monkeypatch.setattr(roster.os, "getpgrp", lambda: 4242)
+    monkeypatch.setattr(roster.os, "killpg", lambda pgid, sig: sent.append((pgid, sig)))
+    monkeypatch.setattr(roster.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(roster.time, "sleep", lambda s: None)
+    roster.tree_kill_many([500])
+    assert sent == []

@@ -54,7 +54,14 @@
     X(AGY_BRAIN_DIR) \
     X(ANTIGRAVITY_APP_DATA_DIR) \
     X(GROK_HOME) \
-    X(CODEX_HOME)
+    X(CODEX_HOME) \
+    X(VIBE_SESSION_ID) \
+    X(GIT_AUTHOR_NAME) \
+    X(GIT_AUTHOR_EMAIL) \
+    X(GIT_AUTHOR_DATE) \
+    X(GIT_COMMITTER_NAME) \
+    X(GIT_COMMITTER_EMAIL) \
+    X(GIT_COMMITTER_DATE)
 
 /* Name PREFIXES forwarded from the caller's whole environment: every
  * variable whose name starts with one of these, non-empty, rides `_env`

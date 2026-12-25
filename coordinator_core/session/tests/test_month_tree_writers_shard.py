@@ -83,7 +83,6 @@ _PINS: dict[str, tuple[int, str]] = {
     "coordinator_core/ops/fleet/prune_emitted.py::rel": (1, _GENERATED),
     "coordinator_core/workstream_complete/close_residue.py::baton_deployment_state": (1, _BOTH_FORMS),
     "coordinator_core/workstream_complete/directives_commit_tail.py::active_handoff_relpath": (1, _BOTH_FORMS),
-    "coordinator_core/bash_guards/_alternative_liveness.py::_trigger_validate_frontmatter_schema_advisory": (1, _PROBE),
     "coordinator/bin/workday-start-inbox-blitz-assemble.py::taken": (1, _BOTH_FORMS),
     "scripts/measure_submit_path_cpu.py::put_sizing": (1, _PROBE),
     "scripts/migrate_root_sizings_to_shard.py::<module>": (1, "REDIRECTS.md path"),

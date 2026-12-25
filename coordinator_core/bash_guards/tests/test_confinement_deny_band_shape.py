@@ -96,7 +96,6 @@ from coordinator_core.bash_guards.tests.guard_message_corpus import (
     _CWD_OVERRIDE_KEY,
     CONFINEMENT_ROWS,
     _held_push_setup,
-    _post_executor_setup,
     CorpusRow,
 )
 
@@ -251,34 +250,12 @@ _EXTRA_FIRING_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "block-topic-branch",
-        "block-topic-branch-fire",
-        "git checkout -b topic/shape-probe",
-        # A topic-branch create emits nothing since 900eac166a; the guard is
-        # off deny_registry (DR-475, 307ea22403; advisory by b17ec35251).
-        False,
-        GuardBand.CONFINEMENT_DENY,
-        False,
-    ),
-    CorpusRow(
         "block-stash-destruction",
         "block-stash-destruction-fire",
         "git stash drop",
         True,
         GuardBand.CONFINEMENT_DENY,
         False,
-    ),
-    # EM-only guard: a subagent render is silent by design, so its firing row
-    # cannot sit in CONFINEMENT_ROWS (the register lint's B8 leg forces the
-    # subagent audience over every row there).
-    CorpusRow(
-        "guard-post-executor-verification",
-        "guard-post-executor-verification-fire",
-        "python -m pytest",
-        True,
-        GuardBand.CONFINEMENT_DENY,
-        False,
-        setup=lambda scratch_dir, mp: _post_executor_setup(scratch_dir, runs_so_far=1),
     ),
     CorpusRow(
         "block-doctrine-guard-lowering",
@@ -456,12 +433,7 @@ def test_every_live_confinement_deny_guard_has_a_firing_row_in_corpus():
     chain = _dummy_chain()
     confinement_names = {e.name for e in chain if e.band is GuardBand.CONFINEMENT_DENY}
     firing_names = {row.guard for row in ALL_ROWS if row.expected_speaker}
-    from coordinator_core import deny_registry
-
-    # block-topic-branch: advisory-only, off deny_registry, its topic-branch
-    # row emits nothing (900eac166a); it keeps a row below pinned to None.
-    assert deny_registry.guard_deny_class("block-topic-branch") is None
-    missing = confinement_names - firing_names - {"block-topic-branch"}
+    missing = confinement_names - firing_names
     assert not missing, (
         "CONFINEMENT_DENY guards registered in the live chain with no "
         "firing row in this file's corpus -- their non-None branch was "
@@ -584,30 +556,6 @@ def test_extra_firing_rows_actually_fire():
                     "guard's non-None branch has stopped firing"
                     % (row.row_id, row.guard, cmd)
                 )
-
-
-def test_topic_branch_create_row_stays_silent(tmp_path):
-    """The silent side of the `block-topic-branch` re-pin: a topic-branch
-    create returns None (900eac166a), so the row above cannot be a speaker."""
-    cmd = "git checkout -b topic/shape-probe"
-    session_id = "confinement-deny-band-shape-topic-%s" % uuid.uuid4().hex
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("CLAUDE_CODE_SESSION_ID", session_id)
-        chain = dispatch._build_guard_chain(
-            cmd=cmd,
-            session_id=session_id,
-            cwd=str(tmp_path),
-            payload={
-                "tool_name": "Bash",
-                "tool_input": {"command": cmd},
-                "session_id": session_id,
-                "cwd": str(tmp_path),
-            },
-            policy_file=None,
-            host_is_windows=False,
-        )
-        entry = next(e for e in chain if e.name == "block-topic-branch")
-        assert entry.fn() is None
 
 
 def test_gate_catches_a_synthetic_confinement_deny_violation():

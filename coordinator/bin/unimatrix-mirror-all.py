@@ -651,7 +651,7 @@ def ensure_router(say, wait: float = 3.0) -> bool:
     A nonblocking process lock held across probe, spawn and bind keeps two supervisors (one per far
     alias) from both spawning. Returns True when this call spawned one.
     """
-    if os.environ.get("UNIMATRIX_ROUTER_SUPERVISION") == "off":
+    if os.environ.get("UNIMATRIX_ROUTER_SUPERVISION") == "off" or _roster()._core_module("paths").native_router():
         return False
     router = _router_module()
     transport = router._transport()

@@ -208,7 +208,6 @@ def test_stop_composed_and_script_only_legs_have_no_row():
     assert not [op for op in stop if op.startswith("hooks.plugin_leg_")]
     rowed = {op for row in ed.EVENT_TABLE for op in row.ops}
     assert not rowed & {
-        "hooks.guard_manufactured_blocker",
         "hooks.claude_external_registry",
         "hooks.sessionstart_async_dispatch",
         "hooks.session_start_codex_windowsapps_heal",

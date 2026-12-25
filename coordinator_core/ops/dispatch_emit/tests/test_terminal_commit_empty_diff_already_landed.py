@@ -6,7 +6,9 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (
+    RUN,
     _REVIEWED,
     _SID,
     _git,
@@ -58,7 +60,7 @@ def test_empty_diff_with_an_unmet_ledger_is_not_closed(repo):
 
 def test_non_empty_diff_with_zero_verdicts_lands_with_a_review_floor_note(repo):
     _land_a_py(repo)
-    _put(repo, "a.py", "changed\n")
+    journaled_write(repo, RUN, "a.py", "changed\n")
     head = _git(repo, "rev-parse", "HEAD").strip()
     out = _call(repo, inline_review=EMPTY_WAVE)
     assert out["committed"] is True and out.get("already_landed") is None, out

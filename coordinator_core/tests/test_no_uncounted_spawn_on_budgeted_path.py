@@ -897,6 +897,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/group_em_box_federation.py",
         ("_groupem_box_register",),
     ),
+    "groupem.box_retire": (
+        "coordinator_core/ops/group_em_box_federation.py",
+        ("_groupem_box_retire",),
+    ),
     "groupem.box_place": (
         "coordinator_core/ops/group_em_box_federation.py",
         ("_groupem_box_place",),
@@ -1962,10 +1966,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/rewrite_sendmessage_peer_name.py",
         ("_handler",),
     ),
-    "hooks.check_claude_md_size": (
-        "coordinator_core/hooks/check_claude_md_size.py",
-        ("_handler",),
-    ),
     "hooks.derive_global_doctrine_live_copy": (
         "coordinator_core/hooks/derive_global_doctrine_live_copy.py",
         ("_handler",),
@@ -1976,10 +1976,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "hooks.enforce_agent_dispatch_mode": (
         "coordinator_core/hooks/enforce_agent_dispatch_mode.py",
-        ("_handler",),
-    ),
-    "hooks.flag_em_poll_in_flight": (
-        "coordinator_core/hooks/flag_em_poll_in_flight.py",
         ("_handler",),
     ),
     "hooks.submit_engine_ask": (
@@ -2018,32 +2014,12 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/guard_config_change_hookstack_selfdefence.py",
         ("_handler",),
     ),
-    "hooks.guard_doctrine_changelog_prose": (
-        "coordinator_core/hooks/guard_doctrine_changelog_prose.py",
-        ("_handler",),
-    ),
-    "hooks.guard_doctrine_surface_ratio": (
-        "coordinator_core/hooks/guard_doctrine_surface_ratio.py",
-        ("_handler",),
-    ),
     "hooks.guard_handoff_summary_cap_on_write": (
         "coordinator_core/hooks/guard_handoff_summary_cap_on_write.py",
         ("_handler",),
     ),
     "hooks.guard_hook_generation_self_probe": (
         "coordinator_core/hooks/guard_hook_generation_self_probe.py",
-        ("_handler",),
-    ),
-    "hooks.guard_host_subagent_bash_ban": (
-        "coordinator_core/hooks/guard_host_subagent_bash_ban.py",
-        ("_handler",),
-    ),
-    "hooks.guard_host_subagent_bash_spawn_shapes": (
-        "coordinator_core/hooks/guard_host_subagent_bash_spawn_shapes.py",
-        ("_handler",),
-    ),
-    "hooks.guard_manufactured_blocker": (
-        "coordinator_core/hooks/guard_manufactured_blocker.py",
         ("_handler",),
     ),
     "hooks.guard_turn_intent": (
@@ -2056,10 +2032,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "hooks.guard_posix_invocation_doctrine_write": (
         "coordinator_core/hooks/guard_posix_invocation_doctrine_write.py",
-        ("_handler",),
-    ),
-    "hooks.guard_python_syntax_on_write": (
-        "coordinator_core/hooks/guard_python_syntax_on_write.py",
         ("_handler",),
     ),
     "hooks.guard_repo_setup_claude_home_refusal": (
@@ -2995,20 +2967,6 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         "attribution is itself asserted on every run. Planted precondition: a halted.json "
         "carrying the real HEAD as run_base_sha in the run's record dir.",
     ),
-    (
-        "hooks.stop_dispatch",
-        "coordinator_core/git/run.py",
-        "run_git",
-        "git",
-        0,
-    ): _Legitimation(
-        counter=_GLOBAL_SUBPROCESS_SPAWN,
-        counted_by="coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py",
-        executed="Measured 2026-10-02: attributed by stack to git/run.py::run_git under "
-        "`test_stop_with_a_session_commit_spawns_exactly_the_budgeted_git_log` "
-        "(`assert len(spawns) == budget`, read from the manifest's hooks.stop_dispatch "
-        "`terminal_review_session_walk`); the attribution is itself asserted on every run.",
-    ),
     # The freshness producer's one detached child, taken only when its throttle has expired.
     (
         "hooks.stop_dispatch",
@@ -3022,7 +2980,7 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         executed="Measured 2026-12-23 under "
         "`test_both_producers_due_adds_exactly_the_budgeted_detached_children` "
         "(`subprocess.Popen` substituted; total asserted equal to the manifest's "
-        "`terminal_review_session_walk` + `detached_producer_children`, freshness child named).",
+        "`detached_producer_children`, freshness child named).",
     ),
     (
         "dispatch.ask_stage",
@@ -8247,7 +8205,10 @@ def _measure_static_spawn_counts(op_names, entrypoints) -> dict[str, int]:
 #: transcribed here without this file's own re-derivation, which is what these two entries are.
 #: Both pinned at their freshly measured 1.
 _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
-    "install.content_root_resolve": 1,
+    # ask_spool.serve: one piece of the ask-spool drain, in a call of its own. The sites are those `ask_spool.drain.run`
+    # reaches in the warm server's drain thread, which no op entrypoint covered: the mint, the launch, the sweeps, and the
+    # reach-only falsifier at the close (see dispatch.terminal_commit).
+    "ask_spool.serve": 23,
     # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
     # 22 -> 23, 2026-12-24, main merge: reach-only falsifier at the close, see dispatch.terminal_commit.
     "bug_blitz.submit": 23,
@@ -8821,7 +8782,6 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "fleet.delete_superseded_decisions": 8,
     "fleet.prune_closed_bugs": 3,
     "goal.kr2_two_repo_rate": 1,
-    "hooks.guard_terminal_review": 1,
     "hooks.guard_git_merge_dirty_tree": 1,
     "hooks.handoff_segment_inject": 2,
     "hooks.mise_autofire": 1,

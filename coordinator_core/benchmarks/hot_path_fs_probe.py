@@ -201,6 +201,7 @@ def _pool_leg(tmp: Path, *, pool_size: int, held: int, peers: int, bounded: bool
     ctx = None
     try:
         mp.setattr(server, "_pool_dispatch_worker_body", body)
+        mp.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
         mp.setattr(telemetry, "flush_requests", lambda *_a, **_k: None)
         telemetry._REQUESTS.clear()
         ctx = server._ServerContext(

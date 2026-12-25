@@ -64,10 +64,8 @@ Negative-spec:
       (docs/plans/2026-08-13-em-exercisable-in-band-grant-route.md), is the
       former absolute claim that NO agent-reachable code may ever write this
       sentinel: ``coordinator_core.session.em_guard_grant`` is now a
-      sanctioned EM-side writer, but only for the two guard names in its own
-      ``_GRANTABLE_GUARDS`` allowlist (``bump-foreign-repo-write``,
-      ``bump-outside-repo-write``) — not a general carve-out for this
-      module or for agent-reachable code at large. That write path is
+      sanctioned EM-side writer for the foreign-repository check alone.
+      That write path is
       gated upstream by two guards, not by anything in this module:
       ``bash_guards/block_subagent_guard_grant.py`` blocks the Bash
       acquisition channel, and ``write_guards/block_subagent_guard_grant_write.py``

@@ -802,6 +802,45 @@ def test_a_ticketed_run_never_waits_on_a_younger_unmeasured_run_queued_behind_it
         queues.drop()
 
 
+def test_two_unmeasured_runs_stand_in_the_same_order_in_both_queues(two_slots: int) -> None:
+    _stamp()
+    handed = suite_mutex.take_ticket(
+        "first", adoptable=True, pid=os.getpid(), path=sa.admission_queue_path("wt"), extra={"kind": "broad"}
+    )
+    second = sa._Queues("second", os.getpid(), "wt", "unmeasured", False, True)
+    first = sa._Queues("first", os.getpid(), "wt", "unmeasured", False, True)
+    try:
+        assert first.wt_ticket == handed
+        assert first.blocker("wt") is None
+        assert second.blocker("wt")["short"][0]["owner"] == "first"
+        assert [m["owner"] for _, m in _queue(sa.UNMEASURED_RESOURCE)] == ["first", "second"]
+    finally:
+        first.drop()
+        second.drop()
+    assert _queue("wt") == _queue(sa.UNMEASURED_RESOURCE) == []
+
+
+def test_two_runs_of_one_clock_tick_keep_their_order_when_a_ticket_is_adopted(
+    two_slots: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stamp()
+    mine, tick = os.getpid(), time.time_ns()
+    path = sa.admission_queue_path("wt")
+    with monkeypatch.context() as patch:
+        patch.setattr(suite_mutex.time, "time_ns", lambda: tick)
+        # The wrapper that took the ticket has a lower pid than the other run, the adopting run a higher one.
+        handed = suite_mutex.take_ticket("first", adoptable=True, pid=1, path=path, extra={"kind": "broad"})
+        second = sa._Queues("second", mine, "wt", "unmeasured", False, True)
+        first = sa._Queues("first", mine + 1, "wt", "unmeasured", False, True)
+    try:
+        assert first.wt_ticket == first.um_ticket == handed
+        assert second.wt_ticket == second.um_ticket
+        assert first.um_ticket < second.um_ticket
+    finally:
+        first.drop()
+        second.drop()
+
+
 def test_a_signed_waiter_overtakes_older_unmeasured_waiters_in_both_queues(two_slots: int) -> None:
     _stamp()
     _older_ticket("wt", "unmeasured")

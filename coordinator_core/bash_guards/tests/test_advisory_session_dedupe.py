@@ -11,7 +11,6 @@ from coordinator_core.bash_guards import (
     _advisory_dedupe,
     dispatch,
     guard_head_tail_rewrite,
-    guard_plumbing_and_loops,
 )
 from coordinator_core.bash_guards._advisory_value import AdvisoryValue
 from coordinator_core.bash_guards.dispatch import GuardBand, GuardEntry
@@ -418,8 +417,8 @@ class TestAdvisoryDedupeKeyUnit:
                 )
             }
         }
-        a = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_a)
-        b = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_b)
+        a = _advisory_dedupe.advisory_dedupe_key("shape-advisory", env_a)
+        b = _advisory_dedupe.advisory_dedupe_key("shape-advisory", env_b)
         assert a == b
 
     def test_genuinely_different_shape_different_key(self) -> None:
@@ -449,8 +448,8 @@ class TestAdvisoryDedupeKeyUnit:
                 )
             }
         }
-        a = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_for_loop)
-        b = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_while_read)
+        a = _advisory_dedupe.advisory_dedupe_key("shape-advisory", env_for_loop)
+        b = _advisory_dedupe.advisory_dedupe_key("shape-advisory", env_while_read)
         assert a != b
 
     def test_platform_verdict_style_context_unaffected(self) -> None:
@@ -474,50 +473,6 @@ class TestAdvisoryDedupeKeyUnit:
         a = _advisory_dedupe.advisory_dedupe_key("guard-grep-via-bash", dict(env))
         b = _advisory_dedupe.advisory_dedupe_key("guard-grep-via-bash", dict(env))
         assert a == b
-
-
-def _em_generic_advisory(*args):
-    """The EM envelope of the plumbing guard's real record builder."""
-    from coordinator_core.guard_messages.alternative_record import Audience
-    from coordinator_core.guard_messages.render import render
-
-    return render(guard_plumbing_and_loops._generic_advisory(*args), Audience.EM)
-
-
-class TestRealBuilderRoundTrip:
-
-    def test_generic_advisory_same_shape_different_command_collides(self) -> None:
-        payload = {"session_id": "round-trip-sess"}
-        env_a = _em_generic_advisory(
-            "for-loop", "for f in *.py; do wc -l $f; done", "a single in-process pass",
-            "python3 -c '...'",
-        )
-        env_b = _em_generic_advisory(
-            "for-loop", "for f in *.txt; do cat $f; done", "a single in-process pass",
-            "python3 -c '...'",
-        )
-
-        key_a = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_a)
-        key_b = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_b)
-
-        assert key_a is not None
-        assert key_a == key_b
-
-    def test_generic_advisory_different_shape_does_not_collide(self) -> None:
-        payload = {"session_id": "round-trip-sess"}
-        env_for_loop = _em_generic_advisory(
-            "for-loop", "for f in *.py; do wc -l $f; done", "a single in-process pass",
-            "python3 -c '...'",
-        )
-        env_while_read = _em_generic_advisory(
-            "while-read-loop", "while read -r line; do echo $line; done < f",
-            "a single in-process pass", "python3 -c '...'",
-        )
-
-        key_for_loop = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_for_loop)
-        key_while_read = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_while_read)
-
-        assert key_for_loop != key_while_read
 
 
 class TestSweepStaleSessionDirs:
@@ -882,35 +837,32 @@ class TestGateOncePerSession:
         assert "additionalContext" not in second.get("hookSpecificOutput", {})
 
 
-class TestSpawnAdvisoryIsOneLineOncePerSession:
-    """The real plumbing guard through the real dispatcher: a misbehaving loop advises on
-    one line, a second same-kind firing in the session carries no text."""
-
-    _LOOP_A = "for f in *.txt; do rm $f; done"
-    _LOOP_B = "for f in *.log; do wc -l $f; done"
+class TestRemovalAdvisoryIsOneLineOncePerSession:
+    _REMOVE_A = "rmdir ."
+    _REMOVE_B = "rmdir ./"
 
     def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
         monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
         return dispatch.evaluate_payload_json(
             json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path))),
-            host_is_windows=True,  # the plumbing advisory is a Windows-only cost
+            host_is_windows=True,
         )
 
     def test_first_fire_is_one_line_second_fire_is_zero_bytes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        first = self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-oneline")
+        first = self._run(self._REMOVE_A, tmp_path, monkeypatch, "sess-oneline")
         ctx = first["hookSpecificOutput"]["additionalContext"]
-        assert "BASH-SPAWN ADVISORY" in ctx
+        assert "The shell cwd" in ctx
         assert len(ctx.strip().splitlines()) == 1
 
-        second = self._run(self._LOOP_B, tmp_path, monkeypatch, "sess-oneline")
+        second = self._run(self._REMOVE_B, tmp_path, monkeypatch, "sess-oneline")
         assert second.get("hookSpecificOutput", {}).get("additionalContext", "") == ""
 
     def test_a_new_session_hears_the_advisory_again(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-one")
-        again = self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-two")
-        assert "BASH-SPAWN ADVISORY" in again["hookSpecificOutput"]["additionalContext"]
+        self._run(self._REMOVE_A, tmp_path, monkeypatch, "sess-one")
+        again = self._run(self._REMOVE_A, tmp_path, monkeypatch, "sess-two")
+        assert "The shell cwd" in again["hookSpecificOutput"]["additionalContext"]
 
 
 class TestEquivalentRewriteIsSilentAndGrepAdvisesOnce:

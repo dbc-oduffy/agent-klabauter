@@ -53,7 +53,7 @@ def test_grant_succeeds_with_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert sentinel.exists()
 
 
-def test_grantable_set_unchanged() -> None:
+def test_only_foreign_repo_writes_have_a_grant() -> None:
     assert eg._GRANTABLE_GUARDS == frozenset(
-        {"bump-foreign-repo-write", "bump-outside-repo-write"}
+        {"bump-foreign-repo-write"}
     )

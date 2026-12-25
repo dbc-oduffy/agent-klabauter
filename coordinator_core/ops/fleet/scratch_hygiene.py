@@ -9,8 +9,8 @@ what started the run, and the result also carries ``named_inputs``, ``tracked_de
 ``log_unwritable``.
 
 Negative-spec: deletes nothing unless ``apply`` is true; never touches scratch-hold, ``_fleet`` or
-another repo's Temp subtree. The only process spawned is one ``git grep``, on an apply run that
-deletes something under ``scratch/`` or ``state/scratch/``.
+another repo's Temp subtree. Processes spawned: git reads for a
+repository inside an old entry, and one ``git grep`` on an apply run that deletes something under ``scratch/`` or ``state/scratch/``.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from coordinator_core.ops.fleet.scratch_hygiene_plan import (
     ordered_candidate_scan,
 )
 from coordinator_core.ops.fleet.scratch_hygiene_records import contract_exit, summary_record
-from coordinator_core.ops.records_off_switch import prune_held
+from coordinator_core.ops.records_off_switch import hold_reason
 
 CADENCES = ("workday_start", "workday_complete", "workweek_start", "workweek_complete", "distill")
 _NAG_CADENCES = ("workweek_start", "workweek_complete")
@@ -147,9 +147,10 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     nag_only = params.get("nag_only", False)
     if not isinstance(apply, bool) or not isinstance(nag_only, bool):
         return _bad("apply and nag_only must be bools")
-    if apply and prune_held(repo_root):
+    reason = hold_reason(repo_root) if apply else ""
+    if reason:
         held = summary_record([], applied=False)
-        return {"records": [held], "contract_exit": contract_exit([held]), "exit_code": 0, "held": "records-off"}
+        return {"records": [held], "contract_exit": contract_exit([held]), "exit_code": 0, "held": reason}
     quiescence = _number(params.get("quiescence_hours", 24))
     if quiescence is None:
         return _bad("quiescence_hours must be a non-negative number")

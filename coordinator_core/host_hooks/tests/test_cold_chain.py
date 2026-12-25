@@ -48,6 +48,7 @@ REVERT = "destructive-git-revert"
     ("find / -name x", ["block-whole-filesystem-scan", "runaway-find"]),
     ("pytest -p xdist", ["guard-uncapped-pytest-plugin"]),
     ("python run.py", ["block-editor-kill-by-name", "deny-kill-by-port-or-tree"]),
+    ("rmdir /s /q ~", ["destructive-rm"]),
 ])
 def test_prefilter_names_the_classes_a_command_could_match(command: str, expected: list) -> None:
     assert cold_chain.shell_candidates(command) == expected
@@ -322,6 +323,19 @@ def test_a_dry_run_clean_over_an_untracked_load_bearing_path_is_allowed(tmp_path
     (repo / "state").mkdir()
     (repo / "state" / "x.md").write_text("work\n", encoding="utf-8")
     assert cold_chain.evaluate(_bash("git clean -nd", repo)) == {}
+
+
+def test_protected_target_denies_before_the_git_walk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.host_hooks import backstop
+
+    walked = []
+    monkeypatch.setattr(backstop, "_recursive_rm", lambda command, cwd: walked.append(command))
+    cmd = 'rm -rf "$HOME"'
+    denied = cold_chain.evaluate(_bash(cmd, tmp_path, env={}))
+    assert _denied(denied) and "home directory" in denied["permissionDecisionReason"]
+    assert walked == []
+    assert cold_chain.evaluate(_bash(cmd, tmp_path, env={"COORDINATOR_ALLOW_RM": "1"})) == {}
+    assert walked == [cmd]
 
 
 def test_table_guards_deny_their_command_shape_without_a_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

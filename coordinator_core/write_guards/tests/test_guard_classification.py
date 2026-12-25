@@ -46,15 +46,6 @@ no "PM-ratified exceptions" carve-out at all):
 - Carve-out 3 -- the machine itself: "resource exhaustion that takes the
   session or the box down" (the `check_test_suite_invocation` carve-out).
 
-The 2026-10-04 amendment to DR-277 restored the census's FLIP-ADVISORY write
-guards to hard-deny: `block_completion_monolith_write`,
-`block_cutover_phase_hand_edit`, `block_dev_repo_sentinel_write`,
-`block_dev_side_mirror_wiki`, `block_priority_ledger_edit`,
-`check_claude_md_size`, `nudge_improvement_queue_write` and
-`nudge_prose_queue_creation`. A consumer box still sees them as advisories,
-because the policy point (`machine_profile.apply_guard_level`) turns the deny
-into a warn there; an author box keeps the deny.
-
 `guard_memory_store_cap` moved BACK to hard-deny 2026-08-21
 (`docs/decisions/DR-345-memory-cap-is-hard-deny-with-a-file-count-cap.md`,
 amending DR-277). It cleared carve-out 1 (`MEMORY.md` auto-loads into
@@ -151,77 +142,30 @@ from coordinator_core.write_guards import engine
 # review cannot hold down, or a disk-truth wire whose corruption an
 # automated downstream consumer trusts before any human reviews it.
 HARD_DENY_NAMES = [
-    "block_completion_monolith_write",
     "block_confined_agent_write",
-    "block_consumed_handoff_edit",
     "block_cross_repo_agent_write",
-    "block_cutover_phase_hand_edit",
-    "block_derived_global_doctrine_write",
     "block_dev_repo_sentinel_write",
-    "block_dev_side_mirror_wiki",
     "block_disarm_marker_sentinel_write",
-    "block_duplicate_decision_record_id",
-    "block_fleet_delegation_write",
-    "block_foreign_family_sidecar_write",
-    "block_goals_log_hand_write",
-    "block_hand_set_test_verdict",
-    "block_hand_authored_handoff_creation",
-    "block_hand_authored_sidecar_creation",
-    "block_home_dir_memo_delivery",
-    "block_home_root_write",
     "block_drive_root_new_dir_write",
-    "block_illegal_filename",
-    "block_memo_status_hand_edit",
-    "block_oss_mirror_memo_delivery",
-    "block_priority_ledger_edit",
-    "block_sizing_object_schema_violation",
-    "block_subagent_archive_write",
     "block_subagent_grant_record_write",
     "block_subagent_guard_grant_write",
-    "block_subagent_plan_body_write",
     "block_unauthorized_claude_md_write",
     "block_worktree_sentinel_write",
     "bump_out_of_repo_tool_write",
-    "check_claude_md_size",
     "guard_doctrine_surface_edits",
     "guard_memory_store_cap",
     "guard_settings_json_write",
     "nudge_em_code_dispatch",
-    "nudge_improvement_queue_write",
-    "nudge_prose_queue_creation",
     "p4_checkout_before_edit",
     "refuse_session_child_running_custody",
-    "validate_frontmatter_schema_deny",
 ]
 
 # Every advisory guard, alphabetical.
 ADVISORY_NAMES = [
     "block_published_engine_mirror_write",
-    "guard_abs_path_literal_on_write",
-    "guard_concrete_path_citations",
-    "nudge_authoring_leak",
-    "nudge_baton_body_bar",
-    "nudge_dangling_sizing_citation",
-    "nudge_executor_added_comment",
-    "nudge_handoff_ac_shape",
-    "nudge_handoff_author_lint",
     "nudge_peer_notice_unread",
-    "nudge_outbox_draft_frontmatter_shape",
-    "nudge_plan_sidecar_family_split",
-    "nudge_private_git_fact_resolver",
-    "nudge_prose_queue_append",
     "nudge_scratch_needed_file",
-    "nudge_sentinel_retained_review_sidecar",
-    "nudge_session_display_name_as_identifier",
-    "nudge_shell_shaped_spawn",
-    "nudge_tasks_state_folder_split",
-    "nudge_terminal_artifact_edit",
-    "nudge_unattributed_process_time_figure",
-    "nudge_unmarked_spawning_test",
-    "nudge_windows_subprocess_popup",
     "record_run_own_edit",
-    "validate_frontmatter_schema_advisory",
-    "wiki_changelog_prose_advisory",
 ]
 
 _EXPECTED_CLASS_BY_NAME: Dict[str, str] = {
@@ -245,8 +189,8 @@ def test_chain_is_readable_and_non_trivial():
     guards = _guards()
     assert len(guards) > 10, guards
     names = {g.name for g in guards}
-    assert "block_illegal_filename" in names
-    assert "nudge_baton_body_bar" in names
+    assert "block_dev_repo_sentinel_write" in names
+    assert "record_run_own_edit" in names
 
 
 def test_all_named_guards_are_actually_registered():

@@ -1,89 +1,4 @@
-"""
-coordinator_core.hooks.guard_terminal_review — Stop-hook engine op, the
-terminal review gate: a session whose OWN commits carry an unreviewed code
-diff may not stop.
-
-Purpose: `/workstream-complete`'s review requirement only fires when that
-skill is invoked, which measured 6 of 38 runs (`experiments@6e2c5ba`,
-`coordinator-recipe/diagnosis/gate-fidelity.md`) — 16 of those 38 runs had
-no code review of the diff at all. This op makes the requirement mechanical
-by firing on the EM's own Stop, independent of whether any skill ran.
-
-Trigger conditions (all must hold to refuse a Stop):
-  1. The Stop is the EM's own — a payload with `agent_id` set, or
-     `stop_hook_active` set, is skipped (same two-leg platform contract as
-     every peer blocking guard).
-  2. The session has at least one CODE-diff commit of its own — a commit
-     whose `Session-Id` trailer equals the payload's `session_id`, and at
-     least one touched path is CODE. A path is non-code (exempt) when it is
-     bookkeeping (`coverage._is_bookkeeping_path`, plus the two extra
-     prefixes `docs/plans/` and `.coordinator-local/`, all in
-     `coverage._is_code_path`) OR doc-only by the
-     Scale ladder's own rule (suffix `.md`/`.yaml`/`.yml`, wherever it
-     sits). A mixed commit (any code path present) counts as code and fails
-     closed.
-  3. At least one such code commit is uncredited by all three arms below.
-  4. On refusal, the message names up to five short SHAs (then a count) and
-     the two discharges: dispatch a code-reviewer, or make a follow-up
-     commit carrying a valid `Inline-Review:` trailer. It never says
-     "amend" (a follow-up commit is always the correct discharge — an
-     amend on a pushed branch is a history rewrite, and scoped-commit may
-     not admit one anyway).
-  5. Fail OPEN on any git/read failure: the Stop passes and (via the
-     `deny`/`post_advisory`/`no_advisory` handler contract only — see
-     below) a one-line advisory breadcrumb names why.
-
-Three credit arms, any one of which covers a code commit:
-  - Receipt credit — `review_trail.receipt_credit.receipt_credited_shas`,
-    reused unchanged. A counting reviewer receipt in this session's share
-    dir, stamped no earlier than the commit.
-  - Window credit (new here) — the commit's `committed_at` falls inside
-    `[review_receipt.stamped_at, review_completion.stamped_at]` of one
-    counting review-shaped sidecar of this session, where "counting
-    review-shaped" means the receipt's bare `agent_type` is a member of
-    `reviewer_vocabulary.DELEGATE_REVIEWERS` — the same allowlist
-    `receipt_credit` treats as a counting reviewer. A plan-review or other
-    non-code-review sidecar's window credits nothing.
-  - Inline credit, session-wide — a valid `Inline-Review:` trailer on ANY
-    of this session's own commits (code or bookkeeping) credits every
-    otherwise-uncredited code commit of the session:
-      * `em-verified — <statement, >=20 chars>` — self-review. Credits
-        only while the gross code LOC (doc-only paths excluded) summed
-        over every session code commit it would credit is at most
-        `_EM_VERIFIED_LOC_CEILING` (50). This binds only the LOC leg of
-        the Scale ladder's `code-reviewer` trigger — the executor-
-        dispatched leg and the shared-schema leg are not re-derived here
-        (known limit; `/workstream-complete` still owns those).
-      * `applies <sidecar-stem> — <statement, >=20 chars>` — the EM
-        applied a reviewer's findings itself. Credits only if
-        `<sidecar-stem>` resolves to a counting reviewer sidecar of this
-        session; not ceiling-bound, because the review ran.
-
-Two entry points:
-  - `op(payload) -> {"message": str} | None` — the pointer-shim contract
-    (`_engine_root.run_stop_hook_pointer_shim`, DoE's C3). Returns a
-    message ONLY on a genuine refusal; every other path (pass, skip, or a
-    fail-open advisory) returns None, because the pointer shim treats ANY
-    truthy `message` as blocking (exit 2) — an advisory must never travel
-    through this channel or a fail-open would wrongly block the turn.
-  - `_guard_terminal_review_handler(params) -> deny(...) | post_advisory(...)
-    | no_advisory()` — the handler C2
-    composes into the engine's own `stop_dispatch` fold set. This is the
-    channel that DOES surface the fail-open advisory breadcrumb, since
-    `post_advisory` is non-blocking by construction.
-
-Budget: the hit path makes exactly ONE git spawn (`git log`, `--numstat`
-plus per-commit trailer fields, bounded to `_COMMIT_WALK_BOUND` commits).
-The op imports only stdlib plus already-existing coordinator_core modules;
-no new dependency.
-
-Cross-plan contract with `retire-review-integrator` (062436): this module
-reads receipts and windows, never an agent shape — no integrator artifact
-(`integrated_from`, `## Integrator Dispositions`) is read as proof of
-review, so deleting `review-integrator` removes nothing this gate needs.
-
-Spec backlink: docs/plans/2026-09-26-terminal-review-gate-mechanical.md § C1
-"""
+"""Compute the review report for coordinator-subsession. No Stop hook is registered."""
 
 from __future__ import annotations
 
@@ -98,13 +13,9 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.git.run import run_git
-from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, post_advisory
-from coordinator_core.ipc import register_op
-from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.review_trail.receipt_credit import receipt_credited_shas
 from coordinator_core.session.machinery_paths import share_dirs as _share_dirs
 
-GUARD_NAME = "guard-terminal-review"
 
 #: How far back one `git log` spawn walks looking for this session's own
 #: commits. A session whose own commits sit further back than this is a
@@ -488,24 +399,8 @@ def _core(payload: dict) -> Tuple[str, Optional[str]]:
 
 
 def op(payload: dict) -> Optional[dict]:
-    """Pointer-shim contract: `{"message": str}` on a genuine refusal only;
-    `None` on pass, skip, AND fail-open (an advisory must never travel
-    through this channel — see module docstring)."""
+    """Return the outstanding review message, if any."""
     state, text = _core(payload)
     if state == "block":
         return {"message": text}
     return None
-
-
-@register_op("hooks.guard_terminal_review")
-def _guard_terminal_review_handler(params: dict, repo_root=None) -> dict:
-    payload = payload_of(params)
-    try:
-        state, text = _core(dict(payload) if isinstance(payload, dict) else {})
-    except Exception:
-        return no_advisory()
-    if state == "block":
-        return apply_guard_level(GUARD_NAME, deny("Stop", text)) or no_advisory()
-    if state == "advisory":
-        return post_advisory(text)
-    return no_advisory()

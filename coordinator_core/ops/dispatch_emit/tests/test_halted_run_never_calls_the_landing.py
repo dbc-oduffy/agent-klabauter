@@ -41,6 +41,7 @@ const _lateReadAfter = async () => {
 };
 const _followUpLeg = async (ids) => { _manifest.rows.push({ id: 'C2', register_rows: ids }); return true; };
 const _vEmptyRetry = async () => {};
+const _carryOwed = (_previous, fresh) => fresh;  // no row of these cases is owed by another run
 const _runVerify = async () => {
   if (_case.verify_limit) { _haltOnUsageLimit(new Error(_case.verify_limit)); return null; }
   return { items: _vOnly.map((id) => ({ id, status: 'met' })) };

@@ -6414,6 +6414,15 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             print("host enrolment: not run (settings paths overridden)", file=out)
         else:
             rc = _enroll_hosts(out, engine_root, dest, args.plugin_root, set(read_skipped_hosts(dest)), enroll_host)
+            if not rc and not unupgraded:
+                try:
+                    from coordinator_core.bash_guards._heavy_admission_seed import setup_report
+
+                    note = setup_report()
+                except Exception as exc:
+                    note = f"[ADVISORY] heavy_admission seed unavailable ({type(exc).__name__})"
+                if note:
+                    print(note, file=out)
     return ROUTER_RESTART_REFUSED_RC if restart_failed else ((rc or 4) if unupgraded else rc)
 
 

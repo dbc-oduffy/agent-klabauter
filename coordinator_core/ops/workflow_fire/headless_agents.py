@@ -34,9 +34,10 @@ from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.dispatch_emit import code_lookup, repo_gate_env
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, WITHHELD, repo_opts_out
+from coordinator_core.ops.workflow_fire.rag_tools import (
+    CLAUDE_WORKER_RAG_TOOLS, CLAUDE_WORKER_SPLIT_TOOLS, RAG_DENY_RULES, WITHHELD, repo_opts_out)
 from coordinator_core.ops.workflow_fire.receipt import carry_fire_token
-from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
+from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, served_tools, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 
@@ -57,13 +58,16 @@ WINDOWS_PROMPT_PREFIX = (
 
 
 def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """`(allowed, disallowed)` example-retrieval-repo grant for a claude worker given `prompt`.
+    """`(allowed, disallowed)` code-index grant for a claude worker given `prompt`.
 
     A marked prompt names every repo-reaching tool as disallowed: a permissive permission mode would
     otherwise let an ungranted one through. It also disallows the shell commands that run example-retrieval-repo.
     """
     if code_lookup.marked_commit(prompt) is None:
-        return CLAUDE_WORKER_RAG_TOOLS, ()
+        return served_tools((*CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)), ()
+
+    # invariant: no PreToolUse guard judges this route's arguments, so it grants only tools safe with any argument;
+    # every reference-library tool needs its `source` judged.
 
     def qualified(names: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(f"mcp__project-rag__{name}" for name in names)

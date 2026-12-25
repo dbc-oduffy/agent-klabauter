@@ -82,6 +82,8 @@ def _minted_unstarted_owner_gone(root: Path, owner: str) -> bool:
         from coordinator_core import warp_live
 
         record = run_token._read_rec(root, owner) or {}
+        if run_token.is_unreadable(record):
+            return False
         sid = record.get("session_id")
         minted = record.get("minted_at")
         if not (isinstance(sid, str) and sid and isinstance(minted, (int, float))):

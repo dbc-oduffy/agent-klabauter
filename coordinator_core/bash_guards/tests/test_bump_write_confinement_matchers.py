@@ -1,18 +1,4 @@
-"""Reachability tests for the `bump-outside-repo-write` (C4) and
-`bump-foreign-repo-write` (C5) `GuardEntry` matcher widenings
-(`docs/plans/2026-08-07-liveness-seam-validates-its-repo-root.md`).
-
-Spec backlink: `tasks/2026-08-07-liveness-seam/briefs/C4.md` (AC6/AC7/AC11),
-`tasks/2026-08-07-liveness-seam/briefs/C5.md` (AC9/AC11/AC8).
-
-negative_spec: This module does not test detection CORRECTNESS of either
-PowerShell leg beyond the shapes each leg's own unit-test module already
-covers (`test_bump_outside_repo_write.py`, `test_bump_foreign_repo_write.py`).
-It tests only that the dispatcher's `matchers=` widening makes each leg
-reachable at all (AC6/AC9), changes nothing for Bash (AC7), and that each
-leg's own unparseable-input contract is SILENT, never a manufactured deny
-(AC11).
-"""
+"""Foreign-repository write matchers and the Bash memory cap."""
 
 from __future__ import annotations
 
@@ -21,7 +7,6 @@ import json
 import pytest
 
 from coordinator_core.bash_guards import bump_foreign_repo_write as foreign_guard
-from coordinator_core.bash_guards import bump_outside_repo_write as guard
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards._dialect import Dialect, resolve_segments_for_dialect
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
@@ -48,62 +33,6 @@ pytestmark = [
 def _set_anchor(monkeypatch, home_dir, anchor_dir, session_id: str) -> None:
     monkeypatch.setenv("HOME", str(home_dir))
     write_session_start_record(session_id, launch_cwd=str(anchor_dir))
-
-
-def test_ac6_powershell_out_file_payload_reaches_the_powershell_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-    original = guard._check_bump_outside_repo_write_powershell
-
-    def _spy(cmd, session_id, cwd, payload):
-        calls.append((cmd, session_id, cwd, payload))
-        return original(cmd, session_id, cwd, payload)
-
-    monkeypatch.setattr(guard, "_check_bump_outside_repo_write_powershell", _spy)
-
-    dest = tmp_path / "out.txt"
-    cmd = f"Get-Date | Out-File -FilePath {dest}"
-    raw = json.dumps(
-        {
-            "tool_name": "PowerShell",
-            "tool_input": {"command": cmd},
-            "session_id": "sess-ac6-reachability",
-            "cwd": str(tmp_path),
-        }
-    )
-
-    dispatch.evaluate_payload_json(raw)
-
-    assert calls, (
-        "the PowerShell leg was never invoked -- the dispatcher's "
-        "per-entry matchers gate (dispatch.py's guard loop) skipped the "
-        "bump-outside-repo-write entry before its fn() ever ran"
-    )
-
-
-def test_ac6_bash_payload_never_reaches_the_powershell_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-    original = guard._check_bump_outside_repo_write_powershell
-
-    def _spy(cmd, session_id, cwd, payload):
-        calls.append((cmd, session_id, cwd, payload))
-        return original(cmd, session_id, cwd, payload)
-
-    monkeypatch.setattr(guard, "_check_bump_outside_repo_write_powershell", _spy)
-
-    dest = tmp_path / "out.txt"
-    cmd = f"echo hi > {dest.as_posix()}"
-    raw = json.dumps(
-        {
-            "tool_name": "Bash",
-            "tool_input": {"command": cmd},
-            "session_id": "sess-ac6-negative-control",
-            "cwd": str(tmp_path),
-        }
-    )
-
-    dispatch.evaluate_payload_json(raw)
-
-    assert not calls
 
 
 # ---------------------------------------------------------------------------
@@ -211,13 +140,6 @@ def test_ac9_bash_payload_never_reaches_the_foreign_repo_powershell_leg(tmp_path
 
 _OLD_MATCHERS = ("Bash",)
 
-_BASH_CORPUS = [
-    pytest.param("cp {src} {dest}", id="cp-outside-repo"),
-    pytest.param("echo hi > {dest}", id="redirect-outside-repo"),
-    pytest.param("mkdir -p {dest}", id="mkdir-outside-repo"),
-    pytest.param("git status", id="git-status-no-write-sink"),
-]
-
 
 def test_ac7_bash_still_admitted_by_the_real_registered_matchers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
@@ -227,7 +149,7 @@ def test_ac7_bash_still_admitted_by_the_real_registered_matchers(tmp_path: Path,
     chain built by `dispatch._build_guard_chain` (the same structural
     posture `test_guard_band_membership.py` uses -- registration only,
     never the `fn` closures) and asserts against the live
-    `bump-outside-repo-write` entry's `matchers`, not a hand-copied
+    `guard-memory-store-cap` entry's `matchers`, not a hand-copied
     constant, so a regression that narrowed the registered matchers back
     to `("Bash",)`-only-minus-Bash (or dropped Bash entirely) would fail
     this test even though `COMMAND_TOOL_NAMES` itself never changed."""
@@ -244,10 +166,10 @@ def test_ac7_bash_still_admitted_by_the_real_registered_matchers(tmp_path: Path,
     )
     entries = {entry.name: entry for entry in chain}
 
-    assert "bump-outside-repo-write" in entries
-    entry = entries["bump-outside-repo-write"]
+    assert "guard-memory-store-cap" in entries
+    entry = entries["guard-memory-store-cap"]
     assert "Bash" in entry.matchers, (
-        "the real registered bump-outside-repo-write GuardEntry no longer "
+        "the real registered guard-memory-store-cap GuardEntry no longer "
         "admits Bash -- AC7's no-regression guarantee is broken: "
         "matchers=%r" % (entry.matchers,)
     )
@@ -255,44 +177,6 @@ def test_ac7_bash_still_admitted_by_the_real_registered_matchers(tmp_path: Path,
         "the widened matchers must be a superset of the pre-widening "
         "pin, not just happen to still include Bash"
     )
-
-
-@pytest.mark.parametrize("template", _BASH_CORPUS)
-def test_ac7_bash_payload_verdict_unchanged_by_tool_name_widening(
-    template, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The detection FUNCTION itself (`check_bump_outside_repo_write`) never
-    reads `matchers` -- it reads `payload["tool_name"]` only to pick a
-    dialect. Widening the registration cannot change what this function
-    returns for a Bash-dialect payload: asserted here by calling it with
-    `tool_name` absent (the pre-widening production shape, since every
-    caller before this chain existed left it unset for Bash) and with
-    `tool_name="Bash"` explicit (the post-widening shape a real Bash tool
-    call now carries) and requiring byte-identical verdicts."""
-    home = tmp_path / "home"
-    home.mkdir()
-    anchor = tmp_path / "anchor"
-    anchor.mkdir()
-    (anchor / ".git").mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    dest = outside / "target.txt"
-    src = anchor / "src.txt"
-    src.write_text("x\n", encoding="utf-8")
-
-    cmd = template.format(src=src.as_posix(), dest=dest.as_posix())
-
-    session_id = "sess-ac7-%s" % abs(hash(cmd))
-    _set_anchor(monkeypatch, home, anchor, session_id)
-
-    result_no_tool_name = _enveloped(guard.check_bump_outside_repo_write)(cmd, session_id, str(anchor), {})
-    result_explicit_bash = _enveloped(guard.check_bump_outside_repo_write)(
-        cmd, session_id, str(anchor), {"tool_name": "Bash"}
-    )
-
-    assert (result_no_tool_name is None) == (result_explicit_bash is None)
-    if result_no_tool_name is not None:
-        assert result_no_tool_name == result_explicit_bash
 
 
 _FOREIGN_BASH_CORPUS = [
@@ -391,11 +275,10 @@ def test_no_bash_regression_foreign_repo_write_verdict_unchanged_by_tool_name_wi
 # ---------------------------------------------------------------------------
 
 _GUARD_LEGS = {
-    "bump-outside-repo-write": guard._check_bump_outside_repo_write_powershell,
     "bump-foreign-repo-write": foreign_guard._check_bump_foreign_repo_write_powershell,
 }
 
-#: Per-leg destination setup -- `bump-outside-repo-write` fires (absent
+#: Per-leg destination setup -- `guard-memory-store-cap` fires (absent
 #: SILENT) when a candidate resolves under NO git root at all, so its dest
 #: is a bare directory; `bump-foreign-repo-write` fires when a candidate
 #: resolves under a DIFFERENT git root, so its dest must itself be inside a
@@ -403,7 +286,6 @@ _GUARD_LEGS = {
 #: entry for this leg would never have fired in the first place regardless
 #: of the SILENT contract, making the assertion vacuous for this guard.
 _DEST_SETUP_BY_LEG = {
-    "bump-outside-repo-write": lambda tmp_path: (tmp_path / "outside").resolve(),
     "bump-foreign-repo-write": lambda tmp_path: (tmp_path / "foreign").resolve(),
 }
 
