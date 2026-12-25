@@ -95,6 +95,22 @@ def test_a_marked_worker_on_a_box_with_the_split_servers_loads_and_holds_none_of
     assert "mcp__project-rag__read" in _values(argv, "--disallowedTools")
 
 
+def test_a_marked_worker_on_a_box_with_only_the_split_servers_runs_without_any(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _argv(tmp_path, monkeypatch, MARKED, servers=_ALL_SERVERS[1:])
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+    assert not any("mcp__" in arg for arg in argv)
+    assert _values(argv, "--disallowedTools") == list(code_lookup.SHELL_DENY_RULES)
+
+
+def test_a_marked_worker_on_a_box_with_no_code_index_server_is_refused(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"github": _RAG_ENTRY})
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+    with pytest.raises(headless_agents.AgentFailed, match="granted MCP server 'example-retrieval-repo' has no launch entry"):
+        headless_agents.run_agent(MARKED, {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+
+
 def test_an_unmarked_worker_gets_the_split_lookups_the_box_serves_and_never_the_build_server(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     argv = _argv(tmp_path, monkeypatch, "Read the code.", servers=_ALL_SERVERS)

@@ -15,6 +15,9 @@ actively referenced under docs/ tasks/ archive/). A candidate that is still
 actively referenced is reported separately as retained, never as a deletion
 row.
 
+A candidate of a kept run (`ops.kept_runs`) is retained with reason "kept-run", never a
+deletion row.
+
 Read-only invariant: this module performs no writes. It does not delete
 files, does not mutate repo state, and does not maintain a durable store —
 it only walks the filesystem (read) and shells out to ripgrep (read) via the
@@ -25,6 +28,7 @@ Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C2
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -91,6 +95,22 @@ def sidecar_candidate_ids(scan_root: Path, repo_root: Path) -> list[str]:
     return ids
 
 
+def _kept_ids(rel_strs: list[str], repo_root: Path) -> set[str]:
+    """The ids of `rel_strs` a keep list holds; all of them when the list cannot be read."""
+    if not rel_strs:
+        return set()
+    try:
+        from coordinator_core.ops import kept_runs
+
+        kept = kept_runs.open_pass(repo_root, "distill_sidecar_sweep")
+        held = {rel for rel in rel_strs if kept.holds(repo_root / rel)}
+        kept.report()
+    except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+        print(f"sidecar_sweep: keep list reader failed, keeping everything: {exc}", file=sys.stderr)
+        return set(rel_strs)
+    return held
+
+
 def sweep_sidecars(scan_root: Path, repo_root: Path) -> SidecarSweepResult:
     """Sweep `scan_root` for sidecar candidates and gate each on the shared
     active-reference guard (scoped to docs/ tasks/ archive/ under
@@ -114,9 +134,13 @@ def sweep_sidecars(scan_root: Path, repo_root: Path) -> SidecarSweepResult:
     # batched lookup still fully resolves before any row is appended below.
     referenced = active_reference_guard_many(rel_strs, repo_root)
 
+    held = _kept_ids([r for r in rel_strs if not referenced[r]], repo_root)
+
     for rel_str in rel_strs:
         if referenced[rel_str]:
             retained.append({"path": rel_str, "reason": "active-reference"})
+        elif rel_str in held:
+            retained.append({"path": rel_str, "reason": "kept-run"})
         else:
             deletion_manifest.append({"path": rel_str})
 

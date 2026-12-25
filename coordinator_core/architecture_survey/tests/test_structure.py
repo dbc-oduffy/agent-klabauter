@@ -238,6 +238,21 @@ def test_one_map_call_covers_three_needs_under_atlas_names(tmp_path, atlas):
     assert last["head"] == HEAD and last["files"][0] == {"path": "a/one.py", **TOUCH}
 
 
+def test_rows_that_say_file_path_read_the_same_as_the_older_names(tmp_path, atlas):
+    """example-retrieval-repo renamed `path` and `file` to `file_path`, and default replies no longer name their source."""
+    older, _ = _run(tmp_path, FakePost(tmp_path))
+    post = FakePost(tmp_path)
+    for row in post.maps[0]["data"]["files"]:
+        row["file_path"] = row.pop("path")
+    for page in post.doc_envelope["data"]["results"]:
+        page["file_path"] = page.pop("file")
+    for envelope in (post.maps[0], post.doc_envelope):
+        del envelope["provenance"]
+    renamed, _ = _run(tmp_path, post)
+    assert renamed["needs"] == older["needs"]
+    assert renamed["index"] == older["index"] and older["needs"]["last-touch"]["covered"]
+
+
 def test_system_the_door_did_not_count_is_listed_and_gets_no_row(tmp_path, atlas):
     post = FakePost(tmp_path)
     post.maps[0]["data"]["systems"] = post.maps[0]["data"]["systems"][:1]

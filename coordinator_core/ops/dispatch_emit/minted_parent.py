@@ -151,14 +151,31 @@ def _remove(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def _list_holds(wt: Path, record: contract.ParentRecord, parent_id: str) -> bool:
+    """True when the keep list holds the parent or any of its runs, or cannot answer."""
+    try:
+        from coordinator_core.ops import kept_runs
+
+        kept = kept_runs.open_pass(wt, "minted_parent")
+        held = kept.keep_all or any(
+            kept.holds(wt / RUN_DIR_ROOT / name) for name in (parent_id, *(r.run_id for r in record.runs))
+        )
+        kept.report()
+        return held
+    except Exception:  # noqa: BLE001 -- an unanswered keep list keeps
+        return True
+
+
 def reap_parent(root: Any, parent_id: str) -> bool:
     """Close a minted-not-started parent: each still-shell run record gets an `ABANDONED_AT_MINTED` halt
     marker, then the parent's scratch footprint is deleted. Nothing under state/warp or state/sizings is ever
-    deleted. False (nothing changed) when the record is unreadable, any run left `minted` or a marker write
-    fails. Every path is named from the record's run ids, never discovered by listing."""
+    deleted. False (nothing changed) when the record is unreadable, any run left `minted`, the keep list holds
+    a run or a marker write fails. Every path is named from the record's run ids, never discovered by listing."""
     wt = main_worktree_root(Path(root))
     record = _parent(wt, parent_id)
     if record is None or _started_run(wt, record, abandoned_counts=True) is not None:
+        return False
+    if _list_holds(wt, record, parent_id):
         return False
     for run in record.runs:
         rdir = record_dir(wt, run.run_id)
@@ -258,8 +275,10 @@ def reap_orphans(root: Any, now: float, limit: int = REAP_PER_CALL) -> list[str]
             continue
         if now - minted_at < REUSE_TTL_S:
             continue
-        handled += 1
         record = _parent(wt, entry[0]) if entry is not None else None
+        if record is not None and _list_holds(wt, record, entry[0]):
+            continue
+        handled += 1
         if entry is not None and reap_parent(wt, entry[0]):
             reaped.append(entry[0])
             if record is not None:

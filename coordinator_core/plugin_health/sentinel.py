@@ -120,6 +120,7 @@ from coordinator_core.machine_resolver import merged_flat_registry
 from coordinator_core.ops import probe_onboarding_currency, verify_templates_setup_sync, verify_ue_overrides
 from coordinator_core.plugin_health.probe_select import id_to_cluster, load_probes, resolve_active_probes
 from coordinator_core.pyresolve import PythonPinInvalid, resolve_python_bin
+from coordinator_core.rag_servers import RAG_SERVER, SERVERS
 from coordinator_core.win_portability import is_executable
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census). This sentinel writes
@@ -752,7 +753,8 @@ def probe_p7(claude_home: Path) -> List[ProbeNote]:
                 continue
             plugin_name = key.split("@", 1)[0]
             server_key = _MCP_SERVING_PLUGINS.get(plugin_name)
-            if server_key and server_key not in mcp_servers:
+            accepted = SERVERS if server_key == RAG_SERVER else (server_key,)
+            if server_key and mcp_servers.keys().isdisjoint(accepted):
                 missing.append((plugin_name, server_key))
 
         if missing:

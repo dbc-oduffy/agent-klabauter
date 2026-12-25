@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Launch muse as a coordinator EM via a fail-closed rung ladder; bare `muse` is unchanged."""
+"""Launch muse as a coordinator EM via a fail-closed rung ladder; bare `muse` is unchanged.
+
+A session starts with `--yolo` when the handbrake is off (`_launch_defaults.handbrake_off`) and `--approval-mode never`
+(no prompts, sandbox kept) otherwise, at medium effort; a flag of the caller's or an effort in Muse's settings wins.
+"""
 
 from __future__ import annotations
 
@@ -176,6 +180,50 @@ def untrusted_workspace_line(cwd: str, environ: Mapping[str, str], platform: str
 def strip_coordinator(argv: list[str]) -> list[str]:
     """Drop `--coordinator`. The real muse binary does not know that flag."""
     return [arg for arg in argv if arg != "--coordinator"]
+
+
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
+# external-constraint: muse 1.4.25 commands that start no agent session (`muse --help`)
+_PLAIN_COMMANDS = frozenset({
+    "config", "export", "trace", "model-profile", "skills", "voice", "plugins", "sandbox", "schema", "attach",
+    "session-message", "sessions", "mcp", "auth", "login", "logout", "usage", "init",
+})
+_ANSWER_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
+
+
+def _launch_flags(extra: list[str]) -> list[str]:
+    """The permission and effort flags this launch adds; [] for a command that starts no session."""
+    options = extra[:extra.index("--")] if "--" in extra else extra
+    names = {a.split("=", 1)[0] for a in options if a.startswith("-")}
+    if extra[:1] and extra[0] in _PLAIN_COMMANDS or names & _ANSWER_FLAGS:
+        return []
+    flags: list[str] = []
+    if not any(n in ("--approval-mode", "--disable-approval", "--yolo", "--permission-profile") or n.startswith("--sandbox")
+               for n in names):
+        flags += ["--yolo"] if _handbrake_off() else ["--approval-mode", "never"]
+    if extra[:1] not in (["resume"], ["exec"]) and names.isdisjoint({"--reasoning-effort", "--effort"}):
+        settings = _muse_settings()
+        if not settings.get("reasoning_effort") and not settings.get("model_reasoning_efforts"):
+            flags += ["--reasoning-effort", "medium"]
+    return flags
+
+
+def launch_argv(binary: str, extra: list[str]) -> list[str]:
+    """`interactive_argv` with the launch's default permission and effort flags behind the contributor flag."""
+    base = interactive_argv(binary, extra)
+    at = base.index(CONTRIBUTOR_FLAG) + 2
+    return [*base[:at], *_launch_flags([*base[1:at - 2], *base[at:]]), *base[at:]]
 
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
@@ -999,7 +1047,7 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
     if found.binary is None:
         print("muse-coordinator: no muse binary; rungs tried:\n  " + "\n  ".join(found.tried), file=sys.stderr)
         return 2
-    command = interactive_argv(found.binary, args)
+    command = launch_argv(found.binary, args)
     delta = env_delta(env)
     if dry:
         print(json.dumps({"binary": found.binary, "rung": found.rung, "argv": command, "env_delta": delta}, indent=2))

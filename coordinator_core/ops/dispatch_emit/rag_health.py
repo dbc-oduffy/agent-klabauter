@@ -23,7 +23,7 @@ _INDEX_MARKER = ".index_job.json"
 OK_EMPTY = "ok_empty"
 EMPTY_CORPUS_REASON = "no embed-eligible files"
 CENSUS_REASON_PREFIX = "census_"
-NEXT_ACTION = "ask the project-rag peer over unimatrix for project_health of this repo"
+NEXT_ACTION = "ask the project-rag peer over unimatrix for this repo's index health"
 
 
 def _entry(

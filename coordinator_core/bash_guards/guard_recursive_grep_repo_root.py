@@ -472,7 +472,7 @@ _GIT_GREP_LONG_ARG = {"max-depth", "max-count", "threads", "context", "after-con
                       "before-context"}
 _CD_SUBSHELL = re.compile(r"(?<![^\s;&|$=])\(\s*(?:cd|pushd)\s(?:(?!grep)[^()])*\)")
 _ADVICE = ("`git grep` with no path reads every tracked file under its directory, which is slow in a repo this large. "
-           "Use example-retrieval-repo (`project_symbol`, `project_semantic_search`) for symbols and concepts, "
+           "Use project-rag for symbols and concepts, "
            "or `git grep <pattern> -- <paths>` for literal text.")
 
 
@@ -632,7 +632,7 @@ def _deny_reason(label: str, command: str) -> str:
     snippet = " ".join(command.split())[:140]
     return (
         f"[guard] {TRIPWIRE}: {label} is denied. Command: {snippet}\n"
-        "Use instead: `git grep <pattern> -- <pathspec>`, `rg <pattern> <subpath>`, `project_symbol`. "
+        "Use instead: `git grep <pattern> -- <pathspec>`, `rg <pattern> <subpath>`, or `symbol` lookup. "
         f"Tripwire: {TRIPWIRE}."
     )
 

@@ -110,6 +110,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from coordinator_core.data_root import content_root_for, content_root_or_private
+from coordinator_core.rag_servers import SERVERS
 from coordinator_core.session.declared_writes import declare_write
 
 _HOOK_SEAM_MARKER = "COORDINATOR HOOK SEAM"
@@ -1316,13 +1317,14 @@ def _check_settings_home_unmoved() -> Layer:
 
 
 def _check_example_retrieval_repo_mcp_timeout() -> Layer:
-    """Read-only: does the user `.claude.json` example-retrieval-repo entry carry the per-call MCP timeout?
+    """Read-only: does each code-index entry of the user `.claude.json` carry the per-call MCP timeout?
 
     An absent file or entry is `ok` with a note (nothing to fence); an unreadable file is `unknown`.
     """
     name = "project-rag-mcp-timeout"
     from coordinator_core.install.example_retrieval_repo_mcp_timeout import (
         EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS,
+        unfenced,
         user_claude_json_path,
         verdict,
     )
@@ -1342,7 +1344,7 @@ def _check_example_retrieval_repo_mcp_timeout() -> Layer:
         return Layer(name, "ok", [])
     return Layer(name, "broken", [Finding(
         "broken",
-        f"example-retrieval-repo entry in {path} has no in-range timeout (1000..{EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS} ms; found "
+        f"{', '.join(unfenced(servers))} entry in {path} has no in-range timeout (1000..{EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS} ms; found "
         f"{result['timeout']!r}); a hung call blocks interactive sessions for the client default. "
         "Re-run scripts/setup.py (step project-rag-mcp-timeout) to stamp it.",
     )])
@@ -1404,7 +1406,7 @@ def _check_agy_runtime() -> Layer:
             findings.append(Finding("broken", f"agy mcp_config.json unreadable/unparseable ({exc})."))
         else:
             servers = mcp_doc.get("mcpServers") if isinstance(mcp_doc, dict) else None
-            if not isinstance(servers, dict) or "project-rag" not in servers:
+            if not isinstance(servers, dict) or servers.keys().isdisjoint(SERVERS):
                 findings.append(Finding("broken", f"agy mcp_config.json at {mcp_path} lacks example-retrieval-repo entry."))
 
     return Layer(name, "broken" if findings else "ok", findings)

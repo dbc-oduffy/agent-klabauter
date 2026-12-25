@@ -314,3 +314,37 @@ def test_codex_folder_stays_while_a_worker_is_live(tmp_path, monkeypatch, _no_co
     monkeypatch.setattr(roster, "live_records", lambda: [])
     rss.sweep_repo_scratch(tmp_path)
     assert not folder.exists()
+
+
+_KEPT_ID = "ask-20261101T000001-keptaa"
+_GONE_ID = "ask-20261101T000001-goneaa"
+
+
+def _run_list(root, monkeypatch, body=None) -> None:
+    home = root.parent / (root.name + "-home")
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    target = root / ".coordinator-local" / "kept-runs.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"runs": ["keptaa", "nomatch-zz"]}' if body is None else body, encoding="utf-8")
+
+
+def test_a_listed_run_keeps_every_byte_and_its_twin_goes(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    kept = _tree(repo / "scratch" / _KEPT_ID, 30)
+    (repo / "state" / "warp" / _KEPT_ID).mkdir(parents=True)
+    gone = _tree(repo / "scratch" / _GONE_ID, 30)
+    _run_list(repo, monkeypatch)
+    out = rss.sweep_repo_scratch(repo)
+    assert (kept / "a.txt").read_text() == "x" and (kept / "sub" / "b.txt").read_text() == "x"
+    assert not gone.exists()
+    assert out["skipped"]["held"] == 1 and out["kept_runs_unmatched"] == ["nomatch-zz"]
+
+
+def test_a_malformed_run_list_keeps_everything(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    gone = _tree(repo / "scratch" / _GONE_ID, 30)
+    _run_list(repo, monkeypatch, "{")
+    assert rss.sweep_repo_scratch(repo)["deleted"] == 0
+    assert (gone / "sub" / "b.txt").exists()

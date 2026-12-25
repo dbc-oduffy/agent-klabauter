@@ -166,6 +166,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import inspect
 import json
 import os
 import re
@@ -696,6 +698,81 @@ def _codex_homes_held(repo_root: Path, paths: Iterable[Path]) -> set:
     return hits if hits and codex_scratch_in_use(repo_root) else set()
 
 
+class _KeptScope:
+    """The keep-list answers of one run: the pass opens on the first candidate asked about.
+    `rows` holds the report once the scope has closed."""
+
+    def __init__(self, repo_root: "Optional[Path]") -> None:
+        self.repo_root = repo_root
+        self.rows: list = []
+        self._pass = None
+        self._verdicts: dict = {}
+
+    def holds(self, path: "Path | str") -> bool:
+        key = os.fspath(path)
+        if key not in self._verdicts:
+            try:
+                if self._pass is None:
+                    from coordinator_core.ops import kept_runs
+
+                    root = os.getcwd() if self.repo_root is None else self.repo_root
+                    self._pass = kept_runs.open_pass(root, "cruft_sweep", box_wide=True)
+                self._verdicts[key] = bool(self._pass.holds(key))
+            except Exception as exc:  # noqa: BLE001 -- an unanswered keep list keeps
+                print(f"[cruft-sweep] kept, the keep list could not be read for {key}: {exc!r}", file=sys.stderr)
+                return True
+        return self._verdicts[key]
+
+    def close(self) -> None:
+        if self._pass is None:
+            return
+        try:
+            self.rows = self._pass.report()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[cruft-sweep] keep-list report failed: {exc!r}", file=sys.stderr)
+
+
+_KEPT: ContextVar[Optional[_KeptScope]] = ContextVar("cruft_sweep_kept", default=None)
+
+
+@contextlib.contextmanager
+def kept_scope(repo_root: Optional[Path] = None) -> Iterator[_KeptScope]:
+    """Make the delete helpers honour the keep list; a nested scope joins the outer one."""
+    active = _KEPT.get()
+    if active is not None:
+        yield active
+        return
+    scope = _KeptScope(repo_root)
+    token = _KEPT.set(scope)
+    try:
+        yield scope
+    finally:
+        _KEPT.reset(token)
+        scope.close()
+
+
+def _kept_phase(fn):
+    takes_root = next(iter(inspect.signature(fn).parameters)) == "repo_root"
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        root = (args[0] if args else kwargs.get("repo_root")) if takes_root else None
+        with kept_scope(root):
+            return fn(*args, **kwargs)
+
+    return run
+
+
+#: For a caller outside this module that deletes through `_delete_file`.
+kept_whole = _kept_phase
+
+
+def _held(path: "Path | str") -> bool:
+    # invariant: every phase that reaches a delete runs inside `kept_scope`; outside one nothing is asked.
+    scope = _KEPT.get()
+    return scope is not None and scope.holds(path)
+
+
 def _delete_path(
     target: Path, *, journal: Optional[DeletionJournal] = None, size: Optional[int] = None
 ) -> bool:
@@ -710,6 +787,8 @@ def _delete_path(
     pruned. Now returncode is checked and existence is confirmed.
     --- end Tier 2 ---
     """
+    if _held(target):
+        return False
     if journal is not None:
         journal.before([(target, size)])
     _unlink_links_in(target)
@@ -790,6 +869,10 @@ def _delete_paths_batch(
             print(f"_delete_paths_batch: refused, {bad} is a link or outside {root}", file=sys.stderr)
         results.update(dict.fromkeys(refused, False))
         targets = [t for t in targets if str(t) not in refused]
+    held = {str(t) for t in targets if _held(t)}
+    if held:
+        results.update(dict.fromkeys(held, False))
+        targets = [t for t in targets if str(t) not in held]
     if not targets:
         return results
     if len(targets) == 1:
@@ -847,6 +930,8 @@ def _delete_file(
     See _delete_path docstring for the same behaviour-change note.
     --- end Tier 2 ---
     """
+    if _held(target):
+        return False
     if journal is not None:
         journal.before([(target, size)])
     try:
@@ -1494,6 +1579,7 @@ def _sweep_subtier_age(
         t for t in tuples
         if _SUBTIER_AGE_WINDOWS.get(t[2]) is not None
         and (now - t[4]) > _SUBTIER_AGE_WINDOWS[t[2]]
+        and not _held(t[0])
     ]
     candidates.sort(key=lambda t: (t[4], str(t[0])))  # oldest first, tie-break by path
 
@@ -1602,6 +1688,7 @@ def _sweep_transcript_retention(
     predecessor blocklist is deliberately not consulted: only liveness exempts."""
     total_bytes = 0
     total_items = 0
+    candidates = [t for t in candidates if not _held(t[0])]
     journal = _journal() if apply else None
     for path, _uuid, artifact_class, size, mtime in sorted(candidates, key=lambda t: (t[4], str(t[0]))):
         if not watchdog.check():
@@ -1694,6 +1781,8 @@ def _sweep_projects_size_cap(
         if age_sec <= size_cap_mtime_floor_secs:
             floor_skipped.append((path, _uuid, _artifact_class, size, mtime))
             continue
+        if _held(path):
+            continue
 
         evidence = f"size-cap oldest-first mtime {age_sec}s, total {total} > cap {size_cap_bytes}"
 
@@ -1737,6 +1826,7 @@ def _sweep_projects_size_cap(
 # ---------------------------------------------------------------------------
 
 
+@_kept_phase
 def sweep_harness(
     projects_root: Path,
     file_history_root: Path,
@@ -1851,6 +1941,9 @@ def sweep_harness(
                                    "skip", "predecessor uuid in active handoff", emit_fn=emit_fn)
                     continue
 
+                if _held(uuid_dir):
+                    continue
+
                 # size_bytes captured now, before any delete.
                 uuid_candidates.append((uuid_dir, dir_name, mtime, age_sec, _dir_size_bytes(uuid_dir)))
 
@@ -1871,6 +1964,9 @@ def sweep_harness(
                             fsize = _file_size(jsonl_file)
                             emit_jsonl("harness", str(jsonl_file), f"{file_name}.jsonl", fsize, mtime,
                                        "skip", "predecessor uuid in active handoff", emit_fn=emit_fn)
+                        continue
+
+                    if _held(jsonl_file):
                         continue
 
                     # Candidate regardless of apply/delete outcome, so the
@@ -2007,6 +2103,9 @@ def sweep_harness(
                     size_bytes = _dir_size_bytes(fh_dir)
                     emit_jsonl("harness", str(fh_dir), dir_name, size_bytes, mtime,
                                "skip", "predecessor uuid in active handoff", emit_fn=emit_fn)
+                continue
+
+            if _held(fh_dir):
                 continue
 
             fh_candidates.append((fh_dir, dir_name, mtime, age_sec, _dir_size_bytes(fh_dir)))
@@ -2147,6 +2246,7 @@ def _clearable_warp_runs(repo_root: Path, names: set, *, quiet: bool) -> Optiona
     return clear
 
 
+@_kept_phase
 def sweep_warp_prompts(
     repo_root: Path,
     *,
@@ -2214,6 +2314,7 @@ def sweep_warp_prompts(
         if clear is None:
             return 0, 0
         due = [(p, s) for p, s in due if p.parent.name in clear]
+    due = [(p, s) for p, s in due if not _held(p)]
     if dry_run:
         return sum(s for _, s in due), len(due)
     if not due:
@@ -2293,6 +2394,7 @@ def _tracked_warp_run_names(repo_root: Path) -> Optional[set]:
     return names
 
 
+@_kept_phase
 def sweep_warp_runs(
     repo_root: Path,
     *,
@@ -2358,7 +2460,7 @@ def sweep_warp_runs(
     targets = []
     for name in sorted(doomed):
         paths = removal_targets(due[name])
-        if paths:
+        if paths and not _held(due[name]):
             size = sum(_dir_size_bytes(p) if p.is_dir() else _file_size(p) for p in paths)
             targets.append((due[name], paths, size))
     if dry_run:
@@ -2476,6 +2578,7 @@ def _git_work_only_in(path: Path) -> str:
         return "too big to check"
 
 
+@_kept_phase
 def sweep_scratch(
     repo_root: Path,
     scratch_age_days: int,
@@ -2699,7 +2802,7 @@ def sweep_scratch(
             going.append(c)
         elif json_mode:
             emit_jsonl("scratch", str(c[0]), c[1], c[4], c[2], "skip", f"git work that exists only here: {reason}", emit_fn=emit_fn)
-    scratch_candidates = going
+    scratch_candidates = [c for c in going if not _held(c[0])]
 
     scratch_delete_results: dict = {}
     if apply:
@@ -2719,7 +2822,7 @@ def sweep_scratch(
             if bad:
                 print(f"sweep_scratch: refused, {bad} is a link or outside {scratch_root}", file=sys.stderr)
                 continue
-            if wd.remaining() <= 0.0:
+            if wd.remaining() <= 0.0 or _held(entry):
                 continue
             journal.before([(entry, sizes[str(entry)])])
             try:
@@ -2820,21 +2923,25 @@ def _tracked_under(repo_root: Path, rels: Sequence[str]) -> Optional[set]:
     return hit
 
 
+@_kept_phase
 def sweep_run_scratch(*, apply: bool) -> Tuple[int, int]:
-    """Run `run_scratch.sweep` over the scratch and build roots; (0, items removed), nothing on a dry run."""
+    """Run `run_scratch.sweep` over the scratch and build roots, keep-listed claims held;
+    (0, items removed), nothing on a dry run."""
     if not apply:
         return 0, 0
     from coordinator_core import run_scratch
 
     journal = _journal()
     try:
-        return 0, len(run_scratch.sweep_boxes(journal=journal))
+        roots = sorted({str(run_scratch.scratch_root()), str(run_scratch.build_root())})
+        return 0, sum(len(run_scratch.sweep(r, keep_if=_held, journal=journal)) for r in roots)
     except Exception:  # noqa: BLE001
         return 0, 0
     finally:
         _finish(journal)
 
 
+@_kept_phase
 def sweep_owner_dead_scratch(
     repo_root: Path,
     *,
@@ -2907,7 +3014,7 @@ def sweep_owner_dead_scratch(
         _banner("[cruft-sweep] owner-dead scratch sweep skipped: tracked-path index unreadable", quiet=quiet)
         return 0, 0
     codex = _codex_held(repo_root, [p for p, _ in due])
-    due = [(p, s) for p, s in due if rels[p] not in tracked and str(p) not in codex]
+    due = [(p, s) for p, s in due if rels[p] not in tracked and str(p) not in codex and not _held(p)]
     wd = _Watchdog(watchdog_ceiling_secs)
     sizes = {p: _dir_size_bytes(p) if p.is_dir() else _file_size(p) for p, _ in due}
     if not apply or not due:
@@ -2933,6 +3040,7 @@ def sweep_owner_dead_scratch(
 # ---------------------------------------------------------------------------
 
 
+@_kept_phase
 def sweep_subagent_sandbox_files(
     repo_root: Path,
     *,
@@ -2981,6 +3089,7 @@ def sweep_subagent_sandbox_files(
         # on a confirmed-gone file would read back 0, corrupting the total.
         candidates.append((file_path, file_name, mtime, age_sec, _file_size(file_path)))
 
+    candidates = [c for c in candidates if not _held(c[0])]
     journal = _journal(repo_root, [sandbox_dir]) if apply else None
     delete_results = _delete_paths_batch(
         [c[0] for c in candidates], journal=journal, sizes={str(c[0]): c[4] for c in candidates}
@@ -3031,6 +3140,7 @@ def sweep_subagent_sandbox_files(
 # ---------------------------------------------------------------------------
 
 
+@_kept_phase
 def sweep_orphans(
     parent_roots: Sequence[Path],
     whitelist: Iterable[str],
@@ -3120,6 +3230,9 @@ def sweep_orphans(
                                emit_fn=emit_fn)
                 continue
 
+            if _held(child_path):
+                continue
+
             candidates.append((child_path, child_name, size_bytes, mtime))
 
     journal = _journal() if apply else None
@@ -3170,6 +3283,7 @@ def sweep_orphans(
 # ---------------------------------------------------------------------------
 
 
+@_kept_phase
 def sweep_empty_toplevel_dirs(
     repo_root: Optional[Path],
     whitelist: Iterable[str] = (),
@@ -3277,6 +3391,9 @@ def sweep_empty_toplevel_dirs(
                 emit_jsonl("empty-dirs", str(child), name, 0, max_mtime,
                            "skip", f"mtime {age_sec}s <= 86400s (mtime-floor)",
                            emit_fn=emit_fn)
+            continue
+
+        if _held(child):
             continue
 
         candidates.append((child, name, max_mtime, age_sec))
@@ -3913,7 +4030,7 @@ async def _run_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         # through this single `asyncio.to_thread` hop, never via a closure the
         # gate's one-level indirection scan would otherwise walk into as if it
         # were still directly in `_run_handler`'s body.
-        with collect_unwritable() as unwritable:
+        with collect_unwritable() as unwritable, kept_scope(repo_root_override) as kept:
             totals = await asyncio.to_thread(
                 _run_all_phases,
                 class_, apply, json_mode, quiet, days, scratch_age_days,
@@ -3936,4 +4053,6 @@ async def _run_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         result["records"] = records
     if unwritable:
         result["log_unwritable"] = unwritable
+    if kept.rows:
+        result["kept_runs_unmatched"] = kept.rows
     return result

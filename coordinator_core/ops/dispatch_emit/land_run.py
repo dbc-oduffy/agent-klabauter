@@ -6261,7 +6261,19 @@ def _reap_measured_export(root: Path, run_id: Optional[str]) -> None:
     if run_id and safe_id(run_id):
         import shutil
 
-        shutil.rmtree(root / "scratch" / "measured-rev" / run_id, ignore_errors=True)
+        target = root / "scratch" / "measured-rev" / run_id
+        if not target.exists():
+            return
+        try:
+            from coordinator_core.ops import kept_runs
+
+            kept = kept_runs.open_pass(root, "land_run._reap_measured_export")
+            held = kept.keep_all or kept.holds(target)
+            kept.report()
+        except Exception:  # noqa: BLE001 -- an unanswered keep list keeps
+            return
+        if not held:
+            shutil.rmtree(target, ignore_errors=True)
 
 
 #: Spawn sites allowed before the product landing checks `land_run.dispatch`: site name -> reason.

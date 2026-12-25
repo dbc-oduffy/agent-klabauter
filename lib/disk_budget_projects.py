@@ -260,6 +260,22 @@ def _make_removable(path: str) -> None:
     make_removable(path)
 
 
+def _open_kept(deadline: float):
+    """The box-wide keep-list pass, or None (delete nothing) when it cannot be read."""
+    root = str(Path(__file__).resolve().parents[2])
+    sys.path.insert(0, root)
+    try:
+        from coordinator_core.ops import kept_runs
+
+        kept = kept_runs.open_pass(root, "disk_budget_projects", box_wide=True)
+    except Exception:  # noqa: BLE001 -- fail closed to keep
+        return None
+    finally:
+        sys.path.remove(root)
+    kept.deadline = deadline
+    return kept
+
+
 def _delete(path: str) -> bool:
     """Remove a file or tree, retrying read-only entries (Windows); True when it is gone."""
     try:
@@ -356,6 +372,7 @@ def prune_projects(
 
     deleted: set = set()
     state = {"total": total, "stopped": False}
+    kept = _open_kept(deadline)
 
     def remove(unit: Unit, counts_to_total: bool) -> None:
         if state["stopped"]:
@@ -365,6 +382,8 @@ def prune_projects(
             # The child reads "deadline" as unfinished and would sweep again at every Stop.
             limit = "time limit" if policy.report_only else "deadline"
             report.log.append(f"{limit} reached; resumes next sweep")
+            return
+        if kept is None or any(kept.holds(p) for p in unit.paths):
             return
         if apply and not all(_delete(p) for p in unit.paths):
             report.log.append("could not delete " + unit.paths[0])
@@ -401,6 +420,10 @@ def prune_projects(
         if u.paths not in deleted:
             remove(u, True)
 
+    if kept is None:
+        report.log.append("keep list unreadable, nothing deleted")
+    else:
+        report.log.extend(f"kept-runs: {row}" for row in kept.report())
     remaining = total if policy.report_only else state["total"]
     report.still_over = remaining > policy.projects_cap and under_volume_pressure(
         policy, [roots.projects], free_probe

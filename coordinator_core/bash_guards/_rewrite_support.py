@@ -153,8 +153,8 @@ def _ready(text: str) -> Any:
 
 
 _EXAMPLE_RETRIEVAL_REPO_HINT = (
-    "project-rag: use project_semantic_search, project_symbol, "
-    "project_referencers (via ToolSearch) for content lookups; grep is fine for literal text."
+    "project-rag: use its search, symbol and reference lookups (via ToolSearch) "
+    "for content lookups; grep is fine for literal text."
 )
 
 

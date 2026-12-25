@@ -216,7 +216,7 @@ def _tool_uses(raw: str, n: int) -> dict[Any, tuple[str, Optional[str], Optional
     return out
 
 
-_UE_ADDON_PREFIXES = ("mcp__project-rag__project_engine_", "mcp__project-rag__project_cpp_symbol")
+_UE_ADDON_PREFIXES = tuple(prefix + tool for prefix in TOOL_PREFIXES for tool in ("project_engine_", "project_cpp_symbol"))
 _UE_REFERENCE_PREFIX = f"mcp__{REFERENCE_LIBRARY}__"
 
 _SEARCH_TOOLS = frozenset({"Grep", "Glob"})

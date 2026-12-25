@@ -18,6 +18,12 @@ spec.loader.exec_module(gc)
 
 
 @pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(gc, "_handbrake_off", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_homes(tmp_path_factory, monkeypatch):
     """`main` refreshes the plugin copy; keep it off the real settings and Grok homes."""
     base = tmp_path_factory.mktemp("homes")

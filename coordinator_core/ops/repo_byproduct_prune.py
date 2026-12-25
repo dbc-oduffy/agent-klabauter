@@ -51,6 +51,7 @@ _OLD, _FRESH, _TOO_BIG = "old", "fresh", "too-big"
 _KEEP_MANIFEST = "state/scratch-keep.yaml"
 _KEEP_MANIFEST_ROOTS = ("scratch", "state/scratch")
 _CHECKED = "checked"
+_SIDECARS = "local-workflow-sidecars"
 _CODEX_HELD = ("codex-home", "codex-tmp")
 _SESSION_START_TRIGGER = "session-start:startup"
 
@@ -61,9 +62,9 @@ _clock = time.process_time
 @lru_cache(maxsize=1)
 def _deps() -> tuple:
     """Heavy imports, deferred so the hook-path `spawn_if_due` imports stdlib only."""
-    from coordinator_core.ops import prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work
+    from coordinator_core.ops import kept_runs, prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work
 
-    return prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work
+    return prune_claude_temp, repo_byproduct_policy, repo_scratch_sweep, unique_git_work, kept_runs
 
 
 class _Exhausted(Exception):
@@ -106,6 +107,8 @@ class _U:
     fresh: bool = False
     blocked: Optional[bool] = None
     size: Optional[int] = None
+    listed: Optional[bool] = None
+    partial: bool = False
 
 
 @dataclass
@@ -125,6 +128,8 @@ class _Ctx:
     keep: Optional[frozenset] = frozenset()
     settled: set = field(default_factory=set)
     progressed: bool = False
+    run_list: object = None
+    run_list_present: bool = False
 
 
 def _local_path(repo_root: str, name: str) -> str:
@@ -411,9 +416,55 @@ def _blocked(ctx: _Ctx, cat, u: _U) -> bool:
         )
         u.blocked = (
             live or u.rel in ctx.settled or _on_keep_list(ctx, cat, u)
-            or _codex_held(ctx, parts) or _tracked(ctx, cat, u)
+            or _codex_held(ctx, parts) or _tracked(ctx, cat, u) or _listed(ctx, cat, u)
         )
     return u.blocked
+
+
+def _listed(ctx: _Ctx, cat, u: _U) -> bool:
+    """True when the repo's run list keeps `u` whole. A sidecar folder holding other things besides
+    kept ones is `partial` instead. invariant: never recorded in the kept file; every run asks again."""
+    if u.listed is None:
+        began = time.process_time()
+        u.listed = ctx.run_list.holds(os.path.abspath(u.abs))
+        if u.listed and u.is_dir and cat.name == _SIDECARS:
+            u.partial = _has_unlisted_child(ctx, u.abs)
+            u.listed = not u.partial
+        if ctx.run_list_present:
+            # invariant: asking is not charged to the budget, or a long list would stall every run.
+            ctx.budget.end += time.process_time() - began
+    return u.listed
+
+
+def _has_unlisted_child(ctx: _Ctx, path: str) -> bool:
+    try:
+        with os.scandir(_deps()[0]._long(path)) as it:
+            names = [e.name for e in it]
+    except OSError:
+        return False
+    return any(not ctx.run_list.holds(os.path.abspath(os.path.join(path, n))) for n in names)
+
+
+def _remove_unlisted(ctx: _Ctx, path: str) -> None:
+    """Delete everything under `path` that the run list does not hold; held ones and their parents stay."""
+    rss = _deps()[2]
+    try:
+        with os.scandir(_deps()[0]._long(path)) as it:
+            entries = [(e.name, e.stat(follow_symlinks=False)) for e in it]
+    except OSError:
+        return
+    for name, st in entries:
+        ctx.budget.require()
+        child = os.path.abspath(os.path.join(path, name))
+        if not ctx.run_list.holds(child):
+            if ctx.journal is not None:
+                ctx.journal.before([(child, None)])
+            if not _remove(child, ctx.budget):
+                raise _Exhausted
+            if ctx.journal is not None:
+                ctx.journal.after(child, error="still on disk after delete" if os.path.lexists(child) else None)
+        elif stat.S_ISDIR(st.st_mode) and not rss._is_link(st):
+            _remove_unlisted(ctx, child)
 
 
 def _load_keep(repo_root: str) -> "Optional[frozenset]":
@@ -491,12 +542,15 @@ def _delete(ctx: _Ctx, cat, u: _U) -> None:
     key = (cat.name, u.rel)
     ctx.inflight[key] = True
     ctx.progressed = True
-    if ctx.journal is not None:
-        ctx.journal.before([(u.abs, u.size)])
-    if not _remove(u.abs, ctx.budget):
-        raise _Exhausted
-    if ctx.journal is not None:
-        ctx.journal.after(u.abs, error="still on disk after delete" if os.path.lexists(u.abs) else None)
+    if u.partial:
+        _remove_unlisted(ctx, u.abs)
+    else:
+        if ctx.journal is not None:
+            ctx.journal.before([(u.abs, u.size)])
+        if not _remove(u.abs, ctx.budget):
+            raise _Exhausted
+        if ctx.journal is not None:
+            ctx.journal.after(u.abs, error="still on disk after delete" if os.path.lexists(u.abs) else None)
     ctx.inflight.pop(key, None)
     ctx.deleted[cat.name] = ctx.deleted.get(cat.name, 0) + 1
 
@@ -544,7 +598,8 @@ def _prune_category(ctx: _Ctx, cat) -> None:
     else:
         ctx.budget.require()
         _resume_inflight(ctx, cat)
-        units = _list_units(cat, root, ctx.budget)
+        # trap: listed units leave before the ranking, or a large kept run pushes others out.
+        units = [u for u in _list_units(cat, root, ctx.budget) if not _listed(ctx, cat, u)]
         keep = max(cat.keep_newest, 0)
         cutoff = ctx.now - cat.max_age_days * _DAY
         ordered = sorted(units, key=lambda u: u.mtime, reverse=True)
@@ -564,7 +619,7 @@ def _prune_category(ctx: _Ctx, cat) -> None:
             if kept > cat.max_total_bytes:
                 sized.append(policy.Unit(u.rel, u.mtime, 0))
                 continue
-            if u.rel in ctx.settled:
+            if u.rel in ctx.settled or u.partial:
                 sized.append(policy.Unit(u.rel, u.mtime, 0))
                 continue
             protected = i < keep
@@ -677,6 +732,11 @@ def run_prune(
                 inflight=_load_inflight(root), deleted={}, skipped={}, prefix_hit={},
                 keep=keep, settled=_load_kept(root),
             )
+            # invariant: a reader that cannot be imported or opened raises before anything is deleted.
+            kept_runs = _deps()[4]
+
+            ctx.run_list = kept_runs.open_pass(root, "repo_byproduct_prune")
+            ctx.run_list_present = os.path.lexists(os.path.join(root, *kept_runs.LIST_REL))
             if apply:
                 from coordinator_core.ops.deletion_journal import DeletionJournal
 
@@ -691,6 +751,7 @@ def run_prune(
                     _save_inflight(root, ctx.inflight)
                     _save_rows(_local_path(root, KEPT_NAME), sorted(ctx.settled))
                 result["budget_exhausted"] = True
+                result["kept_runs_unmatched"] = ctx.run_list.report()
                 return result
             state_warp = _prune_state_warp(root, now, apply, max(1.0, budget - (_clock() - clock_start)))
             if apply:
@@ -700,6 +761,7 @@ def run_prune(
             result.update(
                 ran=True, deleted=ctx.deleted, skipped=ctx.skipped, state_warp=state_warp,
                 process_ms=round((_clock() - clock_start) * 1000, 1),
+                kept_runs_unmatched=ctx.run_list.report(),
             )
         finally:
             if journal is not None:

@@ -63,7 +63,7 @@ _UNSOURCED_UE_CLAIM = re.compile(r"\b(?:unsourced|undisclosed)\b", re.I)
 _BELT_SELF = re.compile(
     r"\bbelt[-_ ]self\b|\b(?:no|missing|lacks?|without|unpinned)\b[^\n]{0,40}\bsha\b[^\n]{0,20}\bpins?\b"
     r"|\bnon[- ]bearing\b|\b(?:do(?:es)?n[o']?t|not)\s+bear\b"
-    r"|\bengine_domain_status\b|\bprobe\b[^\n]{0,40}\bnot (?:run|exposed)\b", re.I)
+    r"|\bengine_domain_status\b|reference-library[\W_]{1,4}status\b|\bprobe\b[^\n]{0,40}\bnot (?:run|exposed)\b", re.I)
 _FINDING_KEYS = ("topic", "tool", "query", "cite", "summary")
 _THIN_KEYS = ("topic", "owner", "note")
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -981,7 +981,7 @@ def _pre_planning(
         rows = [r for r in rows if r["id"] not in waived_ids]
         shared["skipped"] = [*skipped, *(
             {"plugin": pl, "cause": ac.BELT_SKIP_RAG_DEGRADED, "message": (
-                f"{pl}: project_health reports the semantic lane degraded or mid-index; thin_corpus commissions "
+                f"{pl}: the index health record reports the semantic lane degraded or mid-index; thin_corpus commissions "
                 f"{sorted(r['id'] for r in waived if r['plugin'] == pl)} waived, not answered")}
             for pl in sorted({r["plugin"] for r in waived}))]
         shared["waived"] = [{"id": r["id"], "plugin": r["plugin"], "reason": "lane_degraded"} for r in waived]

@@ -43,8 +43,8 @@ def _advised(cmd, cwd):
 
 
 def test_rewrite_and_advisory_recommend_example_retrieval_repo(repo):
-    assert "project_semantic_search" in _run("grep -rn foo .", repo).em_text
-    assert "project_semantic_search" in _run("find .", repo).em_text
+    assert "use the project index" in _run("grep -rn foo .", repo).em_text
+    assert "search the project index" in _run("find .", repo).em_text
 
 
 _SHAPES = json.loads(

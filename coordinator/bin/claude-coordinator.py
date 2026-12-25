@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Coordinator launcher for a Claude EM session: claude-author plus `--dangerously-skip-permissions`.
+"""Coordinator launcher for a Claude EM session: claude-author plus the coordinator permission mode and effort.
 
-`claude-coordinator` drops a leading `--coordinator`, adds the permission-skip flag once
-unless the caller passed `--permission-mode`, and returns claude-author's `main`. Claude-author owns plugin-dir resolution, `--dry-run`
+`claude-coordinator` drops a leading `--coordinator`, adds `--dangerously-skip-permissions` when the handbrake is off
+(`_launch_defaults.handbrake_off`) and `--permission-mode auto` otherwise, unless the caller chose a permission mode,
+adds `--effort medium` to a new interactive session with no effort chosen, and returns claude-author's `main`. Claude-author owns plugin-dir resolution, `--dry-run`
 and the launch (exec on POSIX, waited child on Windows), so claude stays a direct child
 of the shell. Claude receives Unimatrix mail natively; no inbox parent is held here.
 """
@@ -16,6 +17,7 @@ from pathlib import Path
 from types import ModuleType
 
 SKIP_PERMISSIONS = "--dangerously-skip-permissions"
+AUTO_APPROVE = ("--permission-mode", "auto")
 _AUTHOR = Path(__file__).resolve().parent / "claude-author.py"
 
 
@@ -34,16 +36,45 @@ def strip_coordinator(argv: list[str]) -> list[str]:
 
 
 def coordinator_argv(argv: list[str]) -> list[str]:
-    """Caller argv without `--coordinator`; the default skip flag is added once, before any `--`, unless the caller chose a permission mode."""
+    """Caller argv without `--coordinator`; the default permission and effort flags are added once, before any `--`."""
     opts, tail = _split_terminator(strip_coordinator(argv))
-    if not _explicit_permission(opts):
-        opts.append(SKIP_PERMISSIONS)
-    return opts + tail
+    permission = [] if _explicit_permission(opts) else [SKIP_PERMISSIONS] if _handbrake_off() else [*AUTO_APPROVE]
+    return opts + permission + _effort_flags(opts) + tail
 
 
 def _explicit_permission(args: list[str]) -> bool:
     """True when the caller passed `--permission-mode` (either form) or the skip flag itself."""
     return any(a in ("--permission-mode", SKIP_PERMISSIONS) or a.startswith("--permission-mode=") for a in args)
+
+
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
+_KEEPS_EFFORT = frozenset({"--effort", "-r", "--resume", "-c", "--continue", "--from-pr", "-p", "--print"})
+
+
+def _effort_flags(opts: list[str]) -> list[str]:
+    """`--effort medium` for a new interactive session; none when the caller, the environment or the user's settings chose one."""
+    if any(a.split("=", 1)[0] in _KEEPS_EFFORT for a in opts) or os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"):
+        return []
+    try:
+        from _launch_defaults import LAUNCH_EFFORT, identity_file
+
+        settings = identity_file().with_name("settings.json")
+        if settings.is_file() and '"effortLevel"' in settings.read_text(encoding="utf-8"):
+            return []
+    except (ImportError, OSError, ValueError):
+        return []
+    return ["--effort", LAUNCH_EFFORT]
 
 
 def _load_author() -> ModuleType:

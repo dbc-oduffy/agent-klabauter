@@ -3,6 +3,8 @@ import json
 import time
 import urllib.error
 
+import pytest
+
 from coordinator_core.host_hooks import session_context
 from coordinator_core.host_hooks.ue_route import REQUIRED_TOOLS, probe_example_retrieval_repo
 from pathlib import Path
@@ -19,7 +21,7 @@ def test_configured_connected_tools_and_serving_addon_are_required(tmp_path: Pat
         def read(self,*args) -> bytes:return json.dumps(self.value).encode()
     def open(request,timeout):
         msg=json.loads(request.data);calls.append(msg['method'])
-        if msg['method']=='tools/list':return Response({'result':{'tools':[{'name':n} for n in REQUIRED_TOOLS]}})
+        if msg['method']=='tools/list':return Response({'result':{'tools':[{'name':n} for n in REQUIRED_TOOLS['project-rag']]}})
         if msg['method']=='tools/call':return Response({'result':{'structuredContent':{'engine_queryable':True,'source_root_path':'serve/addons/example-retrieval-repo-ue-addon/pinned/data'}}})
         return Response({'result':{}})
     assert probe_example_retrieval_repo(config_path=config,opener=open)['ready']
@@ -67,7 +69,7 @@ def _slow_status_opener(pause: float):
             raise TimeoutError('timed out')
         time.sleep(pause)
         if method == 'tools/list':
-            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS['project-rag']]}})
         return _Response({'result': {}})
     return open
 
@@ -102,7 +104,7 @@ def test_ready_probe_carries_ready_verdict(tmp_path: Path) -> None:
     def open(request, timeout):
         method = json.loads(request.data)['method']
         if method == 'tools/list':
-            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS['project-rag']]}})
         if method == 'tools/call':
             return _Response({'result': {'structuredContent': {'engine_queryable': True, 'source_root_path': 'x/example-retrieval-repo-ue-addon/y'}}})
         return _Response({'result': {}})
@@ -117,7 +119,7 @@ def test_spent_budget_skips_the_status_call(tmp_path: Path) -> None:
         calls.append(method)
         now[0] += 0.19 if method == 'tools/list' else 0.0
         if method == 'tools/list':
-            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS['project-rag']]}})
         return _Response({'result': {}})
     result = probe_example_retrieval_repo(config_path=_route_config(tmp_path), clock=lambda: now[0], opener=open)
     assert 'tools/call' not in calls
@@ -180,7 +182,7 @@ def test_safe_stage_and_tool_evidence_never_reflect_credentials_or_claim_retriev
     assert missing['reason'] == 'required_tools_missing' and missing['stage'] == 'tools/list'
     assert missing['route'] == {'server': 'project-rag', 'configured': True, 'transport': 'http'}
     assert missing['tools'] == ['engine_domain_status']
-    assert missing['missing_tools'] == sorted(REQUIRED_TOOLS - {'engine_domain_status'})
+    assert missing['missing_tools'] == sorted(REQUIRED_TOOLS['project-rag'] - {'engine_domain_status'})
     def timeout(*args, **kwargs):
         raise TimeoutError('https://alice:route-secret@example.invalid/?token=query-secret Bearer header-secret')
     failed = probe_example_retrieval_repo(config_path=config, opener=timeout)
@@ -191,7 +193,7 @@ def test_safe_stage_and_tool_evidence_never_reflect_credentials_or_claim_retriev
     def serving(request, timeout):
         message = json.loads(request.data)
         if message['method'] == 'tools/list':
-            return Response({'result': {'tools': [{'name': name} for name in REQUIRED_TOOLS]}})
+            return Response({'result': {'tools': [{'name': name} for name in REQUIRED_TOOLS['project-rag']]}})
         if message['method'] == 'tools/call':
             return Response({'result': {'structuredContent': {'engine_queryable': True,
                 'source_root_path': 'https://alice:route-secret@example.invalid/example-retrieval-repo-ue-addon?token=query-secret'}}})
@@ -203,3 +205,46 @@ def test_safe_stage_and_tool_evidence_never_reflect_credentials_or_claim_retriev
         assert result['ue_api_retrieval_verified'] is False and result['lsp_verified'] is False
         encoded = json.dumps(result)
         assert all(secret not in encoded for secret in ('alice', 'route-secret', 'query-secret', 'header-secret', 'Authorization'))
+
+
+def _serving(tools: set, seen: list):
+    def open(request, timeout):
+        message = json.loads(request.data)
+        seen.append((request.full_url, message['method'], message.get('params', {}).get('name')))
+        if message['method'] == 'tools/list':
+            return _Response({'result': {'tools': [{'name': name} for name in tools]}})
+        if message['method'] == 'tools/call':
+            return _Response({'result': {'structuredContent': {
+                'data': {}, 'engine_queryable': True, 'source_root_path': 'x/example-retrieval-repo-ue-addon/y'}}})
+        return _Response({'result': {}})
+    return open
+
+
+@pytest.mark.parametrize('registered', (['reference-library'], ['project-rag', 'this-repo', 'reference-library']))
+def test_a_registered_reference_library_is_the_only_server_probed(tmp_path: Path, registered: list) -> None:
+    config = tmp_path / 'config.toml'
+    config.write_text(''.join(f'[mcp_servers.{name}]\nurl="http://localhost/{name}"\n' for name in registered))
+    seen: list = []
+    result = probe_example_retrieval_repo(config_path=config, opener=_serving({'search', 'symbol', 'status'}, seen))
+    assert result['ready'] is True and result['route']['server'] == 'reference-library'
+    assert {url for url, _, _ in seen} == {'http://localhost/reference-library'}
+    assert [tool for _, method, tool in seen if method == 'tools/call'] == ['status']
+
+
+def test_a_reference_library_without_symbol_lookup_is_not_ready(tmp_path: Path) -> None:
+    config = tmp_path / 'config.toml'
+    config.write_text('[mcp_servers.reference-library]\nurl="http://localhost/r"\n')
+    result = probe_example_retrieval_repo(config_path=config, opener=_serving({'status'}, []))
+    assert (result['reason'], result['tools'], result['missing_tools']) == ('required_tools_missing', ['status'], ['symbol'])
+
+
+@pytest.mark.parametrize(('text', 'server'), (
+    ('[mcp_servers.this-repo]\nurl="http://localhost/t"\n', 'reference-library'),
+    ('[mcp_servers.other]\nurl="http://localhost/o"\n', 'project-rag'),
+    ('', 'project-rag'),
+))
+def test_an_unregistered_route_names_the_server_that_would_carry_it(tmp_path: Path, text: str, server: str) -> None:
+    config = tmp_path / 'config.toml'
+    config.write_text(text)
+    result = probe_example_retrieval_repo(config_path=config, opener=_serving(set(), []))
+    assert result['ready'] is False and result['route'] == {'server': server, 'configured': False, 'transport': 'http'}

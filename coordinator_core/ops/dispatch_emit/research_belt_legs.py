@@ -165,7 +165,7 @@ SPRAY_CLAUSE = (
     "You always run, on any ask: a blank, short or out-of-domain ask is never a reason to ABSTAIN; ABSTAIN only when project-rag itself is unreachable. "
     "You are a project-rag query worker. First spray project-rag queries at your declared corpus across its whole surface "
     "(for the UE addon: engine source, API and symbols, runtime and editor, docs, examples), built from the ask, the sizing and the repo; "
-    "then run the same questions against the project itself (project_semantic_search, project_symbol, project_file). "
+    "then run the same questions against the project itself (search, symbol and file lookups). "
     "Record every query you actually issued with its result envelope (the tool, the query, hit count or error) in research-found-material.json, a clean miss included: "
     "a hit is a findings row whose summary carries the envelope, what from it influences the work and why; a miss is a thin_corpus row {topic, owner, note} "
     "whose note carries the query and its envelope. Never leave both empty, and never skip the project pass because the corpus pass missed. "

@@ -20,7 +20,7 @@ GUARD_NAME = "guard-grep-tool-scope"
 # `_hook_envelope.deny` adds, so the envelope is built here.
 _DENY_TEXT = (
     "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. "
-    "Instead: `project_symbol`, `project_semantic_search`, or a scoped file or subpath; a file-type glob does not count."
+    "Instead: code-index symbol or semantic search, or a scoped file or subpath; a file-type glob does not count."
 )
 
 

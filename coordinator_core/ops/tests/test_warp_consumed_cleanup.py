@@ -164,7 +164,7 @@ def test_permanent_files_stay_on_disk_and_in_git_and_a_repeat_commits_nothing(tm
     harvest = _build(tmp_path, _ROWS)
     for run in ("ask-consumed", "ask-untracked"):
         for name in permanent:
-            (tmp_path / "state/warp" / run / name).write_text("x\n", encoding="utf-8")
+            (tmp_path / "state/warp" / run / name).write_text("x\n", encoding="utf-8", newline="\n")
         _record(tmp_path, run)
     tracked = [f"state/warp/ask-consumed/{n}" for n in permanent]
     _git("add", "--", *tracked, "state/warp/ask-untracked/requirements.md", cwd=tmp_path)
@@ -752,3 +752,38 @@ def test_a_raising_commit_answers_each_deleting_row(tmp_path: Path, monkeypatch:
     deleting = {r["path"] for r in rows if r["event"] == "deleting"}
     assert "state/warp/ask-consumed/spine.md" in deleting
     assert deleting == {r["path"] for r in rows if r["event"] == "failed"}
+
+
+_KEPT_ID = "ask-20261101T000001-keptaa"
+_GONE_ID = "ask-20261101T000001-goneaa"
+
+
+def _run_list(root, monkeypatch, body=None) -> None:
+    home = root.parent / (root.name + "-home")
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    target = root / ".coordinator-local" / "kept-runs.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"runs": ["keptaa", "nomatch-zz"]}' if body is None else body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "body, held",
+    [('{"runs": ["sk-consumed"]}', ["ask-consumed"]), ("{", ["ask-consumed", "ask-untracked"])],
+)
+def test_the_run_list_keeps_listed_runs_even_when_named(tmp_path, monkeypatch, body, held):
+    root = tmp_path / "repo"
+    root.mkdir()
+    harvest = _build(root, _ROWS)
+    _run_list(root, monkeypatch, body)
+    before = {p: p.read_bytes() for r in held for p in (root / "state/warp" / r).rglob("*") if p.is_file()}
+
+    out = _run(wcc.cleanup_consumed_runs(
+        root, dry_run=False, harvest_committed_sha=harvest, runs=["ask-consumed", "ask-untracked"]
+    ))
+
+    assert {p: p.read_bytes() for p in before} == before
+    assert {k["run"] for k in out["refused"] if k["reason"] == "kept-by-run-list"} == set(held)
+    for twin in {"ask-consumed", "ask-untracked"} - set(held):
+        assert not (root / "state/warp" / twin / "spine.md").exists()

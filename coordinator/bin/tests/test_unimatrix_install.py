@@ -1299,6 +1299,10 @@ def test_runtime_check_compares_against_the_recorded_pin_not_the_running_python(
     monkeypatch.setattr(ui, "_console_python", lambda: "/usr/bin/other-python3")
     assert ui.enroll_codex_runtime(root, consent=True, out=io.StringIO()) == 0
     assert _fwd(pin) in hp.read_text()
+    dest = ui.settings_home() / "unimatrix"
+    for script in ui._dead_hook_scripts(ui.codex_hook_events(dest), dest):
+        Path(script).parent.mkdir(parents=True, exist_ok=True)
+        Path(script).write_text("", encoding="utf-8")
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, check=True, out=out) == 0
     assert "hooks=current" in out.getvalue() and "drift in" not in out.getvalue()
@@ -4890,7 +4894,7 @@ def test_default_install_grants_agy_only_the_exact_submit_command(monkeypatch, t
     assert allow == ui.agy_absolute_allow_rules(tmp_path / "dest")
     assert f"command({launcher} engine_ask.submit)" in allow
     assert Path(launcher).is_absolute()
-    assert {r for r in allow if "*" in r} == {ui.AGY_MCP_ALLOW_RULE, ui.AGY_BARE_SAFE_COMMIT_RULE}
+    assert {r for r in allow if "*" in r} == {*ui.AGY_MCP_ALLOW_RULES, ui.AGY_BARE_SAFE_COMMIT_RULE}
 
 
 def test_agy_allow_rule_installs_once_keeps_operator_entries_and_uninstall_restores_bytes(monkeypatch, tmp_path):
@@ -5066,8 +5070,8 @@ def test_agy_allow_rules_seeds_all_entries_and_uninstall_removes_all(monkeypatch
     _, agy, _ = _tui_home(monkeypatch, tmp_path)
     dest = tmp_path / "dest"
     expected = ui.agy_absolute_allow_rules(dest)
-    assert len(expected) == 7 + len(ui.AGY_ENGINE_OPS) + 2
-    assert ui.AGY_MCP_ALLOW_RULE in expected and ui.AGY_BARE_SAFE_COMMIT_RULE in expected
+    assert len(expected) == 7 + len(ui.AGY_ENGINE_OPS) + 4
+    assert {*ui.AGY_MCP_ALLOW_RULES, ui.AGY_BARE_SAFE_COMMIT_RULE} <= set(expected)
     for op in ui.AGY_ENGINE_OPS:
         assert f"command(coordinator-invoke {op})" in expected
     assert any("coordinator-safe-commit" in r for r in expected)
@@ -6066,8 +6070,9 @@ def test_plain_install_agy_seeds_bare_and_mcp_rules_under_both_sac_branches(monk
     rc, out, gdir = _plain_main(tmp_path, ["--install", "--hosts", "agy"], sac_blocked=lambda: sac)
     assert "agy allow rule granted" in out and "allow rule skipped" not in out
     allow = json.loads((gdir / "agy-settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
-    for needed in ("mcp(project-rag/*)", "command(coordinator-safe-commit *)", "command(coordinator-invoke engine_ask.submit)"):
+    for needed in ("mcp(project-rag/*)", "mcp(this-repo/*)", "mcp(reference-library/*)", "command(coordinator-safe-commit *)", "command(coordinator-invoke engine_ask.submit)"):
         assert needed in allow
+    assert not any("index-builder" in r for r in allow)
     assert any("unimatrix-send.py" in r for r in allow)
     assert any("coordinator-safe-commit.cmd)" in r for r in allow) is sac
     assert any(re.search(r"coordinator-(invoke|safe-commit)\.exe", r) for r in allow) is not sac
@@ -6081,7 +6086,7 @@ def test_agy_allow_rules_swap_exe_for_cmd_only_under_sac(monkeypatch, tmp_path, 
     rules = ui.agy_absolute_allow_rules(tmp_path / "dest", sac)
     assert any(re.search(r"coordinator-(invoke|safe-commit)\.exe", r) for r in rules) is not sac
     assert any("coordinator-invoke.cmd engine_ask.submit" in r for r in rules) is sac
-    assert {ui.AGY_MCP_ALLOW_RULE, ui.AGY_BARE_SAFE_COMMIT_RULE} <= set(rules)
+    assert {*ui.AGY_MCP_ALLOW_RULES, ui.AGY_BARE_SAFE_COMMIT_RULE} <= set(rules)
 
 
 def test_host_runtime_agy_seeds_allow_rules_under_sac(agy_box):
@@ -7531,6 +7536,45 @@ def test_enroll_vibe_and_muse_check_on_a_clean_home_exits_zero_without_writing(m
     out = io.StringIO()
     assert getattr(ui, fn_name)(root, consent=True, check=True, dest_dir=dest, out=out, plugin_root=str(plugin)) == 0, out.getvalue()
     assert _tree(home, dest, tmp_path / "settings") == before
+
+
+@pytest.mark.parametrize("host", ["vibe", "muse"])
+def test_the_vibe_and_muse_check_names_rows_that_run_nothing(monkeypatch, tmp_path, host):
+    """trap: the check said settings=current over five Vibe rows whose scripts were gone, so the box had no guard."""
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    fn = ui.enroll_vibe_runtime if host == "vibe" else ui.enroll_muse_runtime
+    rows = (home / ".vibe" / "plugins" / "unimatrix-receive" / "ai.mistral.vibe" / "hooks.toml" if host == "vibe"
+            else home / ".config" / "muse" / "settings.json")
+
+    def check():
+        out = io.StringIO()
+        assert fn(root, check=True, dest_dir=dest, out=out, plugin_root=str(plugin)) == 0, out.getvalue()
+        return out.getvalue()
+
+    assert "hooks=drift" in check()
+    assert _enroll_muse_vibe(fn, root, dest, plugin)[0] == 0
+    assert "hooks=current" in check()
+    good = rows.read_text(encoding="utf-8")
+    rows.write_text(good.replace(ui.GUARD_SCRIPT, "gone/" + ui.GUARD_SCRIPT), encoding="utf-8")
+    assert "hooks=drift" in check()
+    rows.write_text(good, encoding="utf-8")
+    (dest / ui.GUARD_SCRIPT).unlink()
+    text = check()
+    assert "hooks=drift" in text and f"hook script missing: {dest / ui.GUARD_SCRIPT}" in text
+
+
+@pytest.mark.parametrize("rows", ["codex_hook_events", "agy_hook_entry", "grok_hook_entry"])
+def test_a_matching_row_whose_script_is_gone_is_drift(tmp_path, rows):
+    wanted = getattr(ui, rows)(tmp_path)
+    named = {Path(path).name for path in ui._dead_hook_scripts(wanted, tmp_path)}
+    assert named
+    for name in named:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    assert ui._hooks_word("X", False, wanted, tmp_path, True, io.StringIO()) == "current"
+    lost = sorted(named)[0]
+    (tmp_path / lost).unlink()
+    out = io.StringIO()
+    assert ui._hooks_word("X", False, wanted, tmp_path, True, out) == "drift" and lost in out.getvalue()
 
 
 def test_uninstall_removes_what_enrolment_seeded_for_vibe_and_muse(monkeypatch, tmp_path):

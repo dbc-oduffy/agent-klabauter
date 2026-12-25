@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from coordinator_core.rag_servers import SPLIT_SERVERS
+
 DANGER_CALLS = 0
 # Provisional: recalibrate from host meter rows once example-retrieval-repo usage lands.
 WARNING_BELOW = 5
@@ -214,10 +216,10 @@ def rag_tier(
 ) -> str:
     """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
 
-    Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for project-rag, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
-    such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
-    lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
+    Installed means an in-repo or settings-home index/dir, or an installed plugin or registered MCP
+    server named for project-rag, a server it is split into, a ue-addon or example-game-repo. "ue" means
+    `is_ue_repo(repo_root)` holds on such a box: what the box has installed never makes a repo UE.
+    Staleness or a broken layer never lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """
     try:
         root = Path(repo_root)
@@ -227,7 +229,7 @@ def rag_tier(
 
             settings = settings_home()
         installed = (
-            any(("project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
+            any((n in SPLIT_SERVERS or "project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )

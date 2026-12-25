@@ -209,7 +209,8 @@ def test_banner_freshness_and_nudge_compose_in_order(tmp_path, monkeypatch):
     lines = hook.compose_session_context(str(repo)).split("\n")
     assert lines[0] == "project-rag: fresh (HEAD aligned)"
     assert lines[1].startswith("Use the project index before Grep/Glob for symbols")
-    assert "mcp__project-rag__project_symbol_brief" in lines[1]
+    select = 'ToolSearch("select:mcp__this-repo__symbol,mcp__project-rag__project_symbol_brief")'
+    assert select in lines[1] and select in hook._STALE_INSTRUCTION
     assert len(lines) == 2
 
 

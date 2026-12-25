@@ -19,6 +19,7 @@ from coordinator_core.install.host_install_codex import expected_url
 from coordinator_core.install.host_targets import MCP_SERVER_NAME
 from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_SERVER_NAME
 from coordinator_core.ops.workflow_fire.worker_mcp_config import fenced_entry
+from coordinator_core.rag_servers import LOOKUP_SERVERS, RAG_SERVER
 
 FIELD = "mcp_isolation"
 _KEYS = frozenset({"example_retrieval_repo_url"})
@@ -101,38 +102,43 @@ def server_argv(name: str, url: str) -> list[str]:
     return ["-c", f"mcp_servers.{name}.url=" + json.dumps(url), *required_argv(name)]
 
 
-def declared_url(env: Mapping[str, str]) -> str | None:
-    """The http url the worker's effective Codex config declares for project-rag, else ``None``.
+def declared_urls(env: Mapping[str, str]) -> dict[str, str]:
+    """``{server: http url}`` for each code-index lookup server the worker's effective Codex config declares.
 
-    Reads ``config.toml`` under the child's ``CODEX_HOME`` (default ``~/.codex``). ``None`` when the file is
-    unreadable, the server is absent, disabled, not url-transport, or its url is not http(s).
+    Reads ``config.toml`` under the child's ``CODEX_HOME`` (default ``~/.codex``). Leaves out a server that is
+    absent, disabled, not url-transport, or whose url is not http(s); empty when the file is unreadable.
     """
     home = env.get("CODEX_HOME")
     base = Path(home) if home else Path(env.get("HOME") or env.get("USERPROFILE") or Path.home()) / ".codex"
     try:
-        entry = tomllib.loads((base / "config.toml").read_text(encoding="utf-8"))["mcp_servers"][MCP_SERVER_NAME]
+        servers = tomllib.loads((base / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
     except (OSError, ValueError, KeyError, TypeError):
-        return None
-    url = entry.get("url") if isinstance(entry, dict) else None
-    if not isinstance(url, str) or "command" in entry or entry.get("enabled") is False:
-        return None
-    return url if urlsplit(url).scheme in ("http", "https") else None
+        return {}
+    urls = {}
+    for name in (RAG_SERVER, *LOOKUP_SERVERS):
+        entry = servers.get(name) if isinstance(servers, dict) else None
+        url = entry.get("url") if isinstance(entry, dict) else None
+        if not isinstance(url, str) or "command" in entry or entry.get("enabled") is False:
+            continue
+        if urlsplit(url).scheme in ("http", "https"):
+            urls[name] = url
+    return urls
 
 
 def ordinary_argv(env: Mapping[str, str], *, probe_deadline_s: float = ORDINARY_PROBE_DEADLINE_S) -> tuple[list[str], str | None]:
-    """``(argv, note)`` for an ordinary worker: required-marking pairs once the declared server answers.
+    """``(argv, note)`` for an ordinary worker: required-marking pairs once every declared server answers.
 
-    ``([], None)`` when the config declares no example-retrieval-repo url. ``([], note)`` when it is declared but does not
+    ``([], None)`` when the config declares no code-index url. ``([], note)`` when one is declared but does not
     answer within ``probe_deadline_s``: the worker launches as before and ``note`` says why it runs without it.
     """
-    url = declared_url(env)
-    if url is None:
+    urls = declared_urls(env)
+    if not urls:
         return [], None
     try:
-        wait_ready({MCP_SERVER_NAME: url}, deadline_s=probe_deadline_s)
+        wait_ready(urls, deadline_s=probe_deadline_s)
     except McpServerUnavailable as exc:
         return [], f"{exc}; the worker launched without waiting for it and may run without example-retrieval-repo"
-    return required_argv(MCP_SERVER_NAME), None
+    return [arg for name in urls for arg in required_argv(name)], None
 
 
 def _codex_hook_argv(config: Path) -> list[str]:

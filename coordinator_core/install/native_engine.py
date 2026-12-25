@@ -253,7 +253,7 @@ def install(engine_root: Path, home: Path, programs: Optional[str] = None) -> st
             f"{'also the server, ' if release.serves else ''}{state}")
 
 
-def _is_off(home: Path) -> bool:
+def is_off(home: Path) -> bool:
     setting = os.environ.get("COORDINATOR_NATIVE", "").lower()
     return setting in ("0", "false", "no", "off") or (Path(home) / "native" / DISABLED).exists()
 
@@ -268,7 +268,7 @@ def run_instead(engine_root: str, *args: str, wait: bool = False) -> None:
     home = settings_home()
     try:
         folder = Path(engine_root) / "coordinator_core" / "native" / (target() or "-")
-        if not (folder / "routes.txt").is_file() or _is_off(home) or not read_release(folder).serves:
+        if not (folder / "routes.txt").is_file() or is_off(home) or not read_release(folder).serves:
             return
         release, copy = _in_place(Path(engine_root), home)
         argv = [str(copy / release.runs), *args]
@@ -311,7 +311,24 @@ def _replace_python_server(engine_root: Path, home: Path, copy: Path) -> None:
 
 
 def _change_server(engine_root: Path, home: Path, native: bool) -> None:
-    """End the running server and start the one that is wanted now. Calls that come in between wait for it."""
+    """End the running server and start the one that is wanted now, with the front door if it was up."""
+    from coordinator_core.warm import front_door, supervisor
+    from coordinator_core.warm.engine_roll import wait_for_front_door
+
+    door = front_door.read_discovery(engine_root)
+    had_door = door is not None and front_door.discovery_is_live(door)
+    try:
+        _swap_server(engine_root, home, native)
+    finally:
+        # trap: the stop ends the HTTP listener and the front door too, and nothing else starts the door again.
+        if had_door:
+            supervisor.ensure_listener(engine_root)
+            if wait_for_front_door(engine_root) is None:
+                print("the front door does not answer again", file=sys.stderr)
+
+
+def _swap_server(engine_root: Path, home: Path, native: bool) -> None:
+    """Calls that come in between wait for the new server."""
     from coordinator_core.warm import breadcrumb
     from coordinator_core.warm.client import SERVER_ENTRY_SCRIPT, spawn_detached
     from coordinator_core.warm.handover import RESTART_MARKER_NAME
@@ -411,12 +428,18 @@ def switch(home: Path, on: bool) -> str:
     return f"native engine {'on' if on else 'off'} ({marker})"
 
 
+def is_kept(engine_root: Path, home: Path) -> bool:
+    """Whether the checked copy of this release's program is where the door starts it."""
+    release = read_release(Path(engine_root) / "coordinator_core" / "native" / (target() or "-"))
+    return _is_good(Path(home) / "native" / release.sha256, release)
+
+
 def status(engine_root: Path, home: Path) -> str:
     folder = Path(engine_root) / "coordinator_core" / "native" / (target() or "-")
     if not (folder / "routes.txt").is_file():
         return "none in this release"
     release = read_release(folder)
-    held = "installed" if _is_good(Path(home) / "native" / release.sha256, release) else "not installed"
+    held = "installed" if is_kept(engine_root, home) else "not installed"
     state = "off" if (Path(home) / "native" / DISABLED).exists() else "on"
     routed = " ".join(release.routes + release.commands + (("the server",) if release.serves else ()))
     return f"{release.sha256[:12]} from {release.source[:12]}, {held}, {state}; routed: {routed}"

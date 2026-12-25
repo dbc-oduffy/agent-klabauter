@@ -22,6 +22,8 @@ it leaves its stamp unwritten and records a `.prune-cursor` the next run resumes
 Every removal is recorded through `DeletionJournal` first: the repo's log for paths under the
 repo, the settings-home log otherwise. `<repo>/scratch/codex-home` and `codex-tmp` are kept while
 a Codex worker runs in the repo. The journal may spawn one `git grep` for deletions under scratch.
+
+Every removal first asks the box-wide keep lists (`ops.kept_runs`), opened only at the first candidate.
 """
 
 from __future__ import annotations
@@ -92,6 +94,42 @@ class _Budget:
         if self.limit is not None and time.process_time() - self._start >= self.limit:
             self.stopped = True
         return self.stopped
+
+
+class _Keeper:
+    """The pass's box-wide keep list, opened at the first candidate; `holds` is True for keep."""
+
+    def __init__(self, repo_root: str, budget_seconds: "Optional[float]") -> None:
+        self._repo_root = repo_root
+        self._budget_seconds = budget_seconds
+        self._pass = None
+        self._failed = False
+
+    def holds(self, path: str) -> bool:
+        if self._failed:
+            return True
+        try:
+            if self._pass is None:
+                from coordinator_core.ops import kept_runs
+
+                opened = kept_runs.open_pass(self._repo_root or os.getcwd(), "prune_claude_temp", box_wide=True)
+                if self._budget_seconds is not None:
+                    opened.unmatched  # invariant: runs are resolved before the folder-read deadline starts
+                    opened.deadline = time.monotonic() + self._budget_seconds / 2
+                self._pass = opened
+            return self._pass.holds(path)
+        except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+            self._failed = True
+            sys.stderr.write(f"prune_claude_temp: keep list reader failed, keeping everything: {exc}\n")
+            return True
+
+    def report(self) -> None:
+        if self._pass is None:
+            return
+        try:
+            self._pass.report()
+        except Exception as exc:  # noqa: BLE001 -- housekeeping never fails loud
+            sys.stderr.write(f"prune_claude_temp: keep list report failed: {exc}\n")
 
 
 class _Resume:
@@ -332,7 +370,9 @@ def _delete(path: str, is_dir: bool, journals: "Optional[_Journals]", size: "Opt
         journals.after(path)
 
 
-def _reap_tombstones(path: str, budget: "_Budget", journals: "Optional[_Journals]" = None) -> int:
+def _reap_tombstones(
+    path: str, budget: "_Budget", journals: "Optional[_Journals]" = None, kept: "Optional[_Keeper]" = None
+) -> int:
     """Remove every child of a scratch tombstone dir whatever its age; links are unlinked, never followed."""
     removed = 0
     if _is_link(path):
@@ -345,6 +385,8 @@ def _reap_tombstones(path: str, budget: "_Budget", journals: "Optional[_Journals
         if budget.stopped:
             break
         try:
+            if kept is not None and kept.holds(child.path):
+                continue
             is_dir = not _is_link(child.path) and child.is_dir(follow_symlinks=False)
             _delete(child.path, is_dir, journals)
             removed += 1
@@ -413,6 +455,7 @@ def _prune_level(
     legacy_cutoff: float = 0.0,
     resume: "Optional[_Resume]" = None,
     journals: "Optional[_Journals]" = None,
+    kept: "Optional[_Keeper]" = None,
 ) -> int:
     """Delete stale units at `depth` below the root; rmdir emptied intermediates.
 
@@ -433,6 +476,8 @@ def _prune_level(
         children = sorted(
             (c for c in children if c.name > resume.after and c.name != CURSOR_NAME), key=lambda c: c.name
         )
+    elif level and level == depth - 1:
+        children.sort(key=_entry_mtime)  # invariant: the keep list is asked about session folders oldest first
     broke = False
     incomplete = False
     for child in children:
@@ -455,11 +500,16 @@ def _prune_level(
                 removed += _prune_level(
                     child.path, level + 1, depth, cutoff, session_id, tracked, budget,
                     leaf_keep=leaf_keep, share_repo=share_repo, session_units=session_units,
-                    legacy_cutoff=legacy_cutoff, journals=journals,
+                    legacy_cutoff=legacy_cutoff, journals=journals, kept=kept,
                 )
                 incomplete = budget is not None and budget.stopped
                 if not share_repo:
                     try:
+                        if kept is not None:
+                            with os.scandir(child.path) as inside:
+                                occupied = next(inside, None) is not None
+                            if occupied or kept.holds(child.path):
+                                continue
                         os.rmdir(child.path)  # succeeds only when empty
                     except OSError:
                         pass
@@ -486,10 +536,12 @@ def _prune_level(
                     continue
                 if state == _UNOWNED and _has_fresh_entry(child.path, legacy_cutoff):
                     continue
-                if state == _DEAD and session_units and _is_session_unit(child.name):
-                    _tombstone_sidecars(share_repo, child.name, child.path)
             elif share_repo and _has_fresh_entry(child.path, legacy_cutoff):
                 continue
+            if kept is not None and kept.holds(child.path):
+                continue
+            if share_repo and is_dir and state == _DEAD and session_units and _is_session_unit(child.name):
+                _tombstone_sidecars(share_repo, child.name, child.path)
             _delete(child.path, is_dir, journals)
             removed += 1
         except OSError:
@@ -507,8 +559,16 @@ def _prune_level(
 _LIVE_CHILD_SPACES = ("scratchpad", "tasks")
 
 
+def _entry_mtime(entry: "os.DirEntry") -> float:
+    try:
+        return entry.stat(follow_symlinks=False).st_mtime
+    except OSError:
+        return 0.0
+
+
 def _prune_live_children(
-    root: Path, live: "frozenset[str]", cutoff: float, budget: "_Budget", journals: "Optional[_Journals]" = None
+    root: Path, live: "frozenset[str]", cutoff: float, budget: "_Budget", journals: "Optional[_Journals]" = None,
+    kept: "Optional[_Keeper]" = None,
 ) -> int:
     """Live session dirs are never removed, but stale entries in their `scratchpad`/`tasks` children are."""
     removed = 0
@@ -527,7 +587,7 @@ def _prune_live_children(
             for space in _LIVE_CHILD_SPACES:
                 sub = os.path.join(proj.path, sid, space)
                 if os.path.isdir(sub) and not _is_link(sub):
-                    removed += _prune_level(sub, 0, 1, cutoff, "", None, budget, journals=journals)
+                    removed += _prune_level(sub, 0, 1, cutoff, "", None, budget, journals=journals, kept=kept)
     return removed
 
 
@@ -619,7 +679,8 @@ def over_budget_sessions(
 
 
 def _enforce_scratch_budget(
-    root: Path, limit: int, now: float, budget: "_Budget", journals: "Optional[_Journals]" = None
+    root: Path, limit: int, now: float, budget: "_Budget", journals: "Optional[_Journals]" = None,
+    kept: "Optional[_Keeper]" = None,
 ) -> int:
     """Delete the oldest idle scratchpad/tasks children of each over-budget session until it fits.
 
@@ -640,6 +701,8 @@ def _enforce_scratch_budget(
                 break
             if now - newest < BUDGET_MIN_IDLE_SECONDS:
                 break
+            if kept is not None and kept.holds(child):
+                continue
             try:
                 _delete(child, os.path.isdir(child), journals, size)
             except OSError:
@@ -697,6 +760,7 @@ def _prune_top_level(
     budget: "Optional[_Budget]" = None,
     keep: "frozenset[str]" = frozenset(),
     journals: "Optional[_Journals]" = None,
+    kept: "Optional[_Keeper]" = None,
 ) -> int:
     """One scandir of system Temp: stale legacy-named entries and stale empty `.tmpXXXXXX` dirs.
 
@@ -722,6 +786,8 @@ def _prune_top_level(
             if legacy:
                 if _has_fresh_entry(entry.path, cutoff):
                     continue
+                if kept is not None and kept.holds(entry.path):
+                    continue
                 _delete(entry.path, entry.is_dir(follow_symlinks=False), journals)
                 removed += 1
             elif entry.is_dir(follow_symlinks=False):
@@ -730,6 +796,8 @@ def _prune_top_level(
                 with os.scandir(entry.path) as inside:
                     if next(inside, None) is not None:
                         continue
+                if kept is not None and kept.holds(entry.path):
+                    continue
                 if journals is not None:
                     journals.before(entry.path)
                 try:
@@ -937,6 +1005,7 @@ def _prune_all(
         )
         pytest_pending = _surface_over_bar(leg_roots, over_slice) or pytest_pending
     index = None
+    kept = _Keeper(repo_root, None if drain else budget_seconds)
     held = _repo_held(repo_root)
     # The claude root is the costly pass (live-session scratch walks); it runs last so it cannot
     # exhaust the shared budget ahead of the cheap repo spaces, which then never got reached.
@@ -977,7 +1046,7 @@ def _prune_all(
             from coordinator_core.ops.scratch_delete import TOMBSTONE_DIRNAME
 
             keep |= frozenset({TOMBSTONE_DIRNAME}) | _codex_keep(root, repo_root)
-            removed += _reap_tombstones(str(root / TOMBSTONE_DIRNAME), budget, journals)
+            removed += _reap_tombstones(str(root / TOMBSTONE_DIRNAME), budget, journals, kept)
         owner_space = next(
             (s for s in OWNER_SPACES if repo_root and root == Path(repo_root, *s.split("/"))), ""
         )
@@ -989,12 +1058,12 @@ def _prune_all(
             session_id, tracked, budget, keep, leaf_keep,
             repo_root if owner_space else "",
             OWNER_SPACES.get(owner_space, True), legacy_cutoff,
-            resume, journals,
+            resume, journals, kept,
         )
         if leaf_keep:
-            removed += _prune_live_children(root, leaf_keep, now - retention_days * 86400, budget, journals)
+            removed += _prune_live_children(root, leaf_keep, now - retention_days * 86400, budget, journals, kept)
         if root == claude_temp_root() and not budget.stopped:
-            removed += _enforce_scratch_budget(root, scratch_budget_bytes(), now, budget, journals)
+            removed += _enforce_scratch_budget(root, scratch_budget_bytes(), now, budget, journals, kept)
         if not budget.stopped:
             _clear_cursor(root)
             try:
@@ -1019,13 +1088,14 @@ def _prune_all(
             top_budget = _Budget(
                 None if drain else min(_TOP_LEVEL_BUDGET_SECONDS, budget_seconds if budget_seconds is not None else _TOP_LEVEL_BUDGET_SECONDS)
             )
-            removed += _prune_top_level(now - RETENTION_DAYS * 86400, top_budget, keep_live, journals)
+            removed += _prune_top_level(now - RETENTION_DAYS * 86400, top_budget, keep_live, journals, kept)
             if not top_budget.stopped:
                 try:
                     stamp_root.mkdir(parents=True, exist_ok=True)
                     (stamp_root / STAMP_NAME).touch()
                 except OSError:
                     pass
+    kept.report()
     return removed
 
 

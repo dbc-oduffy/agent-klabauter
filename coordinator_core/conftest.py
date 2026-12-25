@@ -862,6 +862,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         request.addfinalizer(_drop_warm_base)
 
     monkeypatch.setenv(_warm_breadcrumb.RUNTIME_BASE_ENV, str(_warm_base))
+    # invariant: whatever warm process a test starts in this base ends with this pytest process, also when it is killed.
+    from coordinator_core.warm.starter_watch import starter_env as _starter_env
+
+    for _name, _value in _starter_env().items():
+        monkeypatch.setenv(_name, _value)
 
     # Make the throwaway home a FAITHFUL home rather than an empty one for the
     # one read the quarantine would otherwise break outright: the content-root

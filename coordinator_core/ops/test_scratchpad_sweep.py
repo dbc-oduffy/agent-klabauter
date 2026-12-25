@@ -1032,3 +1032,94 @@ def test_a_reclaimed_scratchpad_is_logged_before_removal(tmp_path: Path, monkeyp
     _sweep(tmp_path, reclaim=True, journal=DeletionJournal(None, "cruft_sweep"))
     removed = [(path, text) for path, text in seen if _SID_DEAD_OLD in path]
     assert removed and all(_SID_DEAD_OLD in text for _path, text in removed)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _two_runs(tmp_path, monkeypatch, age_secs):
+    from coordinator_core.ops import kept_runs
+    from coordinator_core.ops.discover_working_repos import encode_projects_dir_name
+    from coordinator_core.session import liveness
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    slug = encode_projects_dir_name(str(repo.resolve()))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [str(repo)])
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+    made = []
+    for sid in (_KEPT_SID, _GONE_SID):
+        pad = tmp_path / "claude" / slug / sid / "scratchpad"
+        pad.mkdir(parents=True)
+        (pad / "f.txt").write_text("x" * 100, encoding="utf-8")
+        _age_file(pad / "f.txt", age_secs)
+        made.append(pad)
+    return repo, {slug: str(repo)}, made
+
+
+def _sweep_two(tmp_path, mapping, **kwargs):
+    return sweep_scratchpads(
+        temp_root=str(tmp_path), reclaim=True, self_session_id=_SID_SELF, slug_to_root_map=mapping, **kwargs
+    )
+
+
+@pytest.mark.parametrize(
+    "age_secs,cut,gone_verdict",
+    [(_OLD_AGE_SECS, {}, "reclaimed"), (3 * 86400, {"size_cut_target_bytes": 0}, "size-cut-reclaimed")],
+)
+def test_keep_list_holds_a_listed_scratchpad_in_both_gates(tmp_path, monkeypatch, age_secs, cut, gone_verdict):
+    repo, mapping, (kept, gone) = _two_runs(tmp_path, monkeypatch, age_secs)
+    _keep_list(repo)
+
+    report = _sweep_two(tmp_path, mapping, **cut)
+
+    verdicts = {e["session_id"]: e["verdict"] for e in report["entries"]}
+    assert verdicts == {_KEPT_SID: "kept", _GONE_SID: gone_verdict}
+    assert (kept / "f.txt").read_bytes() == b"x" * 100
+    assert not gone.exists()
+
+
+def test_malformed_keep_list_keeps_every_scratchpad(tmp_path, monkeypatch):
+    repo, mapping, made = _two_runs(tmp_path, monkeypatch, _OLD_AGE_SECS)
+    _keep_list(repo, "{")
+
+    report = _sweep_two(tmp_path, mapping)
+
+    assert all(p.exists() for p in made)
+    assert report["kept_runs_unmatched"]

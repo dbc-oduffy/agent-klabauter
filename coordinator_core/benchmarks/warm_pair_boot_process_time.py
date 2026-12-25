@@ -63,6 +63,7 @@ from coordinator_core.temp_layout import make_managed_temp_dir, mkdtemp_in
 from coordinator_core.warm import breadcrumb, client, skew
 from coordinator_core.warm import telemetry
 from coordinator_core.warm.telemetry import SPAWN_EPOCH_ENV
+from coordinator_core.warm.starter_watch import starter_env
 
 #: The brightline: a new warm server must reach its first answer within this much process time.
 FIRST_ANSWER_BUDGET_MS = 500.0
@@ -304,9 +305,9 @@ def isolated_runtime(runtime_base: Path) -> Iterator[None]:
     """Point the warm runtime at `runtime_base` and keep the http listener from autostarting.
 
     Both are inherited by a server spawned inside the block, so the tmp engine root's pair never
-    touches the box's runtime directory or leaves a foreign listener behind.
+    touches the box's runtime directory or leaves a foreign listener behind. The server ends with this process.
     """
-    overrides = {breadcrumb.RUNTIME_BASE_ENV: str(runtime_base), _LISTENER_AUTOSTART_ENV: "0"}
+    overrides = {breadcrumb.RUNTIME_BASE_ENV: str(runtime_base), _LISTENER_AUTOSTART_ENV: "0", **starter_env()}
     saved = {key: os.environ.get(key) for key in overrides}
     os.environ.update(overrides)
     try:

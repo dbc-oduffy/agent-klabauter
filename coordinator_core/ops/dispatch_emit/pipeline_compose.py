@@ -222,8 +222,8 @@ _RAG_BOUND_JS = """const _ragBound = (text) => {
 };"""
 
 _RAG_PREFETCH_TASK = (
-    "You are the run's opening project-rag researcher. Your duty: call project-rag (project_semantic_search, "
-    "project_symbol, project_subsystem_profile, and the ue-addon corpus tools when this session has them) at least once "
+    "You are the run's opening project-rag researcher. Your duty: call project-rag (semantic search, "
+    "symbol lookups, folder outlines, and the ue-addon corpus tools when this session has them) at least once "
     "for the work below, before any Grep, Glob or web search. A failed call is still an attempt: retry once with a "
     "narrower query. Return plain text only: up to 15 citations, one per line, each a file path (with line when known) "
     "and a one-line finding, then at most three sentences naming gaps the corpus did not answer. Stay under 3500 "

@@ -198,6 +198,7 @@ from coordinator_core.warm.tests.door_test_support import (
 )
 from coordinator_core.session.core import stable_pid_alive
 from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.warm.starter_watch import starter_env
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -569,7 +570,7 @@ def warm_engine_root_darwin() -> Iterator[Path]:
     try:
         _hardlink_coordinator_core(source_root, isolated_root)
         server_pid = _spawn_orphaned_server_darwin(
-            isolated_root, {**os.environ, "COORDINATOR_WARM_LISTENER_AUTOSTART": "0"}
+            isolated_root, {**os.environ, "COORDINATOR_WARM_LISTENER_AUTOSTART": "0", **starter_env()}
         )
         crumb = _wait_for_live_breadcrumb(isolated_root, _BOOT_WAIT_DEADLINE_SECS)
         if crumb is None:

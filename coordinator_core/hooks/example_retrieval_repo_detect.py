@@ -50,15 +50,10 @@ _MAX_LEVELS = 6
 _CACHE_REL = Path(".coordinator-local") / "index-freshness-verdict.json"
 _CACHE_VERSION = 1
 _COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
-_TIER1_TOOLS = (
-    "project_symbol_brief",
-    "project_lsp_definition",
-    "project_lsp_hover",
-    "project_code_outline",
-    "project_symbol",
-)
+#: One lookup under each registration's name; ToolSearch returns the one the client has.
+_TIER1_SELECT = "select:mcp__this-repo__symbol,mcp__project-rag__project_symbol_brief"
 _STALE_INSTRUCTION = (
-    f'load project-rag (ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}")) and query it first; '
+    f'load project-rag (ToolSearch("{_TIER1_SELECT}")) and query it first; '
     "Grep/Read only for what it cannot answer, such as files changed since the indexed commit"
 )
 
@@ -384,8 +379,8 @@ def _rag_dir_present(cwd: str) -> bool:
 
 
 def nudge_text(cwd: str, plugin_root: Optional[str] = None) -> str:
-    """The tier-1 example-retrieval-repo nudge: one line naming the first tier-1 tool and how to load it."""
-    return f'Use the project index before Grep/Glob for symbols: ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}").'
+    """The tier-1 example-retrieval-repo nudge: one line loading the tier-1 lookup."""
+    return f'Use the project index before Grep/Glob for symbols: ToolSearch("{_TIER1_SELECT}").'
 
 
 def compose_session_context(cwd: str, plugin_root: Optional[str] = None) -> str:

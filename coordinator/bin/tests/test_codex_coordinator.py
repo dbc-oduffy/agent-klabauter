@@ -32,6 +32,12 @@ class _OsNamed:
 
 
 @pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(cc, "_handbrake_off", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _disposable_codex_home(monkeypatch, tmp_path):
     """main() reads, heals and records app-server ports under the Codex home: never the operator's."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))

@@ -32,12 +32,34 @@ def _observed_launch(caller_pid: int) -> dict:
     return observed_cli_launch([])
 
 
+def _record_patch_edits(payload: dict) -> list:
+    """Record each file of a successful apply_patch call as this session's edit; returns failure notices."""
+    import asyncio
+    from coordinator_core.git.repo_root import show_toplevel
+    from coordinator_core.hooks.track_touched_files import _handler
+    from coordinator_core.host_hooks.codex_tools import patch_targets
+
+    async def record() -> None:
+        # trap: this op has scope "none", so dispatch hands it no repo_root and the recorder drops a touch without one.
+        cwd = str(payload.get("cwd") or "")
+        root = show_toplevel(cwd) or cwd
+        for path in patch_targets(payload):
+            await _handler({**payload, "tool_name": "Edit", "file_path": path}, repo_root=root)
+
+    try:
+        asyncio.run(record())
+    except Exception as exc:  # noqa: BLE001 -- a missed record never costs the session its hook answer
+        return [f"apply_patch edit record unavailable: {type(exc).__name__}: {exc}"]
+    return []
+
+
 @register_op("external_session.handle", params_schema=PARAMS_SCHEMA)
 def handle(params, repo_root=None) -> dict:
     """Apply one Codex lifecycle event: registry side effect, then the hook output for it.
 
     SessionEnd unregisters the thread; a top-level SessionStart registers it; SubagentStart binds a
-    named Codex teammate and a successful close_agent PostToolUse retires it; SessionStart and
+    named Codex teammate and a successful close_agent PostToolUse retires it; an apply_patch
+    PostToolUse records the files it wrote and does nothing else; SessionStart and
     SubagentStart render session context; every other event goes to the Codex lifecycle
     handler. Returns `{"output": <hook envelope>, "notices": [<stderr lines>]}`; a registry
     failure is a notice, never a lost context result.
@@ -55,6 +77,10 @@ def handle(params, repo_root=None) -> dict:
         raise CallerFacingValidationError("external_session.handle: caller_pid must be a positive integer")
     env = {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)}
     payload = {**payload, "hook_event_name": event}
+
+    # invariant: Codex sends PostToolUse only for a patch that applied, so every named file was written.
+    if event == "PostToolUse" and payload.get("tool_name") == "apply_patch":
+        return {"output": {}, "notices": _record_patch_edits(payload)}
 
     from coordinator_core.session import external_registry
     notices = []

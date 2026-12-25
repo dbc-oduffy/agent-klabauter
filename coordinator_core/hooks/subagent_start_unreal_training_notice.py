@@ -18,7 +18,7 @@ AGENT_SOLUTION_FILE = "ue-solution-agent.txt"
 
 QUERY_POINTER = (
     "UNREAL ENGINE REPO: your UE training data is unreliable; look each UE fact up with "
-    "project_semantic_search before you state it."
+    "code-index semantic search before you state it."
 )
 
 

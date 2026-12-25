@@ -765,3 +765,25 @@ def test_measured_rev_drift_uses_the_diagnosing_reads_sha(tmp_path, monkeypatch)
     assert mr.measured_rev_drift(run_dir, tmp_path) == []
     monkeypatch.setattr(mr, "_diagnose_bounded", lambda *a, **k: commit.BlobDiagnosis("0" * 40, "late"))
     assert mr.measured_rev_drift(run_dir, tmp_path) == ["a.py"]
+
+
+def _keep_list(repo, body):
+    path = repo / ".coordinator-local" / "kept-runs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(("body", "other_goes"), [('{"runs": ["aaaa"]}', True), ("[1", False)])
+def test_measured_export_of_a_keep_listed_run_stays(tmp_path, body, other_goes):
+    from coordinator_core.ops.dispatch_emit import land_run as _lr
+
+    (tmp_path / ".git").mkdir()
+    for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+        folder = tmp_path / "scratch" / "measured-rev" / rid
+        folder.mkdir(parents=True)
+        (folder / "f.txt").write_bytes(b"x")
+    _keep_list(tmp_path, body)
+    _lr._reap_measured_export(tmp_path, "ask-listed-aaaa")
+    _lr._reap_measured_export(tmp_path, "ask-other-bbbb")
+    assert (tmp_path / "scratch/measured-rev/ask-listed-aaaa/f.txt").read_bytes() == b"x"
+    assert (tmp_path / "scratch/measured-rev/ask-other-bbbb").exists() is not other_goes

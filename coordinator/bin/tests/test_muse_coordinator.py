@@ -15,6 +15,12 @@ spec = importlib.util.spec_from_file_location("muse_coordinator", BIN)
 mc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mc)
 
+
+@pytest.fixture(autouse=True)
+def _no_default_flags(monkeypatch):
+    """The cases here are about the binary and the contributor flag; `test_launch_defaults.py` covers the defaults."""
+    monkeypatch.setattr(mc, "_launch_flags", lambda extra: [])
+
 NAMES = ("muse", "muse.exe", "muse.cmd")
 
 

@@ -71,9 +71,8 @@ _RAG_ADDON_PLUGIN = "project-rag-ue-addon"
 
 _RAG_LOOKUP_SENTENCE = (
     " Before using any UE type, macro or function, look it up via "
-    "project_symbol_source or validate_ue_api ("
-    "project_rag_instructions() lists the rest). Report a corpus gap, "
-    "never guess."
+    "project-rag symbol lookup or validate_ue_api (the "
+    "project-rag server instructions list the rest). Report a corpus gap, never guess."
 )
 
 

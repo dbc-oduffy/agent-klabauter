@@ -300,7 +300,7 @@ def _repo_root_walk_reason(toks: List[str], target: str, path: str, eff: Optiona
         exclude_hint = "add --exclude-dir for " + names
     return _record(
         f"BLOCKED: `{toks[0]}` over repo root {target} walks {names}; --include narrows the files read, not the tree walked.",
-        " Use project_semantic_search or project-rag, scan a source subdir, or " + exclude_hint + ".",
+        " Use project-rag semantic search, scan a source subdir, or " + exclude_hint + ".",
         AdaptableOffer(template="scan a source subdir, or exclude the heavy trees", what_to_adapt="the subdir or exclude list"),
     )
 
@@ -345,13 +345,13 @@ def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str, pipe_b
         if kind == "engine":
             return _record(
                 f"BLOCKED: `{toks[0]}` over {target} walks the UE engine tree and floods the file cache.",
-                " Use project_engine_type_hierarchy or project_cpp_symbol.",
+                " Use project_engine_type_hierarchy or a code-index symbol lookup.",
                 AdaptableOffer(template="the engine tool for the symbol", what_to_adapt="the symbol"),
             )
         if kind == "scratch":
             return _record(
                 f"BLOCKED: `{toks[0]}` over scratch root {target} reads every run's output.",
-                " Scope to one run dir (scratch/<run>), or use project_semantic_search.",
+                " Scope to one run dir (scratch/<run>), or use code-index semantic search.",
                 AdaptableOffer(template="scan one scratch run dir", what_to_adapt="the run dir"),
             )
     return None
@@ -373,9 +373,9 @@ def _offence(text: str, cwd: Optional[str] = None) -> Any:
                 return _record(
                     f"BLOCKED: `{toks[0]} {root}` is a whole-filesystem scan: it walks every mounted "
                     "drive and pins the box.",
-                    " Scope it to a repo or engine directory; for content lookups use project_semantic_search.",
+                    " Scope it to a repo or engine directory; for content use code-index semantic search.",
                     AdaptableOffer(
-                        template="project_semantic_search, or scan a repo or engine directory",
+                        template="code-index semantic search, or scan a repo or engine directory",
                         what_to_adapt="the query or scan root",
                     ),
                 )

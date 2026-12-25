@@ -19,6 +19,12 @@ ac = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ac)
 
 
+@pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(ac, "_handbrake_off", lambda: True)
+
+
 def test_interactive_argv_skips_permissions_and_sets_em_defaults():
     from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, resolve
 

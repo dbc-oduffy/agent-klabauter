@@ -321,10 +321,8 @@ def _journal_events(raw: bytes) -> list[dict]:
 
 def _is_engine_call(call: tuple[str, str], arguments: object) -> bool:
     """True for a call only the Unreal corpus answers; a repo tool's own engine band is judged by its caller."""
-    server, tool = call
-    if server == RAG_SERVER:
-        return tool.startswith("project_engine_") or tool == "project_cpp_symbol"
-    return is_engine_reference(call, arguments)
+    tool = call[1]
+    return tool.startswith("project_engine_") or tool == "project_cpp_symbol" or is_engine_reference(call, arguments)
 
 
 def _codex_partial(raw: bytes) -> dict | None:

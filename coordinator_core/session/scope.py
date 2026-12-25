@@ -5641,6 +5641,11 @@ def archive(sid: str, cwd: Optional[str] = None) -> bool:
     if not os.path.isdir(sdir):
         return True  # already archived or never existed — idempotent
 
+    from coordinator_core.ops import kept_runs
+
+    if kept_runs.open_pass(sdir, "scope.archive").holds_session(sid):
+        return True  # a kept run's session stays where it is, with its agent dirs
+
     _drop_owned_agent_dirs(sid, sdir, base)
 
     try:

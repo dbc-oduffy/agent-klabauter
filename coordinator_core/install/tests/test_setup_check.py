@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -240,6 +241,62 @@ def test_run_checks_carries_the_launch_item(tmp_path, monkeypatch):
     launch = [i for i in items if i.name == "forwarder-launch"]
     assert len(launch) == 1 and not launch[0].ok and "Smart App Control" in launch[0].detail
     assert setup_check.exit_code(items) == 1
+
+
+@pytest.fixture
+def native_release(tmp_path, monkeypatch):
+    """An engine root whose routes.txt names a program, and the settings home that may hold it."""
+    from coordinator_core.install import native_engine
+
+    monkeypatch.delenv("COORDINATOR_NATIVE", raising=False)
+    monkeypatch.setattr(native_engine, "target", lambda: "linux-x64")
+    sha = hashlib.sha256(b"program").hexdigest()
+    carried = tmp_path / "root" / "coordinator_core" / "native" / "linux-x64"
+    carried.mkdir(parents=True)
+    (carried / "routes.txt").write_text(f"sha256 {sha}\nsource abc\nserve\n", encoding="utf-8")
+    home = tmp_path / "settings"
+    kept = home / "native" / sha
+    kept.mkdir(parents=True)
+    return tmp_path / "root", home, kept / "engine"
+
+
+def test_native_engine_fails_when_the_program_is_missing_or_damaged(native_release):
+    root, home, program = native_release
+    missing = setup_check.check_native_engine(root, home)
+    assert not missing.ok and "not installed" in missing.detail and "--native-programs" in missing.detail
+    program.write_bytes(b"damaged")
+    assert not setup_check.check_native_engine(root, home).ok
+    program.write_bytes(b"program")
+    assert setup_check.check_native_engine(root, home).line() == "PASS [native-engine] installed, on"
+
+
+def test_native_engine_switched_off_warns(native_release):
+    root, home, program = native_release
+    program.write_bytes(b"program")
+    (home / "native" / "DISABLED").touch()
+    item = setup_check.check_native_engine(root, home)
+    assert item.ok and item.warn
+
+
+def test_native_engine_passes_where_the_release_has_none(native_release, monkeypatch, tmp_path):
+    from coordinator_core.install import native_engine
+
+    root, home, _ = native_release
+    assert setup_check.check_native_engine(tmp_path, home).ok
+    monkeypatch.setattr(native_engine, "target", lambda: None)
+    assert setup_check.check_native_engine(root, home).ok
+
+
+def test_native_engine_fails_on_unreadable_routes(native_release):
+    root, home, _ = native_release
+    (root / "coordinator_core" / "native" / "linux-x64" / "routes.txt").write_text("source abc\n", encoding="utf-8")
+    assert not setup_check.check_native_engine(root, home).ok
+
+
+def test_run_checks_carries_the_native_engine_item(native_release):
+    root, home, _ = native_release
+    items = setup_check.run_checks(root, home, home, [], lambda k: None, launch_probe=lambda image: (True, ""))
+    assert [i.ok for i in items if i.name == "native-engine"] == [False]
 
 
 @pytest.mark.spawns_process

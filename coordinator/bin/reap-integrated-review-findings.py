@@ -312,6 +312,20 @@ class _SummaryPrinter:
             print(f"{_PROG}: ... and {n} more (omitted by --summary)")
 
 
+def _without_kept_runs(repo_root: str, paths: List[Path]) -> List[Path]:
+    """`paths` minus those a keep list holds; none of them when the reader cannot be used."""
+    try:
+        from coordinator_core.ops import kept_runs
+
+        kept = kept_runs.open_pass(repo_root, "reap-integrated-review-findings")
+        free = [p for p in paths if not kept.holds(p)]
+        kept.report()
+    except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+        print(f"{_PROG}: keep list reader unavailable, deleting nothing: {exc}", file=sys.stderr)
+        return []
+    return free
+
+
 # ---------------------------------------------------------------------------
 # Legacy path — original self-contained reap body (pre-DR-215 bash logic,
 # ported), preserved semantically as the fallback for State 1
@@ -363,6 +377,9 @@ def _reap_integrated_legacy(
             continue
         if _is_integrated(text):
             to_reap.append(f)
+
+    if to_reap:
+        to_reap = _without_kept_runs(repo_root, to_reap)
 
     if not to_reap:
         print("nothing to reap")

@@ -374,3 +374,40 @@ def test_halted_run_landed_close_queues_scratch_reap():
     from coordinator_core.ops.dispatch_emit import halted_run_landed
 
     assert "scratch-reap" in halted_run_landed.CLOSE_LEGS
+
+
+def _keep_list(repo, body):
+    path = repo / ".coordinator-local" / "kept-runs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def _listed_case(tmp_path, body):
+    import json as _json
+
+    from coordinator_core.ops.dispatch_emit import run_scratch_reap as _reaper
+
+    _git_index(tmp_path)
+    for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+        folder = tmp_path / "scratch" / "warp" / rid
+        folder.mkdir(parents=True)
+        (folder / "f.txt").write_bytes(rid.encode())
+    _keep_list(tmp_path, body or _json.dumps({"runs": ["aaaa"]}))
+    return _reaper
+
+
+def test_keep_listed_run_is_not_reaped_and_its_twin_is(tmp_path):
+    reaper = _listed_case(tmp_path, None)
+    held = reaper.reap_run(tmp_path, "ask-listed-aaaa")
+    assert held["held"] == "kept-by-run-list" and held["removed"] == []
+    assert "scratch/warp/ask-listed-aaaa" in held["kept"]
+    assert (tmp_path / "scratch/warp/ask-listed-aaaa/f.txt").read_bytes() == b"ask-listed-aaaa"
+    other = reaper.reap_run(tmp_path, "ask-other-bbbb")
+    assert other["removed"] == ["scratch/warp/ask-other-bbbb"], other
+
+
+def test_malformed_keep_list_reaps_nothing(tmp_path):
+    reaper = _listed_case(tmp_path, "[1")
+    for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+        assert reaper.reap_run(tmp_path, rid)["removed"] == []
+        assert (tmp_path / "scratch/warp" / rid / "f.txt").is_file()

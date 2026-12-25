@@ -204,6 +204,25 @@ def _tombstone(root: Path, rel: str, seq: int, result: dict) -> bool:
     return True
 
 
+def _open_kept(root: Path):
+    """The keep-list pass of one reap, or None when it cannot be had (everything is then kept)."""
+    try:
+        from coordinator_core.ops import kept_runs
+
+        return kept_runs.open_pass(root, "run_scratch_reap")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _listed(kept, path: Path) -> bool:
+    if kept is None:
+        return True
+    try:
+        return kept.keep_all or kept.holds(path)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def reap_run(root, run_id: str, now: Optional[datetime] = None) -> dict:
     """Tombstone `run_id`'s ledger paths plus `scratch/warp/<run_id>` (all of it, or all but
     `RESUME_INPUTS` for a halted or resumed run), sparing unexpired keeps, a live peer's paths and
@@ -252,6 +271,26 @@ def _reap(root: Path, run_id: str, moment: datetime, result: dict) -> None:
         result["held"] = hold
         result["kept"].extend(candidates)
         return
+    kept = _open_kept(root)
+    try:
+        _reap_listed(root, run_id, moment, result, ledger, candidates, owned_external, partial, kept)
+    finally:
+        if kept is not None:
+            rows = kept.report()
+            if rows:
+                result["kept_runs_unmatched"] = rows
+
+
+def _reap_listed(
+    root: Path, run_id: str, moment: datetime, result: dict, ledger: dict,
+    candidates: list[str], owned_external: list[Path], partial: bool, kept,
+) -> None:
+    if _listed(kept, root / f"{_WARP_PREFIX}{run_id}"):
+        result["held"] = "kept-by-run-list"
+        result["kept"].extend(candidates)
+        if not partial:
+            result["kept"].extend(str(p) for p in owned_external)
+        return
     if partial:
         candidates = _warp_children(root, run_id, result) + candidates
 
@@ -278,7 +317,7 @@ def _reap(root: Path, run_id: str, moment: datetime, result: dict) -> None:
             result["kept"].append(rel)
             continue
         owner = entry.get("run_id") if isinstance(entry, dict) else None
-        if peer_live(owner) or peer_live(_warp_owner(rel)):
+        if peer_live(owner) or peer_live(_warp_owner(rel)) or _listed(kept, root / rel):
             result["kept"].append(rel)
             continue
         survivors.append(rel)
@@ -293,8 +332,11 @@ def _reap(root: Path, run_id: str, moment: datetime, result: dict) -> None:
             seq += 1
             _tombstone(root, rel, seq, result)
 
-    if not (hold or partial):
+    if not partial:
         for target in owned_external:
+            if _listed(kept, target):
+                result["kept"].append(str(target))
+                continue
             seq += 1
             _tombstone_external(root, target, seq, result)
 
@@ -317,6 +359,9 @@ def _reap(root: Path, run_id: str, moment: datetime, result: dict) -> None:
         tracked = _index_refusal(root, [norm])
         if norm in tracked:
             result["refused"].append({"path": norm, "reason": tracked[norm]})
+            continue
+        if _listed(kept, root / norm):
+            result["kept"].append(norm)
             continue
         seq += 1
         if _tombstone(root, norm, seq, result):

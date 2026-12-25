@@ -236,12 +236,49 @@ def _plan_members(plans_dir: Path) -> Dict[str, os.DirEntry]:
     return members
 
 
+def _receipt_run_ids(receipt: Path) -> List[str]:
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    return [v for v in (data.get("run_id"), data.get("fire_id")) if isinstance(v, str) and v]
+
+
+class _RunList:
+    """The repo's run list, opened at the first unit the other rules would delete."""
+
+    def __init__(self, worktree_root: Path) -> None:
+        self.root = Path(worktree_root)
+        self.opened = None
+
+    def holds(self, files: List[Path]) -> bool:
+        """True when a script or receipt of a unit is named for, or names, a kept run."""
+        try:
+            if self.opened is None:
+                from coordinator_core.ops import kept_runs
+
+                self.opened = kept_runs.open_pass(self.root, "prune_emitted")
+            named = [
+                self.root / "state" / "warp" / run_id
+                for f in files if f.name.endswith(_STATE_RECEIPT_SUFFIX)
+                for run_id in _receipt_run_ids(f)
+            ]
+            return any(self.opened.holds(p) for p in [*files, *named])
+        except Exception:  # noqa: BLE001 -- invariant: an unanswered list keeps
+            return True
+
+    def report(self) -> List[str]:
+        return [] if self.opened is None else self.opened.report()
+
+
 def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool) -> dict:
     """Classify (and, unless dry_run, delete) prunable emitted output.
 
     -> {"dry_run", "candidates": [{path, plan, reason}], "pruned": [path],
         "retained": [{path, reason}], "failed": [{path, error}],
-        "tracked_state_unknown": bool}. Paths are repo-relative POSIX.
+        "tracked_state_unknown": bool, "kept_runs_unmatched": [str]}. Paths are repo-relative POSIX.
     """
     plans_dir = Path(worktree_root) / "docs" / "plans"
     result: dict = {
@@ -285,6 +322,7 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
     live_cache: Dict[str, bool] = {}
     now = time.time()
     to_delete: List[str] = []
+    run_list = _RunList(worktree_root)
 
     def retain(names: List[str], reason: str) -> None:
         for n in names:
@@ -346,6 +384,9 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
         if fresh:
             retain(names, "fresh-emission")
             continue
+        if run_list.holds([plans_dir / n for n in names]):
+            retain(names, "kept-by-run-list")
+            continue
 
         for n in names:
             result["candidates"].append(
@@ -357,8 +398,9 @@ def prune_emitted_output(worktree_root: Path, common_dir: Path, *, dry_run: bool
     for d in sorted(state_dirs):
         _classify_state_dir(
             d, state_dirs[d], spine.get(d) or {}, Path(worktree_root), common_dir, now,
-            plan_cache, live_cache, result, to_delete_state,
+            plan_cache, live_cache, result, to_delete_state, run_list,
         )
+    result["kept_runs_unmatched"] = run_list.report()
 
     if not dry_run and (to_delete or to_delete_state):
         doomed = [(rel(n), plans_dir / n, _size_of(members[n])) for n in to_delete]
@@ -409,6 +451,7 @@ def _classify_state_dir(
     live_cache: Dict[str, bool],
     result: dict,
     to_delete: List[str],
+    run_list: _RunList,
 ) -> None:
     """Classify one state/ directory's fire-*.mjs / *.mjs.emitted.json units.
 
@@ -509,6 +552,9 @@ def _classify_state_dir(
         held = _run_holds(worktree_root, rel_dir) if aging_out else None
         if held is not None:
             retain(held)
+            continue
+        if run_list.holds([worktree_root / p for p in paths]):
+            retain("kept-by-run-list")
             continue
         for p in paths:
             result["candidates"].append({"path": p, "plan": plan_name, "reason": closed_reason})

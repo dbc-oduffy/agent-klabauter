@@ -1924,6 +1924,7 @@ def seed_agy_hook(hooks_path, dest_dir, engine_root=None) -> str:
     quoting form; a fresh install, or a dead existing interpreter, takes the running console python.
     A hand-customised value and every other key in the file are left byte-identical.
     """
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     data = _load_hooks(path)
@@ -2048,6 +2049,8 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=Non
         return "absent"
     data = _load_hooks(path)
     before = json.dumps(data)
+    if not uninstall:
+        _refuse_temporary_scripts(path, dest)
     if not uninstall and not check and not (dest / MUSE_DRAIN).is_file():
         raise ValueError(f"Muse receive hook missing from {dest}")
     hooks = data.get("hooks", {})
@@ -2124,6 +2127,7 @@ def _without_codex_handlers(group, dest_dir=None):
 
 def seed_codex_hook(hooks_path, dest_dir, engine_root=None, interpreter=None):
     """Install owned handlers idempotently, retaining every foreign handler/group."""
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     baseline = path.read_bytes() if existed else None
@@ -2693,6 +2697,7 @@ def _grok_groups_with_entry(groups, event, want):
 
 def seed_grok_hook(hooks_path, dest_dir, engine_root=None):
     """Install the Grok guard and any available SessionStart hook, preserving foreign registrations."""
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     data = _load_hooks(path)
@@ -2920,6 +2925,13 @@ def _is_temp_dir_root(path) -> bool:
     return False
 
 
+def _refuse_temporary_scripts(target, dest) -> None:
+    """trap: a test with a settings home of its own, but the real HOME, pointed a box's live hooks at its folder; once that
+    was gone, the host ran without a guard. Both in a temporary folder is a sandbox, and fine."""
+    if _is_temp_dir_root(dest) and not _is_temp_dir_root(target):
+        raise ValueError(f"{target} would start scripts from a temporary folder ({dest})")
+
+
 def _is_ephemeral_temp_path(path) -> bool:
     if _is_temp_dir_root(path):
         return True
@@ -3063,6 +3075,8 @@ def agy_absolute_allow_rule():
 
 
 AGY_MCP_ALLOW_RULE = "mcp(project-rag/*)"
+#: That rule and one per server example-retrieval-repo is split into; `index-builder` stays ungranted.
+AGY_MCP_ALLOW_RULES = (AGY_MCP_ALLOW_RULE, "mcp(this-repo/*)", "mcp(reference-library/*)")
 AGY_BARE_SAFE_COMMIT_RULE = "command(coordinator-safe-commit *)"
 
 
@@ -3079,7 +3093,7 @@ def agy_absolute_allow_rules(dest_dir=None, sac_blocked=False) -> list[str]:
     rules.append(f"command({safe_commit})")
     rules.append(f"command({forced_command_interpreter()} {send_script})")
     rules.extend(f"command(coordinator-invoke {op})" for op in AGY_ENGINE_OPS)
-    rules.extend([AGY_BARE_SAFE_COMMIT_RULE, AGY_MCP_ALLOW_RULE])
+    rules.extend([AGY_BARE_SAFE_COMMIT_RULE, *AGY_MCP_ALLOW_RULES])
     return rules
 
 
@@ -3425,6 +3439,7 @@ def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=F
                 if directory.is_dir() and not any(directory.iterdir()):
                     directory.rmdir()
         return "removed"
+    _refuse_temporary_scripts(hook, dest)
     if not check:
         for script in (VIBE_BOOT, VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT):
             if not (Path(dest) / script).is_file():
@@ -4830,16 +4845,16 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         data = _load_hooks(hp)
         hook_drift = []
         interpreter = _hook_interpreter(check)
-        for event, want in codex_hook_events(dest, str(root), interpreter).items():
+        wanted = codex_hook_events(dest, str(root), interpreter)
+        for event, want in wanted.items():
             ours = [g for g in _codex_events(data, hp, event) if _codex_ours(g, dest)]
             if ours != [want]:
                 reason = ("no managed entry" if not ours else
                           "duplicate managed entries" if len(ours) > 1 else
                           "differs from the generated entry")
                 hook_drift.append((event, reason))
-        drift = bool(hook_drift)
         mcp = host_install_codex.apply(check=True)
-        print(f"Codex runtime: hooks={'drift' if drift else 'current'} mcp={mcp.mcp}", file=out)
+        print(f"Codex runtime: hooks={_hooks_word('Codex', hook_drift, wanted, dest, check, out)} mcp={mcp.mcp}", file=out)
         for event, reason in hook_drift:
             print(f"Codex runtime: hook {event} drift in {hp}: {reason}", file=out)
         for line in mcp.notes:
@@ -4942,7 +4957,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
             except (OSError, ValueError):
                 plugin_ok = False
         mcp = host_install_agy.apply(check=True)
-        print(f"Agy runtime: hooks={'drift' if hooks_drift else 'current'} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
+        print(f"Agy runtime: hooks={_hooks_word('Agy', hooks_drift, want, dest, check, out)} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
         if mcp.mcp not in ("current", "present", "would-write", "would-repair", "drift"):
             return 7
         source = _chosen_enroll_source("Agy", "agy", plugin_root, dest, out, engine_root=root)
@@ -5031,9 +5046,9 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             tomllib.loads(config.read_text(encoding="utf-8"))
         data = _load_hooks(hp)
         owned = [g for g in _grok_pretool(data, hp) if _grok_group_ours(g)]
-        drift = owned != [grok_hook_entry(dest, str(root))]
+        wanted = grok_hook_entry(dest, str(root))
         trust = host_install_grok.apply(check=True)
-        print(f"Grok runtime: hooks={'drift' if drift else 'current'} trust={trust.mcp}", file=out)
+        print(f"Grok runtime: hooks={_hooks_word('Grok', owned != [wanted], wanted, dest, check, out)} trust={trust.mcp}", file=out)
         if trust.mcp not in ("current", "would-write"):
             return _grok_missing(out, f"folder trust {trust.mcp}: {'; '.join(trust.notes) or trust.config_path}",
                                  f"repair or remove {trust.config_path} (valid TOML), then rerun: python scripts/setup.py --i-am-agent")
@@ -5108,11 +5123,26 @@ def _enrollment_peer_rules(host, dest, source) -> tuple:
     return registry.home(registry.spec(host)) / "AGENTS.md", render_peer_doctrine(dest, source.template, source.skills, host=host)
 
 
-def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks) -> int:
+def _dead_hook_scripts(rows, dest) -> list:
+    """The scripts of ours that the generated hook rows run and `dest` lacks: a row that matches but runs nothing."""
+    text = rows if isinstance(rows, str) else json.dumps(rows)
+    named = dict.fromkeys((*VENDORED_SCRIPTS, *OPTIONAL_SCRIPTS))
+    return [str(Path(dest) / name) for name in named if name in text and not (Path(dest) / name).is_file()]
+
+
+def _hooks_word(label, drift, rows, dest, check, out) -> str:
+    """"current" or "drift" for a host's hook rows; a check also counts a missing script as drift and names it."""
+    dead = _dead_hook_scripts(rows, dest) if check else []
+    for script in dead:
+        print(f"{label} runtime: hook script missing: {script}", file=out)
+    return "drift" if drift or dead else "current"
+
+
+def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks, scripts) -> int:
     """Shared strict Muse/Vibe enrolment: the host's writer, the receive hooks, peer doctrine, doctrine and skills.
 
     `apply_host(root, interpreter, dest, catalog, check)` returns (status, notes) for the host's writer;
-    `seed_hooks(root, dest, interpreter, check)` returns the hook state string."""
+    `seed_hooks(root, dest, interpreter, check)` returns the hook state string; `scripts` are what its rows run."""
     root = Path(engine_root)
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     if not host_present(host):
@@ -5123,7 +5153,9 @@ def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_
         return 7
     selected, skills_root = str(source.root), source.skills
     try:
-        seed_hooks(root, dest, None, True)
+        probed = seed_hooks(root, dest, None, True)
+        if check:
+            print(f"{label} runtime: hooks={_hooks_word(label, probed != 'present', ' '.join(scripts), dest, check, out)}", file=out)
         interpreter = _hook_interpreter(check)
         status, notes = apply_host(root, interpreter, dest, skills_root, True)
         print(f"{label} runtime: settings={status}", file=out)
@@ -5176,7 +5208,8 @@ def enroll_muse_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     def seed_hooks(root, dest, interpreter, probe) -> str:
         return seed_muse_hooks(muse_settings_path(), dest, interpreter=interpreter, check=probe)
 
-    return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+    return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks,
+                                (MUSE_DRAIN, GUARD_SCRIPT))
 
 
 def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
@@ -5197,7 +5230,8 @@ def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     def seed_hooks(root, dest, interpreter, probe) -> str:
         return seed_vibe_receive_plugin(dest, engine_root=root, interpreter=interpreter, check=probe)
 
-    return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+    return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks,
+                                (VIBE_BOOT, VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT, GUARD_SCRIPT))
 
 
 def _runtime_enrollers() -> dict:

@@ -62,6 +62,7 @@ import time
 from pathlib import Path
 from typing import Iterator, Optional
 
+from coordinator_core.ops import kept_runs
 from coordinator_core.ops.dispatch_emit import run_pointers
 from coordinator_core.ops.dispatch_emit.engine_record_home import (  # noqa: F401  re-export
     TTL_SECONDS,
@@ -374,6 +375,7 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, st
         try:
             cutoff = time.time() - TTL_SECONDS
             kept: list[Path] = []
+            listed: Optional[kept_runs.KeptPass] = None
             try:
                 scan = os.scandir(directory)
             except FileNotFoundError:
@@ -386,6 +388,9 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, st
                     if entry.stat().st_mtime >= cutoff:
                         kept.append(Path(entry.path))
                     elif reap:
+                        listed = listed or kept_runs.open_pass(directory, "run_token.legacy")
+                        if listed.holds(entry.path):
+                            continue
                         try:
                             os.unlink(entry.path)
                         except OSError:
@@ -1083,7 +1088,10 @@ def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
         paths = list((home / _DIR / _ESCROW).glob("*.json"))
     except OSError:
         return 0
+    kept = kept_runs.open_pass(repo_root, "run_token.escrows")
     for path in paths:
+        if kept.holds(path):
+            continue
         try:
             minted = (_read(path) or {}).get("minted_at")
             stamp = minted if isinstance(minted, (int, float)) else path.stat().st_mtime
@@ -1106,6 +1114,7 @@ def sweep_expired_receipts(repo_root: Path, now: Optional[float] = None) -> int:
         return 0
     stamp = time.time() if now is None else now
     removed = 0
+    kept = kept_runs.open_pass(repo_root, "run_token.receipts")
     for sub, limit, state in ((_SPENT, RETENTION_SECONDS, "spent"), (_HALTED, RETENTION_SECONDS, None),
                               (_RETIRED, RETENTION_SECONDS, None), (None, TTL_SECONDS, "live")):
         cutoff = stamp - limit
@@ -1121,6 +1130,8 @@ def sweep_expired_receipts(repo_root: Path, now: Optional[float] = None) -> int:
         except OSError:
             continue
         for path, run_id in aged:
+            if kept.holds(path):
+                continue
             try:
                 os.unlink(path)
                 removed += 1

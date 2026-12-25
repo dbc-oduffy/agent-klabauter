@@ -1040,6 +1040,11 @@ class ReverifiedDuplicateGroups:
         }
 
 
+def _member_path(member: Any) -> Any:
+    """A duplicate group member's file. external-constraint: example-retrieval-repo says `file_path`, an older server `path`."""
+    return (member.get("file_path") or member.get("path")) if isinstance(member, dict) else None
+
+
 def _read_span_text(repo_root: Path, rel_path: Any, line_start: Any, line_end: Any) -> Optional[str]:
     """Re-read one reported group member's span from the working tree, 1-indexed inclusive
     (`line_start`/`line_end` as `project_duplicate_blocks` reports them), joined with `\\n`.
@@ -1143,7 +1148,7 @@ def reverify_duplicate_groups(
         for member in members:
             text = _read_span_text(
                 repo_root_resolved,
-                member.get("path") if isinstance(member, dict) else None,
+                _member_path(member),
                 member.get("line_start") if isinstance(member, dict) else None,
                 member.get("line_end") if isinstance(member, dict) else None,
             )
@@ -1298,7 +1303,7 @@ def build_static_waste_report(
     findings_by_path: Dict[str, List[dict]] = {}
     for group in reverified.groups:
         for member in group.get("members") or []:
-            member_path = member.get("path") if isinstance(member, dict) else None
+            member_path = _member_path(member)
             if not isinstance(member_path, str) or not member_path:
                 continue
             rel = _normalize_repo_relative(member_path, root)

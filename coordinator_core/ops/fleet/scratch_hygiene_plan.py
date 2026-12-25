@@ -198,6 +198,26 @@ class _Context:
     _keep: Any = field(default=False, repr=False)
     _roots: Optional[dict[str, Path]] = field(default=None, repr=False)
     _codex: Optional[bool] = field(default=None, repr=False)
+    _run_list: Any = field(default=None, repr=False)
+
+    def run_list(self, repo_root: Path):
+        if self._run_list is None:
+            from coordinator_core.ops import kept_runs
+
+            self._run_list = kept_runs.open_pass(repo_root, "scratch_hygiene")
+        return self._run_list
+
+    def run_listed(self, repo_root: Path, entry: str) -> bool:
+        try:
+            return self.run_list(repo_root).holds(os.path.abspath(entry))
+        except Exception:  # noqa: BLE001 -- invariant: an unanswered list keeps
+            return True
+
+    def run_list_unmatched(self, repo_root: Path) -> list[str]:
+        try:
+            return self.run_list(repo_root).report()
+        except Exception as exc:  # noqa: BLE001
+            return [f"kept-runs: check failed, keeping everything: {exc!r}"]
 
     def codex_in_use(self, repo_root: Path) -> bool:
         if self._codex is None:
@@ -233,6 +253,10 @@ class _Context:
         self.live_rows()
         self.keep_manifest(repo_root)
         self.plan_cites(repo_root)
+        try:
+            self.run_list(repo_root)
+        except Exception:  # noqa: BLE001 -- run_listed asks again and keeps
+            pass
 
     def open_files(self) -> set[str]:
         if self._open_files is None:
@@ -563,6 +587,9 @@ def classify_entry(
             return cut()
         if only_here:
             return rec("skipped-live", w, reason=f"git-work-only-here:{only_here}")
+
+    if ctx.run_listed(repo_root, entry):
+        return rec("skipped-live", w, reason="kept-by-run-list")
 
     return rec("would-delete", w)
 

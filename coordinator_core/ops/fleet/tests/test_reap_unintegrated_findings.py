@@ -219,3 +219,71 @@ def test_review_trail_rest_missing_repo_root_is_a_setup_error_not_a_reap(tmp_pat
     )
     assert result["exit_code"] == 1
     assert result["reaped"] == []
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _act_on_two(root: Path):
+    from coordinator_core.testing import git_setup
+
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=getattr(
+        __import__("subprocess"), "CREATE_NO_WINDOW", 0))
+    kept = _write(root, _AGE + 5, stem=_KEPT_RUN)
+    gone = _write(root, _AGE + 5, stem=_GONE_RUN)
+    reaped, skipped, failed = asyncio.run(
+        _findings_reap.reap_findings(root, [kept, gone], reaper.classify_unintegrated, lambda n: "reap")
+    )
+    return kept, gone, skipped
+
+
+@pytest.mark.spawns_process
+def test_keep_list_holds_a_listed_runs_finding(tmp_path):
+    _keep_list(tmp_path)
+    kept, gone, skipped = _act_on_two(tmp_path)
+
+    assert kept.exists() and not gone.exists()
+    assert [s["reason"] for s in skipped] == ["kept-run"]
+
+
+@pytest.mark.spawns_process
+def test_malformed_keep_list_keeps_every_finding(tmp_path):
+    _keep_list(tmp_path, "{")
+    kept, gone, _skipped = _act_on_two(tmp_path)
+
+    assert kept.exists() and gone.exists()

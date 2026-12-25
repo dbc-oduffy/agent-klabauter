@@ -17,6 +17,12 @@ spec.loader.exec_module(vc)
 
 
 @pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(vc, "_handbrake_off", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def vibe_home(tmp_path, monkeypatch):
     home = tmp_path / "vibe-home"
     home.mkdir()

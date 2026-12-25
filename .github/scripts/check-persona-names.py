@@ -336,8 +336,9 @@ PROTECTED_LITERALS = (
     "/project-rag-ue-addon:doctor",
     "or project-rag",
     "search via project-rag",
-    "project-rag project_semantic_search",
-    "project-rag: use project_semantic_search",
+    "project-rag semantic search",
+    "project-rag symbol",
+    "project-rag: use its search",
     "project-rag is installed: use it",
     "When no project-rag tool is exposed",
     "project-rag repo key for this run:",
@@ -406,6 +407,9 @@ PROTECTED_LITERALS = (
     '"project-rag:*"',
     "-m project_rag*",
     "klabauter|project-rag|uhura",
+    "Use project-rag for symbols",
+    "via project-rag tools",
+    "project-rag server instructions",
 )
 PROTECTED_LITERAL_RE = re.compile(
     "|".join(re.escape(literal) for literal in PROTECTED_LITERALS)

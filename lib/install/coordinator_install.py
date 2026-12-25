@@ -646,6 +646,14 @@ class Extra:
     presumed: bool = False  # a permission-mode default of `accept` counts as the operator's consent
 
 
+HANDBRAKE_QUESTION = "Take off the handbrake (YOLO mode)? We recommend yes."
+HANDBRAKE_WHY = (
+    "yes: the coordinator launchers start every agent program (Claude, Codex, Grok, Agy, Muse, Vibe) with its permission "
+    "checks off, so it stops asking before it runs a command. no: auto-approve, which is fine for most people; the program "
+    "still asks or refuses when a step looks risky. Vibe has no middle setting and approves everything either way. "
+    "A permission flag you type yourself always wins."
+)
+
 OPTIONAL_EXTRAS: tuple[Extra, ...] = (
     Extra("track_claude_home", "Git-track the coordinator config home (~/.claude) so your configuration is versioned and backed up locally?",
           "the config home stays untracked: no versioned backup of your configuration, and the identity file has no git repository to sit in.",
@@ -779,6 +787,7 @@ def build_decisions(permission_mode: str | None = None, *, track: str | None = N
             "Rendered into the Owner section of your seeded CLAUDE.md. Blank keeps a placeholder for you and the EM to fill in during the tour.",
             ("<free text>",), "", "optional",
         ),
+        Decision("launch_handbrake", HANDBRAKE_QUESTION, HANDBRAKE_WHY, ("no", "yes"), "no", "recommended"),
         Decision(
             "machine_profile",
             "Is this a consumer box or an author box?",
@@ -868,7 +877,7 @@ def decision_json(d: Decision) -> dict:
 #: Decisions a step reads beyond its STEP_DECISION entry (the identity/seed steps take the name and profile;
 #: the device and engine_setup steps read every runtime host answer; execute reads `orientation` for the tour block).
 _STEP_EXTRA_DECISIONS = {
-    "posture": ("operator_name",),
+    "posture": ("operator_name", "launch_handbrake"),
     "claude_md_seed": ("operator_name", "owner_profile"),
     "unimatrix_device": tuple(RUNTIME_HOSTS),
     "engine_setup": tuple(RUNTIME_HOSTS),
@@ -927,6 +936,11 @@ def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: boo
             continue
         if did in raw:
             value = raw[did]
+        elif did == "launch_handbrake":
+            # invariant: only a human's answer is recorded; an unanswered run leaves the setting absent.
+            if (recorded_handbrake := _identity_handbrake()) is None:
+                continue
+            value = recorded_handbrake
         elif did == "guard_level":
             value = default_guard_level(profile)
         else:
@@ -1375,6 +1389,15 @@ def step_claude_home_repo(ctx: Ctx) -> StepResult:
     return StepResult(RAN, f"git init {home}; no remote created, nothing pushed")
 
 
+def _handbrake_follow_up(answers: dict) -> str:
+    """The line for a run nobody answered the handbrake question in; '' once it is answered, or on an author box."""
+    if "launch_handbrake" in answers or (answers.get("machine_profile") or detect_profile()) == "author":
+        return ""
+    return ("launch_handbrake has no answer, so the coordinator launchers start agents in auto-approve and you may see "
+            "permission prompts again. To stop them (YOLO, recommended), re-run with "
+            "--answers '{\"launch_handbrake\": \"yes\"}' --only posture; \"no\" keeps auto-approve and ends this line")
+
+
 def step_posture(ctx: Ctx) -> StepResult:
     blocked = _deps_blocked(ctx)
     if blocked:
@@ -1385,8 +1408,12 @@ def step_posture(ctx: Ctx) -> StepResult:
     home = str(claude_dir().parent) if ctx.sandbox else os.environ.get("CLAUDE_HOME") or str(Path.home())
     argv = [fwd, "--claude-home", home, "--operator-name", str(ctx.answers["operator_name"]),
             "--engagement-posture", str(ctx.answers["posture"])]
+    detail = f"posture={ctx.answers['posture']}"
+    if handbrake := ctx.answers.get("launch_handbrake"):
+        argv += ["--launch-handbrake", handbrake]
+        detail += f" launch_handbrake={handbrake}"
     rc, out = run(argv, timeout=60)
-    return StepResult(RAN, f"posture={ctx.answers['posture']}") if rc == 0 else _fail_run("load", rc, out)
+    return StepResult(RAN, detail, _handbrake_follow_up(ctx.answers)) if rc == 0 else _fail_run("load", rc, out)
 
 
 _DISPATCH_BY_MODE = {
@@ -1727,6 +1754,11 @@ def _missing_mcp_paths(spec: dict) -> list[str]:
     return missing
 
 
+def _is_rag_server(name: str) -> bool:
+    """True for a example-retrieval-repo registration or one of the servers it is split into."""
+    return "project-rag" in name or "project_rag" in name or name in ("this-repo", "reference-library", "index-builder")
+
+
 def dangling_rag_mcp() -> list[str]:
     """One line per example-retrieval-repo MCP registration whose command or absolute argument path is absent
     on this box (a bare command is resolved on PATH). Covers Claude's JSON configs and Grok's
@@ -1740,14 +1772,14 @@ def dangling_rag_mcp() -> list[str]:
         for scope in scopes:
             servers = scope.get("mcpServers")
             for name, spec in (servers.items() if isinstance(servers, dict) else []):
-                if "project-rag" not in name and "project_rag" not in name or not isinstance(spec, dict):
+                if not _is_rag_server(name) or not isinstance(spec, dict):
                     continue
                 missing = _missing_mcp_paths(spec)
                 if missing:
                     found.append(f"{path}: {name} -> {', '.join(missing)}")
     for path in (Path.home() / ".grok" / "config.toml", Path.cwd() / ".grok" / "config.toml"):
         for name, spec in _toml_mcp_servers(path):
-            if "project-rag" not in name and "project_rag" not in name:
+            if not _is_rag_server(name):
                 continue
             missing = _missing_mcp_paths(spec)
             if missing:
@@ -3003,6 +3035,7 @@ def answers_shape() -> dict:
     risky = [s.id for s in STEPS if s.risky]
     return {
         "decision_ids": "one key per entry of `decisions`, valued as that decision's options allow",
+        "launch_handbrake": "ask the human; with no answer leave the key out: the box then stays unrecorded and the run's follow-ups say so",
         "consent": {
             "type": "object of booleans keyed by risky step id",
             **{key: {
@@ -3359,8 +3392,10 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
             probe = _INHERITED_PROBES.get(step.id)
             if (step.id == "posture" and "posture" in (answers.get("inherited") or {})
                     and answers.get("operator_name") == _identity_operator_name()
+                    and answers.get("launch_handbrake") == _identity_handbrake()
                     and STEP_PRESENCE["posture"]()):
-                res = StepResult(INHERITED, "posture already recorded by an earlier install; identity file not rewritten")
+                res = StepResult(INHERITED, "posture already recorded by an earlier install; identity file not rewritten",
+                                 _handbrake_follow_up(answers))
             elif step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in RUNTIME_STEP_IDS:
                 res = StepResult(SKIPPED, "consent required", f"re-run with consent.{step.id}=true")
             else:
@@ -3450,6 +3485,16 @@ def _identity_posture() -> str | None:
         return None
     m = re.search(r"^engagement_posture:\s*['\"]?([\w-]+)", text, re.MULTILINE)
     return m.group(1) if m and m.group(1) in POSTURE_OPTIONS else None
+
+
+def _identity_handbrake() -> str | None:
+    """The `launch_handbrake` answer (`yes`/`no`) in the identity file, read as the launchers' `_launch_defaults` reads it."""
+    try:
+        text = (claude_dir() / "coordinator-identity.yaml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    m = re.search(r"^launch_handbrake:[ \t]*['\"]?([^'\"\s#]*)", text, re.MULTILINE)
+    return {"yes": "yes", "true": "yes", "no": "no", "false": "no"}.get(m.group(1).lower()) if m else None
 
 
 def _orientation_recorded() -> str:
@@ -3552,6 +3597,8 @@ def _recorded_answers() -> dict[str, dict]:
         answers["posture"] = {"value": posture, "source": "coordinator-identity.yaml"}
     if name := _identity_operator_name():
         answers["operator_name"] = {"value": name, "source": "coordinator-identity.yaml"}
+    if handbrake := _identity_handbrake():
+        answers["launch_handbrake"] = {"value": handbrake, "source": "coordinator-identity.yaml"}
     if _orientation_recorded():
         answers["orientation"] = {"value": "later", "source": "coordinator-setup-state.yaml"}
     if _claude_home_repo_inherited():
@@ -3617,9 +3664,22 @@ def ask_extras(permission_mode: str | None, stdin, stdout) -> tuple[dict, dict]:
     return answers, consent
 
 
+def _ask_handbrake(stdin, stdout) -> str | None:
+    """`yes`, `no` (Enter included), or None at end of input: no human answered, so nothing is recorded."""
+    stdout.write(f"\n{HANDBRAKE_QUESTION}\n{HANDBRAKE_WHY}\n")
+    while (reply := _ask("> [y/N]: ", stdin, stdout)) is not None:
+        if reply.lower() in ("", "n", "no"):
+            return "no"
+        if reply.lower() in ("y", "yes"):
+            return "yes"
+        stdout.write("  answer y or n\n")
+    return None
+
+
 def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> dict:
     """Ask on `stdin` in plain language: posture first, then the questions with no default
-    (express) or every other decision (custom), then the extras questionnaire."""
+    (express) or every other decision (custom), then the extras questionnaire, then the handbrake
+    unless its answer is recorded."""
     recorded = _recorded_answers()
     if "orientation" not in recorded:
         stdout.write(ORIENTATION + "\n\n")
@@ -3635,7 +3695,7 @@ def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> 
     for d in decisions:
         if d.id in recorded and d.id not in ("posture", "orientation"):
             raw[d.id] = recorded[d.id]["value"]
-        if d.id == "posture" or d.id in extra_ids or d.id in recorded:
+        if d.id in ("posture", "launch_handbrake") or d.id in extra_ids or d.id in recorded:
             continue
         free_text = list(d.options) == ["<free text>"]
         if not custom and (d.default is not None or not free_text):
@@ -3645,6 +3705,8 @@ def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> 
             raw[d.id] = picked
     extra_answers, consent = ask_extras(permission_mode, stdin, stdout)
     raw.update(extra_answers)
+    if "launch_handbrake" not in raw and (handbrake := _ask_handbrake(stdin, stdout)):
+        raw["launch_handbrake"] = handbrake
     if consent:
         raw["consent"] = consent
     return raw

@@ -42,7 +42,6 @@ _RAG_EVENTS = ("PostToolUse", "PostToolUseFailure")
 
 _NON_RETRIEVAL = frozenset({
     "project_health", "project_staleness_check", "project_rag_instructions",
-    "example_retrieval_repo_status", "project_index_status",
 })
 _SPLIT_NON_RETRIEVAL = frozenset({"status", "doc_check"})
 SEMANTIC_CALLS = SPLIT_SEARCH_CALLS | {(RAG_SERVER, "project_semantic_search")}
@@ -68,8 +67,8 @@ BANNER = (
     "source=engine miss is a wrong-source error, retry with the right source.)"
 )
 ADVISORY = (
-    "example-retrieval-repo semantic search is unavailable: {tool} {outcome} ({output}). This does NOT abort the "
-    "task: use the structural lookups (project_symbol, project_referencers, project_symbol_callers, "
+    "project-rag semantic search is unavailable: {tool} {outcome} ({output}). This does NOT abort the "
+    "task: use the structural lookups (symbols, references, callers, "
     "type hierarchy), Grep for literal text, and name the semantic-search gap in your report."
 )
 TIMEOUT_BANNER = (

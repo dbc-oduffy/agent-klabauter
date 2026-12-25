@@ -6,6 +6,7 @@ The stub entrypoint prints `FALLBACK_MARKER`, so its presence means the Python e
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -263,6 +264,29 @@ def test_the_switch_ends_only_when_the_wanted_server_answers_and_calls_wait_that
     native_engine._change_server(tmp_path, tmp_path, native=True)
     assert seen == [(what, True) for what in ("stopped", "strays", "server.py")] * 2
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("was_up", [True, False])
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_front_door_comes_back_after_the_swap_if_it_was_up(tmp_path, monkeypatch, was_up, fails):
+    from coordinator_core.warm import engine_roll, front_door, supervisor
+
+    seen, alive = [], {"door": was_up}
+
+    def swap(*_):
+        alive["door"] = False
+        seen.append("swap")
+        if fails:
+            raise OSError("no")
+
+    monkeypatch.setattr(front_door, "read_discovery", lambda root: {"pid": 1})
+    monkeypatch.setattr(front_door, "discovery_is_live", lambda _: alive["door"])
+    monkeypatch.setattr(supervisor, "ensure_listener", lambda root: seen.append(("listener", root)))
+    monkeypatch.setattr(engine_roll, "wait_for_front_door", lambda root: seen.append(("door", root)) or 0.1)
+    monkeypatch.setattr(native_engine, "_swap_server", swap)
+    with pytest.raises(OSError) if fails else contextlib.nullcontext():
+        native_engine._change_server(tmp_path, tmp_path, native=True)
+    assert seen == ["swap"] + ([("listener", tmp_path), ("door", tmp_path)] if was_up else [])
 
 
 def test_a_python_server_that_the_record_does_not_name_is_ended(tmp_path, monkeypatch):

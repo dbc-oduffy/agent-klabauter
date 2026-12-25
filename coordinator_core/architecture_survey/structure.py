@@ -211,6 +211,14 @@ def _rows(data: dict[str, Any], key: str) -> list[dict[str, Any]] | None:
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else None
 
 
+def _place(row: dict[str, Any], older: str = "path") -> Any:
+    """The repo-relative file a reply row is about.
+
+    external-constraint: example-retrieval-repo names it `file_path`; a server from before that change says `path`, or `file` for a page.
+    """
+    return row.get("file_path") or row.get(older)
+
+
 def _truncated(data: dict[str, Any], key: str) -> bool:
     block = data.get("truncation")
     return isinstance(block, dict) and key in (block.get("lists") or {})
@@ -279,7 +287,7 @@ def _structure_map_needs(
         set_need("edges", None, {"edges": kept, "edges_left_out": len(edges) - len(kept), **shared})
 
     files = _rows(data, "files")
-    atlas_files = [row for row in files or [] if row.get("path") in mapped]
+    atlas_files = [row for row in files or [] if _place(row) in mapped]
     if _truncated(data, "files"):
         set_need("last-touch", "door-reply-truncated", None)
     elif data.get("last_touch_unavailable"):
@@ -290,12 +298,12 @@ def _structure_map_needs(
         touched = []
         for row in atlas_files:
             touch = row["last_touch"] or {}
-            touched.append({"path": row["path"], "sha": touch.get("sha"), "committed_at": touch.get("committed_at")})
+            touched.append({"path": _place(row), "sha": touch.get("sha"), "committed_at": touch.get("committed_at")})
         set_need("last-touch", None, {"head": data.get("index_commit"), "files": touched})
 
     unindexed = None
     if files is not None and not _truncated(data, "files"):
-        unindexed = sorted(mapped - {row.get("path") for row in files})
+        unindexed = sorted(mapped - {_place(row) for row in files})
     return needs, systems, unindexed
 
 
@@ -432,7 +440,7 @@ def _dead_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
         for link in block.get("outbound") or []:
             if link.get("resolution") in DEAD_RESOLUTIONS:
                 rows.append({
-                    "page": block.get("file"),
+                    "page": _place(block, "file"),
                     "target": link.get("target"),
                     "link_kind": link.get("link_kind"),
                     "resolution": link.get("resolution"),

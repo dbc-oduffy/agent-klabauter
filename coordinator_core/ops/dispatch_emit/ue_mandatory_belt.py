@@ -143,7 +143,7 @@ def run_block_refusal(repo_root: Any, *, roots: Optional[Iterable[Path]] = None,
 
 
 RAG_MANDATE = (
-    "Unreal Engine repo: you MUST use project-rag (project_symbol, project_semantic_search, the UE corpus tools) "
+    "Unreal Engine repo: you MUST use project-rag (symbol lookup, semantic search, the UE corpus tools) "
     "for every Unreal API or engine-behaviour fact before you rely on it; do not answer such a fact from memory."
 )
 

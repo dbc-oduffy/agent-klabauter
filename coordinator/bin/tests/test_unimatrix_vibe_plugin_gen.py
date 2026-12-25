@@ -493,3 +493,22 @@ def test_windows_shim_names_every_door_it_tried_and_exits_127_when_none_runs(plu
     assert main(["hooks.a"]) == 127
     err = capfd.readouterr().err
     assert "hook-run.exe" in err and "cmd.exe" in err and "tried" in err
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "agy", "codex", "grok"])
+def test_a_real_home_is_never_pointed_at_a_temporary_folder(tmp_path, monkeypatch, host):
+    """trap: another repository's test left a live box's Vibe hooks naming its own folder, which pytest then deleted."""
+    home, overlay = tmp_path / "home", tmp_path / "overlay"
+    monkeypatch.setenv("VIBE_HOME", str(home / ".vibe"))
+    monkeypatch.setattr(_installer, "_is_temp_dir_root", lambda path: Path(path).is_relative_to(overlay))
+    target = home / host / "hooks.json"
+    seed = {
+        "mistral": lambda: _installer.seed_vibe_receive_plugin(overlay),
+        "muse": lambda: _installer.seed_muse_hooks(target, overlay, check=True),
+        "agy": lambda: _installer.seed_agy_hook(target, overlay),
+        "codex": lambda: _installer.seed_codex_hook(target, overlay),
+        "grok": lambda: _installer.seed_grok_hook(target, overlay),
+    }[host]
+    with pytest.raises(ValueError, match="temporary folder"):
+        seed()
+    assert not home.exists()

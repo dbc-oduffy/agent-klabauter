@@ -2,6 +2,7 @@
 import io
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +61,10 @@ def test_codex_check_is_current_under_another_interpreter(runtime_box, monkeypat
     monkeypatch.setattr(sys, "executable", first)
     seed_out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=seed_out) == 0, seed_out.getvalue()
+    dest = ui.settings_home() / "unimatrix"
+    for script in ui._dead_hook_scripts(ui.codex_hook_events(dest), dest):
+        Path(script).parent.mkdir(parents=True, exist_ok=True)
+        Path(script).write_text("", encoding="utf-8")
     monkeypatch.setattr(sys, "executable", second)
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, check=True, out=out) == 0

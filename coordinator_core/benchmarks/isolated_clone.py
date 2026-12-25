@@ -575,7 +575,9 @@ def clone_engine(source_root: Path, root: Path, *, entrypoint: str) -> None:
 
 
 def engine_env(engine_root: Path) -> dict:
-    env = dict(os.environ)
+    from coordinator_core.warm.starter_watch import starter_env
+
+    env = {**os.environ, **starter_env()}
     env["COORDINATOR_WARM"] = "1"
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(engine_root)
     env["COORDINATOR_WARM_LISTENER_AUTOSTART"] = "0"

@@ -2,8 +2,9 @@
 """Launch codex as a coordinator EM, leaving bare `codex` unchanged.
 
 `coordinator-codex` and `codex-coordinator` drop `--coordinator`, put
-`--dangerously-bypass-approvals-and-sandbox` first (a caller `--yolo` folds into it, never
-stacks) unless the caller states a sandbox, approval or profile policy, which is kept as given,
+`--dangerously-bypass-approvals-and-sandbox` first when the handbrake is off
+(`_launch_defaults.handbrake_off`) or the caller passes `--yolo` (which folds into it, never
+stacks), and `--approve-for-me` first otherwise, unless the caller states a sandbox, approval or profile policy, which is kept as given,
 and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the thread-concurrency
 cap (the caller's `-c agents.max_concurrent_threads_per_session=N` or its default of 8).
 An interactive Windows TUI attaches to the loopback app-server for its launch directory by default.
@@ -23,6 +24,7 @@ from pathlib import Path
 from types import ModuleType
 
 BYPASS = "--dangerously-bypass-approvals-and-sandbox"
+AUTO_APPROVE = "--approve-for-me"
 _BYPASS_SPELLINGS = frozenset({BYPASS, "--yolo"})
 
 
@@ -31,7 +33,7 @@ def strip_coordinator(argv: list[str]) -> list[str]:
     return [arg for arg in argv if arg != "--coordinator"]
 
 
-_POLICY_FLAGS = frozenset({"--sandbox", "--ask-for-approval", "--profile", "--full-auto"})
+_POLICY_FLAGS = frozenset({"--sandbox", "--ask-for-approval", "--profile", "--full-auto", AUTO_APPROVE})
 _POLICY_SHORT = ("-s", "-a", "-p")
 _POLICY_CONFIG_KEYS = frozenset({"approval_policy", "profile", "permissions", "default_permissions"})
 
@@ -60,14 +62,29 @@ def _has_explicit_policy(options: list[str]) -> bool:
     return any(key in _POLICY_CONFIG_KEYS or key.startswith("sandbox_") for key in _config_keys(options))
 
 
-def interactive_argv(binary: str, extra: list[str], resuming: bool = False) -> list[str]:
-    """TUI launch: unless the caller chose a policy, bypass first; no concurrency `-c` (the launcher owns it).
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
 
-    external-constraint: resuming drops every bypass spelling and adds none; codex exits on a permission override when resuming."""
+
+def interactive_argv(binary: str, extra: list[str], resuming: bool = False) -> list[str]:
+    """TUI launch: unless the caller chose a policy, bypass or auto-approve first; no concurrency `-c` (the launcher owns it).
+
+    external-constraint: resuming drops every bypass spelling and adds no permission flag; codex exits on a permission override when resuming."""
     option_end = extra.index("--") if "--" in extra else len(extra)
     explicit = _has_explicit_policy(extra[:option_end])
     kept = extra if explicit else [a for i, a in enumerate(extra) if i >= option_end or a not in _BYPASS_SPELLINGS]
-    return [binary, *([] if explicit or resuming else [BYPASS]), *kept]
+    if explicit or resuming:
+        return [binary, *kept]
+    bypass = any(a in _BYPASS_SPELLINGS for a in extra[:option_end]) or _handbrake_off()
+    return [binary, BYPASS if bypass else AUTO_APPROVE, *kept]
 
 
 def load_launcher() -> ModuleType:

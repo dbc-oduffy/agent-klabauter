@@ -233,6 +233,17 @@ def test_read_mark_and_sweep_kind_are_public(roots) -> None:
     assert run_scratch.sweep_kind(path.parent) == [str(dead)] and path.exists()
 
 
+@pytest.mark.parametrize("folder,swept", [("coordinator_core", False), ("tools", True)])
+def test_without_the_keep_list_reader_only_a_vendored_copy_sweeps(roots, monkeypatch, folder: str, swept: bool) -> None:
+    path = run_scratch.claim("repo", "k", "s")
+    dead = _dead_claim(path.parent, "s", "20200101T000000Z")
+    monkeypatch.setattr(run_scratch, "__file__", str(Path("repo") / folder / "run_scratch.py"))
+    monkeypatch.delattr("coordinator_core.ops.kept_runs", raising=False)
+    monkeypatch.setitem(sys.modules, "coordinator_core.ops.kept_runs", None)
+    assert run_scratch.sweep_kind(path.parent) == ([str(dead)] if swept else [])
+    assert dead.exists() is not swept
+
+
 def test_a_claim_sweep_of_a_crowded_kind_dir_is_fast_and_spawn_free(roots, monkeypatch: pytest.MonkeyPatch) -> None:
     kind_dir = roots["scratch"] / "repo" / "k"
     for n in range(40):
@@ -556,3 +567,62 @@ def test_a_test_resolves_machine_local_roots_despite_the_session_pin(roots) -> N
     assert run_scratch.BUILD_PIN_ENV not in os.environ
     assert run_scratch.scratch_root() == roots["scratch"]
     assert run_scratch.build_root() == roots["build"]
+
+
+def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    folder = tmp_path / "registry"
+    folder.mkdir()
+    (folder / "registry.local.toml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(folder))
+
+
+def _folder_link(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("form", ["{path}", "{path}/*"])
+@pytest.mark.parametrize("level", ["repo", "kind", "entry", "inside"])
+def test_sweep_keeps_what_a_protected_folder_covers(roots, tmp_path, monkeypatch, form: str, level: str) -> None:
+    kept = _dead_claim(roots["build"] / "game" / "k", "s", "20200101T000000Z")
+    other = _dead_claim(roots["build"] / "repo" / "k", "s", "20200101T000000Z")
+    listed = {"repo": kept.parent.parent, "kind": kept.parent, "entry": kept, "inside": kept / "sub"}[level]
+    _registry(tmp_path, monkeypatch, f"[paths]\nprotected_roots = [{json.dumps(form.format(path=listed.as_posix()))}]\n")
+    assert run_scratch.sweep(roots["build"]) == [str(other)]
+    assert (kept / "payload.txt").read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.parametrize("text", ["[paths\n", '[paths]\nprotected_roots = "D:/one"\n', "[paths]\nprotected_roots = [1]\n"])
+def test_sweep_deletes_nothing_when_the_protected_list_cannot_be_read(roots, tmp_path, monkeypatch, text: str) -> None:
+    dead = _dead_claim(roots["build"] / "repo" / "k", "s", "20200101T000000Z")
+    _registry(tmp_path, monkeypatch, text)
+    assert run_scratch.sweep(roots["build"]) == [] and dead.exists()
+
+
+@pytest.mark.parametrize("level", ["repo", "kind", "entry"])
+def test_sweep_does_not_follow_a_folder_link(roots, tmp_path, level: str) -> None:
+    outside = tmp_path / "outside"
+    dead = _dead_claim(outside / "k", "s", "20200101T000000Z")
+    link, target = {
+        "repo": (roots["build"] / "repo", outside),
+        "kind": (roots["build"] / "repo" / "k", outside / "k"),
+        "entry": (roots["build"] / "repo" / "k" / dead.name, dead),
+    }[level]
+    _folder_link(link, target)
+    assert run_scratch.sweep(roots["build"]) == []
+    assert (dead / "payload.txt").exists() and link.exists()
+
+
+def test_a_link_inside_a_dead_claim_goes_without_its_target(roots, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file.txt").write_text("keep", encoding="utf-8")
+    dead = _dead_claim(roots["build"] / "repo" / "k", "s", "20200101T000000Z")
+    _folder_link(dead / "in", outside)
+    assert run_scratch.sweep(roots["build"]) == [str(dead)]
+    assert (outside / "file.txt").read_text(encoding="utf-8") == "keep"

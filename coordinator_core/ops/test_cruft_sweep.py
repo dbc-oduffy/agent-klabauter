@@ -1823,3 +1823,60 @@ def test_cli_trigger_reaches_the_rows(tmp_path, monkeypatch):
 
     log = tmp_path / "settings" / "logs" / "deletions.jsonl"
     assert '"trigger":"workday-complete"' in log.read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def _kept_box(tmp_path, monkeypatch):
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path / "kept-home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+    repo = tmp_path / "kept-repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".coordinator-local").mkdir()
+    return repo
+
+
+def _kept_list(repo, body):
+    (repo / ".coordinator-local" / "kept-runs.json").write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(("body", "other_goes"), [('{"runs": ["aaaa"]}', True), ("[1", False)])
+def test_keep_listed_paths_survive_every_delete_helper(_kept_box, body, other_goes):
+    from coordinator_core.ops import cruft_sweep as cs
+
+    repo = _kept_box
+    _kept_list(repo, body)
+    made = {}
+    for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+        for n in ("one", "two", "three"):
+            folder = repo / "scratch" / n / rid
+            folder.mkdir(parents=True)
+            (folder / "f.txt").write_bytes(b"x")
+            made[n, rid] = folder
+    with cs.kept_scope(repo) as scope:
+        for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+            cs._delete_path(made["one", rid])
+            cs._delete_paths_batch([made["two", rid]])
+            cs._delete_file(made["three", rid] / "f.txt")
+    for n in ("one", "two", "three"):
+        assert (made[n, "ask-listed-aaaa"] / "f.txt").read_bytes() == b"x"
+        assert (made[n, "ask-other-bbbb"] / "f.txt").exists() is not other_goes
+    assert scope.rows
+
+
+def test_keep_listed_sandbox_file_survives_its_phase(_kept_box):
+    from coordinator_core.ops import cruft_sweep as cs
+
+    repo = _kept_box
+    _kept_list(repo, '{"runs": ["aaaa"]}')
+    sandbox = repo / "scratch" / "subagent-sandbox"
+    sandbox.mkdir(parents=True)
+    for name in ("ask-listed-aaaa.md", "ask-other-bbbb.md"):
+        (sandbox / name).write_bytes(b"x")
+        os.utime(sandbox / name, (1, 1))
+    assert cs.sweep_subagent_sandbox_files(repo, apply=True, json_mode=False, quiet=True) == (1, 1)
+    assert [p.name for p in sandbox.iterdir()] == ["ask-listed-aaaa.md"]

@@ -14,6 +14,7 @@ from coordinator_core.agent_pipe import start_context
 from coordinator_core.agent_pipe.start_context import (AGY_LEAN_HOME_OMISSIONS, agy_omits_mcp, depth_reduction,
                                                        depth_reduction_env, profile_for, reduction, reduction_env)
 from coordinator_core.codex_runner import workflow
+from coordinator_core.rag_servers import LOOKUP_SERVERS
 
 FLAGS_JSON = (Path(__file__).resolve().parents[3] / "docs" / "research" / "family-worker-start-context"
               / "2026-11-30-start-tokens" / "outputs" / "flags.json")
@@ -32,10 +33,12 @@ CODEX_BASE = (
     "--disable", "tool_suggest", "--disable", "browser_use", "--disable", "computer_use", "--disable", "goals",
     "-c", 'web_search="disabled"',
 )
-VIBE_READ = ("--enabled-tools", "read_file", "--enabled-tools", "re:^project_rag.*")
+VIBE_RAG = ("--enabled-tools", "re:^project_rag.*", "--enabled-tools", "re:^this_repo.*",
+            "--enabled-tools", "re:^reference_library.*")
+VIBE_READ = ("--enabled-tools", "read_file", *VIBE_RAG)
 VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
              "--enabled-tools", "write_file", "--enabled-tools", "edit",
-             "--enabled-tools", "search_replace", "--enabled-tools", "re:^project_rag.*")
+             "--enabled-tools", "search_replace", *VIBE_RAG)
 VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 VIBE_DEPTH_ENV = (
     ("VIBE_ENABLE_BACKGROUND_PROCESSES", "false"), ("VIBE_INCLUDE_COMMIT_SIGNATURE", "false"),
@@ -245,6 +248,10 @@ def test_every_measured_flag_appears_in_flags_json_with_a_positive_saving(family
         for tier in RESOLVABLE_MISTRAL_TIERS:
             used |= _units(depth_reduction(family, profile, tier))
             used |= {f"{k}={v}" for k, v in depth_reduction_env(family, profile, tier)}
+    if family == "mistral":
+        # The split servers' patterns grant what the measured example_retrieval_repo one grants; they reduce nothing themselves.
+        assert "--enabled-tools re:^project_rag.*" in saved
+        used -= {f"--enabled-tools re:^{name.replace('-', '_')}.*" for name in LOOKUP_SERVERS}
     assert used
     assert used <= saved, sorted(used - saved)
 

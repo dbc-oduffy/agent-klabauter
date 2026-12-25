@@ -26,8 +26,8 @@ def test_a_marked_worker_gets_no_example_retrieval_repo_advice(indexed_repo, mon
 
     sid = str(uuid.uuid4())
     monkeypatch.setattr(guard, "is_marked", lambda payload: payload.get("agent_id") == "marked")
-    assert "project_symbol" not in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="marked")))
-    assert "project_symbol" in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="other")))
+    assert not _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="marked")))
+    assert "this repo has a code index" in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="other")))
 
 
 @pytest.fixture
@@ -380,7 +380,7 @@ def test_a_steady_grep_io_does_not_grow_with_the_session_dir(indexed_repo) -> No
 
 
 _SCOPE_DENY = (
-    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. Instead: `project_symbol`, `project_semantic_search`, "
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. Instead: code-index symbol or semantic search, "
     "or a scoped file or subpath; a file-type glob does not count."
 )
 

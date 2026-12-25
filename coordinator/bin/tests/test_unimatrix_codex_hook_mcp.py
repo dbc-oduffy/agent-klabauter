@@ -354,7 +354,7 @@ def test_shell_drains_without_resolving_or_calling_engine(hook, monkeypatch):
 
 @pytest.mark.complete
 @pytest.mark.parametrize("tool", [
-    "close_agent", "multi_agent_v1close_agent",
+    "close_agent", "multi_agent_v1close_agent", "apply_patch",
     "mcp__project-rag__project_symbol", "mcp__project_rag__project_file",
 ])
 def test_engine_consumers_still_run_after_claim(hook, monkeypatch, tmp_path, tool):

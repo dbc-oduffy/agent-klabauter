@@ -65,12 +65,13 @@ from typing import List, Optional, Tuple
 
 from coordinator_core._settings_home import default_settings_home, machine_local_dir
 from coordinator_core.git.repo_root import show_toplevel
+from coordinator_core.rag_servers import SERVERS
 
 USAGE = """Usage: probe-cwd-example-retrieval-repo-relevance.sh
 
 Reads:
   - PWD (or git rev-parse --show-toplevel if inside git)
-  - $HOME/.claude.json (mcpServers — look for "project-rag" key)
+  - $HOME/.claude.json (mcpServers — look for "project-rag" or a server it is split into)
   - <settings-home>/machine-local/registry.local.toml (repos.project_rag for bound-source check; per-machine values)
   - <settings-home>/machine-local/registry.toml (fallback if registry.local.toml absent)
     (settings-home defaults to ~/.agent-coordinator-settings; override via COORDINATOR_SETTINGS_HOME)
@@ -165,7 +166,7 @@ def _claude_json_has_example_retrieval_repo(claude_json_path: str) -> bool:
         with open(claude_json_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         servers = data.get("mcpServers", {}) or {}
-        return "project-rag" in servers
+        return any(name in servers for name in SERVERS)
     except Exception:
         print(f"skip: _claude_json_has_example_retrieval_repo: with open(claude_json_path, \"r\", encoding=\"utf-8\") as fh: failed: {sys.exc_info()[1]}", file=sys.stderr)
         return False
@@ -300,7 +301,7 @@ def _mcp_healthy(mcp_sentinel_path: str) -> bool:
         with open(mcp_sentinel_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         red = data.get("red_servers", []) or []
-        return "project-rag" not in red
+        return not any(name in red for name in SERVERS)
     except Exception:
         print(f"skip: _mcp_healthy: with open(mcp_sentinel_path, \"r\", encoding=\"utf-8\") as fh: failed: {sys.exc_info()[1]}", file=sys.stderr)
         return True

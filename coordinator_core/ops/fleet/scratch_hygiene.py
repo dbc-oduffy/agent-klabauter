@@ -254,6 +254,8 @@ def run_hygiene(params: dict) -> dict[str, Any]:
         records = records + hold_nag(repo_root) + hold_pending_nag(repo_root)
     records.append(summary_record(records, applied=applied))
     result: dict[str, Any] = {"records": records, "contract_exit": contract_exit(records), "exit_code": 0}
+    if not nag_only:
+        result["kept_runs_unmatched"] = ctx.run_list_unmatched(repo_root)
     if walk is not None:
         result["walk"] = walk
     if journal is not None:

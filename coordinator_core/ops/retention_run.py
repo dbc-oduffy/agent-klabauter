@@ -114,14 +114,17 @@ def run_retention(
         if not _acquire(lock, now):
             return result
         try:
-            from coordinator_core.ops.cruft_sweep import box_live_session_ids, collect_unwritable
+            from coordinator_core.ops.cruft_sweep import box_live_session_ids, collect_unwritable, kept_scope
             from coordinator_core.ops.deletion_journal import trigger_scope
 
             with trigger_scope(trigger or "retention-run"), collect_unwritable() as unwritable:
                 live = live_session_ids
                 if live is None:
                     live = box_live_session_ids()
-                result["transcript_bytes"], result["transcript_items"] = _transcripts(home, live, apply)
+                with kept_scope(_REPO_ROOT if repo_root is None else repo_root) as kept:
+                    result["transcript_bytes"], result["transcript_items"] = _transcripts(home, live, apply)
+                if kept.rows:
+                    result["kept_runs_unmatched"] = kept.rows
                 from coordinator_core.ops import cache_caps
 
                 # An explicit claude_home is a fixture: cap only its own classes, never the

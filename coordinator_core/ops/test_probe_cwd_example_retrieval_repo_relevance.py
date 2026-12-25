@@ -133,6 +133,16 @@ def test_non_ue_bound_mcp_broken_emits_broken(test_home, tmp_path, monkeypatch, 
     assert "healthy:" not in out
 
 
+@pytest.mark.parametrize("server", ("this-repo", "reference-library", "index-builder"))
+def test_a_split_server_binds_and_breaks_like_example_retrieval_repo(test_home, tmp_path, monkeypatch, capsys, server):
+    (test_home / ".claude.json").write_text(json.dumps({"mcpServers": {server: {"url": "http://localhost"}}}))
+    pwd = _fake_pwd(tmp_path)
+    assert "[example-retrieval-repo-relevance] healthy:" in _run(monkeypatch, pwd, capsys)[0]
+    sentinel = test_home / ".claude/plugins/coordinator-claude/data/mcp-registration-last-check.json"
+    sentinel.write_text(json.dumps({"red_servers": [server]}))
+    assert "[example-retrieval-repo-relevance] broken:" in _run(monkeypatch, pwd, capsys)[0]
+
+
 def test_ue_bound_healthy_corpus_present(test_home, tmp_path, monkeypatch, capsys):
     _write_claude_json(test_home, with_rag=True)
     _write_mcp_sentinel(test_home, red=False)

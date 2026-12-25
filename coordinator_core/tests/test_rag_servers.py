@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import re
@@ -74,3 +75,26 @@ def test_the_codex_bridge_sends_every_server_s_results_to_the_engine():
     consumers = bridge._POST_TOOL_ENGINE_CONSUMERS
     assert all(consumers.fullmatch(f"mcp__{name}__x") for name in rs.SPELLINGS)
     assert not consumers.fullmatch("mcp__github__search")
+
+
+@pytest.mark.parametrize("module,constant", [
+    ("bash_guards._rewrite_support", "_EXAMPLE_RETRIEVAL_REPO_HINT"),
+    ("bash_guards.guard_recursive_grep_repo_root", "_ADVICE"),
+    ("bash_guards.rewrite_repo_root_search", "ADVISORY"),
+    ("hooks.guard_grep_tool_scope", "_DENY_TEXT"),
+    ("hooks.postuse_rag_abort_banner", "ADVISORY"),
+    ("hooks.preuse_search_dispatch", "_GENERAL_ADVICE"),
+    ("hooks.subagent_start_unreal_training_notice", "QUERY_POINTER"),
+    ("hooks.ue_knowledge_distrust", "_RAG_LOOKUP_SENTENCE"),
+    ("ops.dispatch_emit.pipeline_compose", "_RAG_PREFETCH_TASK"),
+    ("ops.dispatch_emit.rag_health", "NEXT_ACTION"),
+    ("ops.dispatch_emit.research_belt_legs", "SPRAY_CLAUSE"),
+    ("ops.dispatch_emit.semantic_search_prevet", "PREVET_SEARCH_RULE"),
+    ("ops.dispatch_emit.ue_engine_facts", "CLAUSE"),
+    ("ops.dispatch_emit.ue_mandatory_belt", "RAG_MANDATE"),
+    ("orientation.regenerate_cache", "_TRUST_CAVEAT_TMPL"),
+])
+def test_agent_text_names_no_tool_that_only_one_registration_lists(module, constant):
+    """The Unreal addon's `project_engine_*` tools keep their names on `this-repo`, so a text may name them."""
+    text = getattr(importlib.import_module(f"coordinator_core.{module}"), constant)
+    assert re.findall(r"mcp__|project_(?!engine_)[a-z]\w*|engine_domain_status", text) == []

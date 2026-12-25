@@ -18,9 +18,9 @@ MISS_EMPTY = (
     "example-retrieval-repo as a gap."
 )
 SEMANTIC_FAILED = (
-    "example-retrieval-repo semantic search is unavailable: mcp__project-rag__project_semantic_search FAILED (boom). "
-    "This does NOT abort the task: use the structural lookups (project_symbol, project_referencers, "
-    "project_symbol_callers, type hierarchy), Grep for literal text, and name the semantic-search gap in "
+    "project-rag semantic search is unavailable: mcp__project-rag__project_semantic_search FAILED (boom). "
+    "This does NOT abort the task: use the structural lookups (symbols, references, "
+    "callers, type hierarchy), Grep for literal text, and name the semantic-search gap in "
     "your report."
 )
 UE_EMPTY = (
@@ -183,8 +183,8 @@ def _text(answer):
 @pytest.mark.parametrize("tool,tool_input,opening", [
     ("mcp__this-repo__symbol", {"name": "x"}, "example-retrieval-repo returned no data for a non-Unreal lookup"),
     ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "example-retrieval-repo returned no data for a non-Unreal"),
-    ("mcp__this-repo__search", {"query": "q"}, "example-retrieval-repo semantic search is unavailable"),
-    ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "example-retrieval-repo semantic search is unavailable"),
+    ("mcp__this-repo__search", {"query": "q"}, "project-rag semantic search is unavailable"),
+    ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "project-rag semantic search is unavailable"),
     ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "EXAMPLE-RETRIEVAL-REPO GAP"),
     ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "example-retrieval-repo returned no data for a non-Unreal"),
 ])

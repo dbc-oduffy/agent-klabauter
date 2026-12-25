@@ -599,6 +599,7 @@ _SPLIT_CALLS = [
     ("reference-library", "search", {"query": "q", "source": "unreal"}),
     ("reference-library", "outline", {"path": "a.h", "source": "openusd"}),
     ("index-builder", "job", {}),
+    ("this-repo", "project_engine_examples", {"class_name": "AActor"}),
 ]
 
 
@@ -611,10 +612,10 @@ def test_codex_counts_split_server_calls(tmp_path):
     other = _codex_split_call("item_9", "github", "search", {"source": "unreal"})
     _make_fire(tmp_path, "codex", [{"type": "turn.started"}, *calls, *other, {"type": "turn.completed"}])
     row = _read(tmp_path)
-    assert _counts(row) == (4, 2, 1)
-    assert [e["tool"] for e in row["rag_evidence"]] == ["symbol", "search", "outline", "job"]
+    assert _counts(row) == (5, 2, 2)
+    assert [e["tool"] for e in row["rag_evidence"]] == ["symbol", "search", "outline", "job", "project_engine_examples"]
     raw = "".join(json.dumps(event) + "\n" for event in [*calls, *other]).encode()
-    assert _counts(headless_transcript._codex_partial(raw)) == (4, 2, 1)
+    assert _counts(headless_transcript._codex_partial(raw)) == (5, 2, 2)
 
 
 def test_claude_counts_split_server_calls_in_either_spelling(tmp_path):

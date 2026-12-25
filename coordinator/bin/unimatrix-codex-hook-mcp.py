@@ -88,7 +88,7 @@ PROTOCOL_VERSION = "2025-06-18"
 _THREAD_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 # trap: this server starts before an engine is on its path; coordinator_core/rag_servers.py owns the names and a test pins them.
 _POST_TOOL_ENGINE_CONSUMERS = re.compile(
-    r"close_agent|multi_agent_v1close_agent"
+    r"close_agent|multi_agent_v1close_agent|apply_patch"
     r"|mcp__(?:project[-_]rag|this[-_]repo|reference[-_]library|index[-_]builder)__.*")
 _MODULES: dict = {}
 _STAMPS: dict = {}

@@ -2,7 +2,8 @@
 """Parent for a Grok session that receives Unimatrix agent mail.
 
 Bare `grok` is unchanged. `coordinator-grok` and `grok-coordinator` stay the
-parent, default to `grok --dangerously-skip-permissions`, and drop a leading
+parent, default to `grok --dangerously-skip-permissions` when the handbrake is off
+(`_launch_defaults.handbrake_off`) and `--permission-mode auto` otherwise, and drop a leading
 `--coordinator` so a wrapper can pass that flag through. When the child
 appears in active_sessions.json, this process holds that session's agent
 inbox until the child exits. Mail waits on the shown spool for the live
@@ -186,10 +187,22 @@ def interactive_argv(binary: str, extra: list[str], *, enroll: bool = False, tty
     return argv
 
 
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
 def _launch_defaults(options: dict[str, str | None]) -> list[str]:
     defaults = _plan_flags(options)
     if options.keys().isdisjoint(_PERMISSION_OPTIONS):
-        defaults.insert(0, "--dangerously-skip-permissions")
+        defaults[:0] = ["--dangerously-skip-permissions"] if _handbrake_off() else ["--permission-mode", "auto"]
     return defaults
 
 

@@ -2,8 +2,9 @@
 """Launch agy with coordinator EM defaults, leaving bare `agy` unchanged.
 
 `coordinator-agy` and `agy-coordinator` strip a leading/embedded `--coordinator`
-flag, default to `--dangerously-skip-permissions` (a caller's `--mode`/`--sandbox`
-replaces it) plus the EM model and effort from `coordinator_core.agent_pipe.model_tiers`,
+flag, default to `--dangerously-skip-permissions` when the handbrake is off
+(`_launch_defaults.handbrake_off`) and `--mode auto` otherwise (a caller's `--mode`/`--sandbox`
+replaces either) plus the EM model and effort from `coordinator_core.agent_pipe.model_tiers`,
 and launch `agy` directly with its installed native status line.
 Native Unimatrix hooks (`unimatrix-agy-hook-sessionstart.py` + `agy-legs`) handle
 live peer delivery without a lingering parent process.
@@ -53,11 +54,23 @@ def _plan_flags(extra: list[str]) -> list[str]:
 _SKIP = "--dangerously-skip-permissions"
 
 
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
 def _permission_flags(extra: list[str]) -> list[str]:
-    """`--dangerously-skip-permissions` by default; a caller's explicit `--mode`/`--sandbox` replaces it, never stacks on it."""
+    """The bypass flag when the caller passed it or the handbrake is off, else `--mode auto`; a caller's explicit `--mode`/`--sandbox` replaces both."""
     if _explicit_mode(extra):
         return []
-    return [_SKIP]
+    return [_SKIP] if _SKIP in extra or _handbrake_off() else ["--mode", "auto"]
 
 
 def _explicit_mode(extra: list[str]) -> bool:
@@ -75,13 +88,14 @@ def interactive_argv(binary: str, extra: list[str]) -> list[str]:
 
 def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> list[str]:
     """One headless turn (`-p TEXT`)."""
-    rest = _without_skip(list(extra or ()))
+    given = list(extra or ())
+    rest = _without_skip(given)
     fmt_flags = (
         []
         if any(a == "--output-format" or a.startswith("--output-format=") for a in rest)
         else ["--output-format", "json"]
     )
-    return [binary, *_permission_flags(rest), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
+    return [binary, *_permission_flags(given), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
 
 
 def exec_agy(argv: list[str]) -> int:

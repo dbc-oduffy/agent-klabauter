@@ -377,6 +377,16 @@ def test_split_server_calls_count_as_code_index_calls(tmp_path: Path) -> None:
     assert (row["rag_calls"], row["rag_positions"], row["ue_calls"], row["rag_empty"]) == (3, [0, 1, 2], 1, 1)
 
 
+def test_unreal_addon_tools_count_as_engine_calls_on_any_server(tmp_path: Path) -> None:
+    blocks = [{"type": "tool_use", "id": name, "name": name, "input": {}} for name in (
+        "mcp__this-repo__project_engine_examples", "mcp__project-rag__project_cpp_symbol", "mcp__this-repo__symbol")]
+    (tmp_path / "agent-u.jsonl").write_text(
+        json.dumps(_tool_msg("m1", "r1", blocks, _u(1, 1, 0, 0))) + "\n", encoding="utf-8")
+    _journal(tmp_path, [("u", "u")])
+    row = scan_run(str(tmp_path))["agents"][0]
+    assert (row["rag_calls"], row["ue_calls"]) == (3, 2)
+
+
 def test_rag_uptake_ratio_none_without_searchers(tmp_path: Path) -> None:
     _agent(tmp_path, "a", [("m1", "r1", OPUS, _u(1, 1, 0, 0))])
     _journal(tmp_path, [("a", "a")])

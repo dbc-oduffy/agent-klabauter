@@ -5,7 +5,8 @@ Bare `vibe` is unchanged. `vibe-coordinator` and `coordinator-vibe` are the
 parent: they drop a leading `--coordinator`, add the coordinator EM defaults
 (frontier model and thinking level from `coordinator_core.agent_pipe.model_tiers`),
 and `os.execvp` straight into `vibe` on POSIX so TTY/child-process invariants
-hold. Coordinator sessions default to auto-approval and the mistral EM effort
+hold. Coordinator sessions default to auto-approval, plus `--trust` when the handbrake is off
+(`_launch_defaults.handbrake_off`; Vibe has no level above auto-approve), and the mistral EM effort
 (high; PM ruling 2026-12-02 — zai-glm reasoning levels are low/high/max).
 Explicit caller settings take precedence.
 
@@ -179,10 +180,22 @@ def _explicit_policy(extra: list[str]) -> bool:
     )
 
 
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
 def _permission_flags(extra: list[str]) -> list[str]:
     if _explicit_policy(extra):
         return []
-    return [AUTO_APPROVE]
+    return [AUTO_APPROVE, *(["--trust"] if "--trust" not in extra and _handbrake_off() else [])]
 
 
 def _without_auto_approve(extra: list[str]) -> list[str]:

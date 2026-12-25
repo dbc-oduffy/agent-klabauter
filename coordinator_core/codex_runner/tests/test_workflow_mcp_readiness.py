@@ -199,9 +199,20 @@ def test_ordinary_worker_without_a_declared_server_is_unchanged(rig, monkeypatch
     '[mcp_servers."project-rag"]\ncommand = "x"\n',
     '[mcp_servers."project-rag"]\nurl = "http://127.0.0.1:8767/mcp"\nenabled = false\n',
 ])
-def test_declared_url_ignores_stdio_and_disabled_entries(tmp_path, body):
+def test_declared_urls_ignore_stdio_and_disabled_entries(tmp_path, body):
     (tmp_path / "config.toml").write_text(body, encoding="utf-8")
-    assert iso.declared_url({"CODEX_HOME": str(tmp_path)}) is None
+    assert iso.declared_urls({"CODEX_HOME": str(tmp_path)}) == {}
+
+
+def test_every_declared_lookup_server_is_waited_for_and_marked_required(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text("".join(
+        f'[mcp_servers.{name}]\nurl = "http://127.0.0.1:8767/mcp/{name}"\n'
+        for name in ("this-repo", "reference-library", "index-builder")), encoding="utf-8")
+    probed = []
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: probed.append(url) or True)
+    argv, note = iso.ordinary_argv({"CODEX_HOME": str(tmp_path)})
+    assert note is None and argv == [*iso.required_argv("this-repo"), *iso.required_argv("reference-library")]
+    assert probed == ["http://127.0.0.1:8767/mcp/this-repo", "http://127.0.0.1:8767/mcp/reference-library"]
 
 
 def test_read_only_worker_with_a_declared_server_is_untouched(rig, monkeypatch, tmp_path):

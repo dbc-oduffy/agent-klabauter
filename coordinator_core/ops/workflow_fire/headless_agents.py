@@ -62,6 +62,7 @@ def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
     A marked prompt names every repo-reaching tool as disallowed: a permissive permission mode would
     otherwise let an ungranted one through. It also disallows the shell commands that run example-retrieval-repo.
+    Its grant is empty on a box that serves only the servers example-retrieval-repo is split into.
     """
     if code_lookup.marked_commit(prompt) is None:
         return served_tools((*CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)), ()
@@ -72,7 +73,8 @@ def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     def qualified(names: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(f"mcp__project-rag__{name}" for name in names)
 
-    return (qualified(code_lookup.ENGINE_ONLY_TOOLS),
+    engine_only = qualified(code_lookup.ENGINE_ONLY_TOOLS)
+    return (tuple(tool for tool in served_tools((*engine_only, *CLAUDE_WORKER_SPLIT_TOOLS)) if tool in engine_only),
             qualified(code_lookup.REPO_REACHING_TOOLS) + code_lookup.SHELL_DENY_RULES)
 
 
@@ -901,14 +903,16 @@ def run_agent(
             if key not in env and os.environ.get(key):
                 env[key] = os.environ[key]
         withheld = repo_opts_out(repo_root)
-        if withheld or options.get("mcpServers") == []:
-            # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
+        allowed, disallowed = (), ()
+        if not withheld and options.get("mcpServers") != []:
+            allowed, disallowed = _claude_rag_grant(prompt)
+        if not allowed:
+            # external-constraint: strict mode with no config loads no server.
             marked = code_lookup.marked_commit(prompt) is not None
             denied = RAG_DENY_RULES if withheld else code_lookup.SHELL_DENY_RULES if marked else ()
             argv = [executable, "-p", *_CLAUDE_STREAM,
                     *(("--disallowedTools", *denied) if denied else ()), "--strict-mcp-config"]
         else:
-            allowed, disallowed = _claude_rag_grant(prompt)
             try:
                 mcp_config = servers_for(allowed, artifact_dir)
             except WorkerMcpConfigRefused as exc:

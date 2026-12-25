@@ -6,7 +6,7 @@ or its record file, as committed at the harvest sha. Every other run is kept wit
 ``not-terminal``, ``not-consumed``, ``preserved``, ``record-stale`` (a file to be wiped differs from what
 the record was built from), ``no-wiki-page``,
 ``wiki-page-uncommitted``, ``successor-reads-notes``, ``requirements-uncommitted``, or, from
-``run_clearable.clearable_runs``, ``holds-unlanded-work`` or ``not-ended``; also
+``run_clearable.clearable_runs``, ``holds-unlanded-work`` or ``not-ended``; ``kept-by-run-list``; also
 ``link-or-outside-repo`` (with ``path``), ``box-unreadable`` and ``foreign-box`` (an unlanded halt
 written on another box). A linked or junctioned warp home blocks the whole call. Fail-closed to
 keep: an unreadable tracked index, log, clearable check or ask index deletes nothing. A non-dry-run delete runs only
@@ -85,6 +85,7 @@ class CleanupPlan:
     already_deleted: list[str] = field(default_factory=list)
     blocked: str | None = None
     would_shell: dict[str, str] = field(default_factory=dict)
+    kept_runs_unmatched: list[str] = field(default_factory=list)
 
 
 def _box_hold(run_dir: Path) -> str | None:
@@ -264,6 +265,9 @@ def plan_cleanup(
             plan.kept.append({"run": name, "reason": "preserved"})
         else:
             plan.kept.append({"run": name, "reason": cls})
+    _keep_listed(worktree_root, plan)
+    if plan.blocked:
+        return plan
     _keep_unclearable(worktree_root, plan)
     if plan.blocked:
         return plan
@@ -273,6 +277,26 @@ def plan_cleanup(
         plan.would_shell.pop(name, None)
         plan.kept.append({"run": name, "reason": "successor-reads-notes"})
     return plan
+
+
+def _keep_listed(worktree_root: Path, plan: CleanupPlan) -> None:
+    """Move each removable run the repo's run list holds to ``kept``. A failed check blocks the plan."""
+    if not plan.removable:
+        return
+    try:
+        from coordinator_core.ops import kept_runs
+
+        run_list = kept_runs.open_pass(worktree_root, "warp_consumed_cleanup")
+        warp_root = home_dir(str(worktree_root), "warp")
+        held = [n for n in plan.removable if run_list.holds(os.path.join(warp_root, n))]
+        plan.kept_runs_unmatched = run_list.report()
+    except Exception as exc:  # noqa: BLE001 -- invariant: an unanswered check authorises no delete
+        plan.blocked = f"run-list check failed; nothing deleted: {exc!r}"
+        plan.removable = []
+        return
+    for name in held:
+        plan.removable.remove(name)
+        plan.kept.append({"run": name, "reason": "kept-by-run-list"})
 
 
 def _keep_unclearable(worktree_root: Path, plan: CleanupPlan) -> None:
@@ -479,6 +503,7 @@ def _empty_result(dry_run: bool, plan: CleanupPlan, explicit: bool) -> dict[str,
         "removed_paths": [],
         "failed": [],
         "checks": list(_CHECKS),
+        "kept_runs_unmatched": list(plan.kept_runs_unmatched),
     }
 
 

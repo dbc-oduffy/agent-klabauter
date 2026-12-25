@@ -23,6 +23,19 @@ def _target(path: str, cwd: str) -> str:
     return str(target)
 
 
+def patch_targets(payload: dict[str, Any]) -> list[str]:
+    """Absolute path of every file an apply_patch call names, a move's source and destination both, each once.
+
+    Reads header lines only, so no target or size limit applies: a body line always starts with a space, `+`, `-` or `@`."""
+    args, cwd = payload.get("tool_input"), str(payload.get("cwd") or "")
+    patch = args.get("command") if isinstance(args, dict) else None
+    if not isinstance(patch, str):
+        return []
+    heads = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
+    named = (_target(line.split(": ", 1)[1].strip(), cwd) for line in patch.splitlines() if line.startswith(heads))
+    return [path for path in dict.fromkeys(named) if Path(path).is_absolute()]
+
+
 def _preimage(path: str, cwd: str) -> str | None:
     try:
         target = Path(path)

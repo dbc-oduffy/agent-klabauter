@@ -1,6 +1,6 @@
-"""Stamp a per-call `timeout` on the example-retrieval-repo entry of the client's user `.claude.json`.
+"""Stamp a per-call `timeout` on each code-index entry of the client's user `.claude.json`.
 
-`verdict` classifies the entry in an `mcpServers` dict; `apply` writes the stamp atomically.
+`verdict` classifies the entries in an `mcpServers` dict; `apply` writes the stamp atomically.
 Live Claude Code sessions rewrite `.claude.json` from memory, so the stamp can be dropped
 after `apply`; the worker-config stamp is the fence engine stages rely on.
 """
@@ -19,6 +19,7 @@ from coordinator_core.install.write_surface import (
     WriteSurfaceDeclaration,
     WriteSurfaceEntry,
 )
+from coordinator_core.rag_servers import SERVERS
 
 EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS = 30000
 EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MIN_MS = 1000
@@ -34,7 +35,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 kind="file-path",
                 path="<caller-supplied-config_path>",
                 reason=(
-                    "apply stamps mcpServers.project-rag.timeout into the client's "
+                    "apply stamps a timeout on each code-index mcpServers entry of the client's "
                     "user .claude.json, preserving every other key"
                 ),
             ),
@@ -62,17 +63,30 @@ def timeout_in_range(timeout: Any) -> bool:
     )
 
 
+def _entries(servers: Any) -> dict[str, dict]:
+    """The entries of example-retrieval-repo and of the servers it is split into, by name."""
+    if not isinstance(servers, dict):
+        return {}
+    return {name: servers[name] for name in SERVERS if isinstance(servers.get(name), dict)}
+
+
+def unfenced(servers: Any) -> dict[str, Any]:
+    """{server: its timeout} for each code-index entry whose timeout is unset or out of range."""
+    return {name: entry.get("timeout") for name, entry in _entries(servers).items()
+            if not timeout_in_range(entry.get("timeout"))}
+
+
 def verdict(servers: dict) -> dict[str, Any]:
-    """Classify the example-retrieval-repo entry: `absent` (no entry), `missing` (timeout unset or out of range), `ok`."""
-    entry = servers.get(EXAMPLE_RETRIEVAL_REPO_SERVER_NAME) if isinstance(servers, dict) else None
-    if not isinstance(entry, dict):
+    """Classify the code-index entries: `absent` (none), `missing` (one is unfenced), `ok`; `timeout` is the first such entry's."""
+    timeouts = [entry.get("timeout") for entry in _entries(servers).values()]
+    if not timeouts:
         return {"status": "absent", "timeout": None}
-    timeout = entry.get("timeout")
-    return {"status": "ok" if timeout_in_range(timeout) else "missing", "timeout": timeout}
+    bad = list(unfenced(servers).values())
+    return {"status": "missing" if bad else "ok", "timeout": (bad or timeouts)[0]}
 
 
 def apply(config_path: Path) -> dict[str, bool]:
-    """Stamp the timeout on the example-retrieval-repo entry; `applied` is False when nothing needed writing.
+    """Stamp the timeout on every unfenced code-index entry; `applied` is False when nothing needed writing.
 
     Raises `ProjectRagMcpTimeoutRefused` naming the path when the file is missing or not a JSON object.
     """
@@ -91,7 +105,8 @@ def apply(config_path: Path) -> dict[str, bool]:
     if verdict(servers if isinstance(servers, dict) else {})["status"] != "missing":
         resolution_journal.record_resolution(WRITE_SURFACE.writer_id, 0, [])
         return {"applied": False}
-    servers[EXAMPLE_RETRIEVAL_REPO_SERVER_NAME]["timeout"] = EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
+    for name in unfenced(servers):
+        servers[name]["timeout"] = EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
     atomic_write_bytes(config_path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
     resolution_journal.record_resolution(
         WRITE_SURFACE.writer_id, 0, [WriteSurfaceEntry(kind="file-path", path=str(config_path))],

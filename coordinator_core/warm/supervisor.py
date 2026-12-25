@@ -1522,6 +1522,9 @@ def main() -> int:
     5. Serve forever until `lifecycle.begin_shutdown` (bound to `_stop`)
        ends the process.
     """
+    from coordinator_core.warm import starter_watch
+
+    starter_watch.end_with_starter()
     root = _default_engine_clone()
 
     divergence = engine_root_divergence_message(root)

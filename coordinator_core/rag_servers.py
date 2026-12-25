@@ -35,13 +35,14 @@ SPLIT_TOOLS: tuple[str, ...] = (
     "status", "symbol", "unreal_asset", "unreal_blueprint", "unreal_datatable", "unreal_name_usage", "unreal_upgrade",
 )
 
-_LOOKUP_SERVERS = (THIS_REPO, REFERENCE_LIBRARY)
+#: The split servers a client registers by default; `index-builder` is only ever added by hand.
+LOOKUP_SERVERS: tuple[str, ...] = (THIS_REPO, REFERENCE_LIBRARY)
 STRUCTURAL_CALLS: frozenset[tuple[str, str]] = frozenset({
     *((RAG_SERVER, tool) for tool in (
         "project_code_outline", "project_symbol", "project_referencers", "project_trace")),
-    *((server, tool) for server in _LOOKUP_SERVERS for tool in ("outline", "symbol", "relations")),
+    *((server, tool) for server in LOOKUP_SERVERS for tool in ("outline", "symbol", "relations")),
 })
-SPLIT_SEARCH_CALLS: frozenset[tuple[str, str]] = frozenset((server, "search") for server in _LOOKUP_SERVERS)
+SPLIT_SEARCH_CALLS: frozenset[tuple[str, str]] = frozenset((server, "search") for server in LOOKUP_SERVERS)
 
 _CALL = re.compile(rf"mcp__({SPELLING_PATTERN})__(.*)", re.DOTALL)
 

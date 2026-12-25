@@ -487,3 +487,116 @@ class TestLiveHubIsNeverResolvedByTests:
 
         assert resolved.parent != real_git
         assert not resolved.exists()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _aged(path: Path, days: float) -> Path:
+    stamp = time.time() - days * 86400
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def _reap_fixture(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(reap, "resolve_live_session_ids", lambda *a, **k: frozenset())
+    hub = Path(core.sessions_dir(cwd=str(repo)))
+    made = {}
+    for key, sid, agent, probe in (
+        ("kept", _KEPT_SID, "agent-kept", "probe-held"),
+        ("gone", _GONE_SID, "agent-gone", "probe-free"),
+    ):
+        live = hub / sid
+        live.mkdir(parents=True)
+        (live / "notes.txt").write_text("n", encoding="utf-8")
+        _aged(live / "notes.txt", 3)
+        adir = hub / ".agents" / agent
+        adir.mkdir(parents=True)
+        (adir / "touch-record.jsonl").write_text("", encoding="utf-8")
+        _aged(adir / "touch-record.jsonl", 3)
+        session_archive = _make_archive_entry(
+            hub / ".archive", f"{sid}-2026-01-01", age_seconds=31 * 86400
+        )
+        agent_archive = _make_archive_entry(
+            hub / ".archive", f"_agents-{agent}-20260101", age_seconds=15 * 86400
+        )
+        residue = hub / probe
+        residue.mkdir()
+        (residue / "f.txt").write_text(_KEPT_RUN if key == "kept" else _GONE_RUN, encoding="utf-8")
+        fire = hub / "workflow-fires" / f"{_KEPT_RUN if key == 'kept' else _GONE_RUN}.json"
+        fire.parent.mkdir(exist_ok=True)
+        fire.write_text("{}", encoding="utf-8")
+        made[key] = [live, adir, session_archive, agent_archive, residue]
+    return repo, hub, made
+
+
+def _force_reap(repo):
+    return asyncio.run(reap._handler({"force": True}, repo_root=repo / ".git"))
+
+
+def test_keep_list_holds_a_listed_runs_folders_and_the_twins_go(tmp_path, monkeypatch):
+    repo, hub, made = _reap_fixture(tmp_path, monkeypatch)
+    _keep_list(repo)
+    before = [_bytes(p) for p in made["kept"]]
+
+    result = _force_reap(repo)
+
+    assert [_bytes(p) for p in made["kept"]] == before
+    assert all(p.exists() for p in made["kept"])
+    assert not any(p.exists() for p in made["gone"])
+    assert (hub / "workflow-fires" / f"{_KEPT_RUN}.json").exists()
+    assert "kept_runs_unmatched" not in result
+
+
+def test_malformed_keep_list_keeps_everything(tmp_path, monkeypatch):
+    repo, hub, made = _reap_fixture(tmp_path, monkeypatch)
+    _keep_list(repo, "{")
+
+    result = _force_reap(repo)
+
+    assert all(p.exists() for p in made["kept"] + made["gone"])
+    assert result["kept_runs_unmatched"]
+
+
+def test_unmatched_entry_is_reported(tmp_path, monkeypatch):
+    repo, hub, made = _reap_fixture(tmp_path, monkeypatch)
+    _keep_list(repo, '{"runs": ["no-such-run"]}')
+
+    assert _force_reap(repo)["kept_runs_unmatched"] == ["no-such-run"]
+    assert not any(p.exists() for p in made["gone"])

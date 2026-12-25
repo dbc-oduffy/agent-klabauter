@@ -58,7 +58,7 @@ def _put(root: Path, run: str, rel: str, mtime: float, text: str = "x\n", read: 
         text = SHELL_MARK + "\n"  # an unshelled one with no record holds the run
     path = root / RECORD_DIR_ROOT / run / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     os.utime(path, (mtime, mtime))
     return path
 
@@ -606,3 +606,39 @@ def test_the_record_outlives_pruning_until_requirements_is_shelled(repo) -> None
 
     requirements.write_text(SHELL_MARK + "\n", encoding="utf-8")
     assert record in removal_targets(run_dir)
+
+
+_KEPT_ID = "ask-20261101T000001-keptaa"
+_GONE_ID = "ask-20261101T000001-goneaa"
+
+
+def _run_list(root, monkeypatch, body=None) -> None:
+    home = root.parent / (root.name + "-home")
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    target = root / ".coordinator-local" / "kept-runs.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"runs": ["keptaa", "nomatch-zz"]}' if body is None else body, encoding="utf-8")
+
+
+def test_a_listed_run_keeps_every_byte_and_its_twin_goes(repo, monkeypatch) -> None:
+    for run in (_KEPT_ID, _GONE_ID):
+        _ended(repo, run)
+        _put(repo, run, "prompts/p.md", OLD)
+    _run_list(repo, monkeypatch)
+    before = {p: p.read_bytes() for p in (repo / RECORD_DIR_ROOT / _KEPT_ID).rglob("*") if p.is_file()}
+
+    out = state_run_prune.prune(repo, now=NOW)
+
+    assert {p: p.read_bytes() for p in before} == before
+    assert not (repo / RECORD_DIR_ROOT / _GONE_ID / "prompts" / "p.md").exists()
+    assert out["runs"] == 1 and out["kept_runs_unmatched"] == ["nomatch-zz"]
+
+
+def test_a_malformed_run_list_keeps_everything(repo, monkeypatch) -> None:
+    _ended(repo, _GONE_ID)
+    gone = _put(repo, _GONE_ID, "prompts/p.md", OLD)
+    _run_list(repo, monkeypatch, "{")
+    assert state_run_prune.prune(repo, now=NOW)["files"] == 0
+    assert gone.exists()

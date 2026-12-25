@@ -895,6 +895,7 @@ _RESOLVER_FAMILY_BY_FILE = {
     "session-spend-report.py": frozenset({"env_first"}),
     "sizing-link-baton.py": frozenset({"env_first"}),
     "agent-worker-launch.py": frozenset({"env_first"}),
+    "_launch_defaults.py": frozenset({"env_first"}),
     "agy-coordinator.py": frozenset({"env_first"}),
     "_unimatrix/adapters/agy.py": frozenset({"env_first"}),
     "_unimatrix/reproject_manifest.py": frozenset({"env_first"}),

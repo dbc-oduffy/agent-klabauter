@@ -7,6 +7,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.review_trail.sweep_tombstone import swept_sidecars
 from coordinator_core.sidecar_reap import reap_stale_sidecars
 
@@ -93,3 +95,63 @@ def test_dry_run_counts_non_md_and_nested_files_and_deletes_nothing(tmp_path: Pa
     rc = reap_stale_sidecars(str(tmp_path), lambda sid, cwd=None: False, dry_run=True, out=out)
     assert rc == 0 and nested.exists()
     assert "1 stale subagent-share sidecar(s) would be reaped (dry-run)" in out.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _sidecar_runs(repo: Path):
+    kept = [_file(repo, f"{_KEPT_SID}/a.md"), _file(repo, f"dispatch-reports/{_KEPT_RUN}/C1.md")]
+    gone = [_file(repo, f"{_GONE_SID}/a.md"), _file(repo, f"dispatch-reports/{_GONE_RUN}/C1.md")]
+    return kept, gone
+
+
+def test_keep_list_holds_a_listed_runs_share_and_dispatch_reports(tmp_path: Path) -> None:
+    kept, gone = _sidecar_runs(tmp_path)
+    _keep_list(tmp_path)
+    before = [p.read_bytes() for p in kept]
+    _reap(tmp_path)
+    assert [p.read_bytes() for p in kept] == before
+    assert not any(p.exists() for p in gone)
+
+
+def test_malformed_keep_list_keeps_every_sidecar(tmp_path: Path) -> None:
+    kept, gone = _sidecar_runs(tmp_path)
+    _keep_list(tmp_path, "{")
+    _reap(tmp_path)
+    assert all(p.exists() for p in kept + gone)

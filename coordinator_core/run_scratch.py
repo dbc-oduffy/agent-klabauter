@@ -77,6 +77,54 @@ def _toml_get(key: str) -> str | None:
     return None
 
 
+def _path_key(path) -> str:
+    return os.path.normcase(os.path.abspath(os.path.expanduser(str(path)))).replace("\\", "/").rstrip("/")
+
+
+def _protected_roots() -> list[str] | None:
+    """``paths.protected_roots`` of both registries as comparison keys (a trailing ``/*`` names the folder too), or None
+    when a registry is there but cannot be read: the caller then deletes nothing."""
+    try:
+        import tomllib
+    except ImportError:
+        return None
+    found: list[str] = []
+    for name in ("registry.local.toml", "registry.toml"):
+        try:
+            data = tomllib.loads((_registry_dir() / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        nested = data.get("paths")
+        for value in (data.get("paths.protected_roots"), nested.get("protected_roots") if isinstance(nested, dict) else None):
+            if value is None:
+                continue
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                return None
+            found += [_path_key(v.replace("\\", "/").removesuffix("/*")) for v in value if v.strip()]
+    return found
+
+
+def _is_protected(path, protected: list[str]) -> bool:
+    """True for a protected folder and everything inside it."""
+    key = _path_key(path)
+    return any(key == root or key.startswith(root + "/") for root in protected)
+
+
+def _holds_protected(path, protected: list[str]) -> bool:
+    """True when a protected folder is ``path``, holds it, or lies inside it."""
+    key = _path_key(path)
+    return _is_protected(path, protected) or any(root.startswith(key + "/") for root in protected)
+
+
+def _is_plain_dir(entry: os.DirEntry) -> bool:
+    """A real folder. trap: ``is_dir(follow_symlinks=False)`` is True for a Windows junction."""
+    if not entry.is_dir(follow_symlinks=False):
+        return False
+    return not getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+
+
 def env_name(key: str) -> str:
     """The env var that pins ``key`` (``MACHINE_LOCAL_<KEY>``)."""
     return "MACHINE_LOCAL_" + key.upper().replace(".", "_")
@@ -554,6 +602,19 @@ def _own_journal():
     return DeletionJournal(None, "run_scratch")
 
 
+def _run_list_keep(root: Path) -> Callable[[Path], bool] | None:
+    """The keep-list question of one sweep, None in a repo's vendored copy, which has no engine to ask. A fault
+    holds every entry; in the engine's own file a failed import is one (a roll replaces the package)."""
+    try:
+        from coordinator_core.ops import kept_runs
+    except ImportError:
+        return (lambda _path: True) if Path(__file__).parent.name == "coordinator_core" else None
+    try:
+        return kept_runs.open_pass(root, "run_scratch", box_wide=True).holds
+    except Exception:  # noqa: BLE001
+        return lambda _path: True
+
+
 def sweep_kind(
     kind_dir, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None,
     record: Callable[[dict], None] | None = None,
@@ -564,7 +625,7 @@ def sweep_kind(
     one of its own when not given."""
     kind_dir = Path(kind_dir)
     try:
-        entries = [e for e in os.scandir(kind_dir) if _NAME_RE.match(e.name) and e.is_dir(follow_symlinks=False)]
+        entries = [e for e in os.scandir(kind_dir) if _NAME_RE.match(e.name) and _is_plain_dir(e)]
     except OSError:
         return []
     doomed: list[Path] = []
@@ -590,6 +651,8 @@ def sweep_kind(
     complete.sort(reverse=True)
     doomed.extend(p for _, _, p in complete[max(keep, 0):])
     owned = None
+    listed = _run_list_keep(kind_dir) if doomed else None
+    doomed = [path for path in doomed if not _held(listed, path)]
     if doomed and journal is None:
         journal = owned = _own_journal()
     removed: list[str] = []
@@ -618,19 +681,27 @@ def sweep(
     root, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None,
     journal=None,
 ) -> list[str]:
-    """Delete dead, excess and stale-markless claims under ``<root>/<repo>/<kind>/``; return removed paths (spec doc)."""
+    """Delete dead, excess and stale-markless claims under ``<root>/<repo>/<kind>/``; return removed paths (spec doc).
+    Links are not followed; a folder in ``paths.protected_roots`` is not entered, a claim holding one is kept."""
     removed: list[str] = []
+    protected = _protected_roots()
+    if protected is None:
+        return removed
+
+    def keep_entry(path: Path) -> bool:
+        return _holds_protected(path, protected) or _held(keep_if, path)
+
     try:
         for repo in os.scandir(root):
-            if not repo.is_dir(follow_symlinks=False):
+            if not _is_plain_dir(repo) or _is_protected(repo.path, protected):
                 continue
             for kind in os.scandir(repo.path):
-                if not kind.is_dir(follow_symlinks=False):
+                if not _is_plain_dir(kind) or _is_protected(kind.path, protected):
                     continue
                 left = None if cap is None else cap - len(removed)
                 if left is not None and left <= 0:
                     return removed
-                removed += sweep_kind(kind.path, keep, left, keep_if, journal=journal)
+                removed += sweep_kind(kind.path, keep, left, keep_entry, journal=journal)
     except OSError:
         pass
     return removed

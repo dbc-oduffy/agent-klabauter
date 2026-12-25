@@ -11,7 +11,7 @@ Deletion gate — session liveness AND/OR an age floor, NEVER `status:` alone:
   3. STATUS can only subtract: `blocked` / `thrashing` are never reaped.
 
 Negative spec: never mutates a sidecar's contents; only deletes whole files that clear
-every gate. Tracked sidecars go through one `git rm` + one `git commit`; untracked
+every gate. A file of a kept run (`ops.kept_runs`) is never queued. Tracked sidecars go through one `git rm` + one `git commit`; untracked
 ones (everything under the gitignored machinery root) through plain `os.remove`.
 """
 
@@ -231,6 +231,37 @@ def prune_empty_dirs(removed: list, roots: list) -> int:
     return pruned
 
 
+class _Keeper:
+    """The pass's keep list, opened at the first candidate; `holds` is True for keep."""
+
+    def __init__(self, repo_root: str) -> None:
+        self._repo_root = repo_root
+        self._pass = None
+        self._failed = False
+
+    def holds(self, path: str) -> bool:
+        if self._failed:
+            return True
+        try:
+            if self._pass is None:
+                from coordinator_core.ops import kept_runs
+
+                self._pass = kept_runs.open_pass(self._repo_root, "sidecar_reap")
+            return self._pass.holds(path)
+        except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+            self._failed = True
+            sys.stderr.write(f"{_PROG}: keep list reader failed, keeping everything: {exc}\n")
+            return True
+
+    def report(self) -> None:
+        if self._pass is None:
+            return
+        try:
+            self._pass.report()
+        except Exception as exc:  # noqa: BLE001 -- a report fault never fails the reap
+            sys.stderr.write(f"{_PROG}: keep list report failed: {exc}\n")
+
+
 def classify_sidecars(
     share_dirs: list,
     session_live: Callable,
@@ -251,6 +282,7 @@ def classify_sidecars(
     preserved_live_session = 0
     preserved_too_young = 0
     preserved_status = 0
+    kept = _Keeper(repo_root)
 
     for share_dir in share_dirs:
         with os.scandir(share_dir) as it:
@@ -280,10 +312,14 @@ def classify_sidecars(
                     if _is_status_retained(f):
                         preserved_status += 1
                         continue
+                    if kept.holds(f):
+                        continue
                     to_reap.append(f)
                     if limit is not None and len(to_reap) >= limit:
+                        kept.report()
                         return to_reap, preserved_live_session, preserved_status, preserved_too_young
 
+    kept.report()
     return to_reap, preserved_live_session, preserved_status, preserved_too_young
 
 

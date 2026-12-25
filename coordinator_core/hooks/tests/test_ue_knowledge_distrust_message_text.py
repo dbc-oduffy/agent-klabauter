@@ -77,9 +77,9 @@ def test_banner_names_rag_lookup_tools_when_both_installed(tmp_path: Path, _isol
     banner = mod.run(str(_ue_repo(tmp_path)), "unused").banner
 
     assert "UE PROJECT DETECTED" in banner
-    assert "project_symbol_source" in banner
+    assert "project-rag symbol lookup" in banner
     assert "validate_ue_api" in banner
-    assert "project_rag_instructions" in banner
+    assert "project-rag server instructions" in banner
     _assert_clean(banner)
 
 
@@ -90,33 +90,33 @@ def test_banner_omits_rag_tools_when_either_missing(tmp_path: Path, _isolated_co
     banner = mod.run(str(_ue_repo(tmp_path)), "unused").banner
 
     assert "UE PROJECT DETECTED" in banner
-    assert "project_symbol_source" not in banner
+    assert "project-rag symbol lookup" not in banner
     assert "validate_ue_api" not in banner
     assert len(banner.encode("utf-8")) <= 220
 
 
 def test_no_installed_plugins_manifest_reads_as_missing(tmp_path: Path) -> None:
-    assert "project_symbol_source" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
+    assert "project-rag symbol lookup" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
 
 
 def test_malformed_manifest_reads_as_missing(tmp_path: Path, _isolated_config_dir: Path) -> None:
     (_isolated_config_dir / "plugins").mkdir()
     (_isolated_config_dir / "plugins" / "installed_plugins.json").write_text("{nope", encoding="utf-8")
 
-    assert "project_symbol_source" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
+    assert "project-rag symbol lookup" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
 
 
 def test_project_scoped_install_for_another_project_does_not_count(tmp_path: Path, _isolated_config_dir: Path) -> None:
     _install(_isolated_config_dir, *_BOTH, scope="project", project_path=str(tmp_path / "elsewhere"))
 
-    assert "project_symbol_source" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
+    assert "project-rag symbol lookup" not in mod.run(str(_ue_repo(tmp_path)), "unused").banner
 
 
 def test_project_scoped_install_for_this_project_counts(tmp_path: Path, _isolated_config_dir: Path) -> None:
     repo = _ue_repo(tmp_path)
     _install(_isolated_config_dir, *_BOTH, scope="project", project_path=str(repo))
 
-    assert "project_symbol_source" in mod.run(str(repo), "unused").banner
+    assert "project-rag symbol lookup" in mod.run(str(repo), "unused").banner
 
 
 def test_project_settings_disabling_addon_drops_rag_tools(tmp_path: Path, _isolated_config_dir: Path) -> None:
@@ -134,7 +134,7 @@ def test_project_settings_disabling_addon_drops_rag_tools(tmp_path: Path, _isola
         encoding="utf-8",
     )
 
-    assert "project_symbol_source" not in mod.run(str(repo), "unused").banner
+    assert "project-rag symbol lookup" not in mod.run(str(repo), "unused").banner
 
 
 def test_non_ue_repo_stays_silent_even_with_both_installed(tmp_path: Path, _isolated_config_dir: Path) -> None:

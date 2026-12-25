@@ -195,7 +195,18 @@ def _lstat_bytes(paths: List[str]) -> int:
     return total
 
 
-def _finish(result: dict, journal: Optional[DeletionJournal]) -> dict:
+def _open_kept(repo_root: str):
+    try:
+        from coordinator_core.ops import kept_runs
+
+        return kept_runs.open_pass(repo_root, "repo_scratch_sweep")
+    except Exception:  # noqa: BLE001 -- invariant: no reader, nothing goes
+        return None
+
+
+def _finish(result: dict, journal: Optional[DeletionJournal], run_list) -> dict:
+    if run_list is not None:
+        result["kept_runs_unmatched"] = run_list.report()
     if journal is not None:
         result.update(journal.finish())
     return result
@@ -242,11 +253,16 @@ def sweep_repo_scratch(
     from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
 
     kept = kept_scratch_paths(Path(repo_root))
+    run_list = _open_kept(repo_root)
+
+    def listed(target: str) -> bool:
+        return run_list is None or run_list.holds(os.path.abspath(target))
+
     for idx, (path, run_id) in enumerate(items):
         if budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return _finish(result, journal)
+            return _finish(result, journal, run_list)
         if run_id is not None and not _run_is_terminal(repo_root, run_id):
             skipped["run_named"] += 1
             continue
@@ -267,6 +283,9 @@ def sweep_repo_scratch(
         if _is_link(st):
             if st.st_mtime > cutoff:
                 skipped["link"] += 1
+                continue
+            if listed(path):
+                skipped["held"] += 1
                 continue
             if journal is not None:
                 journal.before([(path, st.st_size)])
@@ -289,6 +308,10 @@ def sweep_repo_scratch(
             continue
         files, dirs = walked
         if dirs and holds_repository(path, lambda: False):
+            skipped["held"] += 1
+            continue
+        # trap: the probe below renames the entry, so ask first.
+        if listed(path):
             skipped["held"] += 1
             continue
         if not dry_run:
@@ -327,5 +350,5 @@ def sweep_repo_scratch(
         if done < len(ops) and budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return _finish(result, journal)
-    return _finish(result, journal)
+            return _finish(result, journal, run_list)
+    return _finish(result, journal, run_list)

@@ -541,12 +541,19 @@ def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
     assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
 
 
-def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -> None:
+def test_claude_worker_rag_grant_covers_every_lookup_the_prefetch_prompt_names() -> None:
     from coordinator_core.ops.dispatch_emit import pipeline_compose
 
-    named = set(headless_agents.re.findall(r"project_[a-z_]+", pipeline_compose._RAG_PREFETCH_TASK))
+    prompt = pipeline_compose._RAG_PREFETCH_TASK
     granted = {t.removeprefix("mcp__project-rag__") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS}
-    assert named and named <= granted
+    split = {t.rpartition("__")[2] for t in headless_agents.CLAUDE_WORKER_SPLIT_TOOLS}
+    for lookup, tool, split_tool in (
+        ("semantic search", "project_semantic_search", "search"),
+        ("symbol lookups", "project_symbol", "symbol"),
+        ("folder outlines", "project_subsystem_profile", "outline"),
+    ):
+        assert lookup in prompt and tool in granted and split_tool in split
+    assert set(headless_agents.re.findall(r"project_[a-z_]+", prompt)) <= granted
     assert {"project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
             "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol"} <= granted
 

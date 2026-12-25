@@ -5577,8 +5577,30 @@ def _wait_for_parent_exit(parent_pid: int) -> None:
         finally:
             kernel32.CloseHandle(handle)
         return
-    while os.getppid() == parent_pid:
+    while os.getppid() == parent_pid and not _server_ended_beside(parent_pid):
         time.sleep(1.0)
+
+
+def _server_ended_beside(parent_pid: int) -> bool:
+    """True when `parent_pid` is a fork server, not the server, and the server has ended: a fork server can
+    outlive it, and the worker with it."""
+    server_process = multiprocessing.parent_process()
+    return server_process is not None and server_process.pid != parent_pid and not server_process.is_alive()
+
+
+def _watched_parent_pid() -> int:
+    """The pid whose loss ends this pool worker: the server that asked for it.
+
+    trap: a server that ends while its pool is starting is no longer the parent here, and a watch on
+    `os.getppid()` would wait for the adopter for good; the spawn itself says who the server is. A worker
+    of a `forkserver` pool is the exception: its parent is the fork server while the server still runs, and
+    a watch on the server's pid alone would end it at once (`_server_ended_beside` watches the server there)."""
+    server_process, parent_pid = multiprocessing.parent_process(), os.getppid()
+    if server_process is None or server_process.pid is None:
+        return parent_pid
+    if parent_pid not in (1, server_process.pid) and server_process.is_alive():
+        return parent_pid
+    return server_process.pid
 
 
 def _exit_with_parent(parent_pid: int) -> None:
@@ -5826,7 +5848,7 @@ def _worker_process_init(
     _log_priority_boost("worker", boosted)
     threading.Thread(
         target=_exit_with_parent,
-        args=(os.getppid(),),
+        args=(_watched_parent_pid(),),
         name="warm-pool-parent-watchdog",
         daemon=True,
     ).start()
@@ -10551,6 +10573,9 @@ def main() -> int:
     audibly, not survive as a degraded no-op.
     """
     global _boot_stage
+    from coordinator_core.warm import starter_watch
+
+    starter_watch.end_with_starter()
     _boot_stage = "engine-root-resolution"
     divergence = engine_root_divergence_message(_engine_clone_root())
     if divergence is not None:

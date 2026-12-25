@@ -337,3 +337,42 @@ def test_rows_are_logged_before_the_first_unlink_and_a_dry_run_logs_none(env, mo
     monkeypatch.setattr(Path, "unlink", spy)
     assert len(run(root, dry=False)["pruned"]) == 2
     assert seen[0] == 2
+
+
+_KEPT_ID = "ask-20261101T000001-keptaa"
+_GONE_ID = "ask-20261101T000001-goneaa"
+
+
+def _run_list(root, monkeypatch, body=None) -> None:
+    home = root.parent / (root.name + "-home")
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    target = root / ".coordinator-local" / "kept-runs.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"runs": ["keptaa", "nomatch-zz"]}' if body is None else body, encoding="utf-8")
+
+
+def test_a_listed_run_keeps_every_byte_and_its_twin_goes(env, monkeypatch):
+    plans, _, root = env
+    (root / "state" / "warp" / _KEPT_ID).mkdir(parents=True)
+    by_name = emit(plans, _KEPT_ID)
+    by_receipt = emit(plans, "other", raw=json.dumps({"plan": "other.md", "run_id": _KEPT_ID}))
+    gone = emit(plans, _GONE_ID)
+    _run_list(root, monkeypatch)
+    before = [f.read_bytes() for f in by_name + by_receipt]
+
+    res = run(root, dry=False)
+
+    assert [f.read_bytes() for f in by_name + by_receipt] == before
+    assert not any(f.exists() for f in gone)
+    assert {r["reason"] for r in res["retained"]} == {"kept-by-run-list"}
+    assert res["kept_runs_unmatched"] == ["nomatch-zz"]
+
+
+def test_a_malformed_run_list_keeps_everything(env, monkeypatch):
+    plans, _, root = env
+    files = emit(plans, _GONE_ID)
+    _run_list(root, monkeypatch, "{")
+    assert run(root, dry=False)["pruned"] == []
+    assert all(f.exists() for f in files)

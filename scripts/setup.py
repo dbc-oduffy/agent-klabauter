@@ -4424,7 +4424,7 @@ def apply_settings_manifest_env(repo_root: Path, agent_klabauter_root_resolved: 
 
 
 def apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved: Path) -> bool:
-    """Stamp the per-call MCP timeout on the example-retrieval-repo entry of the user `.claude.json`.
+    """Stamp the per-call MCP timeout on each example-retrieval-repo entry of the user `.claude.json`.
 
     Idempotent. An absent file or entry prints SKIP; an unreadable file prints FAIL. Never
     fatal to the install (the caller ignores the result); returns False only on FAIL.

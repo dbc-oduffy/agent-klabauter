@@ -272,3 +272,67 @@ def test_genuinely_absent_record_is_not_treated_as_unreadable(sessions_dir):
     adir.mkdir(parents=True)
 
     assert reaper._has_unreadable_legacy_record(adir) is False
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _orphans(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(reaper, "session_live", lambda *a, **k: False)
+    monkeypatch.setattr(reaper, "_dirty_paths", lambda root: set())
+    hub = reaper.hub_for_common(reaper.git_common_dir(tmp_path))
+    return [_make_agent_dir(hub / ".agents", n) for n in ("agent-kept", "agent-gone")]
+
+
+def test_keep_list_holds_a_listed_runs_agent_dir(tmp_path, monkeypatch):
+    _orphans(tmp_path, monkeypatch)
+    _keep_list(tmp_path)
+
+    verdicts = {v.agent_dir.name: v for v in reaper._classify_all(tmp_path)}
+
+    assert verdicts["agent-kept"].candidate is False
+    assert verdicts["agent-kept"].reason == "kept run"
+    assert verdicts["agent-gone"].candidate is True
+
+
+def test_malformed_keep_list_leaves_no_candidate(tmp_path, monkeypatch):
+    _orphans(tmp_path, monkeypatch)
+    _keep_list(tmp_path, "{")
+
+    assert not any(v.candidate for v in reaper._classify_all(tmp_path))

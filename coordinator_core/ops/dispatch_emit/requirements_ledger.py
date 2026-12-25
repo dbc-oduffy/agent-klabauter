@@ -7795,6 +7795,18 @@ def _sized_xs_halt_call(dir_: Path) -> Optional[str]:
     return call if isinstance(call, str) and call.strip() else None
 
 
+def _halted_unsized(dir_: Path) -> bool:
+    """True when the run's halt marker records no sizing: submit refuses to resume such a run (`named_halt_sizing`)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    try:
+        marker = halted_run.read_strict(Path(dir_))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(marker, dict) and marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED)
+            and not str(marker.get("sizing_rel") or "").strip())
+
+
 def _named_refire_call(
     dir_: Path, run_id: str, stop_after: Optional[str], root: Optional[Path] = None, sizing_rel: Optional[str] = None,
 ) -> Optional[str]:
@@ -7803,7 +7815,8 @@ def _named_refire_call(
     recorded text (`relayed-ask.md`, else `ask.md`); `stop_after` is the revise's own or the run's live
     park marker. None when the run records no ask text: the named form cannot be submitted without one.
     A run bound to a sizing with a research block gets `{sizing[, stop_after]}` instead: the submit gate
-    refuses the ask form for it. An unreadable sizing keeps the ask form."""
+    refuses the ask form for it. An unreadable sizing keeps the ask form. A run halted before it had a sizing
+    gets `{ask, source[, stop_after]}`: a new run, as nothing of it can be resumed."""
     import json
 
     from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -7828,7 +7841,9 @@ def _named_refire_call(
             break
     else:
         return None
-    args: dict = {"ask": ask, "source": source, "resume_run_id": run_id, "resume_in_place": True}
+    args: dict = {"ask": ask, "source": source}
+    if not _halted_unsized(Path(dir_)):
+        args.update(resume_run_id=run_id, resume_in_place=True)
     if stop_after == STOP_AFTER_PLAN or stop_after_plan_live(Path(dir_)):
         args["stop_after"] = STOP_AFTER_PLAN
     return f"Workflow({{name: {json.dumps(SUBMIT_WORKFLOW_NAME)}, args: {json.dumps(args)}}})"
@@ -7920,6 +7935,12 @@ def _refire(
                 f"{state}: {plan_rel} {what} register row(s) {rows}; the refire's ledger re-plan leg adds rows "
                 "serving them and claims them before staging, on any arm. Fire next.call."
             ),
+        }
+    if halted and not sizing_rel:
+        return {
+            "next": {"kind": "refire", "call": call},
+            "note": ("run halted before it had a sizing: nothing of it can be resumed. next.call submits its ask as a new "
+                     "run, which does not read this revision; send the revision to the new run."),
         }
     return {
         "next": {"kind": "refire", "call": call},
