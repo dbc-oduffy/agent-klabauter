@@ -151,11 +151,13 @@ def _carries_throwaway_path(line: str) -> bool:
     """True when a registry line names a pytest basetemp or a path under the system temp dir."""
     if _PYTEST_TMP_PATH_RE.search(line):
         return True
-    temp = os.path.realpath(tempfile.gettempdir())
-    if not temp:
-        return False
+    raw = tempfile.gettempdir()
     flat = line.replace("\\\\", "\\").replace("/", "\\").lower()
-    return temp.replace("/", "\\").lower().rstrip("\\") + "\\" in flat
+    return any(
+        temp.replace("/", "\\").lower().rstrip("\\") + "\\" in flat
+        for temp in (raw, os.path.realpath(raw))
+        if temp
+    )
 
 
 class ForeignRegistryWriteWarning(UserWarning):

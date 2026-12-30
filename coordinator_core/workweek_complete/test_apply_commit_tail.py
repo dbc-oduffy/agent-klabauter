@@ -10,6 +10,7 @@ Run: python3 -m pytest coordinator_core/workweek_complete/test_apply_commit_tail
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -18,6 +19,7 @@ from typing import Any, Callable
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import directives_commit_tail as tail
 from coordinator_core.workweek_complete import apply as wwc_apply
 
@@ -28,7 +30,7 @@ UNICODE_PATH = "out/sp ace/café ☃.md"
 
 
 def _git(args: list[str], cwd: Path) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -468,3 +470,91 @@ def test_staged_rename_commits_source_deletion_and_destination(repo, monkeypatch
     assert "old.md" not in files and "renamed.md" in files
     assert seen[0]["deleted_paths"] == ["old.md"]
     assert seen[0]["stage_paths"] == ["renamed.md"]
+
+
+ENGINE_LOG = ".coordinator-local/spawn/engine.log"
+MEMO_RECORD = ".coordinator-local/memo-outbox/sent-records/m.md"
+_REPORT_PATH_LISTS = (
+    "staged",
+    "deleted",
+    "withheld_peer",
+    "preexisting_dirty",
+    "post_commit_dirty",
+    "uncommitted",
+)
+
+
+def _reported(commit: dict[str, Any]) -> list[str]:
+    return [p for key in _REPORT_PATH_LISTS for p in commit.get(key, [])]
+
+
+def _exclude_lines(repo: Path) -> list[str]:
+    path = repo / ".git" / "info" / "exclude"
+    return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+
+def test_main_commits_ceremony_and_memo_files_but_no_engine_files(
+    repo, monkeypatch, claims, capsys
+):
+    _write(repo, ENGINE_LOG)()
+    _install(
+        monkeypatch,
+        {"list-week-changelog": _all(_write(repo, MEMO_RECORD), _write(repo, "out/m.md"))},
+    )
+    code = wwc_apply.main([])
+    commit = json.loads(capsys.readouterr().out)["commit"]
+    assert code == SUCCESS
+    assert sorted(commit["staged"]) == [MEMO_RECORD, "out/m.md"]
+    assert _reported(commit) == commit["staged"]
+    committed = {p for p in _head_files(repo) if p.startswith(".coordinator-local/")}
+    assert committed == {MEMO_RECORD}
+    assert _git(["status", "--porcelain"], repo) == ""
+
+
+def test_tracked_engine_file_change_is_not_committed(repo, monkeypatch, claims):
+    _write(repo, ENGINE_LOG, "seed\n")()
+    _git(["add", "-f", "--", ENGINE_LOG], repo)
+    _git(["commit", "-q", "-m", "leaked earlier"], repo)
+    before = _head_sha(repo)
+    _install(monkeypatch, {"list-week-changelog": _write(repo, ENGINE_LOG, "changed\n")})
+    _code, report = wwc_apply.apply()
+    assert report["commit"]["committed_sha"] is None
+    assert _reported(report["commit"]) == []
+    assert _head_sha(repo) == before
+
+
+def test_repeated_passes_add_the_ignore_entries_once(repo, monkeypatch, claims):
+    _install(monkeypatch, {"list-week-changelog": lambda: 0})
+    wwc_apply.apply()
+    first = _exclude_lines(repo)
+    wwc_apply.apply()
+    assert _exclude_lines(repo) == first
+    assert first.count("/.coordinator-local/*") == 1
+
+
+@pytest.mark.parametrize("matcher_gap", [False, True])
+@pytest.mark.parametrize("rule", [".coordinator-local/\n", ".coordinator-local/*\n"])
+def test_repo_that_already_ignores_the_folder_gets_no_entry(
+    repo, monkeypatch, claims, rule, matcher_gap
+):
+    if matcher_gap:
+        monkeypatch.setattr(wwc_apply.IgnoreMatcher, "ignored", lambda *_a: None)
+    (repo / ".gitignore").write_text(rule, encoding="utf-8")
+    _git(["add", "--", ".gitignore"], repo)
+    _git(["commit", "-q", "-m", "ignore"], repo)
+    before = _exclude_lines(repo)
+    _install(monkeypatch, {"list-week-changelog": _write(repo, "out/n.md")})
+    wwc_apply.apply()
+    assert _exclude_lines(repo) == before
+
+
+def test_resumed_pass_drops_engine_paths_recorded_by_the_dead_run(repo, monkeypatch, claims):
+    _write(repo, ENGINE_LOG)()
+    cp = wwc_apply.open_checkpoint(
+        str(repo), "workweek-complete", dirty_before={ENGINE_LOG: "??"}
+    )
+    cp.record_dispatching("d_list_week_changelog")
+    _install(monkeypatch, {"list-week-changelog": _write(repo, "out/o.md")})
+    _code, report = wwc_apply.apply()
+    assert report["interrupted"] == ["d_list_week_changelog"]
+    assert _reported(report["commit"]) == ["out/o.md"]

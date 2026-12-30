@@ -11,6 +11,7 @@ from coordinator_core.ipc import resolve_op_repo_key
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger, sibling_status
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
 from coordinator_core.ops.dispatch_emit.tests.test_halted_run_landed_met_by_wired_close import (
     CLOSE_LEGS_UNDER_TEST,
     RUN,
@@ -39,6 +40,7 @@ def _status(root: Path) -> dict:
 def _no_launch(monkeypatch):
     monkeypatch.setattr(op, "_launch", lambda root, run_id: True)
     monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+    finished_falsifier_jobs(monkeypatch)
 
 
 def _fan_out(root) -> str:

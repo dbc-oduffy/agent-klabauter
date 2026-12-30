@@ -1,4 +1,4 @@
-"""The halt commit lands a land-only product path only when every hunk in it is the halted run's own."""
+"""The halt commit lands no product path; its withheld reason says whether a hunk in it is a peer's."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import hunk_provenance
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
     RUN,
@@ -66,11 +67,12 @@ def test_a_product_path_carrying_a_peer_hunk_is_withheld_and_not_committed(repo)
     assert (repo / SHARED).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
 
 
-def test_a_product_path_holding_only_the_runs_own_hunks_still_lands(repo) -> None:
+def test_a_product_path_holding_only_the_runs_own_hunks_waits_for_the_landing_commit(repo) -> None:
     _halted_run(repo, baseline_text=_text({}), tree_text=_text({8: "OWN"}))
 
     out = _land_only(repo)
 
-    assert SHARED not in out.get("withheld", {})
-    assert SHARED in _landed(repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({8: "OWN"})
+    assert out["withheld"][SHARED] == HALT_PRODUCT_REASON
+    assert SHARED not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({})
+    assert (repo / SHARED).read_text(encoding="utf-8") == _text({8: "OWN"})

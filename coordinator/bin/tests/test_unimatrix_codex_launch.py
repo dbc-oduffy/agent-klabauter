@@ -178,6 +178,9 @@ def test_windows_launch_hands_redirected_streams_to_the_child(monkeypatch):
     assert launch.main(["-m", "x"]) == 0
     (kw,) = calls
     assert kw["stdout"] is out and "stdin" not in kw and "stderr" not in kw
+    assert kw["creationflags"] == 0
+    assert launch.main(["--remote", "ws://x", "-m", "x"]) == 0
+    assert calls[-1]["creationflags"] == 0
 
 
 @pytest.mark.parametrize("observed", ["gpt-6.2-astra", "gpt-6-luna", None])
@@ -1190,6 +1193,9 @@ def test_windows_cd_after_a_live_server_for_another_directory_launches_in_the_ne
 def _nt_attach(monkeypatch, *, tty, ensure):
     calls = []
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex")
+    # trap: these build a Path on import, which raises once os.name is faked to nt.
+    from coordinator_core.agent_pipe import model_tiers  # noqa: F401
+    from coordinator_core.codex_status import session_server  # noqa: F401
     from coordinator_core.codex_runner import codex_spawn_env
     monkeypatch.setattr(codex_spawn_env, "place_installed_pwsh", lambda env, *a, **kw: env)
     monkeypatch.setattr(launch.os, "name", "nt")

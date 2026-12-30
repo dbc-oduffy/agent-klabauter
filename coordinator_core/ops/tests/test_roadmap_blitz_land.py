@@ -134,7 +134,7 @@ def _xs_baton(root, name, deployment_state, shipped_in=None):
     path = Path(record_homes.record_path(str(root), "handoffs", f"{name}.md"))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("---\n" + "\n".join(lines) + "\n---\n\nbody\n", encoding="utf-8")
-    return Path(record_homes.record_path("", "handoffs", f"{name}.md")).as_posix()
+    return path.relative_to(root).as_posix()
 
 
 def test_a_closed_row_names_the_terminal_state_the_driver_hands_to_the_ship_transition(repo):

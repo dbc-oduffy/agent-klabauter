@@ -62,6 +62,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: every case runs `coordinator-doc-new` as a real CLI
 # subprocess against a real `_tmp_git_repo` fixture -- the property under
@@ -99,8 +100,8 @@ _cli = _load_cli_module()
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
+    git_setup.run(
         [
             "git", "-C", str(root), "-c", "user.email=test@test", "-c", "user.name=Test",
             "commit", "-q", "--allow-empty", "-m", "init",

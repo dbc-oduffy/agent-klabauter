@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import kept_work, land_run_halt, row_returns, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ PLAN = "docs/plans/p.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 

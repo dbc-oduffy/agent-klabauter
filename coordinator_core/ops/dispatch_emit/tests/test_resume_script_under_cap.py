@@ -91,7 +91,8 @@ def test_a_refire_with_revise_notes_composes_under_the_runner_cap_and_a_tighter_
     second: dict = {}
     script = _refire_compose(tmp_path / "b", second)
     assert len(deliver_script(script).encode("utf-8")) <= tight
-    assert len(second) > len(first)
+    # Counted in text, not files: the last tier also merges neighbouring files into one.
+    assert sum(map(len, second.values())) > sum(map(len, first.values()))
 
     with pytest.raises(ask_compose.AskComposeRefused):
         _refire_compose(tmp_path / "c", None)

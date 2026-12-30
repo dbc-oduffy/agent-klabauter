@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_stage, cli_write_claim
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_cli_write_claim import AGENT, SELF, _pin_locations
@@ -35,7 +36,7 @@ def staged(tmp_path, monkeypatch):
     _pin_locations(tmp_path, monkeypatch)
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SELF)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)

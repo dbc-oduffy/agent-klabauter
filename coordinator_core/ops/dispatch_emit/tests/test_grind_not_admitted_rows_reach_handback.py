@@ -26,7 +26,7 @@ def test_not_admitted_rows_reach_manifest_and_handback():
     admission = admit(["a", "b", "c"], max_agent_calls=None, budget_tokens=ROW_TOTAL_TOKENS)
     script = _compose(not_admitted=not_admitted_entries(admission))
     literal = _manifest_literal(script)
-    assert '"row_id": "b"' in literal and '"row_id": "c"' in literal
+    assert '"row_id":"b"' in literal and '"row_id":"c"' in literal
     assert f"budget_tokens={ROW_TOTAL_TOKENS}" in literal
     assert "not_admitted: QUEUE_GRIND_MANIFEST.not_admitted," in script[script.index("const HANDBACK = {"):]
 
@@ -34,8 +34,8 @@ def test_not_admitted_rows_reach_manifest_and_handback():
 def test_full_admission_emits_an_empty_list():
     admission = admit(["a", "b"], max_agent_calls=None, budget_tokens=None)
     assert not_admitted_entries(admission) == []
-    assert '"not_admitted": []' in _manifest_literal(_compose(not_admitted=[]))
-    assert '"not_admitted": []' in _manifest_literal(_compose())
+    assert '"not_admitted":[]' in _manifest_literal(_compose(not_admitted=[]))
+    assert '"not_admitted":[]' in _manifest_literal(_compose())
 
 
 def test_peer_claimed_rows_carry_a_reason_naming_the_holder():

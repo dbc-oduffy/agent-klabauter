@@ -20,12 +20,8 @@ stdin); a table entry that no longer reads stdin (or never did) goes red
 too (the door would pay a needless cold fall-through for it). Symmetric
 set equality is the whole check -- no third list is threaded through.
 
-UNRESOLVABLE-ROOTS DISPOSITION (staff-eng finding 5, carried over from the
-cut C2): when neither `repos.agent_klabauter` nor `repos.content_root`
-resolves to an existing `coordinator/bin` on this box, this test SKIPS
-with a stated reason. It never asserts empty-equals-table in that case --
-that would be a false red for an environment fact unrelated to whether
-`door_core.c`'s table is stale.
+UNRESOLVABLE ROOTS: on a box with no published engine this checkout's own
+`coordinator/bin` is scanned in its place, so the check runs on every box.
 
 Spec backlink: docs/plans/2026-09-12-warm-door-drops-stdin-for-every-entrypoint.md, chunk C2
 """
@@ -78,13 +74,6 @@ def test_door_core_table_matches_derivation_exactly():
     """The static table `door_core.c` hardcodes equals C1's derivation over
     the live resolved `.py` bodies, in both directions. See module
     docstring for what a mismatch in either direction means at runtime."""
-    if not configured_bin_roots():
-        pytest.skip(
-            "neither repos.agent_klabauter nor repos.content_root resolves to an "
-            "existing coordinator/bin on this machine -- cannot compute the "
-            "semantic side of this parity check"
-        )
-
     derived = derive_stdin_reading_entrypoints()
     table = parse_door_core_table(_DOOR_CORE_C_PATH.read_text(encoding="utf-8"))
 
@@ -139,8 +128,6 @@ def test_scoped_subcommand_is_the_only_stdin_site_in_the_body():
     )
 
     roots = configured_bin_roots()
-    if not roots:
-        pytest.skip("no configured bin root resolves on this machine")
     for name, sub in parse_scoped_pairs(_DOOR_CORE_C_PATH.read_text(encoding="utf-8")):
         body = resolve_entrypoint_body(name, roots)
         if body is None:

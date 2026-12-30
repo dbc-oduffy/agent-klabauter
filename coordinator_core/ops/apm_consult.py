@@ -2,8 +2,10 @@
 coordinator_core.ops.apm_consult -- JSON-RPC "apm.consult": one read-only `coordinator:apm` consultation.
 
 Verbs:
-    submit {question, context_paths?, clears?} -> {consult_id}. Writes `<paths.scratch_root>/apm-consult/<id>.request.json`
-        (carrying the family resolved from the calling EM), spawns this module detached as the worker and returns at spawn.
+    submit {question, context_paths?, clears?} -> {consult_id, packet_ref}. Writes the question packet
+        `state/run-evidence/<YYYY-MM>/<id>.md` under the repo root (`packet_ref`; the caller commits it) and
+        `<paths.scratch_root>/apm-consult/<id>.request.json` (carrying the family resolved from the calling EM),
+        spawns this module detached as the worker and returns at spawn.
     result {consult_id} -> {status: "pending"} | {status: "done", verdict, rationale, ruling_ref} | {status: "failed", error}.
     `clears` is [{text_sha256, ruling, plan?}]; `plan` scopes the clear to that plan path for any wording; a verdict with does_not_rewrite true records it as `clears:` frontmatter
     of the ruling memo (see rulings.detect).
@@ -12,12 +14,14 @@ The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the
 schema and the `read_only` option, so the turn carries no write-capable tool. The family is the calling EM's when
 it has a read-only mode (claude, codex), else the first installed of those; never mistral; an unresolved family is refused. The model is
 `family_model(family, "coordinator:apm")`. On a verdict the worker writes the ruling memo
-`state/apm-rulings/<YYYY-MM>/<consult_id>.md` under the repo root; `ruling_ref` is its repo-relative path, the value
+`state/apm-rulings/<YYYY-MM>/<consult_id>.md` under the repo root (both months are the asked-on month); `ruling_ref` is its repo-relative path, the value
 `plan.signoff` and `sizing.accept_exit_criterion` take with the verdict as `apm_ruling`. Self-registration:
 importing this module registers the op.
 
 Negative-spec:
-    - No warp run, handoff or queue row is created; the only writes are under paths.scratch_root and the one ruling memo.
+    - No warp run, handoff or queue row is created; the only writes are under paths.scratch_root, the one question
+      packet and the one ruling memo.
+    - The packet carries no verdict and no machine path from `repo_root`, the session or an absolute context path.
     - The verdict is returned verbatim, including an APM "flag to the PM" verdict; nothing escalates.
     - No argv, flag, agent type, model or backend is accepted from the wire.
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -37,11 +42,13 @@ from typing import Any, Optional
 
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.session import record_homes
+from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.output_tree_layout import write_rel
 
 SCRATCH_KEY = "paths.scratch_root"
 CONSULT_DIRNAME = "apm-consult"
 RULINGS_DIR = record_homes.home_rel("apm-rulings")
+PACKET_DIR = record_homes.home_rel("run-evidence")
 READ_ONLY_FAMILIES = ("claude", "codex")
 _CONSULT_TIMEOUT_S = 1800
 _STALE_GRACE_S = 300
@@ -157,6 +164,61 @@ def _apm_family(repo_root: Optional[Path]) -> str:
     )
 
 
+def _packet_path(raw: str, repo_root: Path, scratch: Path) -> str:
+    """`raw` as the tracked packet names it: never an absolute or home-relative machine path."""
+    raw = os.path.expanduser(raw)
+    flat = raw.replace("\\", "/")
+    drive = re.match(r"[A-Za-z]:", flat)
+    if not (drive or flat.startswith(("/", "~"))):
+        return flat
+    forms = {posixpath.normpath(flat)}
+    if os.path.isabs(raw):
+        forms.add(os.path.realpath(raw).replace("\\", "/"))
+    fold = str.casefold if drive else str
+    for base, prefix in ((repo_root, ""), (scratch, f"{SCRATCH_KEY}/")):
+        for root in {posixpath.normpath(str(base).replace("\\", "/")), os.path.realpath(base).replace("\\", "/")}:
+            head = root.rstrip("/") + "/"
+            for form in forms:
+                if fold(form).startswith(fold(head)):
+                    return prefix + form[len(head):]
+    return f"{posixpath.basename(posixpath.normpath(flat))} (outside the repo)"
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _packet_rel(consult_id: str, asked_on: str) -> str:
+    return write_rel(PACKET_DIR, f"{consult_id}.md", asked_on)
+
+
+def _ruling_rel(consult_id: str, asked_on: str) -> str:
+    """Filed by the asked-on month: the packet names this path before a ruling exists."""
+    return write_rel(RULINGS_DIR, f"{consult_id}.md", asked_on)
+
+
+def _write_packet(
+    root: Path, scratch: Path, consult_id: str, family: str, question: str, context_paths: list, asked_on: str,
+) -> Path:
+    """Write the tracked record of what was asked, before the worker runs, and claim it."""
+    title = " ".join(question.split())[:_TITLE_CAP]
+    listed = "".join(f"- `{_packet_path(p, root, scratch)}`\n" for p in context_paths) or "- none\n"
+    body = (
+        f"# APM consult question — {title}\n\n"
+        f"- Consult: `{consult_id}`\n"
+        f"- Family: {family}\n"
+        f"- Asked on: {asked_on}\n"
+        f"- Ruling, once given: `{_ruling_rel(consult_id, asked_on)}`\n\n"
+        f"## Question\n\n{question}\n\n"
+        f"## Context paths\n\n{listed}"
+    )
+    target = root / _packet_rel(consult_id, asked_on)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8", newline="\n")
+    declare_write(str(target))
+    return target
+
+
 def _submit(params: dict, repo_root: Optional[Path]) -> dict:
     question = params.get("question")
     if not isinstance(question, str) or not question.strip():
@@ -173,6 +235,7 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
         raise CallerFacingValidationError("apm.consult: no session id resolvable for the caller; the turn is attributed to one")
     family = _apm_family(repo_root)
     consult_id = f"apm-{uuid.uuid4().hex[:12]}"
+    asked_on = _utc_today()
     root = Path(repo_root) if repo_root else Path.cwd()
     from coordinator_core import run_scratch
 
@@ -180,16 +243,23 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
     request = directory / f"{consult_id}.request.json"
     request.write_text(
         json.dumps({"consult_id": consult_id, "prompt": _prompt(question, context_paths, clears), "question": question,
-                    "family": family, "repo_root": str(root), "parent_session_id": session_id, "clears": clears}),
+                    "family": family, "repo_root": str(root), "parent_session_id": session_id, "clears": clears,
+                    "asked_on": asked_on}),
         encoding="utf-8",
     )
+    try:
+        packet = _write_packet(root, directory.parent, consult_id, family, question, context_paths, asked_on)
+    except OSError:
+        request.unlink(missing_ok=True)
+        raise
     from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 
     if not spawn_detached(str(root), str(Path(__file__).resolve()), [str(request)],
                           stderr_path=directory / f"{consult_id}.stderr.txt"):
         request.unlink(missing_ok=True)
+        packet.unlink(missing_ok=True)
         raise RuntimeError(f"apm.consult: worker spawn failed for {consult_id}")
-    return {"consult_id": consult_id}
+    return {"consult_id": consult_id, "packet_ref": _packet_rel(consult_id, asked_on)}
 
 
 def _result(params: dict) -> dict:
@@ -212,7 +282,7 @@ def _apm_consult(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params: verb ("submit" | "result"); submit takes question and optional context_paths,
     result takes consult_id.
-    Returns: submit -> {"consult_id"}; result -> {"status": "pending"} or
+    Returns: submit -> {"consult_id", "packet_ref"}; result -> {"status": "pending"} or
     {"status": "done", "verdict", "rationale", "ruling_ref"} or {"status": "failed", "error"}.
     """
     p = params if isinstance(params, dict) else {}
@@ -238,8 +308,8 @@ def _model_options(family: str, model: str) -> dict:
 
 def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
     """Write `state/apm-rulings/<YYYY-MM>/<consult_id>.md` and return its repo-relative POSIX path."""
-    ruled_on = datetime.now(timezone.utc).date()
-    rel = write_rel(RULINGS_DIR, f"{request['consult_id']}.md", ruled_on)
+    asked_on = request.get("asked_on") or _utc_today()
+    rel = _ruling_rel(request["consult_id"], asked_on)
     title = " ".join(request["question"].split())[:_TITLE_CAP]
     clears = request.get("clears")
     front = (
@@ -248,9 +318,10 @@ def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
     body = front + (
         f"# APM ruling — {title}\n\n"
         f"- Consult: `{request['consult_id']}`\n"
+        f"- Packet: `{_packet_rel(request['consult_id'], asked_on)}`\n"
         f"- Family: {request['family']}\n"
         f"- Model: {model}\n"
-        f"- Ruled on: {ruled_on.isoformat()}\n\n"
+        f"- Ruled on: {_utc_today()}\n\n"
         f"## Question\n\n{request['question']}\n\n"
         f"## Verdict\n\n{value['verdict']}\n\n"
         f"## Rationale\n\n{value['rationale']}\n"

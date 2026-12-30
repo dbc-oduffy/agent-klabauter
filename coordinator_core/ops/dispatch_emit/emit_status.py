@@ -47,7 +47,7 @@ ABANDONED_DEFERRED = minted_run.ABANDONMENT_DEFERRED
 def abandonment_view(root: Path, run_id: str) -> Optional[dict]:
     """The abandonment record of ``run_id``, read only: ``{"abandonment": "deferred", "witness", "remedy"}`` while a
     deferred reap still has its live witness, ``{"abandonment": "accepted"}`` once the run is retired (tracked outcome
-    ``abandoned`` or an ``abandoned`` halt marker, no live witness), else None. Never raises."""
+    ``abandoned`` or a final ``abandoned`` halt marker, no live witness; a run only found dead can restart), else None. Never raises."""
     try:
         marker = minted_run.read_deferred_abandon(root, run_id)
         if marker is not None:
@@ -63,7 +63,7 @@ def abandonment_view(root: Path, run_id: str) -> Optional[dict]:
         if run_artifacts.read_tracked_outcome(root, run_id).get("state") == "abandoned":
             return {"abandonment": ABANDONED_ACCEPTED}
         halted = halted_run.read_strict(record_dir(root, run_id))
-        if isinstance(halted, dict) and halted.get("halted") == "abandoned":
+        if isinstance(halted, dict) and halted_run.abandon_is_final(halted.get("halted"), halted.get("reason")):
             return {"abandonment": ABANDONED_ACCEPTED}
     except Exception:  # noqa: BLE001 - an unreadable record is no abandonment
         return None

@@ -127,6 +127,19 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
         "refire": {"resume_run_id": run_id},
         "needs_pm": True,
     }
+    cited = None
+    try:
+        from coordinator_core.session import scratch_citations
+
+        cited = scratch_citations.advisory(
+            f"{PM_FLAGS_DIR}/{path.name}",
+            json.dumps(record, indent=2, ensure_ascii=False),
+            main_worktree_root(Path(root)),
+        )
+    except Exception:  # noqa: BLE001 -- an advisory never costs the flag
+        pass
+    if cited:
+        record["scratch_citations"] = cited
     atomic_write_bytes(path, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
     try:
         from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
@@ -135,7 +148,7 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
             main_worktree_root(Path(root)),
             f"PM flag: run {run_id} row {row} is pending external oracle (owner {entry.get('owner')}); "
             f"requester citation: {entry.get('requester_citation')}. Refire with resume_run_id: {run_id}. "
-            f"Record: {path}",
+            f"Record: {path}" + (f"\n{cited}" if cited else ""),
         )
     except Exception:  # noqa: BLE001 -- the flag file is the record; the notice is best-effort
         pass
@@ -204,6 +217,10 @@ def spool_refire(
         root = Path(main_worktree_root(Path(root))).resolve()
         if recovery_event is None or not safe_id(run_id) or not is_engine_served_root(root):
             return False
+        from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+        if auto_resume_gate.held(root, run_id) or auto_resume_gate.barred(root, run_id, recovery_event.get("clearing_witness")):
+            return False
         if critique_delivered(root, run_id):
             return False
         from coordinator_core.ops.workflow_fire.issued_deadline import issued_run_binding
@@ -225,13 +242,18 @@ def owner_withdrew(root: Path, sizing_rel: str) -> bool:
     """Whether the run's owner withdrew a minted refire of this sizing (`withdrawn_by` "owner"): every recovery
     mints a new run id and spool id, so the withdrawal of one would not stop the next (Mac ca4756: 07655b, 7f80d6,
     859c92, one an hour). Only entries in `.withdrawn` state are read, never the whole spool."""
+    return any(args.get("sizing") == sizing_rel for _header, args in _owner_withdrawn(root))
+
+
+def _owner_withdrawn(root: Path) -> Iterable[tuple]:
+    """`(header, args)` of each spool entry its owner withdrew."""
     from coordinator_core.ask_spool import record as spool
 
     base = spool.spool_dir(str(root))
     try:
         names = [e.name for e in os.scandir(base) if e.name.endswith(spool.WITHDRAWN_SUFFIX)]
     except OSError:
-        return False
+        return
     for name in names:
         try:
             header, payload = spool.read_entry(os.path.join(base, name))
@@ -240,13 +262,65 @@ def owner_withdrew(root: Path, sizing_rel: str) -> bool:
             args = (json.loads(payload or b"{}").get("tool_input") or {}).get("args") or {}
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(args, dict) and args.get("sizing") == sizing_rel:
-            return True
-    return False
+        if isinstance(args, dict):
+            yield header, args
 
 
-def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> Optional[str]:
-    """Verify a recovery receipt and return its caller-independent key."""
+def spool_research_rerun(
+    root: Path, run_id: str, origin: str, *, reason: str, recovery_event: dict,
+) -> bool:
+    """Publish one held entry that re-runs halted research run ``run_id``, which has no sizing. Never raises.
+
+    True only when a new entry was written; a `SpoolRefusal` names a lasting reason none was."""
+    try:
+        root = Path(main_worktree_root(Path(root))).resolve()
+        if not (safe_id(run_id) and safe_id(origin)) or recovery_event.get("research_origin") != origin:
+            return False
+        if not is_engine_served_root(root) or not repo_root_is_checkout(root):
+            return False
+        from coordinator_core.ops.dispatch_emit import auto_resume_gate, pipeline_run, research_resume
+
+        if auto_resume_gate.held(root, run_id, origin):
+            return False
+        if auto_resume_gate.barred(root, run_id, recovery_event.get("clearing_witness")):
+            return False
+        if critique_delivered(root, run_id):
+            return SpoolRefusal("its critique was already delivered")
+        from coordinator_core.ops.workflow_fire.issued_deadline import issued_run_binding
+
+        if "issued_deadline" in recovery_event or issued_run_binding(root, run_id=run_id) is not None:
+            return SpoolRefusal("the run has an issued deadline")
+        if research_resume.later_rerun(root, origin, run_id):
+            return False
+        if any(
+            args.get("research_rerun") and (header.get("recovery_event") or {}).get("research_origin") == origin
+            for header, args in _owner_withdrawn(root)
+        ):
+            return SpoolRefusal("the owner withdrew an earlier re-run of it")
+        tool_use_id = research_resume.identity(root, run_id, recovery_event)
+        if tool_use_id is None:
+            return False
+        from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+
+        marker = pipeline_run.state_run_dir(root, run_id) / "halted.json"
+        return _write_entry(
+            root, tool_use_id,
+            args={"research_rerun": True, RESUME_RUN_ID_ARG: run_id, "repo": str(root)},
+            extra=_entry_header(marker.relative_to(root).as_posix(), recovery_event),
+            reason=reason,
+        )
+    except Exception:  # noqa: BLE001 -- the halt marker still carries the re-run call
+        _log.warning("research re-run not spooled for %s", run_id, exc_info=True)
+        return False
+
+
+def recovery_identity(
+    root: Path, run_id: str, sizing_rel: str, event: dict, *, consumed: bool = False,
+) -> Optional[str]:
+    """Verify a recovery receipt and return its caller-independent key.
+
+    `consumed`: the caller proved that this recovery's own mint is what moved `run_id`'s marker off `halted`. A witness
+    bound to that halt was verified when the entry was written, so it stands without the `halted` marker."""
     from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halted_run, stage_wait, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -291,7 +365,8 @@ def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> 
         verified = quota.witness if quota and quota.witness == witness else None
     else:
         marker = halted_run.read_strict(record_dir(root, run_id)) or {}
-        verified = _verified_halt_witness(root, run_id, sizing, marker, witness)
+        halt_bound = ref == run_id and kind not in ("external_gate_cleared", "oracle_closed")
+        verified = witness if consumed and halt_bound else _verified_halt_witness(root, run_id, sizing, marker, witness)
     if not verified:
         return None
     if kind == "run_ended":
@@ -375,18 +450,32 @@ def _spool_entry(
     tool_use_id = recovery_identity(root, run_id, sizing_rel, recovery_event)
     if tool_use_id is None:
         return False
-    session = "pending-oracle"
-    extra = {
-        "queued": True,
-        "held_at": time.time(),
-        "typed_blockers": [{"kind": "file_state", "ref": sizing_rel, "expect": "exists"}],
-        "recovery_event": recovery_event,
-    }
+    extra = _entry_header(sizing_rel, recovery_event)
     args = {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": repo}
     scope = sizing_scope(root, sizing_rel)
     if scope:
         args["review_only"] = True
         extra["scope"] = scope
+    return _write_entry(root, tool_use_id, args=args, extra=extra, reason=reason, accept_existing=accept_existing)
+
+
+def _entry_header(blocker_ref: str, recovery_event: dict) -> dict:
+    return {
+        "queued": True,
+        "held_at": time.time(),
+        "typed_blockers": [{"kind": "file_state", "ref": blocker_ref, "expect": "exists"}],
+        "recovery_event": recovery_event,
+    }
+
+
+def _write_entry(
+    root: Path, tool_use_id: str, *, args: dict, extra: dict, reason: str, accept_existing: bool = False,
+) -> bool:
+    """Spool one recovery entry; True when new, ``accept_existing`` when it is already there in any state."""
+    from coordinator_core.ask_spool import record as spool
+
+    repo = str(root)
+    session = "pending-oracle"
     payload = {
         "tool_name": "Workflow",
         "tool_input": {

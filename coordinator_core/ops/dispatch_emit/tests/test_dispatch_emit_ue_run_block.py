@@ -69,6 +69,19 @@ def test_an_explicit_ue_declaration_blocks_the_context_repo(
     assert not (target / "run.mjs").exists()
 
 
+@pytest.mark.parametrize("route", ["ask", "plan"])
+def test_engine_corpus_only_does_not_lift_the_block_off_other_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    monkeypatch.setattr(ue_mandatory_belt, "readiness", lambda *_a, **_k: ["aligner"])
+    target = _repo(tmp_path, "ue-sample-c")
+    (target / "coordinator.local.md").write_text(
+        "---\nproject_type: unreal-engine\ncode_lookup: engine_corpus_only\n---\n", encoding="utf-8")
+    params = {"ask": "Do the work"} if route == "ask" else _params(target, tmp_path)
+    out = dispatch_emit(params, target)
+    assert "blocked for ue-sample-c" in out["error"]
+
+
 @pytest.mark.parametrize("name", ["ue-sample-a", "ue-sample-b", "ue-sample-c"])
 def test_a_non_ue_repo_under_a_formerly_listed_name_is_unaffected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str

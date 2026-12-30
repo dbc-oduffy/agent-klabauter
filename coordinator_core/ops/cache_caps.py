@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from coordinator_core.ops import claude_home_census as census
-from coordinator_core.ops.cruft_sweep import _delete_file, _finish
+from coordinator_core.ops.cruft_sweep import _delete_file, _finish, kept_whole
 from coordinator_core.ops.deletion_journal import DeletionJournal
 
 GENERATES = []
@@ -162,6 +162,7 @@ def _roots_for(cls: CacheClass, claude_home: Path, settings_home: Optional[Path]
     return []
 
 
+@kept_whole
 def apply_caps(claude_home: Optional[Path] = None, settings_home: Optional[Path] = None,
                *, apply: bool = True, now: Optional[float] = None,
                get: Callable[[str], Optional[str]] = _registry_get,

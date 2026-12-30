@@ -39,7 +39,8 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def test_checked_launcher_refuses_the_first_mismatched_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("args", [None, {"runToken": "fixture"}])
+def test_checked_launcher_refuses_the_first_mismatched_read(tmp_path, monkeypatch, args):
     script = tmp_path / "plan.workflow.mjs"
     script.write_bytes(b"changed script\n")
     expected = _sha256("reviewed script\n")
@@ -58,12 +59,13 @@ def test_checked_launcher_refuses_the_first_mismatched_read(tmp_path, monkeypatc
     monkeypatch.setattr(fire, "_resolve_target_repo", lambda *args: str(tmp_path))
     monkeypatch.setattr(fire, "reserve_fire", unexpected_reservation)
     with pytest.warns(UserWarning, match="workflow.fire"), pytest.raises(FiredDriftError) as raised:
-        fire.fire_workflow(str(script), expected=expected)
+        fire.fire_workflow(str(script), expected=expected, args=args)
     assert expected in str(raised.value)
     assert _sha256("changed script\n") in str(raised.value)
 
 
-def test_checked_launcher_refuses_drift_during_command_preparation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("args", [None, {"runToken": "fixture"}])
+def test_checked_launcher_refuses_drift_during_command_preparation(tmp_path, monkeypatch, args):
     script = tmp_path / "plan.workflow.mjs"
     script.write_bytes(b"reviewed script\n")
     expected = _sha256("reviewed script\n")
@@ -81,8 +83,9 @@ def test_checked_launcher_refuses_drift_during_command_preparation(tmp_path, mon
     monkeypatch.setattr(fire, "build_fire_command", replace_during_setup)
     monkeypatch.setattr(fire.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("unexpected spawn"))
     with pytest.warns(UserWarning, match="workflow.fire"), pytest.raises(FiredDriftError):
-        fire.fire_workflow(str(script), expected=expected)
+        fire.fire_workflow(str(script), expected=expected, args=args)
     assert not record_path.exists()
+    assert not list(tmp_path.rglob("*.start-args.json"))
 
 
 def test_checked_launcher_hands_the_child_the_verified_copy(tmp_path, monkeypatch):

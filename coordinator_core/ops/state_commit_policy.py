@@ -39,6 +39,15 @@ STATE_RUN_RETENTION_SECONDS = 14 * 86400
 
 STATE_PREFIX = "state/"
 _BINARY_SNIFF_BYTES = 8000
+#: Where a genuine gzip file is admitted as evidence, under `STATE_BLOB_MAX_BYTES`.
+_GZIP_EVIDENCE_PREFIX = home_rel("run-evidence") + "/"
+_GZIP_MAGIC = b"\x1f\x8b"
+#: The remedy every state-blob refusal prints.
+STATE_BLOB_REMEDY = (
+    "state/ holds small text: evidence that a decision or handoff relies on goes in "
+    f"{_GZIP_EVIDENCE_PREFIX}<topic>/, split (text) or gzip-compressed to .gz (text or binary) under the "
+    "size limit; only throwaway output goes under paths.scratch_root, builds under paths.build_root"
+)
 
 
 def _norm(rel: str) -> str:
@@ -76,7 +85,8 @@ def state_blob_violations(
     `head_size(path)` returns the size of the blob tracked at HEAD, or None when untracked; an oversize
     non-binary blob no larger than its HEAD blob is admitted and its path appended to `grandfathered`.
     Without `head_size` every oversize blob is refused. Spawns nothing; paths are normalised to posix
-    and non-`state/` paths are ignored.
+    and non-`state/` paths are ignored. A `.gz` file under `state/run-evidence/` that starts with the
+    gzip magic and is within `STATE_BLOB_MAX_BYTES` is admitted.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -89,6 +99,14 @@ def state_blob_violations(
         limit = STATE_REFERENCE_BLOB_MAX_BYTES if reference else STATE_BLOB_MAX_BYTES
         data = read_bytes(path)
         if data is None:
+            continue
+        if (
+            path.startswith(_GZIP_EVIDENCE_PREFIX)
+            and path.endswith(".gz")
+            and ".." not in PurePosixPath(path).parts
+            and data.startswith(_GZIP_MAGIC)
+            and len(data) <= STATE_BLOB_MAX_BYTES
+        ):
             continue
         if b"\x00" in data[:_BINARY_SNIFF_BYTES]:
             out.append(f"{path}: binary")

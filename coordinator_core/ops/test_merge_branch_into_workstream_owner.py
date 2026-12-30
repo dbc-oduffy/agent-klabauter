@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import merge_owner
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_dir
 from coordinator_core.ops import merge_branch_into_workstream as mbw
 from coordinator_core.win_portability import no_console_creationflags
@@ -17,7 +18,7 @@ RUN = "ask-test-run"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

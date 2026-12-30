@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -408,7 +409,7 @@ def host_repo(monkeypatch, tmp_path):
     repo = tmp_path / "owned"
     repo.mkdir()
     for args in (("init", "-q", "-b", "main"), ("remote", "add", "origin", "https://github.com/me/thing.git")):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+        git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (repo / "untracked.txt").write_text("u", encoding="utf-8")
     return repo
@@ -437,6 +438,11 @@ def test_host_shapes_deny_a_subagent_clean_and_allow_dry_run_and_em(host_repo, h
     for command in _HOST_CLEAN:
         assert _host_denies(host, command, host_repo, subagent=True), (host, command)
     assert _host_denies(host, "git reset --hard", host_repo, subagent=True)
-    assert not _host_denies(host, "git reset --hard", host_repo, subagent=False)
+    # The EM keeps the dry run; the whole-tree revert deny covers every caller.
+    assert not _host_denies(host, "git clean -n", host_repo, subagent=False)
+    assert _host_denies(host, "git reset --hard HEAD", host_repo, subagent=True)
+    assert not _host_denies(host, "git reset --hard HEAD", host_repo, subagent=False)
+    # The whole-tree form is denied to every caller by destructive-git-revert, the EM included.
+    assert _host_denies(host, "git reset --hard", host_repo, subagent=False)
     assert not _host_denies(host, "git clean -n", host_repo, subagent=True)
     assert not _host_denies(host, "git clean --dry-run", host_repo, subagent=True)

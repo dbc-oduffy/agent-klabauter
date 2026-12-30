@@ -28,6 +28,8 @@ def _ctx(**extra):
         **extra,
     )
     ctx._retired_workers_alive = lambda: server._ServerContext._retired_workers_alive(ctx)
+    ctx._stalled_rows = lambda: []
+    ctx._hung_past_own_deadline = lambda hung: server._ServerContext._hung_past_own_deadline(ctx, hung)
     return ctx
 
 
@@ -58,7 +60,7 @@ def test_stalled_pool_at_retired_cap_refuses_instead_of_recycling():
         _recycle_stalled_pool=lambda *a: recycled.append(a),
     )
     ctx.__dict__["_retired_procs"] = [_Proc(True) for _ in range(server._MAX_RETIRED_WORKERS)]
-    out = server._ServerContext._pool_dispatch_untimed(ctx, {"jsonrpc": "2.0", "id": 7, "method": "ops.x"})
+    out = server._ServerContext._pool_dispatch_untimed(ctx, {"jsonrpc": "2.0", "id": 7, "method": "records.query"})
     assert recycled == []
     assert out["id"] == 7
     assert out["error"]["data"]["diagnosis"]["phase"] == "saturated"
@@ -82,7 +84,7 @@ def _classified_ctx(hung, io_wait, recycled):
 
 
 def _dispatch(ctx):
-    return server._ServerContext._pool_dispatch_untimed(ctx, {"jsonrpc": "2.0", "id": 3, "method": "ops.x"})
+    return server._ServerContext._pool_dispatch_untimed(ctx, {"jsonrpc": "2.0", "id": 3, "method": "records.query"})
 
 
 def test_io_wait_holders_never_recycle_but_still_refuse_naming_each_class():

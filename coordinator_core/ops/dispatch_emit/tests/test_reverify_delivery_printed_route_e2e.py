@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_stamp as m
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import cli
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.win_portability import no_console_creationflags
@@ -41,7 +42,7 @@ new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', 
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 

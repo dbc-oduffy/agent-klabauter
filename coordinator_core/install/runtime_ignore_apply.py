@@ -95,7 +95,7 @@ def _held_paths(root: Path, tracked: tuple[str, ...]) -> tuple[str, ...]:
     by_run: dict[str, list[str]] = {}
     for path in tracked:
         if path.startswith(f"{_WARP}/"):
-            parts = path[len(_WARP) + 1 :].split("/")
+            parts = path[len(_WARP) + 1 :].replace("\\", "/").split("/")
             if len(parts) >= 3 and parts[1] in _HELD_DIRS:
                 by_run.setdefault(parts[0], []).append(path)
     if not by_run:
@@ -183,7 +183,7 @@ def state_warp_scratch_tracked(root: Path) -> tuple[str, ...]:
         for p in sorted(read_index_paths(root))
         if p.startswith(f"{_WARP}/")
         and p.count("/") >= 3
-        and not (p.count("/") == 3 and p.rsplit("/", 1)[1] in UNTRACK_EXEMPT_RUN_FILES)
+        and not (p.count("/") == 3 and p.replace("\\", "/").rsplit("/", 1)[1] in UNTRACK_EXEMPT_RUN_FILES)
         and _covered(rules, p)
     )
 

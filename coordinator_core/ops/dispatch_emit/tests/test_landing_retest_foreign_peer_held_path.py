@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, landing_retest, landing_targeted_tests, retest_targeted, run_write_set
+from coordinator_core.ops.dispatch_emit import co_tenant_owner, landing_retest, landing_targeted_tests, retest_head_baseline, retest_targeted, run_write_set
 
 RUN_ID = "run-peer-held"
 INV = "test_a.py::t0"
@@ -44,6 +44,8 @@ def _retest(tmp_path: Path, monkeypatch, *, names: list[str], held_files: frozen
         lambda _root, ordered, *a: ([p for p in ordered if p not in held_paths], {p: ["peer-session"] for p in ordered if p in held_paths}),
     )
     monkeypatch.setattr(retest_targeted, "_parked_waiter_paths", lambda *a: set())
+    # A clean HEAD record showing every node green: without one an unowned red is unmeasured, not caused.
+    monkeypatch.setattr(retest_head_baseline, "head_red_ids", lambda *a: (set(), "a" * 40, True))
     detail = "AssertionError: undispositioned writes: " + ", ".join(names)
 
     def _run(argv, cwd, *, log=None, timeout=None, append=False):

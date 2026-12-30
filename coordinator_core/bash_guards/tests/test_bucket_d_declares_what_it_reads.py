@@ -1,9 +1,9 @@
 """Reachability tests for Bucket D (C9, state/dispatch-briefs/2026-08-26-the-
-destructive-core-learns-the-shell-it-guards/C9.md): the two `guard_chain`
-entries that were already dialect-capable in code but never declared it --
-`head-tail-plumbing-rewrite` and `block-dev-repo-sentinel-removal-advisory`
-(state/audits/2026-08-26-guard-detection-language-dependence-recensus.md
-Finding 4).
+destructive-core-learns-the-shell-it-guards/C9.md). We check the two live
+registrations for the head/tail rewrite and direct dev-repo removal.
+The indirect advisory from Finding 4 in
+state/audits/2026-08-26-guard-detection-language-dependence-recensus.md
+retired under R6.
 
 negative_spec: this module does not test detection CORRECTNESS of either
 PowerShell leg beyond what its own unit-test module already covers
@@ -98,7 +98,7 @@ def test_head_tail_plumbing_rewrite_bash_payload_never_reaches_the_powershell_le
     assert not calls
 
 
-def test_block_dev_repo_sentinel_removal_advisory_powershell_reached_via_dispatch():
+def test_block_dev_repo_sentinel_removal_powershell_reached_via_dispatch():
     raw = json.dumps(
         {
             "tool_name": "PowerShell",
@@ -111,7 +111,7 @@ def test_block_dev_repo_sentinel_removal_advisory_powershell_reached_via_dispatc
     out = dispatch.evaluate_payload_json(raw)
 
     assert out is not None, (
-        "block-dev-repo-sentinel-removal-advisory never fired for a "
+        "block-dev-repo-sentinel-removal never fired for a "
         "PowerShell Remove-Item of the sentinel basename -- either the "
         "dispatcher's matchers gate skipped the entry, or the internal "
         "dialect_from_tool_name derivation never reached a recognized "
@@ -122,8 +122,8 @@ def test_block_dev_repo_sentinel_removal_advisory_powershell_reached_via_dispatc
     assert "dev-repo guard" in json.dumps(out)
 
 
-def test_block_dev_repo_sentinel_removal_advisory_matchers_widened_to_command_tool_names():
-    """Registration-level pin: `block-dev-repo-sentinel-removal-advisory`'s
+def test_block_dev_repo_sentinel_removal_matchers_widened_to_command_tool_names():
+    """Registration-level pin: `block-dev-repo-sentinel-removal`'s
     `GuardEntry.matchers` must be (at least) `COMMAND_TOOL_NAMES`, the same
     universe the entry's own registered leg reads -- a regression narrowing
     this back to `("Bash",)` would silently disable the reachability proven
@@ -133,8 +133,8 @@ def test_block_dev_repo_sentinel_removal_advisory_matchers_widened_to_command_to
     )
     entries = {entry.name: entry for entry in chain}
 
-    assert "block-dev-repo-sentinel-removal-advisory" in entries
-    entry = entries["block-dev-repo-sentinel-removal-advisory"]
+    assert "block-dev-repo-sentinel-removal" in entries
+    entry = entries["block-dev-repo-sentinel-removal"]
     assert "PowerShell" in entry.matchers
     assert "Bash" in entry.matchers
 

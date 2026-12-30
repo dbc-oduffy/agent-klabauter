@@ -171,7 +171,8 @@ def test_absolute_path_inside_run_dir_is_allowed(tmp_path):
     assert review.audit_confinement(ev, run_dir)["breached"] is False
 
 
-def test_env_allowlist_drops_api_key():
+def test_env_allowlist_drops_api_key(monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", "/c")  # caller-owned: the child takes the caller's value
     src = {"PATH": "/p", "HOME": "/h", "OPENAI_API_KEY": "sk", "CODEX_HOME": "/c", "LANG": "C",
            "SYSTEMROOT": "S", "SECRET": "x"}
     assert {k:v for k,v in review._build_env(src, windows=False).items() if not k.startswith("COORDINATOR_")} == {"PATH": "/p", "HOME": "/h", "CODEX_HOME": "/c", "LANG": "C"}

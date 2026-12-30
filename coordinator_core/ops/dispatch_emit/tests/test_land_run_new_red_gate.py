@@ -8,7 +8,8 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops import test_leg_run
-from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import halted  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
+from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_foreign_dirt_in_reach_e2e import LANE_TEST, _VERDICT
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_remaining_leg_footprint_fence import _terminal_with
@@ -39,7 +40,7 @@ def _commit_at_head(root, body: str) -> None:
 
 def _land(root, body: str) -> dict:
     resume, token = _stage(root)
-    _write(root, LANE_TEST, body)
+    journaled_write(root, RUN2, LANE_TEST, body)
     return _terminal_with(root, token, resume, _VERDICT)
 
 

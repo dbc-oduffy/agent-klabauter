@@ -802,6 +802,15 @@ def _resolve_handler(op_name: str) -> Any:
     return handler
 
 
+def op_available(op_name: str) -> bool:
+    """True when `op_name` is registered and not suspended, so `reentrant_dispatch` would reach a handler."""
+    try:
+        _resolve_handler(op_name)
+    except Exception:  # noqa: BLE001 -- unregistered, suspended or unimportable all read as not served
+        return False
+    return True
+
+
 def _drive_awaitable_sync(awaitable: Any) -> Any:
     """Run `awaitable` to completion from synchronous code, loop running or not.
 

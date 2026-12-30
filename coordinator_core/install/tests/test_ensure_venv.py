@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.install import _shared
 from coordinator_core.install import ensure_venv as ev
 from coordinator_core.install import junction
 from coordinator_core.install.write_surface import ShapedClause, StaticClause, validate
@@ -163,24 +164,31 @@ def test_venv_healthy_false_when_whoami_and_pydantic_ok_but_psutil_missing(tmp_p
 # Contract: returns an ARGV LIST, not a Path. The Path form handed subprocess an
 # extension-less shebang script, which is unexecutable on Windows (WinError 193)
 # and broke the documented install. Resolution order is now _shared's:
-#   1. templates/bin/_machine_local.py via sys.executable  (no shebang exec)
+#   1. the engine's _machine_local.py via sys.executable  (no shebang exec)
 #   2. bin/machine-local shim
 #   3. machine-local on PATH
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_ml_cli_prefers_python_impl(tmp_path, monkeypatch):
-    """Convention B wins over the shim — this is the Windows-safe path."""
+@pytest.fixture
+def no_engine_reader(tmp_path, monkeypatch):
+    """Drop rung 1 so the fallback rungs are reachable."""
+    monkeypatch.setattr(_shared, "ENGINE_MACHINE_LOCAL_PY", tmp_path / "absent.py")
+
+
+def test_resolve_ml_cli_prefers_engine_impl(tmp_path, monkeypatch):
+    """The engine's reader wins over the plugin's reader and shim."""
     plugin_root = tmp_path / "plugin"
     py_impl = plugin_root / "templates" / "bin" / "_machine_local.py"
     py_impl.parent.mkdir(parents=True)
     py_impl.write_text("# impl")
     _make_exe(plugin_root / "bin" / "machine-local")
     monkeypatch.setattr(ev.shutil, "which", lambda name: "/should/not/be/used")
-    assert ev._resolve_ml_cli(plugin_root) == [sys.executable, str(py_impl)]
+    assert ev._resolve_ml_cli(plugin_root) == [sys.executable, str(_shared.ENGINE_MACHINE_LOCAL_PY)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX: the bare shim is directly executable")
+@pytest.mark.usefixtures("no_engine_reader")
 def test_resolve_ml_cli_bin_relative_first(tmp_path, monkeypatch):
     plugin_root = tmp_path / "plugin"
     ml = plugin_root / "bin" / "machine-local"
@@ -190,6 +198,7 @@ def test_resolve_ml_cli_bin_relative_first(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows shim-rung shape")
+@pytest.mark.usefixtures("no_engine_reader")
 def test_resolve_ml_cli_windows_prefers_cmd_never_bare_shim(tmp_path, monkeypatch):
     """On Windows the bare extension-less shim must never be returned.
 
@@ -210,6 +219,7 @@ def test_resolve_ml_cli_windows_prefers_cmd_never_bare_shim(tmp_path, monkeypatc
     assert ev._resolve_ml_cli(plugin_root) == [str(ml_cmd)]
 
 
+@pytest.mark.usefixtures("no_engine_reader")
 def test_resolve_ml_cli_falls_back_to_path(tmp_path, monkeypatch):
     plugin_root = tmp_path / "plugin"
     plugin_root.mkdir()
@@ -217,6 +227,7 @@ def test_resolve_ml_cli_falls_back_to_path(tmp_path, monkeypatch):
     assert ev._resolve_ml_cli(plugin_root) == ["/usr/local/bin/machine-local"]
 
 
+@pytest.mark.usefixtures("no_engine_reader")
 def test_resolve_ml_cli_none_when_absent(tmp_path, monkeypatch):
     plugin_root = tmp_path / "plugin"
     plugin_root.mkdir()

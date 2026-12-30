@@ -28,7 +28,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -284,8 +283,10 @@ def run_scenario(source_root: Path, scenario: str, *, successor_delay_secs: Opti
             os.environ.pop("COORDINATOR_WARM_RUNTIME_BASE", None)
         else:
             os.environ["COORDINATOR_WARM_RUNTIME_BASE"] = saved_base
-        shutil.rmtree(runtime_base, ignore_errors=True)
-        ic.rmtree_or_raise(tmp_parent, label="warm-handover-converge-bench", reaped=reaped)
+        try:
+            ic.rmtree_or_raise(runtime_base, label="warm-handover-converge-bench runtime", reaped=reaped)
+        finally:
+            ic.rmtree_or_raise(tmp_parent, label="warm-handover-converge-bench", reaped=reaped)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -308,4 +309,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

@@ -4,6 +4,7 @@ import json
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.git import git_objects
 from coordinator_core.ops.dispatch_emit import grind_commit_contract as gcc
 from pathlib import Path
@@ -88,7 +89,7 @@ def test_writer_reader_round_trip_excludes_peer_hunk(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import grind_landing_select
 
     def git(*a) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
+        git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")

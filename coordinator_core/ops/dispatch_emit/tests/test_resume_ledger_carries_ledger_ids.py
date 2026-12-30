@@ -10,7 +10,7 @@ OUT_OF_SCOPE = "workflow.revise:ask-20990101T000000-aaaaaa:out_of_scope"
 
 
 def _row(rid: str, status: str, ref: str | None = None) -> dict:
-    row = {"id": rid, "source_text": rid, "anchor": "ask", "surface": "internal", "status": status}
+    row = {"id": rid, "source_text": rid, "anchor": "review:1", "surface": "internal", "status": status}
     if ref:
         row["ruling"] = {"source": "pm", "quote": "q", "ref": ref}
     return row

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 # ---------------------------------------------------------------------------
@@ -47,15 +50,22 @@ _INHERIT_POLL_SECONDS = 2.0
 _INHERIT_POLL_INTERVAL = 0.05
 
 
-def _branch_ref_exists(name: str) -> bool:
-    from coordinator_core.win_portability import no_console_creationflags
+def _sha_of(ref: str) -> str:
+    """The commit that HEAD or a full ref name of this folder's repository names, "" where it names none.
 
-    proc = subprocess.run(
-        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
-        capture_output=True,
-        **no_console_creationflags(),
-    )
-    return proc.returncode == 0
+    Read from the git folder. git is asked only about what that cannot tell: a reftable store, a branch that is
+    itself a symbolic ref."""
+    from coordinator_core.git.git_objects import read_ref_loose_or_packed
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.git.repo_root import git_common_dir, show_toplevel
+
+    here = os.getcwd()
+    top, common = show_toplevel(here), git_common_dir(here)
+    if top and common and not os.path.isdir(os.path.join(common, "reftable")):
+        sha = head_sha(top, fresh=True) if ref == "HEAD" else read_ref_loose_or_packed(Path(common), ref)
+        if not sha or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+            return sha or ""
+    return _git_capture(["git", "rev-parse", "--verify", "--quiet", ref])
 
 
 def _branch_mutation_verdict():
@@ -81,10 +91,6 @@ def _git_capture(argv: list[str]) -> str:
 
 def _current_branch_now() -> str:
     return _git_capture(["git", "branch", "--show-current"])
-
-
-def _head_sha(rev: str = "HEAD") -> str:
-    return _git_capture(["git", "rev-parse", rev])
 
 
 def _is_ancestor_of_head(rev: str) -> bool:
@@ -338,7 +344,8 @@ def _cut_or_adopt(*, target: str, is_boot: bool, env, err) -> EnsureResult:
 
     new_branch = target
 
-    if _branch_ref_exists(new_branch):
+    branch_sha = _sha_of(f"refs/heads/{new_branch}")
+    if branch_sha:
         if is_boot:
             # Every-boot invariant: the tree returns to main routinely
             # (/merging-to-main ends there), so re-entering the -N suffix loop
@@ -346,8 +353,7 @@ def _cut_or_adopt(*, target: str, is_boot: bool, env, err) -> EnsureResult:
             # raise SuffixCollisionError INSIDE a SessionStart hook on the
             # 10th. The cut mutex does not help -- it serialises CONCURRENT
             # boots, not sequential ones hours apart.
-            head_sha = _head_sha()
-            if head_sha and head_sha == _head_sha(new_branch):
+            if branch_sha == _sha_of("HEAD"):
                 run_forwarding(
                     ["git", "checkout", new_branch],
                     env=_checkout_env(env),
@@ -381,7 +387,7 @@ def _cut_or_adopt(*, target: str, is_boot: bool, env, err) -> EnsureResult:
             return EnsureResult(result="REFUSED-LIVE-PEERS", new_branch="")
 
         n = 2
-        while _branch_ref_exists(f"{new_branch}-{n}"):
+        while _sha_of(f"refs/heads/{new_branch}-{n}"):
             n += 1
             if n > 9:
                 raise SuffixCollisionError(

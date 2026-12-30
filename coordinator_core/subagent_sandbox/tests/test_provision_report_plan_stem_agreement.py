@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox.provision_report import (
     _PLAN_DERIVABLE_LENS,
     _declared_plan_disagrees_with_stem,
@@ -46,16 +47,16 @@ def git_repo(tmp_path: Path) -> Path:
     """A real, empty git repo rooted at tmp_path (so resolve_git_root behaves
     exactly as it does against a production checkout) -- same convention as
     test_provision_report.py's own fixture."""
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=tmp_path,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=tmp_path,
         check=True,

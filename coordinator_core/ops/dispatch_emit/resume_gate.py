@@ -30,6 +30,7 @@ REFUSE_CLOSED = "resume-closed"
 REFUSE_FOREIGN_DRIVER = "resume-foreign-driver"
 REFUSE_BATON_UNRESOLVED = "resume-baton-unresolved"
 REFUSE_RUN_TOKEN_IN_FLIGHT = "run-token-in-flight"
+REFUSE_RUN_TOKEN_UNREADABLE = "run-token-unreadable"
 BATON_CHAIN_MAX = 8
 BOOT_MARGIN_S = 120
 _PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
@@ -63,6 +64,12 @@ def run_in_flight_refusal(exc: BaseException) -> ResumeRefused:
         "is not started and nothing is minted. Wait for its completion notification.",
         holder_session=holder if isinstance(holder, str) else None,
     )
+
+
+def token_unreadable_refusal(exc: BaseException) -> ResumeRefused:
+    """The typed `run-token-unreadable` refusal for a `run_token.TokenUnreadable`: a live launcher may hold the run, so
+    nothing starts on it, not even without a token."""
+    return ResumeRefused(REFUSE_RUN_TOKEN_UNREADABLE, str(exc))
 
 
 def takeover_reason(args: object) -> Optional[str]:
@@ -554,5 +561,7 @@ def gate_resume(
             run_token.escrow(Path(root), run_id, token)
     except run_token.RunInFlight as exc:
         raise run_in_flight_refusal(exc) from exc
+    except run_token.TokenUnreadable as exc:
+        raise token_unreadable_refusal(exc) from exc
     except (OSError, ValueError):
         pass

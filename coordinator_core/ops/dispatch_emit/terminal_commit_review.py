@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit.plan_row_coding import (
 )
 from coordinator_core.ops.dispatch_emit.register_gate import (
     RESOLUTION_RUN_ID as _RESOLUTION_RUN_ID,
+    earliest_run_start as _earliest_run_start,
     run_started_at as _run_started_at,
 )
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import Snapshot as _Snapshot
@@ -217,7 +218,8 @@ def _reverify_finished_at(
 ) -> Optional[float]:
     """Epoch the re-verify step finished: the newest mtime of the files its record names
     (``sidecar_path``, ``record``), else the run's ``halt-reverify-tests.json`` / ``reverify-tests.json``
-    in its record dir when ``wake_digest`` omitted ``sidecar_path``; None when none resolve."""
+    in its record dir or ``scratch/warp/<run>`` (where the leg is told to write) when ``wake_digest``
+    omitted ``sidecar_path``; None when none resolve."""
     block = inline_review.get("reverify") if isinstance(inline_review, dict) else None
     if not isinstance(block, dict):
         return None
@@ -230,18 +232,19 @@ def _reverify_finished_at(
             except OSError:
                 continue
     if not stamps:
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 
         for rid in dict.fromkeys(r for r in (run_id, _prep_manifest_run_id(inline_review)) if isinstance(r, str) and r):
             try:
-                rdir = record_dir(worktree_root, rid)
+                rdirs = dict.fromkeys((record_dir(worktree_root, rid), worktree_root / RUN_DIR_ROOT / rid))
             except ValueError:
                 continue
-            for name in ("halt-reverify-tests.json", "reverify-tests.json"):
-                try:
-                    stamps.append((rdir / name).stat().st_mtime)
-                except OSError:
-                    continue
+            for rdir in rdirs:
+                for name in ("halt-reverify-tests.json", "reverify-tests.json"):
+                    try:
+                        stamps.append((rdir / name).stat().st_mtime)
+                    except OSError:
+                        continue
     return max(stamps) if stamps else None
 
 
@@ -292,6 +295,19 @@ def _review_write_events(
     for agent_id, paths in by_agent.items():
         out.update(_agent_newest_hashed_writes(hub, agent_id, paths))
     return out
+
+
+def _sink_idle_since(sink: Path, since: float) -> bool:
+    """Whether the live sink was last appended before `since`, so no member of its family holds a later
+    event: rotated generations are older still. An absent or unreadable live sink is not idle."""
+    try:
+        return sink.stat().st_mtime < since - _SINK_CLOCK_SLACK_S
+    except OSError:
+        return False
+
+
+#: Filesystem mtimes may round below the event's own clock.
+_SINK_CLOCK_SLACK_S = 2.0
 
 
 def _agent_newest_hashed_writes(hub: str, agent_id: str, paths: set) -> dict:
@@ -375,7 +391,10 @@ def _run_agent_write_events(
                 if bound not in agent_ids:
                     agent_ids.append(bound)
         for agent_id in agent_ids:
-            owner, conclusive = touch_record.agent_owner_sid(str(Path(hub) / ".agents" / agent_id))
+            agent_dir = Path(hub) / ".agents" / agent_id
+            if _sink_idle_since(touch_record.sink_path(agent_dir), since):
+                continue
+            owner, conclusive = touch_record.agent_owner_sid(str(agent_dir))
             if not conclusive or owner != session_id:
                 continue
             for p, v in _agent_newest_hashed_writes(hub, agent_id, wanted).items():
@@ -892,11 +911,13 @@ def run_agent_pin_events(
     never sees). Lazy: the sinks are opened only when a pin already mismatches."""
 
     def read(paths: Sequence[str]) -> dict:
+        from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
         read_run, read_session = _resumed_review_source(worktree_root, inline_review, run_id, session_id)
         return _run_agent_write_events(
             worktree_root,
             read_session,
-            _review_since(worktree_root, read_run, inline_review),
+            _tc._review_since(worktree_root, read_run, inline_review),
             list(paths),
             run_id=read_run,
         )
@@ -930,6 +951,23 @@ def _less_run_agent_edits(
         if p not in events or events[p][1] > finished
         or touch_record.compute_content_hash(worktree_root / p) != events[p][0]
     ]
+
+
+def reverified_agent_events(
+    worktree_root: Path, session_id: Optional[str], run_id: Optional[str], inline_review: object,
+    paths: Sequence[str],
+) -> dict:
+    """``{path: (sha256, epoch)}`` of the run's dispatched agents' newest writes to ``paths`` that a
+    clean re-verify judged (written no later than it finished): the ``run_agent_events`` a commit's
+    expectation may move to. Empty when the re-verify is not clean or its finish is unknown."""
+    if not _reverify_clean(inline_review):
+        return {}
+    read_run = _resumed_review_source(worktree_root, inline_review, run_id, session_id)[0]
+    finished = _reverify_finished_at(worktree_root, inline_review, run_id=read_run)
+    if finished is None:
+        return {}
+    events = run_agent_pin_events(worktree_root, session_id, run_id, inline_review)(paths)
+    return {p: e for p, e in events.items() if e[1] <= finished}
 
 
 def _less_applied_fix_edits(worktree_root: Path, inline_review: object, stale: list) -> list:
@@ -1193,16 +1231,16 @@ def _epoch_of(stamp: object) -> Optional[float]:
 
 
 def _withhold_reasons(worktree_root: Path, artifacts, record_dir_rel: Optional[str]) -> dict:
-    """``{path: reason}`` the EM withheld via ``workflow.revise withhold_paths``, read from this
-    run's record dir and the superseded predecessor dirs ``artifacts`` already carries (a
-    predecessor's entries are read first, so this run's own win). Empty with no bound sizing:
-    ``superseded_runs`` then yields no predecessor, so only the run's own dir is read."""
+    """``{path: reason}`` the EM withheld via ``workflow.revise withhold_paths``, over the run's
+    lineage (``run_withhold.lineage_dirs``) and the same-sizing runs it supersedes
+    (``artifacts.record_dirs``); the run's own entries win. The run id is the last segment
+    of ``record_dir_rel``, else ``artifacts.run_id`` (a plan-launched run has no record dir of its own)."""
     from coordinator_core.ops.dispatch_emit import run_withhold
 
-    dirs = list(artifacts.record_dirs) if artifacts is not None else []
-    if record_dir_rel and record_dir_rel not in dirs:
-        dirs.insert(0, record_dir_rel)
-    return run_withhold.read(worktree_root / d for d in reversed(dirs))
+    run_id = Path(record_dir_rel).name if record_dir_rel else getattr(artifacts, "run_id", None)
+    superseded = [worktree_root / d for d in reversed(getattr(artifacts, "record_dirs", None) or ())]
+    lineage = run_withhold.lineage_dirs(worktree_root, run_id) if run_id else []
+    return run_withhold.read([*(d for d in superseded if d not in lineage), *lineage])
 
 
 _RESOLUTION_SHA = re.compile(r"^[0-9a-f]{7,64}$")
@@ -1348,12 +1386,13 @@ def _mint_review_stamp(
 def _review_since(
     worktree_root: Path, run_id: Optional[str], inline_review: object
 ) -> Optional[float]:
-    """Epoch seconds the run began: its ``submission.json`` ``submitted_at``, else the committer
-    time of its base commit (the review prep's ``run_base_sha``, else the recorded run base), read
-    in-process. ``None`` when neither resolves."""
+    """Epoch seconds the run first began: its ``submission.json`` ``submitted_at`` lowered to the run
+    record's first stamp (``earliest_run_start``), else the committer time of its base commit (the
+    review prep's ``run_base_sha``, else the recorded run base), read in-process. ``None`` when
+    neither resolves."""
     started = _run_started_at(worktree_root, run_id)
     if started is not None:
-        return started
+        return _earliest_run_start(worktree_root, run_id, started)
     prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     base = prep.get("run_base_sha") if isinstance(prep, dict) else None
     if not (isinstance(base, str) and _RESOLUTION_SHA.match(base)) and run_id and _RESOLUTION_RUN_ID.match(run_id):

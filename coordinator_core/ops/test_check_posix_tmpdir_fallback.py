@@ -15,6 +15,7 @@ from coordinator_core.ops.check_posix_tmpdir_fallback import (  # noqa: E402
     scan,
     scan_source,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root)] + list(args),
         capture_output=True,
         text=True,

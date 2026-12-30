@@ -112,8 +112,8 @@ def test_newer_pm_turn_clears_a_target_mismatch(tmp_path):
         "waiting on the PM",
         "awaiting human input",
         "the PM should weigh in",
-        "the threshold is TBD",
-        "an open question remains",
+        "the threshold is TBD for the PM",
+        "an open question remains for the user",
     ],
 )
 def test_paraphrased_deferral_is_seen(tmp_path, phrase):

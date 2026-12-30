@@ -23,7 +23,7 @@ def _run_with(monkeypatch, verdicts, declared):
         return dict(verdicts[len(seen) - 1])
 
     monkeypatch.setattr(tlr, "_run_retrying", fake)
-    monkeypatch.setattr(tlr, "_declared_test_targets", lambda _root, _run: list(declared))
+    monkeypatch.setattr(tlr, "_leg_declared_targets", lambda _cwd, _run: list(declared))
     return seen
 
 

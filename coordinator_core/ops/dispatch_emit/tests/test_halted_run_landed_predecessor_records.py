@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run_landed as hrl
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -26,7 +27,7 @@ def _no_launch(monkeypatch):
 def _fixture(tmp_path: Path, extra: list):
     """A run withholding two product paths (landed by the returned sha), predecessor halt records, and *extra*."""
     def git(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+        return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                               check=True, capture_output=True, text=True, **no_console_creationflags()).stdout.strip()
 
     product = ["prod0.py", "prod1.py"]
@@ -81,7 +82,7 @@ def test_own_run_record_path_still_refuses(tmp_path):
 
 
 def _git(tmp_path: Path, *a):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+    return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                           check=True, capture_output=True, text=True, **no_console_creationflags()).stdout.strip()
 
 

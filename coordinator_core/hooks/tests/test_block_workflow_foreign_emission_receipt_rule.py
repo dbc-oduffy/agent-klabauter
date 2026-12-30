@@ -262,6 +262,26 @@ def test_pinned_script_with_a_stale_receipt_keeps_the_sha_check(tmp_path):
     assert "changed after emission" in hso["permissionDecisionReason"]
 
 
+def test_receipt_check_uses_the_chain_snapshot_after_path_replacement(tmp_path):
+    import json
+
+    from coordinator_core.hooks.allow_emitted_workflow_fire import (
+        RECEIPT_SCRIPT_SNAPSHOT_KEY, ReceiptScriptSnapshot, _handler as allow,
+    )
+
+    script = _write_script(tmp_path / "ask.mjs")
+    snapshot = ReceiptScriptSnapshot(script, script.read_bytes())
+    script.with_name(script.name + ".emitted.json").write_text(
+        json.dumps({"sha256": snapshot.sha256, "session_id": "s1"}), encoding="utf-8"
+    )
+    payload = {"tool_name": "Workflow", "session_id": "s1", "tool_input": {"scriptPath": str(script)}}
+    script.write_text("replaced", encoding="utf-8")
+    assert bwfe._handler(payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    bound = {**payload, RECEIPT_SCRIPT_SNAPSHOT_KEY: snapshot}
+    assert bwfe._handler(bound) == {}
+    assert allow(bound)["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
 def _assert_names_both_doors(result) -> None:
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny"

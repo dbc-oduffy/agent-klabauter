@@ -22,6 +22,10 @@ _RUNNER_CAP = 524288
 _XS_SITES = 6
 #: the same script composed without an in-run commit tail (a native fire): it carries no halt-commit site.
 _XS_SITES_NO_COMMIT_TAIL = _XS_SITES - 1
+#: a native fire with writes keeps verify-tests and commit as agents on top of the headless sites.
+_XS_SITES_NATIVE = _XS_SITES + 2
+#: sites the agent estimate leaves out: only a halt or a refire dispatches the ledger replan and the halt commit.
+_XS_OFF_PATH = 2
 #: legs whose only route is the headless runner's engineOp; a native XS script refuses none of them.
 _ENGINE_OP_GATED_LEGS = {"size", "size-retry", "size-reword", "footprint", "verify-tests", "commit", "halt-commit"}
 _DISPATCHED_TYPE_RE = re.compile(r"""agentType:\s*(['"])([^'"]+)\1""")
@@ -32,7 +36,7 @@ def _compose(monkeypatch: pytest.MonkeyPatch, arm: str, **over) -> str:
     kw = dict(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs",
-        in_run_commit=True, **REVIEW_KW,
+        in_run_commit=True, writes=["pkg/foo.py"], **REVIEW_KW,
     )
     kw.update(over)
     return compose_ask_script(**kw)
@@ -46,8 +50,7 @@ def test_the_xs_script_has_its_executor_and_one_reviewer_site_and_reports_them(m
     script = _compose(monkeypatch, "xs")
     assert _agent_sites(script) == _XS_SITES
     fanout = read_fanout(script)
-    assert fanout["expectedAgents"] == _XS_SITES
-    assert fanout["expectedAgents"] <= 6
+    assert fanout["expectedAgents"] == _XS_SITES - _XS_OFF_PATH
 
 
 def test_the_xs_script_carries_the_ledger_replan_leg_and_its_claim_and_no_other_refused_leg_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,7 +138,7 @@ def test_the_xs_ask_with_a_one_path_write_set_emits_one_agent(tmp_path, monkeypa
     monkeypatch.setattr(xs_scout_values, "xs_scout_values", lambda *_: values)
     reply = _dispatch_emit({"ask": _FIXTURE["ask_text"], "repo_root": str(tmp_path), "headless_runner": True}, repo_root=tmp_path)
     assert xs_bound_violations(reply["fanout"]) == []
-    assert reply["fanout"]["expectedAgents"] == _XS_SITES
+    assert reply["fanout"]["expectedAgents"] == _XS_SITES - _XS_OFF_PATH
 
 
 def test_a_three_file_config_ask_replayed_with_xs_scout_values_stays_in_the_xs_bound(tmp_path, monkeypatch, capsys) -> None:
@@ -165,8 +168,9 @@ def test_dispatch_emit_composes_the_minimal_script_for_a_headless_and_a_native_f
               "exit_criterion": "c", "writes": ["ladder/launcher.py"]}
     monkeypatch.setattr(xs_scout_values, "xs_scout_values", lambda *_: values)
     params = {"ask": _FIXTURE["ask_text"], "repo_root": str(tmp_path), **({"headless_runner": True} if headless else {})}
-    agents = _dispatch_emit(params, repo_root=tmp_path)["fanout"]["expectedAgents"]
-    assert agents == (_XS_SITES if headless else _XS_SITES_NO_COMMIT_TAIL)
+    fanout = _dispatch_emit(params, repo_root=tmp_path)["fanout"]
+    assert fanout["expectedAgents"] == (_XS_SITES if headless else _XS_SITES_NATIVE) - _XS_OFF_PATH
+    assert xs_bound_violations(fanout) == []
 
 
 def _raw_xs_compose(monkeypatch: pytest.MonkeyPatch, **over) -> str:
@@ -245,10 +249,8 @@ _BASE_CTX = {
 @pytest.mark.parametrize(
     "ctx_over, params",
     [
-        ({"sizing_rel": "state/sizings/x.yaml"}, {}),
         ({"prompt": ""}, {}),
         ({}, {"headless_runner": True}),
-        ({}, {"launcher_child": True}),
         ({}, {"review_only": True}),
         ({}, {"objective": {"x": 1}}),
         ({"stop_after": "plan"}, {}),
@@ -270,6 +272,64 @@ def test_each_native_xs_exclusion_keeps_the_full_script(monkeypatch: pytest.Monk
     assert called == []
     monkeypatch.setattr(ask_compose, "preassemble_native_xs", lambda *a, **k: "settled")
     assert op._native_xs_preassembly({**_BASE_CTX, "baton": None}, {}) == "settled"
+    assert op._native_xs_preassembly({**_BASE_CTX, "baton": None}, {"launcher_child": True}) == "settled"
+
+
+def test_a_failed_preassembly_restores_an_intake_sizing_and_never_deletes_it(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import sizing_assemble_scouted_op
+
+    sizing = tmp_path / "s.yaml"
+    sizing.write_bytes(b"intent: fix foo\nstatus: draft\n")
+    monkeypatch.setattr(xs_scout_values, "xs_scout_values", lambda *_: {"name": "x", "writes": ["pkg/foo.py"]})
+    monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: {"intent": "fix foo"})
+
+    def _spoil(*_a, **_k):
+        sizing.write_bytes(b"half")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sizing_assemble_scouted_op, "_handler", _spoil)
+    assert ask_compose.preassemble_native_xs(str(tmp_path), None, "run-1", intake_rel="s.yaml") is None
+    assert sizing.read_bytes() == b"intent: fix foo\nstatus: draft\n"
+
+
+@pytest.mark.parametrize("launcher_child", [True, False])
+def test_a_native_known_xs_compose_keeps_the_legs_a_run_with_no_engine_op_needs(monkeypatch: pytest.MonkeyPatch, launcher_child) -> None:
+    script = _compose(monkeypatch, "xs", xs_native=True, launcher_child=launcher_child, writes=["pkg/foo.py"])
+    live = {m for ln in script.splitlines() if AGENT_CALL_RE.search(ln) for m in re.findall(r"label:\s*'([^']+)'", ln)}
+    assert {"verify-tests", "commit", "halt-commit"} <= live
+    assert not set(re.findall(r"_xsNoLeg\('([^']+)'", script)) & {"footprint", "verify-tests", "commit", "halt-commit"}
+    assert "footprint" not in live
+    assert "label: 'footprint'" in _compose(monkeypatch, "xs", xs_native=True, launcher_child=launcher_child, writes=[])
+
+
+def test_an_ask_of_unknown_size_marks_what_an_xs_run_cannot_reach_and_an_unsettled_native_one_stays_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import xs_prompt_scope
+
+    monkeypatch.setattr(xs_scout_values, "xs_scout_values", lambda *_: None)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: None)
+    kw = dict(prompt="do the thing", sizing_rel=None, launcher_child=True)
+    script = _compose(monkeypatch, None, **kw)
+    lines = [ln.strip() for ln in script.splitlines()]
+    opens = lines.count(xs_prompt_scope.XS_UNREACHABLE_OPEN)
+    assert opens and opens == lines.count(xs_prompt_scope.XS_UNREACHABLE_CLOSE)
+    assert xs_prompt_scope._drop_regions(script) != script
+    values = {"tshirt": "XS", "intent": "x", "name": "x", "premise_provenance": "read", "premise_evidence": "e",
+              "exit_criterion": "c", "writes": ["pkg/foo.py"]}
+    monkeypatch.setattr(xs_scout_values, "xs_scout_values", lambda *_: values)
+    native: list = []
+    _compose(monkeypatch, None, xs_native=True, composed_xs=native, **kw)
+    headless: list = []
+    _compose(monkeypatch, None, composed_xs=headless, **kw)
+    assert not native and headless
+    assert xs_prompt_scope.XS_UNREACHABLE_OPEN not in _compose(monkeypatch, "xs")
+
+
+def test_preassembly_leaves_a_settled_sizing_alone(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
+    assert ask_compose.preassemble_native_xs(str(tmp_path), None, "run-1", intake_rel="s.yaml") is None
+    assert not list(tmp_path.iterdir())
 
 
 def test_a_failed_native_xs_assemble_is_logged_and_falls_back(tmp_path, monkeypatch, capsys) -> None:

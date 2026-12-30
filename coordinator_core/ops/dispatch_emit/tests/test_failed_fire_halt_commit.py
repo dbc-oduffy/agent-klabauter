@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT, record_dir
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -19,7 +20,7 @@ ERROR = "AgentFailed: codex returned no schema-valid result: 'arm' is a required
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
+    return git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
                           **no_console_creationflags()).stdout
 
 
@@ -132,3 +133,17 @@ def test_codex_parse_failure_inside_halt_commit_still_commits_a_halt_naming_it(r
     assert record["halted_runs"] == [RUN]
     assert record["halt_commits"][RUN]["committed"] is True, record
     assert "Expecting ',' delimiter" in _trailers(repo)["Halt-Reason"]
+
+
+def test_a_halt_with_no_resolvable_sizing_carries_the_abandon_action_and_commits(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire
+
+    rd = _record(repo, RUN)
+    commits: dict = {}
+    assert failed_fire_halt.halt_failed_fire(repo, [RUN], ERROR, commits) == [RUN]
+
+    marker = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
+    assert marker["sizing_rel"] is None
+    assert halt_refire.is_exit_next_action(marker["next_action"]) and marker["next_action"]["route"] == "abandon"
+    assert commits[RUN]["committed"] is True, commits
+    assert json.loads(_git(repo, "show", f"HEAD:{RECORD_DIR_ROOT}/{RUN}/halted.json"))["status"] == "halted"

@@ -39,6 +39,7 @@ def _held_behind_running(root: Path, state: str) -> None:
 
 def _resubmit(root: Path) -> None:
     _write(root, f"state/warp/{NEWER}/run-stage.json", json.dumps({"stage": "running"}))
+    _write(root, f"state/warp/{NEWER}/run.json", json.dumps({"sizing_rel": HELD_SIZING}))
 
 
 def test_running_predecessor_refusal_names_the_release_verbs(tmp_path: Path) -> None:

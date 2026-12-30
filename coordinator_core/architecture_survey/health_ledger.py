@@ -34,14 +34,22 @@ def _ledger_path(repo_root: Path) -> Path:
 
 
 def stamp_last_full_audit(
-    repo_root: str | Path, *, mode: str, index_state: str, today: date
+    repo_root: str | Path, *, mode: str, index_state: str, today: date, index_reason: str | None = None
 ) -> Decision:
     """Set the ledger's `Last full audit` date to `today` on a full pass over a current index.
 
+    An `unmeasured` index leaves the file alone; `index_reason` is carried into the evidence.
     Raises `LedgerLineMissing` when the ledger has no such line; never appends one.
     """
     if mode == "targeted":
         return Decision("ledger-stamp", "not-a-full-pass", "a targeted run never writes Last full audit", f"mode={mode}")
+    if index_state == "unmeasured":
+        return Decision(
+            "ledger-stamp",
+            "index-unmeasured",
+            "a pass over an unmeasured index is not a full audit",
+            f"index_state={index_state}; reason={index_reason or 'not given'}",
+        )
     if index_state == "behind":
         return Decision("ledger-stamp", "index-behind", "a pass over stale structure is not a full audit", f"index_state={index_state}")
 

@@ -75,6 +75,7 @@ from coordinator_core.install.door_install import (
     is_door_installed,
     is_native_image,
     launcher_is_installable,
+    renamed_script,
     name_gets_door_image,
 )
 from coordinator_core.warm.door import build as door_build
@@ -213,11 +214,9 @@ class SettingsHomeReport:
     forwarder_door_owned: list[str] = field(default_factory=list)
     forwarder_byte_copied: list[str] = field(default_factory=list)
     forwarder_derivation_error: str | None = None
-    #: Names `expected_forwarders` derived but `launcher_is_installable`
-    #: (checked against the resolved engine root) says the installer
-    #: correctly never installs -- the publish chain and PM-ruled
-    #: publish-excluded/renamed set (door_install.launcher_is_installable
-    #: docstring, PM ruling 2026-08-29). Excluded from `forwarder_expected`
+    #: Names `expected_forwarders` derived but the installer correctly never
+    #: installs against the resolved engine root -- publish-excluded names,
+    #: and on Windows publish-renamed ones. Excluded from `forwarder_expected`
     #: and never counted `forwarder_missing`; kept here so a genuinely
     #: missing name is never silently folded into this bucket by mistake.
     forwarder_excluded: list[str] = field(default_factory=list)
@@ -617,10 +616,9 @@ def check_settings_home(
         return report
 
     # A name `_derive_agent_helper_target_map` reports is not necessarily a
-    # name the installer ever gives a launcher -- `launcher_is_installable`
-    # is `_write_native_door_forwarder`'s own second refusal predicate (the
-    # publish chain and the publish-excluded/renamed set, PM-ruled
-    # 2026-08-29). Filtering the EXPECTED set by the writer's own predicate,
+    # name the installer ever gives a launcher -- `renamed_script` and
+    # `launcher_is_installable` are `_write_native_door_forwarder`'s own
+    # predicates. Filtering the EXPECTED set by the writer's own predicates,
     # not a hand-list, keeps this in lockstep with the writer the same way
     # `_names_the_installer_gives_an_image` already does for the currency
     # audit below -- see that function's docstring for why a hand-kept list
@@ -630,14 +628,26 @@ def check_settings_home(
     # root means the question is unanswerable here, not that nothing
     # qualifies.
     if resolved_engine_root.root is not None:
+        windows = os.name == "nt" if is_windows is None else is_windows
+        renamed = {
+            name: published
+            for name in expected
+            if (published := renamed_script(resolved_engine_root.root, name))
+        }
         excluded = sorted(
             name
             for name in expected
-            if not launcher_is_installable(resolved_engine_root.root, name)
+            if (
+                windows
+                if name in renamed
+                else not launcher_is_installable(resolved_engine_root.root, name)
+            )
         )
         if excluded:
             report.forwarder_excluded = excluded
-            expected = {n: t for n, t in expected.items() if n not in excluded}
+        expected = {
+            n: renamed.get(n, t) for n, t in expected.items() if n not in excluded
+        }
 
     report.forwarder_expected = len(expected)
     bin_dir = settings_home_path / "bin"
@@ -925,3 +935,11 @@ def ensure_settings_home_on_fresh_box(base: Optional[Path] = None) -> Optional[P
         return None
     target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def journal_fresh_box(created: Optional[Path]) -> None:
+    """Journal `ensure_settings_home_on_fresh_box`'s result for the install receipt."""
+    from coordinator_core.install import resolution_journal
+
+    entries = [] if created is None else [WriteSurfaceEntry(kind="file-path", path=str(created))]
+    resolution_journal.record_resolution(WRITE_SURFACE.writer_id, 0, entries)

@@ -298,14 +298,13 @@ def main(argv: list | None = None) -> int:
     args = ap.parse_args(argv)
     sizes = [int(s) for s in args.sizes.split(",") if s]
     try:
-        scratch = resolve_scratch_root()
+        resolve_scratch_root()
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    from coordinator_core.temp_layout import mkdtemp_in
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch.mkdir(parents=True, exist_ok=True)
-    base = mkdtemp_in("backfill-batch-", scratch)
+    base = mkdtemp_for_clone(_REPO, prefix="backfill-batch-")
     results = []
     try:
         with fixture_settings_home(base):
@@ -324,7 +323,7 @@ def main(argv: list | None = None) -> int:
                 run_handler_mode(base, args.handler_dirs, args.handler_calls, args.keep_fixture, args.profile_first)
     finally:
         if not (args.handler_dirs and args.keep_fixture):
-            shutil.rmtree(base, ignore_errors=True)
+            rmtree_or_raise(base, label="backfill-run-records")
     ok_full = [r["strategy"] for r in full if r["committed"] and r["under_bar"]]
     print(json.dumps({"largest_under_bar": largest_under_bar(results), "bar_ms": BAR_MS}))
     print(json.dumps({"full_path_strategies_under_bar": ok_full, "window": window}))

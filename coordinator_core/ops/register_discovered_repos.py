@@ -50,8 +50,9 @@ tier-gating logic. Retired the `bash discover-working-repos.sh` subprocess bridg
 retire-all-bash.md C18): the DoE-side `.sh` this used to shell out to is itself only a
 polyglot trampoline back onto this exact same agent-klabauter module (see that file's own
 header), so the subprocess hop was pure indirection with no logic on the other end to
-preserve. Registry reads/writes are in-process (machine_resolver), never a
-`machine-local` CLI spawn: process count is independent of repo count.
+preserve. Registry reads are in-process (machine_resolver); all prunes are one
+`machine-local replace` and all registrations another: process count is independent of
+repo count.
 
 Never-block contract: like the bash oracle, almost every failure mode (discovery
 error, machine-local missing, no candidates, operator declines) is a silent skip that
@@ -76,7 +77,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from coordinator_core import machine_profile, repo_standing
 from coordinator_core._settings_home import home_dir
-from coordinator_core.machine_resolver import merged_flat_registry, registry_set, registry_unset
+from coordinator_core.machine_resolver import merged_flat_registry, registry_set_many, registry_unset_many
 from coordinator_core.install.resolution_journal import record_resolution
 from coordinator_core.install.write_surface import (
     ShapedClause,
@@ -291,16 +292,18 @@ def _register_repos(non_interactive: bool, check_only: bool) -> int:
 
     snapshot = _registry_snapshot()
 
-    for full_key in _stale_keys(snapshot):
-        if check_only:
+    stale = _stale_keys(snapshot)
+    if check_only:
+        for full_key in stale:
             print(f"{_PROG}: would prune {full_key} = {snapshot[full_key]}")
-            continue
+    elif stale:
         try:
-            registry_unset(full_key)
+            registry_unset_many(stale)
         except OSError:
-            continue
-        print(f"{_PROG}: pruned {full_key} = {snapshot[full_key]}")
-        del snapshot[full_key]
+            pass
+        else:
+            for full_key in stale:
+                print(f"{_PROG}: pruned {full_key} = {snapshot.pop(full_key)}")
 
     candidates = [line for line in buf.getvalue().splitlines() if line.strip()]
     if not candidates:
@@ -375,16 +378,16 @@ def _register_repos(non_interactive: bool, check_only: bool) -> int:
             _journal_registered([])
             return 0
 
-    registered: List[str] = []
     for key, path in to_register:
         print(f"{_PROG}: registering repos.{key} = {path}")
-        sys.stdout.flush()
-        try:
-            registry_set(f"repos.{key}", path)
-        except (OSError, ValueError):
-            print(f"{_PROG}: WARNING: failed to register repos.{key} — skipping.", file=sys.stderr)
-        else:
-            registered.append(key)
+    sys.stdout.flush()
+    try:
+        failed = registry_set_many({f"repos.{key}": path for key, path in to_register})
+    except (OSError, ValueError):
+        failed = [f"repos.{key}" for key, _ in to_register]
+    for full_key in failed:
+        print(f"{_PROG}: WARNING: failed to register {full_key} — skipping.", file=sys.stderr)
+    registered = [key for key, _ in to_register if f"repos.{key}" not in failed]
 
     _journal_registered(registered)
     return 0

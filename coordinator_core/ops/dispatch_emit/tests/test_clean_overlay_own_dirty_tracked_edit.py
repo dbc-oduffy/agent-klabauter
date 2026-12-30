@@ -92,6 +92,7 @@ def test_the_mirror_resolves_a_constant_defined_only_in_the_run_s_dirty_tracked_
 from coordinator_core.ops.dispatch_emit.tests.test_run_dir_committed_at_terminal import (  # noqa: E402,F401
     RUN as HALT_RUN, RUN_DIR as HALT_RUN_DIR, TRACKED_RECORD, _git as _halt_git, _halt, _write as _halt_write, repo,
 )
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_CODE  # noqa: E402
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha  # noqa: E402
 
 
@@ -99,15 +100,15 @@ def _head_text(root, rel):
     return _halt_git(root, "show", f"HEAD:{rel}")
 
 
-def test_a_halted_terminal_commits_the_run_s_own_edit_to_a_tracked_declared_record_write(repo):
+def test_a_halted_terminal_keeps_the_run_s_own_edit_to_a_tracked_product_write_in_the_tree(repo):
     _halt_write(repo, TRACKED_RECORD, "edited by the run\n")
     _halt_write(repo, f"{HALT_RUN_DIR}/write_prints.json", json.dumps({TRACKED_RECORD: blob_sha(b"edited by the run\n")}))
 
     out = _halt(repo)
 
-    assert out.get("committed") is True, {k: out.get(k) for k in ("committed", "refused", "error")}
-    assert _head_text(repo, TRACKED_RECORD) == "edited by the run\n"
-    assert _halt_git(repo, "diff", "--name-only", "--", TRACKED_RECORD).split() == []
+    assert out["withheld"][TRACKED_RECORD].startswith(HALT_PRODUCT_CODE), out["withheld"]
+    assert _head_text(repo, TRACKED_RECORD) == "seed\n"
+    assert (repo / TRACKED_RECORD).read_text(encoding="utf-8") == "edited by the run\n"
 
 
 def test_a_halted_terminal_leaves_a_tracked_record_edit_it_holds_no_write_print_for(repo):

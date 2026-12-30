@@ -23,7 +23,7 @@ _INDEX_MARKER = ".index_job.json"
 OK_EMPTY = "ok_empty"
 EMPTY_CORPUS_REASON = "no embed-eligible files"
 CENSUS_REASON_PREFIX = "census_"
-NEXT_ACTION = "ask the project-rag peer over unimatrix for project_health of this repo"
+NEXT_ACTION = "ask the project-rag peer over unimatrix for this repo's index health"
 
 
 def _entry(
@@ -189,7 +189,31 @@ def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Di
             return _entry("health_unknown_repo", f"{slug} has no record in project-rag's corpus-state.json")
         return _verdict_for(record, rag_home, slug)
     except Exception as exc:  # noqa: BLE001 - a reader failure is an entry, never a failed compose
+        detail = str(exc)
+        if isinstance(exc, OSError) and exc.filename:
+            # The reason is composed into the workflow script; it carries no machine path.
+            detail = f"{exc.strerror}: {Path(exc.filename).name}"
         return _entry(
-            "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {exc}",
+            "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {detail}",
             mid_recount=isinstance(exc, json.JSONDecodeError),
         )
+
+
+_OUTAGE_BASIS_MARKERS = ("project-rag unreachable", "no band searched")
+
+
+def basis_records_outage(run_dir: Path) -> bool:
+    """Whether the run's cached pre-planning (`corpus-basis.md`, `pre-planning/*/corpus-basis.md`, `research-found-material.json`) records an infra outage."""
+    paths = [run_dir / "corpus-basis.md", run_dir / "research-found-material.json"]
+    try:
+        paths.extend(sorted((run_dir / "pre-planning").glob("*/corpus-basis.md")))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8").lower()
+        except (OSError, ValueError):
+            continue
+        if any(marker in text for marker in _OUTAGE_BASIS_MARKERS):
+            return True
+    return False

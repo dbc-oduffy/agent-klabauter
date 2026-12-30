@@ -330,7 +330,13 @@ def _handler(
         )
     held = _peer_holder(root, declared, set(run_ids))
     if held:
-        return _refuse(f"{held[0]} is held by halted run {held[1]}; it lands whole with that run or not at all")
+        from coordinator_core.ops.dispatch_emit.release_halted_path import release_call
+
+        call = release_call(root, held[1], held[0])
+        return _refuse(
+            f"{held[0]} is held by halted run {held[1]}; it lands whole with that run or not at all"
+            + (f"; release with {call}" if call else "")
+        )
     skip = {r: frozenset(_norm(p) for p in ps) for r, ps in (exempt or {}).items()}
     plan: dict = {}
     for run_id in run_ids:

@@ -16,6 +16,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.cascade_backstop_sweep as sweep_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.handoff_children  # noqa: F401 — fires @register_op side effect
 import coordinator_core.ops.handoff_transition  # noqa: F401 — fires @register_op side effect
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
@@ -40,7 +41,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

@@ -25,18 +25,10 @@ Wire params:
                                    not as a post-hoc filter over the full
                                    result. Absent, behaviour is
                                    byte-identical to before this param
-                                   existed. Same param shape as
-                                   "cartography.tree"'s `scope` — a caller
-                                   narrows both ops identically.
+                                   existed.
 
-Consumption status: registered and reachable via dispatch (see
-"Self-registration" below), but UNCONSUMED — no call site exists today.
-Coordinator-content-repo's frozen contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names
-this op under its `arch-callgraph` lane, but the survey's Workflow script
-does not call it; only `cartography.chunk_table` and `cartography.churn`
-have call sites (docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md §
-"The survey calls two of nine cartography op names"). The 149-file, 0-unmapped
-dogfood run cited above validated correctness, not live consumption.
+Consumption status: invoked by coordinator-content-repo's
+`coordinator/skills/architecture-audit/SKILL.md` § Step 2.75.
 
 Reply fields (result object in JSON-RPC response):
     target_root     (str)  — resolved target_root, echoed.
@@ -57,8 +49,8 @@ checklist — carried into authz/classification.py, which now holds the
     2. Does the handler call any git write command (`git commit`, `git add`,
        `git update-ref`, etc.)?                                                 No.
        The only git invocation, transitively via `cartography.tree.list_tracked_files`,
-       is `git ls-files` — a read-only query (same DR-208 `coverage.gate`
-       precedent cited by cartography_tree.py).
+       is `git ls-files` — a read-only query (DR-208 `coverage.gate`
+       precedent).
     3. Does the handler enqueue any state mutation (write to a queue, backlog,
        or similar)?                                                             No.
        No queue/backlog/state-file append anywhere in the call path.
@@ -71,7 +63,7 @@ checklist — carried into authz/classification.py, which now holds the
        the `list_tracked_files` result; no branch opens a file for write.
     -> All five verified "no": COMPUTE_ONLY. Scope "none" — explicit `target_root`
        wire param (any repo), no implicit repo-specific state (mirrors "ping" /
-       "percolate.run" / "cartography.tree" scope="none" precedent).
+       "percolate.run" scope="none" precedent).
 
 Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2
 """

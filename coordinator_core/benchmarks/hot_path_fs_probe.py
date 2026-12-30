@@ -44,7 +44,7 @@ from coordinator_core.benchmarks.engine_stall_repro import (  # noqa: E402
 )
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise  # noqa: E402
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: E402
 
 ENVELOPES = 200
 DISTINCT_ROOTS = 3
@@ -201,6 +201,7 @@ def _pool_leg(tmp: Path, *, pool_size: int, held: int, peers: int, bounded: bool
     ctx = None
     try:
         mp.setattr(server, "_pool_dispatch_worker_body", body)
+        mp.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
         mp.setattr(telemetry, "flush_requests", lambda *_a, **_k: None)
         telemetry._REQUESTS.clear()
         ctx = server._ServerContext(
@@ -279,7 +280,7 @@ def measure(
     """Run both legs and the isolation spike in one tmp dir; one record. Never raises on a hold."""
     from coordinator_core.benchmarks import fixture_settings_home
 
-    tmp = make_managed_temp_dir(prefix="hot-path-fs-probe-")
+    tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="hot-path-fs-probe-")
     settings_scope = fixture_settings_home(tmp)
     settings_scope.start()
     try:

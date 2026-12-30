@@ -38,7 +38,7 @@ from coordinator_core import atomic_append  # noqa: E402
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise  # noqa: E402
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed  # noqa: E402
 from coordinator_core.telemetry import log_rotation  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: E402
 
 #: The per-scenario caller-hold bar (plan acceptance 1).
 BAR_MS = 300.0
@@ -251,6 +251,11 @@ def _wait_until(pred, secs: float) -> bool:
     return pred()
 
 
+def _all_workers_idle(ctx) -> bool:
+    busy = getattr(ctx, "_busy_workers", None)
+    return busy is None or busy() == 0
+
+
 def _all_workers_held(ctx, pool_size: int) -> bool:
     """Every front thread is inside a holder. A server without ``_busy_workers`` (the HEAD base) is saturated once its queue drains."""
     busy = getattr(ctx, "_busy_workers", None)
@@ -278,6 +283,8 @@ def _scenario_guard_under_load(tmp: Path, guard_secs: float) -> dict:
     try:
         mp.setattr(server, "_pool_dispatch_worker_body", body)
         mp.setattr(telemetry, "flush_requests", lambda *_a, **_k: None)
+        # trap: `tmp` holds no engine, which reads as a moved tree: the server answers with an eviction and os._exit(0)s this process.
+        mp.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
         telemetry._REQUESTS.clear()
         ctx = server._ServerContext(
             name="pipe-guard-repro", sid="sid-guard-repro", version_state=_GuardVersionState(), engine_root=tmp
@@ -307,10 +314,14 @@ def _scenario_guard_under_load(tmp: Path, guard_secs: float) -> dict:
             "guard-under-load", hold_ms, cpu_ms, len(spawns),
             "guard op queued behind every held pool worker (server._enqueue_connection -> _worker_loop)",
             workers_held=server.WORKER_POOL_SIZE, saturated=saturated, answered=answered,
+            served=any(json.loads(line).get("result") == {"ok": _GUARD_OP} for line in guard_io.written),
             guard_row_end_minus_enqueue_ms=row_ms, guard_row_busy_workers=row.get("busy_workers") if row else None,
         )
     finally:
         release.set()
+        if ctx is not None:
+            # A held request writes its records under `tmp` after the release; `measure` removes `tmp` next.
+            _wait_until(lambda: _all_workers_idle(ctx), hold_secs + 5.0)
         if ctx is not None and getattr(ctx, "_dispatch_pool", None) is not None:
             ctx._dispatch_pool.shutdown(wait=True, cancel_futures=True)
         mp.undo()
@@ -329,7 +340,7 @@ def measure(guard_secs: float = GUARD_SECS, scenarios: "tuple[str, ...]" = SCENA
     """Run each scenario in its own tmp dir; one record per scenario, in order. Never raises on a hold."""
     out: list[dict] = []
     for name in scenarios:
-        tmp = make_managed_temp_dir(prefix="engine-stall-repro-")
+        tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="engine-stall-repro-")
         try:
             out.append(_RUNNERS[name](tmp, guard_secs))
         finally:

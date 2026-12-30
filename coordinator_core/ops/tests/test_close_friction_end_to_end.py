@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_stamp
 from coordinator_core.ops.dispatch_emit import reverify_delivery
 from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path
@@ -38,7 +39,7 @@ _SESSION = "sess-1"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=root, check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

@@ -69,9 +69,11 @@ _MUSE_BASE = ("--disable-web-tools", "--no-foreign-personal-context")
 #: Not a measured start-context saving: keeps a stage worker's run out of the operator's muse session log.
 MUSE_ISOLATION = ("--no-session-log",)
 
-_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^project_rag.*")
+#: `index_builder` stays disabled.
+_VIBE_RAG_TOOLS = ("re:^project_rag.*", "re:^this_repo.*", "re:^reference_library.*")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", *_VIBE_RAG_TOOLS)
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
-_VIBE_READ_TOOLS = ("read_file", "re:^project_rag.*")
+_VIBE_READ_TOOLS = ("read_file", *_VIBE_RAG_TOOLS)
 _VIBE_READ = tuple(tok for tool in _VIBE_READ_TOOLS for tok in ("--enabled-tools", tool))
 #: A relay child (op-relay, git-commit-agent) runs one `coordinator-invoke` and reads its
 #: staged prompt pointer (ask_staged_prompts): without read_file the pointer is denied by

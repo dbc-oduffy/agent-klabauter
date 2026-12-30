@@ -36,6 +36,7 @@ def _tracked_py_files() -> list[str]:
         capture_output=True,
         text=True,
         check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     return sorted({p for p in out.split("\0") if p})
 

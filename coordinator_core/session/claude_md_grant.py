@@ -10,43 +10,15 @@ same sibling-isolation (path-scoped read, NEVER a glob — load-bearing on
 this fleet's shared-branch reality, several EM sessions routinely sharing
 one working tree). This module does NOT re-derive that concurrency
 semantics — it is a structural copy of ``grant.py``'s shape, narrowed to a
-single ``granted_by`` value ("pm") because C5's authorization source is,
-by design, always an explicit PM ratification (see C4's negative-spec: the
-guard's own deny text states the 2026-07-27 PM ratification is a narrow
-named exception, not a reopening) — there is no ceremony-implicit route
-for a CLAUDE.md-class write the way there is for Tier-U.
+single ``granted_by`` value ("pm"). The PM ratification of 2026-07-27
+was a narrow named exception. A CLAUDE.md-class grant requires explicit
+PM authorization. No ceremony implicitly grants it.
 
 Writes/reads ``.coordinator-local/coordinator-sessions/<sid>/claude-md-write-grant.json``.
 
-Purpose: C4's write-guard (``block_unauthorized_claude_md_write``, not yet
-landed at the time this module was authored — Wave 4 gates C5 alongside
-C4) denies Write/Edit to any CLAUDE.md-class path absent a live grant from
-THIS module. The grant is the guard's named override path, not a bypass of
-it — see C4's deny-text negative-spec (design-as-offers: the deny names the
-override, never dead-ends).
-
-SUBAGENT-RESOLVABILITY (load-bearing — this is the whole reason the grant
-exists, not an incidental property): a PreToolUse guard evaluating a
-DISPATCHED SUBAGENT's Write/Edit call runs inside the SAME underlying
-Claude Code harness session as the EM that created the grant — one
-session, many tool-call turns, including subagent turns dispatched via the
-Agent tool. ``core.resolve_session_id()``'s tier 1-3 (``COORDINATOR_SESSION_ID``
-/ ``CLAUDE_SESSION_ID`` / ``CLAUDE_CODE_SESSION_ID``) reads process-wide
-environment variables set once for the whole harness session, not
-per-tool-call — so a subagent's guard evaluation and the granting EM's own
-``write_claude_md_write_grant()`` call resolve to the IDENTICAL session id
-by construction, with no separate wiring required. See
-``TestSubagentResolvability`` in this module's test suite for the case
-this closes: a grant written with NO explicit ``session_id`` (i.e. via the
-default env-driven resolution any caller — EM or subagent-context guard —
-would use) is visible to a caller that also resolves via the default path.
-This is a DIFFERENT (weaker, and here sufficient) claim than the Tier-U
-grant's sibling-isolation guarantee: the Tier-U grant's tests prove a
-DIFFERENT session's grant does NOT leak across; this module's
-subagent-resolvability test proves the SAME session's grant DOES resolve
-identically regardless of which turn (EM-inline vs. dispatched-agent
-context) reads it. Both are true simultaneously and answer different
-questions.
+The CLI and session readers use the same session id resolution. An EM and a
+subagent in the same session can resolve the same record. A sibling session
+cannot use that record. See ``TestSubagentResolvability``.
 
 Fields (exactly these — no expiry, no use-counter, mirrors the Tier-U
 grant's session-scoped-not-time-scoped posture):
@@ -105,50 +77,12 @@ Precedent (persistence-shape cross-check, per C5's own instruction):
     against. ``grant.py`` remains the sole applicable persistence-shape
     precedent for a NEW per-session grant artifact.
 
-NEGATIVE SPEC — why this module does NOT self-discriminate its caller
-(per docs/plans/2026-08-08-discriminate-the-caller-on-the-write-grant.md
-§ C6, and do NOT reopen this): the CLI defined above takes no hook payload
-— no ``agent_id``, no tool-call context of any kind — so there is nothing
-inside this process for it to check against. A future reader tempted to
-add "verify the caller is an EM, not a subagent" HERE will find no signal
-to verify. That check does not belong in this module; it belongs upstream,
-at the two places that actually see caller identity:
-
-  1. ``coordinator_core/bash_guards/block_subagent_grant_acquisition.py``
-     — gates the Bash-tool invocation shape (``-m`` module form and the
-     widened ``-c`` inline-import form) that would reach this CLI's
-     ``grant`` subcommand, denying when a dispatched subagent's
-     ``agent_id`` is present (fail-closed when unresolvable).
-  2. ``coordinator_core/write_guards/block_subagent_grant_record_write.py``
-     — gates a subagent's direct Write/Edit/MultiEdit/NotebookEdit against
-     this module's own artifact path
-     (``.coordinator-local/coordinator-sessions/<sid>/claude-md-write-grant.json``),
-     independent of how the write was reached.
-
-``_VALID_GRANTED_BY`` stays ``frozenset({"pm"})`` — the plan considered and
-rejected adding an honest ``em-dispatch`` value recording the delegation
-chain. That value would be truthful in a way a subagent-minted ``"pm"``
-record is not (a subagent CAN observe "an EM dispatched me"; it cannot
-observe "a PM ratified this"), but honesty of the label was never the
-failing criterion — self-mintability was. A subagent minting
-``em-dispatch`` still clears its own gate unconditionally on every
-dispatch, so the ledger becomes truthful and the gate stays advisory,
-which is the exact defect being closed. ``granted_by: "pm"`` means "a PM
-authorized this, with the EM relaying" — not "a human typed this command."
-The ``note`` field carries the verbatim PM utterance; that contract is
-sound and unchanged by this plan.
-
-Named residual (not closed by either guard leg above — state this
-honestly, do not claim completeness): a Bash route that the acquisition
-guard's token-shape classifier does not recognise — e.g. a subagent that
-writes a script to disk and then executes it, or reaches this module
-through some other indirection the classifier does not tokenize for —
-still reaches this file and its CLI. The write-guard leg cannot see that
-route either, because the resulting artifact write happens *inside the
-spawned Python process itself* and never surfaces as a Write-tool call for
-that guard to match. See the plan's "Complementarity and the residual that
-survives both legs" subsection: both legs together raise the cost of
-self-acquisition, they do not eliminate it.
+The CLI has no hook payload and cannot determine the caller’s role.
+See docs/plans/2026-08-08-discriminate-the-caller-on-the-write-grant.md, C6.
+An EM may relay the PM’s authorization. Dispatch alone never supplies it.
+A subagent could mint an ``em-dispatch`` record on every dispatch, which
+is why that value is excluded from ``_VALID_GRANTED_BY``. The ``note``
+field carries the PM’s verbatim words.
 
 Negative-spec (path-scoped read — NEVER glob):
     Do NOT enumerate ``.coordinator-local/coordinator-sessions/*/claude-md-write-grant.json``

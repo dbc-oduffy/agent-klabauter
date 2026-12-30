@@ -97,6 +97,7 @@ from typing import Any, Callable, Optional, Sequence
 from coordinator_core._settings_home import machine_local_dir, normalize_native_path
 from coordinator_core._content_root_primitive import content_root_for
 from coordinator_core.content_root import read_content_root
+from coordinator_core.machine_resolver import expand_keyref, registry_get
 from coordinator_core.git.run import (
     LOCAL_PLUMBING_BUDGET_SECS,
     git_ok,
@@ -612,7 +613,7 @@ def _registry_coordinator_root() -> Optional[Path]:
         files.append((data, text))
 
     for key_path, suffix in (
-        (["plugin", "mirrors", "coordinator-claude", "live_path"], ""),
+        (["plugin", "mirrors", "agent-coordinator", "live_path"], ""),
     ):
         flat_key = ".".join(key_path)
         for data, text in files:
@@ -621,7 +622,7 @@ def _registry_coordinator_root() -> Optional[Path]:
                 ek = re.escape(flat_key)
                 m = re.search(rf'"{ek}"\s*=\s*["\']([^"\']+)["\']', text)
                 if m:
-                    val = str(normalize_native_path(m.group(1).strip())) + suffix
+                    val = str(normalize_native_path(expand_keyref(m.group(1).strip(), registry_get))) + suffix
                     candidate = Path(val).expanduser()
                     if (candidate / "bin" / "query-records.py").exists():
                         return candidate
@@ -630,7 +631,7 @@ def _registry_coordinator_root() -> Optional[Path]:
                 node: object = data
                 for k in key_path:
                     node = node[k]  # type: ignore[index]
-                candidate = Path(str(normalize_native_path(node)) + suffix).expanduser()
+                candidate = Path(str(normalize_native_path(expand_keyref(str(node), registry_get))) + suffix).expanduser()
                 if (candidate / "bin" / "query-records.py").exists():
                     return candidate
             except (KeyError, TypeError):
@@ -638,12 +639,12 @@ def _registry_coordinator_root() -> Optional[Path]:
                 # the flat quoted-compound-key form tried below.
                 pass
             # Flat quoted-compound-key form: the machine-local registry CLI writes
-            # "plugin.mirrors.coordinator-claude.live_path" = '...' as a single dotted
+            # "plugin.mirrors.agent-coordinator.live_path" = '...' as a single dotted
             # top-level key (tomllib parses it as-is, not as a nested structure).
             flat_val = data.get(flat_key)
             if flat_val is not None:
                 try:
-                    candidate = Path(str(normalize_native_path(flat_val)) + suffix).expanduser()
+                    candidate = Path(str(normalize_native_path(expand_keyref(str(flat_val), registry_get))) + suffix).expanduser()
                     if (candidate / "bin" / "query-records.py").exists():
                         return candidate
                 except (TypeError, ValueError):
@@ -690,7 +691,7 @@ def resolve_coordinator_root() -> Path:
          ``~/.claude``). Checked first because it is now the canonical, common case and
          needs no registry/subprocess round-trip. Mirrors ``data_root.py``'s
          ``_colocated_root()`` (same repo-root-relative ``/ "coordinator"`` landing spot).
-      3. Machine-local registry key ``plugin.mirrors.coordinator-claude.live_path``
+      3. Machine-local registry key ``plugin.mirrors.agent-coordinator.live_path``
          (pre-migration W4.2 cutover path; kept for machines/fixtures whose registry
          still points at a valid DoE mirror). Per-key file precedence:
          ``registry.local.toml`` wins, tracked ``registry.toml`` fills gaps
@@ -771,7 +772,7 @@ def resolve_coordinator_root() -> Path:
         "coordinator root not found; rungs tried: "
         f"(1) COORDINATOR_ROOT env: {env_note}; "
         f"(2) co-located {_colocated_root}: no bin/query-records.py; "
-        "(3) machine-local registry (plugin.mirrors.coordinator-claude.live_path, "
+        "(3) machine-local registry (plugin.mirrors.agent-coordinator.live_path, "
         "repos.content_root): no valid entry; "
         f"(4) in-process resolve_plugin_content_root: {last_rung_saw}; "
         "set COORDINATOR_ROOT to the coordinator plugin root or add a machine-local "

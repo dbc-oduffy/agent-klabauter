@@ -1216,6 +1216,7 @@ _CEREMONY_PACKAGE_ALIASES = frozenset({
     "review.snapshot_diff_and_head",
     "close.background",
     "close.review",
+    "governed_by.ledger",
 })
 
 
@@ -1435,9 +1436,7 @@ OP_TIMEOUT_OVERRIDES = type(type.__dict__)(dict(_OP_TIMEOUT_OVERRIDES))
 _NEVER_DENY_ON_MISSING_KEY_OPS = frozenset({
     "hooks.preuse_bash_dispatch",
     "hooks.postuse_stop_family_dispatch",
-    "hooks.guard_manufactured_blocker",
     "hooks.guard_turn_intent",
-    "hooks.guard_terminal_review",
 })
 
 

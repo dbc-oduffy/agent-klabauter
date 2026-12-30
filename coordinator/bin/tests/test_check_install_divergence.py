@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -32,24 +33,24 @@ run = _mod.run
 def _init_source_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "source"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", str(repo)],
         check=True, capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
         check=True, capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "config", "user.name", "Test User"],
         check=True, capture_output=True,
     )
     (repo / "install.sh").write_text("#!/bin/bash\necho hello\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "add", "install.sh"],
         check=True, capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-m", "initial"],
         check=True, capture_output=True,
     )
@@ -109,8 +110,8 @@ def _build_fixture(tmp_path: Path, n_files: int, n_edited: int) -> tuple[Path, P
     for i in range(n_files):
         ext = (".py", ".cmd", ".golden")[i % 3]
         (source / f"f{i}{ext}").write_bytes(f"line {i}\nsecond\n".encode())
-    subprocess.run(["git", "-C", str(source), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(source), "commit", "-m", "fixture"], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(source), "add", "-A"], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(source), "commit", "-m", "fixture"], check=True, capture_output=True)
     head = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     live = tmp_path / "live"
     live.mkdir()

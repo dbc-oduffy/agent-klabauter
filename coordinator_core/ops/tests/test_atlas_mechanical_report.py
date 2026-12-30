@@ -21,8 +21,13 @@ def _stub_structure(monkeypatch, structure) -> None:
     monkeypatch.setattr(mr, "load_checker", lambda: clean)
 
 
-def test_default_call_writes_report_and_returns_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def _worktree_marker(tmp_path: Path) -> None:
+    """The op resolves `repo_root` as a worktree root, which needs a `.git` entry."""
     (tmp_path / ".git").mkdir()
+
+
+def test_default_call_writes_report_and_returns_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     structure = _atlas(tmp_path, ROWS, EDGES)
     _stub_structure(monkeypatch, structure)
     reply = asyncio.run(mod._handler({"repo_root": str(tmp_path)}))
@@ -36,7 +41,6 @@ def test_default_call_writes_report_and_returns_counts(tmp_path: Path, monkeypat
 
 
 def test_out_param_redirects_the_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".git").mkdir()
     _stub_structure(monkeypatch, _atlas(tmp_path, ROWS, EDGES))
     target = tmp_path / "elsewhere" / "r.json"
     reply = mod._run({"repo_root": str(tmp_path), "out": str(target)})

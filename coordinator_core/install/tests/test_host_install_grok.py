@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import host_install_grok as hig
+from coordinator_core.testing import git_setup
 from coordinator_core.install.host_install_agy import HostInstallRefused
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -953,7 +954,7 @@ def _installer():
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
          "-c", "core.autocrlf=false", "-C", str(repo), *args],
         check=True, capture_output=True, **no_console_creationflags())

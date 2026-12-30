@@ -10,11 +10,15 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from coordinator_core.install.authoring_checkout_freshness import KLABAUTER_REGISTRY_KEY
+from coordinator_core.warm import skew
 
 ENGINE_ROOT = Path(os.environ.get("ENGINE_ROOT_UNDER_TEST") or Path(__file__).resolve().parents[2]).resolve()
 
@@ -54,6 +58,13 @@ def _make_decoy(base: Path) -> tuple[Path, Path]:
     return checkout, marker
 
 
+def _link_or_copy(src: str, dst: str) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
 def _clean_env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV}
     env.update(extra)
@@ -78,6 +89,23 @@ def decoy(tmp_path: Path) -> tuple[Path, Path]:
     return _make_decoy(tmp_path)
 
 
+@pytest.fixture(scope="module")
+def engine_registry(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A registry naming a stamped copy of the engine under test: the entry points refuse an unstamped tree."""
+    base = tmp_path_factory.mktemp("published")
+    engine = base / "engine"
+    shutil.copytree(
+        ENGINE_ROOT / "coordinator_core", engine / "coordinator_core",
+        ignore=shutil.ignore_patterns("tests", "__pycache__", "native"), copy_function=_link_or_copy,
+    )
+    skew.write_engine_stamp(engine, "sha:cwd-checkout-test")
+    registry = base / "registry"
+    registry.mkdir()
+    key = KLABAUTER_REGISTRY_KEY.partition(".")[2]
+    (registry / "registry.local.toml").write_text(f'[repos]\n{key} = "{engine.as_posix()}"\n', encoding="utf-8")
+    return registry
+
+
 # ---- 1. cold entry points ------------------------------------------------
 
 _ENTRY_POINTS = [
@@ -88,11 +116,12 @@ _ENTRY_POINTS = [
 
 
 @pytest.mark.parametrize("script,args,stdin,codes", _ENTRY_POINTS, ids=[e[0] for e in _ENTRY_POINTS])
-def test_cold_entry_point_never_imports_the_cwd_checkout(decoy, script, args, stdin, codes):
+def test_cold_entry_point_never_imports_the_cwd_checkout(decoy, engine_registry, script, args, stdin, codes):
     checkout, marker = decoy
     path = ENGINE_ROOT / "coordinator" / "bin" / script
     assert path.is_file(), path
-    result = _run([sys.executable, str(path), *args], checkout, _clean_env(), stdin)
+    env = _clean_env(MACHINE_LOCAL_REGISTRY_DIR=str(engine_registry))
+    result = _run([sys.executable, str(path), *args], checkout, env, stdin)
     assert result.returncode in codes, (result.returncode, result.stdout, result.stderr)
     assert result.stdout.strip() or result.stderr.strip(), "the entry point ran but said nothing"
     assert not marker.exists(), f"{script} imported the decoy coordinator_core from the cwd"

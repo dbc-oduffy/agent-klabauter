@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core import deny_registry, machine_profile
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import block_subagent_destructive_action as guard
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
@@ -24,7 +25,7 @@ _ENV = {
 
 
 def _git(repo, *args) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

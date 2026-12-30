@@ -7,11 +7,30 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Optional
 
-from coordinator_core.agent_pipe.contract import KIND_CODEX, KINDS, _checked_id, peers_path, roster_path
+from coordinator_core.agent_pipe.contract import KIND_CLAUDE, KIND_CODEX, KINDS, _checked_id, peers_path, roster_path
 
 _LIST = list  # `list` is rebound below as the public roster verb
+_WORKFLOW_OWNER = ContextVar("workflow_recipient", default=None)
+
+
+@contextmanager
+def workflow_recipient(session_id: Optional[str]):
+    """A delivery address for this handoff only. Never register or replace an identity."""
+    token = _WORKFLOW_OWNER.set(session_id)
+    try:
+        yield
+    finally:
+        _WORKFLOW_OWNER.reset(token)
+
+
+def matches_workflow_recipient(binding: dict) -> bool:
+    """A Workflow belongs to Claude and, when known, to this exact session."""
+    owner = _WORKFLOW_OWNER.get()
+    return binding.get("kind") == KIND_CLAUDE and (owner is None or binding.get("id") == owner)
 
 
 def _load() -> dict:
@@ -112,6 +131,8 @@ def resolve(name: str) -> Optional[dict]:
         return dict(binding)
     peer = _peer_bindings().get(name)
     binding = peer or _external_binding(name)
+    if not binding and name and name == _WORKFLOW_OWNER.get():
+        return {"kind": KIND_CLAUDE, "id": name, "token": None, "argv": None}
     return _with_codex_argv(binding) if binding else None
 
 

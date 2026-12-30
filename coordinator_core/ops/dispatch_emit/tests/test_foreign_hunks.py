@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import foreign_hunks as fh
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -19,7 +20,7 @@ BASE_LINES = [f"line {i}\n" for i in range(1, 41)]
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -176,6 +177,8 @@ def test_refused_lift_contributes_nothing_and_does_not_raise(tmp_path: Path) -> 
     raw = _crlf(_edit(BASE_LINES[:20], 5))
     _raw_holder(root, raw)
     (root / PATH).write_bytes(raw)
+    # A clean filter stores something other than the raw bytes, so the lift is refused.
+    (root / ".gitattributes").write_text("*.py filter=lfs\n", encoding="utf-8")
 
     assert fh.foreign_hunks(root, [(PATH, HOLDER)]) == []
 

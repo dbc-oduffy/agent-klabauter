@@ -119,8 +119,14 @@ def _landed_work(root: Path, run_id: str, halted: dict) -> Optional[str]:
     try:
         scope = scoped_changed(root, paths, [], [])
         head = head_sha(root)
-        if scope is None or not head:
+        if not head:
             return None
+        if scope is None:
+            # trap: an index as old as the file (a commit right after the write) answers nothing; a gap read as "not
+            # landed" starts finished work again, so the contents decide.
+            from coordinator_core.ops.dispatch_emit.co_tenant_owner import work_landed_at_head
+
+            return f"landed@{head[:12]}" if work_landed_at_head(root, run_id) else None
         changed, untracked = scope
         if changed or untracked:
             return None

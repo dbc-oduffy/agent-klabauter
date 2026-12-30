@@ -835,6 +835,33 @@ def test_retired_plugins_unreachable_manifest_falls_back_to_coordinator(
     assert "web-dev@coordinator-claude" in err
 
 
+def test_retired_plugins_of_the_registered_marketplace_are_pruned(tmp_path: Path, monkeypatch, capsys) -> None:
+    home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator", "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({"agent-coordinator": {"installLocation": str(clone)}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(_mod, "_default_claude_plugins_dir", lambda: plugins)
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"enabledPlugins": {
+        "coordinator@agent-coordinator": True, "web-dev@agent-coordinator": True,
+        "notebooklm@coordinator-claude": True, "other@elsewhere": True,
+    }}), encoding="utf-8")
+    ns = _mod.build_parser().parse_args([
+        "check-settings-membership", "--settings", str(settings), "--prune-retired",
+    ])
+    assert ns.func(ns) == 0
+    assert json.loads(settings.read_text(encoding="utf-8"))["enabledPlugins"] == {
+        "coordinator@agent-coordinator": True, "other@elsewhere": True,
+    }
+
+
 # ---------------------------------------------------------------------------
 # check-project-type
 # ---------------------------------------------------------------------------

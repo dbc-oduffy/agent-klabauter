@@ -223,6 +223,20 @@ EXCLUDED_MODULES = {
         "non-roster module under coordinator_core/ops/ceremony/; unsized by this plan's scope:.",
     "coordinator_core/ops/ceremony/post_close_admission.py":
         "non-roster module under coordinator_core/ops/ceremony/; unsized by this plan's scope:.",
+    "coordinator_core/git/index_sync.py":
+        "in-process shared-index splice after a plumbing landing; post-landing helper, not a narration holder.",
+    "coordinator_core/git/land_merge.py":
+        "in-process 3-way merge of a run's recorded blob for a landing; not a commit-route narration holder.",
+    "coordinator_core/ops/ceremony/day_branch_retire.py":
+        "remote day-branch deletion when contained elsewhere; outside the commit route.",
+    "coordinator_core/ops/ceremony/dirt_aside.py":
+        "push-sweeper recovery records for a dead session's dirt; commits nothing.",
+    "coordinator_core/ops/ceremony/governed_by.py":
+        "Governed-By trailer builder and ledger read op; not a commit-route narration holder.",
+    "coordinator_core/ops/ceremony/landed_names.py":
+        "landed-tree name checker behind landed_names_gate; gate logic, unsized by this plan's scope:.",
+    "coordinator_core/ops/ceremony/push_status.py":
+        "push outcome constants only; not a narration holder.",
 }
 
 

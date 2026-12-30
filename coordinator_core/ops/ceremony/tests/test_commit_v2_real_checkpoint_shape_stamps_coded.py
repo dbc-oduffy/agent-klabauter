@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.execute_plan_assemble.close_out_and_stamp import _open_blocking_chunk_ids
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from pathlib import Path
 
@@ -23,7 +24,7 @@ _DELIVERABLE = "dlv-real-shape-0001"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout.strip()
 

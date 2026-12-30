@@ -36,6 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: `_git`'s callers below spawn real `git` processes
 # because the properties under test are real DAG-mode chain re-derivation
@@ -106,7 +107,7 @@ def test_claim_plan_infra_error_halts_distinctly(monkeypatch, capsys):
 
 
 def _git(*args, cwd, env=None):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=env,
     )
     return proc.stdout.strip()

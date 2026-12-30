@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from coordinator_core.group_em import gem_home_path_guard as g
+from coordinator_core.testing import git_setup
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,7 @@ _NO_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(cwd, *args) -> CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, creationflags=_NO_FLAGS)
+    return git_setup.run(["git", *args], cwd=cwd, capture_output=True, text=True, creationflags=_NO_FLAGS)
 
 
 def _run_hook(hook, cwd) -> CompletedProcess[str]:

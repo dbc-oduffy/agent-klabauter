@@ -315,6 +315,7 @@ class _Env:
         self.python_ok = False
         self.node_ok = False
         self.uv_ok = False
+        self.rg_ok = False
         self.brew_ok = False
         self.pkg_manager: Optional[str] = None
 
@@ -358,6 +359,8 @@ def detect_environment() -> _Env:
 
     env.uv_ok = shutil.which("uv") is not None
 
+    env.rg_ok = shutil.which("rg") is not None
+
     env.brew_ok = shutil.which("brew") is not None
     if _host_platform() == "linux":
         env.pkg_manager = _detect_linux_pkg_manager()
@@ -398,6 +401,8 @@ def build_plan(env: _Env) -> List[str]:
         steps.append(_plan_install_line(env, "node"))
     if not env.uv_ok:
         steps.append(_plan_install_line(env, "uv"))
+    if not env.rg_ok:
+        steps.append(_plan_install_line(env, "ripgrep"))
     steps.append("seed machine-local registry  (post-toolchain, C1b, Step 3)")
     steps.append("run install-substrate -> platform-localize  (post-toolchain, C1b, Step 4)")
     steps.append("tell you to /reload-plugins")
@@ -429,7 +434,7 @@ def _record_resolution(clause_index: int, entries) -> None:
     resolution_journal.record_resolution("first-run", clause_index, entries)
 
 _BREW_INSTALL_REASON = (
-    "`brew install <formula>` (bash/python@3.12/node/uv, via "
+    "`brew install <formula>` (bash/python@3.12/node/uv/ripgrep, via "
     "`_brew_install`) invokes Homebrew, a third-party installer whose "
     "on-disk footprint (Cellar paths, symlinks, formula-specific post-"
     "install steps) is unbounded and not ours to enumerate — none of the "
@@ -1037,6 +1042,11 @@ def _main_body(argv: Optional[List[str]] = None) -> int:
         if rc != EXIT_OK:
             return rc
 
+    if not env.rg_ok:
+        rc = _pkg_install("ripgrep", "ripgrep")
+        if rc != EXIT_OK:
+            return rc
+
     return run_post_toolchain(plugin_root, args)
 
 
@@ -1051,7 +1061,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 key=f"{_ML_REPOS_KEY_PREFIX}<derived-key>",
             ),
         ),
-        # Clause 2 — `_brew_install` (bash/python@3.12/node/uv
+        # Clause 2 — `_brew_install` (bash/python@3.12/node/uv/ripgrep
         # formulae, invoked from `_main_body` when `detect_environment`
         # finds a tool absent). No kind in the eight-kind vocabulary
         # honestly names an unbounded third-party-installer footprint (see

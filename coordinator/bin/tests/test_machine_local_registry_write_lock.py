@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib.util
 import os
@@ -41,7 +42,7 @@ def test_mutating_set_is_the_documented_verb_list():
 
 
 def _hold(mod, lock: Path) -> int:
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     assert mod._try_os_lock(fd)
     return fd
 
@@ -49,6 +50,18 @@ def _hold(mod, lock: Path) -> int:
 def _age(path: Path, seconds: float) -> None:
     then = time.time() - seconds
     os.utime(path, (then, then))
+
+
+@contextlib.contextmanager
+def _held(mod, lock: Path, content: str):
+    """Hold the OS lock through a second handle, as another writer would."""
+    lock.write_text(content, encoding="utf-8")
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        assert mod._try_os_lock(fd)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _assert_refused(mod) -> None:
@@ -84,7 +97,7 @@ def test_while_held_both_protocols_see_the_lock(mod, tmp_path):
     with mod._registry_write_lock():
         assert old.read_text(encoding="utf-8") == str(os.getpid())
         with pytest.raises(FileExistsError):
-            os.close(os.open(old, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            os.close(os.open(old, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
         fd = os.open(old, os.O_RDWR)
         try:
             assert not mod._try_os_lock(fd)
@@ -149,3 +162,21 @@ def test_unsupported_lock_is_named_not_reported_as_contention(mod, monkeypatch):
             pytest.fail("write went ahead without a lock")
     assert "cannot lock" in str(exc.value)
     assert "another writer" not in str(exc.value)
+
+
+@pytest.mark.parametrize("holder", ["live", "dead", "unreadable"])
+def test_held_lock_times_out_whatever_the_file_says_or_its_age(mod, tmp_path, holder):
+    lock = tmp_path / _OLD_LOCK
+    content = {"live": str(os.getpid()), "dead": str(_DEAD_PID), "unreadable": ""}[holder]
+    with _held(mod, lock, content):
+        _age(lock, 3600)
+        _assert_refused(mod)
+        assert lock.exists()
+
+
+@pytest.mark.parametrize("content", ["dead", "own"])
+def test_unheld_lock_file_is_acquired_at_once(mod, tmp_path, content):
+    lock = tmp_path / _OLD_LOCK
+    lock.write_text(str(_DEAD_PID if content == "dead" else os.getpid()), encoding="utf-8")
+    with mod._registry_write_lock(timeout_s=0.2):
+        pass

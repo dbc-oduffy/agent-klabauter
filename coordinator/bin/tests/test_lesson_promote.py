@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import sys
 import unittest.mock
@@ -628,3 +629,23 @@ def test_allow_new_wiki_accepted_with_wiki_append(tmp_path, monkeypatch):
     assert rc == 0, "--allow-new-wiki with wiki-append must pass, not hit the wiki-new-only gate"
     params = mock_route.call_args[0][1]
     assert params["target_wiki"] == "docs/wiki/does-not-exist-yet.md"
+
+
+def test_outbox_refuses_an_installed_copy_under_the_registered_marketplace(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator", "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({"agent-coordinator": {"installLocation": str(clone)}}), encoding="utf-8"
+    )
+    _cli_mod._bootstrap_engine()
+    monkeypatch.setattr(_cli_mod, "_claude_home", lambda: str(home / ".claude"))
+    cache = plugins / "cache"
+
+    assert _cli_mod._is_publish_mirror_root(str(cache / "agent-coordinator" / "coordinator" / "0.1.20"))
+    assert not _cli_mod._is_publish_mirror_root(str(tmp_path / "content-repo"))

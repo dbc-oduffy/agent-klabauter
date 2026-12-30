@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit import headless_transcript, rag_prefetch, rag_use, stage_rag_gate_op, ue_edit_citations, ue_phase_map
+from coordinator_core.session_hub_path import hub_for_common
 
 _LOG = logging.getLogger(__name__)
 
@@ -266,7 +267,7 @@ def _terminal_record(root: str, fire_id: Optional[str]) -> tuple[Optional[dict],
     if not fire_id or not re.fullmatch(r"[0-9a-f]{32}", str(fire_id)):
         return None, None
     try:
-        path = headless_transcript.checkout_root(root) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
+        path = hub_for_common(headless_transcript.checkout_root(root) / ".git") / "workflow-fires" / f"{fire_id}.json"
         record = headless_transcript._object(headless_transcript._ReadBudget(_TERMINAL_BYTES).read(path, _TERMINAL_BYTES))
     except FileNotFoundError:
         return None, None
@@ -310,7 +311,7 @@ def _driver_workflow_dirs(root: str, fire_id: str, run_id: str) -> tuple[Optiona
     try:
         from coordinator_core.usage import run_locate
 
-        path = headless_transcript.checkout_root(root) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
+        path = hub_for_common(headless_transcript.checkout_root(root) / ".git") / "workflow-fires" / f"{fire_id}.json"
         record = headless_transcript._object(headless_transcript._ReadBudget(_TERMINAL_BYTES).read(path, _TERMINAL_BYTES))
         driver = record.get("driver_session_id")
         if (record.get("fire_id") != fire_id or record.get("run_id") not in (None, run_id)

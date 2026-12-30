@@ -53,3 +53,13 @@ def test_same_tool_call_without_the_subject_does_not_back() -> None:
     calls = [("mcp__x__inspect", json.dumps({"target": "L_Main"}))]
     assert dc.unbacked([dc.Citation("live", "inspect", "L_Other")], calls) != []
     assert dc.unbacked([dc.Citation("live", "inspect", "L_Main")], calls) == []
+
+
+def test_a_plain_split_tool_name_is_backed_by_a_code_index_call_only() -> None:
+    cite = dc.Citation("rag", "search", "AActor")
+    subject = json.dumps({"query": "AActor"})
+    assert dc.unbacked([cite], [("mcp__github__search", subject)]) == [cite]
+    for name in ("mcp__reference-library__search", "mcp__this_repo__search", "search"):
+        assert dc.unbacked([cite], [(name, subject)]) == []
+    old = dc.Citation("rag", "project_symbol", "AActor")
+    assert dc.unbacked([old], [("mcp__renamed__project_symbol", subject)]) == []

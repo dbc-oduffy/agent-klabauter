@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.reconcile import ac27_differential_oracle as oracle
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -33,7 +34,7 @@ pytestmark = [
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(root),
         capture_output=True,

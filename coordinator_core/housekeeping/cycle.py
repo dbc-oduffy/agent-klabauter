@@ -689,11 +689,39 @@ OP_KEY = "housekeeping.cycle"
 #: Move cap applied when the caller passes no `cap`.
 DEFAULT_CAP = 150
 
-_KNOWN_KEYS = frozenset({"cap", "close", "transition"})
+_KNOWN_KEYS = frozenset({"cap", "close", "sweep", "transition"})
 
 
 def _setup_error(message: str) -> Dict[str, Any]:
     return {"exit_code": 1, "error": message}
+
+
+def _named_handoff(
+    transition_params: Any, repo_root: Optional[Path], reply: Dict[str, Any]
+) -> Dict[str, Any]:
+    """What this call did to the handoff its transition named: `path`,
+    `outcome` (`archived`, `not_moved` or `failed`) and `reason` (None when
+    archived). `archived` requires the transition's own `moved`."""
+    named = (
+        transition_params.get("handoff_path")
+        if isinstance(transition_params, dict)
+        else None
+    )
+    if isinstance(named, str) and named and repo_root is not None:
+        root = main_worktree_root(Path(repo_root))
+        named = next(iter(_transition_target_rel(root, transition_params)), named)
+
+    transition = reply.get("transition")
+    if not isinstance(transition, dict) or transition.get("exit_code") != 0:
+        outcome, reason = "failed", reply.get("error")
+    elif transition.get("moved"):
+        outcome, reason = "archived", None
+    else:
+        outcome = "not_moved"
+        reason = transition.get("message") or "; ".join(
+            transition.get("warnings") or []
+        ) or transition.get("error")
+    return {"path": named, "outcome": outcome, "reason": reason}
 
 
 def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[str, Any]:
@@ -712,6 +740,15 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
                               handoff, passed verbatim to
                               `handoff_archive_transition._handler`. Its
                               result comes back under `transition`, unmodified.
+        sweep (bool)          run the general sweep. Default True. False runs
+                              the transition and nothing else from the cycle;
+                              it needs a `transition`. A non-bool is a setup
+                              error.
+
+    Reply: `named_handoff` ({path, outcome, reason}; present whenever a
+    transition was passed) describes the NAMED handoff. Top-level `archived`
+    and the other sweep keys describe the general sweep, which excludes it.
+    `sweep_ran` says whether the sweep ran.
 
     A FAILED TRANSITION STOPS THE CALL; a failed close pass does not. They are
     different kinds of failure: the close pass is a population sweep whose
@@ -719,6 +756,18 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
     one named handoff, and sweeping past it would report a green run over a
     succession that never landed.
     """
+    reply = _transition_and_sweep(params, repo_root)
+    reply.setdefault("sweep_ran", False)
+    if params.get("transition"):
+        reply["named_handoff"] = _named_handoff(
+            params["transition"], repo_root, reply
+        )
+    return reply
+
+
+def _transition_and_sweep(
+    params: Dict[str, Any], repo_root: Optional[Path]
+) -> Dict[str, Any]:
     if repo_root is None:
         return _setup_error("repo_root handler arg is None")
 
@@ -736,8 +785,14 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
     if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
         return _setup_error(f"cap must be a positive int, got {cap!r}")
 
+    sweep = params.get("sweep", True)
+    if not isinstance(sweep, bool):
+        return _setup_error(f"sweep must be a bool, got {sweep!r}")
+
     transition_result = None
     transition_params = params.get("transition")
+    if not sweep and not transition_params:
+        return _setup_error("sweep false needs a transition: nothing else would run")
     if transition_params:
         import asyncio
 
@@ -762,6 +817,9 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
                 "transition": transition_result,
             }
 
+    if not sweep:
+        return {"exit_code": 0, "transition": transition_result}
+
     worktree_root = main_worktree_root(common_dir)
     result = run(
         worktree_root,
@@ -769,6 +827,7 @@ def _handler(params: Dict[str, Any], repo_root: Optional[Path] = None) -> Dict[s
         close=bool(params.get("close", True)),
         exclude=_transition_target_rel(worktree_root, transition_params),
     )
+    result["sweep_ran"] = True
     result["exit_code"] = 0
     if transition_result is not None:
         result["transition"] = transition_result

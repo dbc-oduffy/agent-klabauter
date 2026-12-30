@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from coordinator_core.testing import git_setup  # noqa: E402
 from coordinator_core.git.git_state import (  # noqa: E402
     PUBLISH_TRAILER_SHIPPED_HEAD,
     PUBLISH_TRAILER_SOURCE_HEAD,
@@ -29,7 +30,7 @@ SHA_C = "c" * 40
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True,
         text=True,
@@ -149,6 +150,39 @@ def test_diff_unreadable_object_returns_none(repo: Path):
     _put(repo, "f.txt", "f")
     old = _commit(repo)
     assert diff_commit_trees(repo, old, SHA_A) is None
+
+
+def _wide(repo: Path) -> tuple[str, str]:
+    for i in range(40):
+        _put(repo, f"d{i}/sub/f.txt", "1")
+    old = _commit(repo)
+    for i in range(40):
+        _put(repo, f"d{i}/sub/f.txt", "2")
+    return old, _commit(repo)
+
+
+def test_diff_of_many_trees_takes_few_workers(repo: Path, monkeypatch):
+    """One worker per directory depth, not one per tree: 162 trees here."""
+    old, new = _wide(repo)
+    from coordinator_core.git import git_objects
+
+    git_objects._OBJECT_CACHE.clear()
+    started = []
+    real = git_objects.run_bounded
+    monkeypatch.setattr(git_objects, "run_bounded", lambda key, *a, **k: started.append(key) or real(key, *a, **k))
+    changes = diff_commit_trees(repo, old, new)
+    assert [c.path for c in changes] == sorted(f"d{i}/sub/f.txt" for i in range(40))
+    assert len(started) <= 12, started
+
+
+def test_batch_read_hands_over_when_half_its_wall_is_spent(repo: Path, monkeypatch):
+    old, new = _wide(repo)
+    from coordinator_core.git import git_objects
+
+    git_objects._OBJECT_CACHE.clear()
+    monkeypatch.setattr(git_objects, "_sized_wall", lambda common_dir: 0.0002)
+    monkeypatch.setattr(git_objects, "run_bounded", lambda key, fn, *, deadline, default: fn())
+    assert len(diff_commit_trees(repo, old, new)) == 40
 
 
 def test_diff_spawns_nothing(repo: Path, monkeypatch):

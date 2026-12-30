@@ -11,6 +11,8 @@ from typing import Dict
 
 import pytest
 
+from coordinator_core import request_cwd
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -80,7 +82,7 @@ def _repository(root: Path) -> Path:
     note.parent.mkdir(parents=True)
     note.write_text("base\n", encoding="utf-8")
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"], ["add", "-A"], ["commit", "-qm", "two"]):
-        subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+        git_setup.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
                        cwd=root, check=True, capture_output=True, **no_console_creationflags())
     return root
 
@@ -97,8 +99,10 @@ def _answer(command: str, cwd: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     for name in ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT"):
         monkeypatch.delenv(name, raising=False)
     payload = {"cwd": str(cwd), "tool_name": "Bash"}
-    refused = dc.check_destructive_git_orphan(command, "asker", payload) or dc.check_destructive_git_revert(
-        command, "asker", payload)
+    with request_cwd.bind(str(cwd)):
+        refused = dc.check_destructive_git_orphan(command, "asker", payload) or dc.check_destructive_git_revert(
+            command, "asker", payload
+        )
     return REFUSED if refused else ALLOWED
 
 

@@ -7,13 +7,16 @@ HOLD_MARKER_PARTS = (".coordinator-local", "automatic-recovery.hold")
 
 
 def automatic_recovery_held(repo_root) -> bool:
-    """True when ``<repo_root>/.coordinator-local/automatic-recovery.hold`` is a file; an empty or relative root is False (it would resolve against the cwd); never creates anything."""
+    """True when ``<repo_root>/.coordinator-local/automatic-recovery.hold`` exists or cannot be read; an empty or relative root is False (it would resolve against the cwd); never creates anything."""
     try:
         if not str(repo_root).strip() or not Path(repo_root).is_absolute():
             return False
-        return Path(repo_root, *HOLD_MARKER_PARTS).is_file()
-    except (OSError, ValueError):
+        Path(repo_root, *HOLD_MARKER_PARTS).stat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return False
+    except OSError:
+        return True  # invariant: a hold nobody can read is a hold
+    return True
 
 
 def repo_root_is_checkout(repo_root) -> bool:

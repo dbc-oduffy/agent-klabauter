@@ -114,6 +114,19 @@ def test_a_payload_with_no_model_and_no_gauge_prints_nothing(tmp_path):
     assert result.stdout == b""
 
 
+def test_registered_session_name_renders_before_model_or_gauge(tmp_path):
+    router = tmp_path / "unimatrix" / "router"
+    router.mkdir(parents=True)
+    (router / "footer-routes.json").write_text(
+        json.dumps({"claude": {"sl-startup": "example-store-repo-startup"}}), encoding="utf-8"
+    )
+
+    result = _run(json.dumps({"session_id": "sl-startup"}).encode("utf-8"), tmp_path)
+
+    assert result.returncode == 0
+    assert result.stdout.decode("utf-8").startswith("example-store-repo-startup")
+
+
 def test_a_long_id_like_label_is_printed_whole(tmp_path):
     folder = "wf-0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
     payload = json.loads(_payload("sl-whole-id"))

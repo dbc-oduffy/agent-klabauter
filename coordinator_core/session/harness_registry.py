@@ -268,7 +268,7 @@ re: `core.lstart_to_epoch`. Parsed via `time.strptime` + `calendar.timegm`,
 with an ISO-8601 fallback (naive treated as UTC via
 `.replace(tzinfo=timezone.utc)`, tz-aware converted via `.timestamp()`). On
 Windows it is a FILETIME — 100ns ticks since 1601-01-01, converted via
-`int(procStart) / 1e7 - 11644473600` — carried either as a genuine JSON
+`(int(procStart) - 116444736000000000) / 1e7` — carried either as a genuine JSON
 `int`, or, as a last-resort third leg tried only after both the ctime and
 ISO-8601 string attempts fail, as a digits-only JSON string. Both FILETIME
 legs are now verified live on Windows, not merely assumed: the string leg
@@ -393,7 +393,10 @@ from pathlib import Path
 
 from coordinator_core._settings_home import claude_config_dir
 
+# trap: subtract in whole ticks before dividing; the quotient of the full count is off by up to 2 us, and a live
+# session then fails `native_actor.BIRTH_TOLERANCE`.
 _FILETIME_EPOCH_OFFSET_SEC = 11644473600.0
+_FILETIME_EPOCH_TICKS = int(_FILETIME_EPOCH_OFFSET_SEC) * 10_000_000
 _FILETIME_TICKS_PER_SEC = 1e7
 
 _SANITY_BAND_PAST_SEC = 90 * 24 * 3600
@@ -565,7 +568,7 @@ def _proc_start_to_epoch(raw) -> float | None:
     epoch = None
     if isinstance(raw, int) and not isinstance(raw, bool):
         try:
-            epoch = raw / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
+            epoch = (raw - _FILETIME_EPOCH_TICKS) / _FILETIME_TICKS_PER_SEC
         except OverflowError:
             return None
     elif isinstance(raw, str) and raw:
@@ -597,7 +600,7 @@ def _proc_start_to_epoch(raw) -> float | None:
                 and raw.isdigit()
             ):
                 try:
-                    epoch = int(raw) / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
+                    epoch = (int(raw) - _FILETIME_EPOCH_TICKS) / _FILETIME_TICKS_PER_SEC
                 except (ValueError, OverflowError):
                     return None
                 if not _in_sanity_band(epoch):
@@ -755,6 +758,15 @@ def _ready_codex_targets(names: dict[str, str], peers_file: Path, host: str) -> 
         return set()
 
 
+def _face_holder_alive(core, record: RegistryRecord) -> bool:
+    """Whether the process a router face names is the one alive now."""
+    epochs = [record.start_epoch]
+    if sys.platform == "darwin":
+        # trap: the router stamps a face's procStart as local lstart, the harness stamps UTC.
+        epochs.append(time.mktime((*time.gmtime(record.start_epoch)[:8], -1)))
+    return any(core.stable_pid_alive(record.pid, stored_start_epoch=str(int(epoch))) for epoch in epochs)
+
+
 def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
     """Join local router faces to live engine Codex identities."""
     from coordinator_core.session import core, host_session_registry
@@ -776,7 +788,7 @@ def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
                 or binding["box"].casefold() != host or face["box"].casefold() != host
                 or native.name != record.name or not record.messaging_socket_path
                 or any(face.get(key) for key in ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid"))
-                or not core.stable_pid_alive(record.pid, stored_start_epoch=str(int(record.start_epoch)))):
+                or not _face_holder_alive(core, record)):
             continue
         endpoints.setdefault(target, set()).add(record.messaging_socket_path)
 

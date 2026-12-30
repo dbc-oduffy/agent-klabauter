@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def run(host, stdin, tmp_path):
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path), "PYTHONIOENCODING": "utf-8"}
     return subprocess.run([sys.executable, "-m", "coordinator_core.tui_status", host], input=stdin, text=True,
-                          encoding="utf-8", capture_output=True, cwd=ROOT, env=env, timeout=30)
+                          encoding="utf-8", capture_output=True, cwd=ROOT, env=env, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_grok_stdin_prints_name_context_and_spend(tmp_path):
@@ -43,7 +43,7 @@ def test_agy_stdin_without_threshold_prints_labelled_window_context(tmp_path):
 def test_no_argument_prints_one_line_per_family_and_a_conformant_count(tmp_path):
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path), "PYTHONIOENCODING": "utf-8"}
     done = subprocess.run([sys.executable, "-m", "coordinator_core.tui_status"], text=True, encoding="utf-8",
-                          capture_output=True, cwd=ROOT, env=env, timeout=60)
+                          capture_output=True, cwd=ROOT, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0
     lines = done.stdout.splitlines()
     assert [line.split(":", 1)[0] for line in lines[:6]] == ["claude", "codex", "grok", "agy", "vibe", "muse"]
@@ -61,7 +61,7 @@ def door(host, payload, tmp_path):
            "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"}
     argv = [sys.executable, str(DOOR), *([host] if host else [])]
     return subprocess.run(argv, input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True,
-                          cwd=ROOT, env=env, timeout=30)
+                          cwd=ROOT, env=env, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def door_line(done):
@@ -82,7 +82,7 @@ def test_conformance_entrypoint_is_six_of_six_with_identical_canonical_lines(tmp
     env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
     env.update(COORDINATOR_SETTINGS_HOME=str(tmp_path), PYTHONIOENCODING="utf-8", COLUMNS="200")
     done = subprocess.run([sys.executable, "-m", "coordinator_core.tui_status"], text=True, encoding="utf-8",
-                          capture_output=True, cwd=ROOT, env=env, timeout=60)
+                          capture_output=True, cwd=ROOT, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0
     lines = done.stdout.splitlines()
     assert lines[-1] == "conformant 6/6", done.stdout

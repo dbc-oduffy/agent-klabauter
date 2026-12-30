@@ -2,8 +2,9 @@
 coordinator_core.ops.verify_skill_anchor_links — plain module, no registered
 op.
 
-Purpose: checks that super-skill SKILL.md `§ <section>` anchor citations
-resolve — **path-directed**. Each citation names its own target file:
+Purpose: checks that the `§ <section>` anchor citations in every skill and
+command markdown file resolve — **path-directed**. Each citation names its own
+target file:
 
     `coordinator/snippets/em-operating-doctrine.md` § How to Plan and Hand Off
     coordinator-content-repo coordinator/docs/wiki/concurrent-em-git-operations/scoped-safety-commits.md § Current Doctrine
@@ -20,25 +21,41 @@ doctrine fanned out from a single file into a *set* of surfaces; the gate then
 returned exit 2 ("could not check") on every run for a week while reading as a
 mere gate failure. Path-directed resolution replaces single-file resolution;
 the surface set is DoE-supplied DATA (see "The manifest" below), never a list
-hardcoded here.
+hardcoded here. The files scanned are likewise discovered on every run: each
+`.md` file at any depth under the plugin root's `skills/` and `commands/`.
+
+A citation names its file as a path (relative to the repo root, the plugin
+root or the citing file), a `${CLAUDE_PLUGIN_ROOT}/` path, a markdown link
+`[text](path.md) §`, a path followed by `(§ …)`, or a bare basename or path
+tail that exactly one markdown file under the plugin root ends with. A tail
+shared by two files is UNRESOLVED.
+`global CLAUDE.md` is read as `~/.claude/CLAUDE.md` when the manifest aliases it.
 
 Spec backlink: coordinator/commands/update-docs.md § Phase 11h
 Origin: verify-skill-anchor-links.sh (DoE b5a4192c, 2026-07-20)
 
+A citation is CHECKED when it was tested against the headings of the file it
+names, so its result is OK or DEAD.
+
 Exit codes (parity-critical — the whole point of the 2026-07-27 incident):
-  0 — CHECKED, no dead anchors (may still be nonzero OK/QUALIFIED/UNRESOLVED)
+  0 — CHECKED at least one citation, no dead anchors (may also record
+      QUALIFIED/UNRESOLVED)
   1 — CHECKED, one or more DEAD anchors found
   2 — COULD NOT CHECK: the manifest is present but broken, plugin_root
-      itself is unresolvable or missing from disk, or one or more allowlisted
-      consumer files were SKIPPED (not found) — results are still printed,
-      but the run looked at less than it names
+      itself is unresolvable or missing from disk, a file or directory was
+      found but could not be read (or an explicitly passed consumer is
+      missing), or the run checked nothing (no OK and no DEAD result).
+      Results are still printed where there are any. An unread input
+      outranks a DEAD result. `--list` exits 2 when it finds no files or
+      cannot read a directory.
 
 Result kinds:
-  OK          — cited path resolved AND the section exists in that file
+  OK          — cited path resolved AND a heading in that file matches the
+                citation; the reported value is the real heading
   QUALIFIED   — the citation names a surface this gate cannot resolve locally
                 (`~/.claude/CLAUDE.md` and friends) and the citing line
                 qualifies it as global; recorded, not checked
-  DEAD        — cited path resolved to a real file, section NOT in it
+  DEAD        — cited path resolved to a real file, no heading in it matches
   UNRESOLVED  — cited path resolved to nothing on disk
 
 The manifest (OPTIONAL — its absence is NOT an error):
@@ -64,31 +81,36 @@ Negative-spec:
       defect this rewrite exists to remove. Do not "simplify" the per-file
       section cache into one merged section list.
     - "Found nothing" (exit 0) and "looked at nothing" (exit 2) must never
-      collapse into one code. Exit 2 means the gate could not perform the
-      check; a clean check is exit 0. A future edit that returns 2 for an
-      empty/absent optional input reintroduces the 2026-07-27 incident.
+      collapse into one code. A run with no OK and no DEAD result looked at
+      nothing and is exit 2, even if it recorded UNRESOLVED, QUALIFIED or
+      historical citations. An absent optional manifest is not an error and
+      never causes exit 2 by itself (the 2026-07-27 incident).
     - UNRESOLVED is NOT a dead anchor and must NOT set exit 1. Prose
       citations (`OVERVIEW.md § <cluster>`) and placeholders exist; they are
       counted and reported separately so they stay visible without being
-      fatal.
+      fatal, and alone it does not count as checked.
     - The doctrine surface set is DoE-supplied data. Do NOT hardcode a file
       list here — a hardcoded list is the same defect as the hardcoded path
       with more entries and more ways to half-rot.
-    - Does NOT walk the whole repo for SKILL.md files — the consumer list is
-      a hardcoded allowlist (`_HARDCODED_CONSUMERS`); extend the list here
-      (not via directory scan) when a new super-skill anchors into doctrine.
-    - A missing consumer file is SKIPPED (stderr note) and the remaining
-      consumers are still scanned and printed, but ANY skipped consumer makes
-      the run COULD NOT CHECK (exit 2), never a clean 0 — a stale allowlist
-      entry is not "found nothing," it is "looked at less than it names."
-      Fix the allowlist, not the exit code.
+    - No allowlist of skill or command names, here or in a manifest: the files
+      are discovered under `skills/` and `commands/` only. The rest of the
+      repo is not walked. The plugin root is indexed only to resolve a cited
+      basename or path tail; the index never adds a file to scan.
+    - A missing or unreadable file is SKIPPED (stderr note) and the remaining
+      files are still scanned and printed, but ANY skip makes the run COULD
+      NOT CHECK (exit 2), never a clean 0 and never a traceback, whose exit 1
+      would read as dead anchors.
     - A `§` occurrence with no path-shaped citation immediately before it
       (format drift in the punctuation between path and `§`) is counted as
       `dropped_section_lines` — a diagnostic-only visibility signal (stderr
       note + summary field), never a factor in the exit code.
-    - `§` occurrences are matched by longest-valid-heading-as-prefix, sorted
-      section-list longest-first — reproduces the bash oracle's Python-inline
-      `resolve_anchors` matching exactly (not reimplemented differently).
+    - A heading is a `##` through `######` line; the `#` title is not one.
+    - Matching ignores case and backticks and stops at word boundaries. In
+      order, longest heading first: the text after `§` starts with a whole
+      heading; the citation's own text (up to its first closing delimiter)
+      equals a heading's leading words; the text after `§` starts with a
+      heading's short title (before ` — `, ` (`, `:` or `,`). Sharing only
+      some first words of the citation or of the short title is not a match.
     - Only lines carrying a `<something>.md §` citation are scanned; a line
       with a bare `§` and no `.md` path before it is never inspected. A `§`
       with no path in front of it on a line that has an earlier citation
@@ -112,25 +134,33 @@ import json
 import os
 import re
 import sys
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from coordinator_core._content_root_primitive import content_root_for
 from coordinator_core.content_root import read_content_root
 
 
-_HARDCODED_CONSUMERS = (
-    "skills/plan/SKILL.md",
-    "skills/review/SKILL.md",
-)
+_CONSUMER_DIRS = ("skills", "commands")
 
 _MANIFEST_BASENAME = "doctrine-surfaces.json"
 _MANIFEST_SCHEMA_VERSION = 1
 
-_CITATION_LINE_RE = re.compile(r"\.md[`'\"]?[\s§]*§")
+_CITATION_LINE_RE = re.compile(r"\.md[`'\"]?\)?[\s§(]*§")
 
-_CITED_PATH_RE = re.compile(r"([~A-Za-z0-9_.][^\s`'\"()\[\]<>]*\.md)[`'\"]?[\s§]*$")
+_CITED_PATH_RE = re.compile(r"((?:\$\{)?[~A-Za-z0-9_.][^\s`'\"()\[\]<>]*\.md)[`'\"]?\)?[\s§(]*$")
 
 _HISTORICAL_RE = re.compile(r"formerly[\s§]*$", re.IGNORECASE)
+
+_SECTION_HEADING_RE = re.compile(r"#{2,6} ")
+
+_PLUGIN_ROOT_PREFIX_RE = re.compile(r"^(?:\$?\{)?CLAUDE_PLUGIN_ROOT\}/")
+
+_GLOBAL_CLAUDE_RE = re.compile(r"\bglobal\s+`?CLAUDE\.md[`'\"]?\)?[\s§(]*$")
+
+_GLOBAL_ALIAS = "~/.claude/CLAUDE.md"
+
+# an underscore inside a word belongs to the heading; any other closes italics
+_ZONE_END_RE = re.compile(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|\n")
 
 
 class AnchorResult(NamedTuple):
@@ -148,9 +178,11 @@ class ScanReport(NamedTuple):
     notes: List[str]
     historical: int = 0
     dropped_section_lines: int = 0
-    # matched `_CITATION_LINE_RE` — a coarse format-drift visibility signal,
-    # diagnostic only (never affects exit code). Distinct from a line with no
-    # `§` at all, which is not a citation and is correctly never counted.
+    # counts `§` lines that never matched `_CITATION_LINE_RE` — a coarse
+    # format-drift visibility signal, diagnostic only (never affects exit code).
+    # A line with no `§` at all is not a citation and is never counted.
+    unreadable: Tuple[str, ...] = ()
+    # found but not readable: consumer files, cited files, or directories
 
 
 class Manifest(NamedTuple):
@@ -163,7 +195,7 @@ class ManifestError(Exception):
 
 
 def _plugin_root() -> str:
-    """Resolve the plugin root (coordinator/) that owns the SKILL.md consumers.
+    """Resolve the plugin root (coordinator/) that owns the skills and commands.
 
     Env var CLAUDE_PLUGIN_ROOT wins if set, returned verbatim. Otherwise
     resolves via `read_content_root()` (see that module's own docstring
@@ -211,10 +243,9 @@ def _plugin_root() -> str:
 def _extract_valid_sections(text: str) -> List[str]:
     sections: List[str] = []
     for line in text.splitlines():
-        if line.startswith("### "):
-            sections.append(line[len("### "):])
-        elif line.startswith("## "):
-            sections.append(line[len("## "):])
+        m = _SECTION_HEADING_RE.match(line)
+        if m:
+            sections.append(line[m.end():])
     return sections
 
 
@@ -240,11 +271,16 @@ def _resolve_cited_path(
     plugin_root: str,
     citing_file: Optional[str],
     manifest: Optional[Manifest],
+    index: Callable[[], List[str]],
 ) -> Optional[str]:
     if manifest is not None:
         aliased = manifest.aliases.get(cited)
         if aliased is not None:
             return aliased if os.path.isfile(aliased) else None
+    from_root = _PLUGIN_ROOT_PREFIX_RE.sub("", cited)
+    if from_root != cited:
+        candidate = os.path.normpath(os.path.join(plugin_root, from_root))
+        return candidate if os.path.isfile(candidate) else None
     if cited.startswith("~"):
         return None
     if os.path.isabs(cited):
@@ -253,7 +289,30 @@ def _resolve_cited_path(
         candidate = os.path.normpath(os.path.join(root, cited))
         if os.path.isfile(candidate):
             return candidate
-    return None
+    if cited.startswith("."):
+        return None
+    tail = "/" + cited
+    matches = [p for p in index() if p.replace(os.sep, "/").endswith(tail)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _index_markdown(plugin_root: str) -> Tuple[List[str], List[str]]:
+    """Return (markdown files, unlistable directories) under `plugin_root`,
+    hidden, `node_modules` and symlinked directories excluded."""
+    found: List[str] = []
+    unlistable: List[str] = []
+
+    def _on_error(exc: OSError) -> None:
+        unlistable.append(str(exc.filename))
+
+    for dirpath, dirnames, filenames in os.walk(plugin_root, onerror=_on_error):
+        dirnames[:] = [
+            d for d in dirnames if not d.startswith(".") and d != "node_modules"
+        ]
+        found.extend(
+            os.path.join(dirpath, name) for name in filenames if name.endswith(".md")
+        )
+    return found, unlistable
 
 
 def _cited_path_before(line: str, pos: int) -> Optional[str]:
@@ -261,31 +320,88 @@ def _cited_path_before(line: str, pos: int) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def _zone_after(line: str, end: int) -> str:
+    return _ZONE_END_RE.split(line[end:], maxsplit=1)[0]
+
+
 def _snippet_after(line: str, end: int) -> str:
-    tail = line[end:]
-    hard_end = len(tail)
-    for term in ("_", "\n"):
-        i = tail.find(term)
-        if i != -1 and i < hard_end:
-            hard_end = i
-    candidate_zone = tail[:hard_end]
-    snippet = candidate_zone.strip()[:60]
+    snippet = _zone_after(line, end).strip().lstrip('"')[:60]
     return re.sub(r"[.,;:\s]+$", "", snippet)
 
 
-def _resolve_anchors(line: str, sections: List[str], start: int, end: int) -> Tuple[str, str]:
-    tail = line[end:]
-    hard_end = len(tail)
-    for term in ("_", "\n"):
-        i = tail.find(term)
-        if i != -1 and i < hard_end:
-            hard_end = i
-    candidate_zone = tail[:hard_end]
-    for sec in sorted(sections, key=len, reverse=True):
-        if candidate_zone.startswith(sec):
-            nxt = candidate_zone[len(sec):len(sec) + 1]
-            if nxt == "" or not nxt.isalnum():
-                return ("MATCH", sec)
+def _citation_text(line: str, end: int) -> str:
+    """Return the citation's own text: the zone after `§` up to its first
+    closing delimiter."""
+    zone = _zone_after(line, end)
+    # an odd count means the citation sits in a code span the next backtick closes
+    in_code = line[:end].count("`") % 2 == 1
+    start = 1 if zone[:1] in ('"', "'") else 0
+    single_open = zone.startswith("'") or bool(
+        re.search(r"(?<![A-Za-z0-9])'", line[:end])
+    )
+    depth = 0
+    i = start
+    while i < len(zone):
+        ch, nxt = zone[i], zone[i + 1 : i + 2]
+        if ch == "`" or (ch == '"' and zone[i - 1 : i] in ("", " ")):
+            close = -1 if ch == "`" and in_code else zone.find(ch, i + 1)
+            if close < 0:
+                break
+            i = close + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch in '";,|”' or (ch == ":" and not nxt.isalnum()):
+            break
+        elif ch == "'" and single_open and not nxt.isalnum():
+            break
+        elif ch == "." and nxt in ("", " "):
+            break
+        i += 1
+    return zone[start:i]
+
+
+def _fold(text: str) -> str:
+    return text.replace("`", "").casefold().strip()
+
+
+def _starts_with_words(text: str, prefix: str) -> bool:
+    if not prefix or not text.startswith(prefix):
+        return False
+    nxt = text[len(prefix) : len(prefix) + 1]
+    # `.`, `:`, `-` or an apostrophe before a letter or digit is inside a word
+    if nxt and nxt in ".:-'’" and text[len(prefix) + 1 : len(prefix) + 2].isalnum():
+        return False
+    return nxt != "_" and not nxt.isalnum()
+
+
+def _resolve_anchors(line: str, sections: List[str], end: int) -> Tuple[str, str]:
+    zone = _zone_after(line, end).replace("`", "").casefold()
+    zones = [zone, zone[1:]] if zone.startswith('"') else [zone]
+    headings = sorted(
+        ((_fold(sec), sec) for sec in sections), key=lambda h: len(h[0]), reverse=True
+    )
+    for key, sec in headings:
+        if any(_starts_with_words(z, key) for z in zones):
+            return ("MATCH", sec)
+
+    cited = _fold(_citation_text(line, end))
+    for key, sec in headings:
+        if _starts_with_words(key, cited):
+            return ("MATCH", sec)
+
+    short_titles = sorted(
+        ((re.split(r" — | \(|:|,", key, maxsplit=1)[0].rstrip(), sec) for key, sec in headings),
+        key=lambda h: len(h[0]),
+        reverse=True,
+    )
+    for title, sec in short_titles:
+        if any(_starts_with_words(z, title) for z in zones):
+            return ("MATCH", sec)
     return ("MISS", _snippet_after(line, end))
 
 
@@ -308,6 +424,8 @@ def load_manifest(plugin_root: str) -> Optional[Manifest]:
         raise ManifestError(
             f"doctrine manifest at {path} is unparseable JSON: {exc}"
         ) from exc
+    except OSError as exc:
+        raise ManifestError(f"doctrine manifest at {path} cannot be read: {exc}") from exc
 
     if not isinstance(raw, dict):
         raise ManifestError(
@@ -364,7 +482,39 @@ def load_manifest(plugin_root: str) -> Optional[Manifest]:
     return Manifest(path=path, aliases=resolved_aliases)
 
 
+def _discover_consumers(plugin_root: str) -> Tuple[List[str], List[str]]:
+    """Return (markdown files, unlistable directories) under `_CONSUMER_DIRS`,
+    files sorted by their `/`-separated path relative to `plugin_root`."""
+    found: List[str] = []
+    unlistable: List[str] = []
+    walked = set()
+
+    def _on_error(exc: OSError) -> None:
+        unlistable.append(str(exc.filename))
+
+    for top in _CONSUMER_DIRS:
+        base = os.path.join(plugin_root, top)
+        if not os.path.exists(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(
+            base, onerror=_on_error, followlinks=True
+        ):
+            real = os.path.realpath(dirpath)
+            if real in walked:
+                dirnames[:] = []
+                continue
+            walked.add(real)
+            dirnames.sort()
+            found.extend(
+                os.path.join(dirpath, name) for name in filenames if name.endswith(".md")
+            )
+    found.sort(key=lambda p: os.path.relpath(p, plugin_root).replace(os.sep, "/"))
+    return found, unlistable
+
+
 def scan(plugin_root: str, consumers: Optional[List[str]] = None) -> ScanReport:
+    """Check the citations in `consumers`, or in every discovered skill and
+    command file when `consumers` is None."""
     notes: List[str] = []
 
     if not os.path.isdir(plugin_root):
@@ -383,15 +533,29 @@ def scan(plugin_root: str, consumers: Optional[List[str]] = None) -> ScanReport:
             "error."
         )
 
-    consumer_list = consumers if consumers is not None else [
-        os.path.join(plugin_root, rel) for rel in _HARDCODED_CONSUMERS
-    ]
+    unreadable: List[str] = []
+    if consumers is None:
+        consumer_list, unreadable = _discover_consumers(plugin_root)
+    else:
+        consumer_list = consumers
 
     results: List[AnchorResult] = []
     skipped: List[str] = []
     historical = 0
     dropped_section_lines = 0
     section_cache: Dict[str, List[str]] = {}
+
+    markdown: List[str] = []
+    indexed = False
+
+    def _index() -> List[str]:
+        nonlocal indexed
+        if not indexed:
+            indexed = True
+            found, unlistable = _index_markdown(plugin_root)
+            markdown.extend(found)
+            unreadable.extend(d for d in unlistable if d not in unreadable)
+        return markdown
 
     def _sections_of(path: str) -> List[str]:
         if path not in section_cache:
@@ -404,52 +568,72 @@ def scan(plugin_root: str, consumers: Optional[List[str]] = None) -> ScanReport:
             skipped.append(consumer)
             continue
 
+        prefix = os.path.join(plugin_root, "")
         rel = (
-            consumer[len(plugin_root) + 1:]
-            if consumer.startswith(plugin_root + os.sep)
+            consumer[len(prefix):].replace(os.sep, "/")
+            if consumer.startswith(prefix)
             else consumer
         )
 
-        with open(consumer, "r", encoding="utf-8", errors="replace") as f:
-            for line_no, line in enumerate(f, start=1):
-                line = line.rstrip("\n")
-                if not _CITATION_LINE_RE.search(line):
-                    if "§" in line:
-                        dropped_section_lines += 1
+        try:
+            with open(consumer, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            unreadable.append(consumer)
+            continue
+
+        for line_no, line in enumerate(lines, start=1):
+            line = line.rstrip("\n")
+            if not _CITATION_LINE_RE.search(line):
+                if "§" in line:
+                    dropped_section_lines += 1
+                continue
+
+            carried: Optional[str] = None
+            prev_end = 0
+            for m in re.finditer(r"§\s+", line):
+                window = line[prev_end:m.start()]
+                prev_end = m.end()
+                if _HISTORICAL_RE.search(window):
+                    historical += 1
                     continue
 
-                carried: Optional[str] = None
-                prev_end = 0
-                for m in re.finditer(r"§\s+", line):
-                    window = line[prev_end:m.start()]
-                    prev_end = m.end()
-                    if _HISTORICAL_RE.search(window):
-                        historical += 1
-                        continue
+                explicit = _cited_path_before(line, m.start())
+                cited = explicit or carried
+                if cited is None:
+                    continue
+                if (
+                    manifest is not None
+                    and _GLOBAL_ALIAS in manifest.aliases
+                    and _GLOBAL_CLAUDE_RE.search(line[: m.start()])
+                ):
+                    cited = _GLOBAL_ALIAS
+                carried = cited
 
-                    explicit = _cited_path_before(line, m.start())
-                    cited = explicit or carried
-                    if cited is None:
-                        continue
-                    carried = cited
+                target = _resolve_cited_path(
+                    cited, plugin_root, consumer, manifest, _index
+                )
+                if target is None:
+                    kind = "QUALIFIED" if _is_qualified_global(line) else "UNRESOLVED"
+                    snippet = _snippet_after(line, m.end())
+                    results.append(AnchorResult(kind, rel, line_no, snippet, cited))
+                    continue
 
-                    target = _resolve_cited_path(cited, plugin_root, consumer, manifest)
-                    if target is None:
-                        kind = "QUALIFIED" if _is_qualified_global(line) else "UNRESOLVED"
-                        snippet = _snippet_after(line, m.end())
-                        results.append(AnchorResult(kind, rel, line_no, snippet, cited))
-                        continue
+                try:
+                    sections = _sections_of(target)
+                except OSError:
+                    if target not in unreadable:
+                        unreadable.append(target)
+                    continue
 
-                    verdict, value = _resolve_anchors(
-                        line, _sections_of(target), m.start(), m.end()
-                    )
-                    if verdict == "MATCH":
-                        kind = "OK"
-                    elif explicit is None and _is_qualified_global(line):
-                        kind = "QUALIFIED"
-                    else:
-                        kind = "DEAD"
-                    results.append(AnchorResult(kind, rel, line_no, value, cited))
+                verdict, value = _resolve_anchors(line, sections, m.end())
+                if verdict == "MATCH":
+                    kind = "OK"
+                elif explicit is None and _is_qualified_global(line):
+                    kind = "QUALIFIED"
+                else:
+                    kind = "DEAD"
+                results.append(AnchorResult(kind, rel, line_no, value, cited))
 
     # Every consumer vanishing (all skipped, none
     # read) must COULD-NOT-CHECK, not a clean 0. Without this, "found
@@ -465,7 +649,9 @@ def scan(plugin_root: str, consumers: Optional[List[str]] = None) -> ScanReport:
             notes,
         )
 
-    return ScanReport(results, skipped, "", notes, historical, dropped_section_lines)
+    return ScanReport(
+        results, skipped, "", notes, historical, dropped_section_lines, tuple(unreadable)
+    )
 
 
 def main(argv: List[str]) -> int:
@@ -473,9 +659,18 @@ def main(argv: List[str]) -> int:
     mode = argv[0] if argv else "verify"
 
     if mode == "--list":
-        for rel in _HARDCODED_CONSUMERS:
-            print(os.path.join(plugin_root, rel))
-        return 0
+        found, unlistable = _discover_consumers(plugin_root)
+        for path in found:
+            print(path)
+        for path in unlistable:
+            print(f"SKIPPED (unreadable): {path}", file=sys.stderr)
+        if not found:
+            print(
+                f"verify_skill_anchor_links: no skill or command files found under "
+                f"{plugin_root}; nothing was checked.",
+                file=sys.stderr,
+            )
+        return 2 if unlistable or not found else 0
 
     report = scan(plugin_root)
     if report.error:
@@ -486,6 +681,8 @@ def main(argv: List[str]) -> int:
         print(note, file=sys.stderr)
     for consumer in report.skipped:
         print(f"SKIPPED (not found): {consumer}", file=sys.stderr)
+    for path in report.unreadable:
+        print(f"SKIPPED (unreadable): {path}", file=sys.stderr)
     if report.dropped_section_lines:
         print(
             f"note: {report.dropped_section_lines} line(s) contained a bare "
@@ -496,7 +693,7 @@ def main(argv: List[str]) -> int:
         )
 
     counts = {"OK": 0, "QUALIFIED": 0, "DEAD": 0, "UNRESOLVED": 0}
-    exit_code = 2 if report.skipped else 0
+    exit_code = 2 if report.skipped or report.unreadable else 0
 
     for r in report.results:
         counts[r.kind] += 1
@@ -511,6 +708,13 @@ def main(argv: List[str]) -> int:
         f"unresolved={counts['UNRESOLVED']} historical={report.historical} "
         f"dropped_section_lines={report.dropped_section_lines}"
     )
+    if counts["OK"] + counts["DEAD"] == 0:
+        print(
+            "verify_skill_anchor_links: no citation was tested against a heading; "
+            "nothing was checked.",
+            file=sys.stderr,
+        )
+        exit_code = 2
     return exit_code
 
 

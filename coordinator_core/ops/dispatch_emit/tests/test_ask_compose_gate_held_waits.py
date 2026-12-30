@@ -13,6 +13,15 @@ from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The composed script is asserted as formatted text, so the overflow minifier and the runner cap are lifted."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 HELD = {"arm": None, "halt": None, "held": "peer-merge-open", "held_by": "ask-peer", "retry_after_s": 30}
 READY = {"arm": "xs", "halt": None}
 
@@ -29,7 +38,8 @@ def _compose() -> str:
 
 
 def _helper(script: str) -> str:
-    return "  async function _gateHeldRetry" + script.split("  async function _gateHeldRetry", 1)[1].split("\n  }\n", 1)[0] + "\n  }\n"
+    tail = script.split("  async function _gateHeldRetryRun", 1)[1].split("\n  }\n", 1)[0]
+    return "  async function _gateHeldRetryRun" + tail + "\n  }\n"
 
 
 def _drive(replies: list) -> dict:
@@ -45,7 +55,7 @@ def _drive(replies: list) -> dict:
         "console.log(JSON.stringify({ out, waits: _waits, calls: _calls }));\n"
         "})();\n"
     )
-    done = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -74,6 +84,18 @@ def test_held_past_the_bound_is_a_refusal_halt_not_a_new_kind():
     assert halt["kind"] == ask_compose.HALT_REFUSAL
     assert "peer-merge-open" in halt["reason"] and "ask-peer" in halt["reason"]
     assert got["out"]["arm"] is None
+    assert "gate received run_id=none, root=none" in halt["reason"]
+    seen = {**HELD, "received_run_id": "run-29100d", "received_root": "/repo/root"}
+    reason = _drive([seen])["out"]["halt"]["reason"]
+    assert "gate received run_id=run-29100d, root=/repo/root" in reason
+
+
+def test_host_gate_reply_keeps_the_received_keys_on_a_held_reply():
+    script = _compose()
+    squashed = script.replace(" ", "")
+    assert "received_run_id:r.received_run_id??null" in squashed
+    assert "received_root:r.received_root??null" in squashed
+    assert "received_run_id" in ask_compose._GATE_SCHEMA["properties"]
 
 
 def test_a_different_held_value_is_not_waited_on():

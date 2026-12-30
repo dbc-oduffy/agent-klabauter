@@ -287,3 +287,35 @@ def test_research_handoff_halt_is_routing_not_a_human_answer_wait() -> None:
 ])
 def test_a_stop_a_restart_would_meet_again_waits_for_an_answer(kind: str) -> None:
     assert hrc.CAUSE_CLEARED[kind] == "human-answer-recorded"
+
+
+@pytest.mark.parametrize("kind", ["commit", "ledger-check", "died_mid_stage", "minted_without_dispatch"])
+def test_a_wrapper_or_dead_run_kind_is_mechanical(kind: str) -> None:
+    assert hrc.is_mechanical(kind) and not hrc.is_irreversible(kind)
+
+
+def test_a_met_stop_rule_waits_for_an_answer() -> None:
+    assert hrc.HALT_REMEDY["stop_rule"] == (hrc.DECISION, None)
+    assert hrc.is_irreversible("stop_rule") and hrc.CAUSE_CLEARED["stop_rule"] == "human-answer-recorded"
+
+
+@pytest.mark.parametrize("kind", ["commit", "ledger-check"])
+@pytest.mark.parametrize(
+    "reason, inner",
+    [
+        ("peer-contested: a.py holds a live peer's lines", "peer-contested"),
+        ("land-not-landed: peer-contested: a.py", "peer-contested"),
+        ("criterion not_met: live parity not shown", "criterion_not_met"),
+        ("review blocked: one finding rejects the design", "review_blocked"),
+        ("review blocked by 2 failing test(s): t/test_research_belt.py::test_deleted", None),
+        ("ledger-unmet: R1 \"the incomplete research row\"", None),
+        ("targeted-tests-failed", None),
+        ("", None),
+    ],
+)
+def test_the_decision_kind_inside_a_wrapper_wins(kind: str, reason: str, inner: str | None) -> None:
+    assert hrc.wrapped_kind({"halted": kind, "reason": reason}) == (inner or kind)
+
+
+def test_only_a_wrapper_reads_its_reason() -> None:
+    assert hrc.wrapped_kind({"halted": "executor_error", "reason": "peer-contested: a.py"}) == "executor_error"

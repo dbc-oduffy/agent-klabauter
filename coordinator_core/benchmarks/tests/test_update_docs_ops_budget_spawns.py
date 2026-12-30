@@ -27,4 +27,4 @@ def test_measure_op_reports_pinned_keys_through_the_real_door_handler(tmp_path: 
     assert result["process_ms"] >= 0 and isinstance(result["spawn_count"], int)
     assert result["dominant_leg"]
     assert subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
-                          capture_output=True, text=True).stdout.strip() == ""
+                          capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip() == ""

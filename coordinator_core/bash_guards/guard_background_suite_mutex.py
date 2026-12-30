@@ -79,19 +79,19 @@ def _runs_suite_mutex(cmd: str) -> bool:
 
 
 def _is_unscoped_heavy(cmd: str, tool_input: Dict[str, Any], cwd: Any) -> bool:
-    """True when the classifier gives `cmd` a heavy class and does not mark it scoped; a
-    top-level segment asking for help keeps the whole command in the foreground."""
+    """True when the classifier gives `cmd` a heavy class and does not mark it scoped. A
+    top-level segment asking for help prints and exits, so only the other segments are judged."""
     from coordinator_core.bash_guards import _heavy_command_class
 
     try:
+        segments = _awk_quote_aware_split(cmd)
+        rest = [seg for seg in segments if not _HELP_FLAG_RE.search(_mask_quoted_separators(seg))]
+        if len(rest) != len(segments):
+            cmd = "\n".join(rest)
         cls = _heavy_command_class.classify(cmd, tool_input, cwd if isinstance(cwd, str) else None, None)
     except Exception:
         return False
-    if cls.heavy_class is None or cls.scoped:
-        return False
-    return not any(
-        _HELP_FLAG_RE.search(_mask_quoted_separators(seg)) for seg in _awk_quote_aware_split(cmd)
-    )
+    return cls.heavy_class is not None and not cls.scoped
 
 
 def check_background_suite_mutex(payload: Dict[str, Any]) -> Any:

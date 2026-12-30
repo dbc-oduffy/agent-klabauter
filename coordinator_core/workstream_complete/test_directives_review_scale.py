@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.ceremony.wsc_disposition import (
     LEGACY_PREDECESSOR_CONSUMED,
@@ -405,7 +406,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _run_git(args: list[str], cwd: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **_NO_CONSOLE)
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, **_NO_CONSOLE)
 
 
 #: The repo's own `init` commit is backdated to a fixed point well in the
@@ -431,10 +432,11 @@ def _init_git_repo(root: Path) -> None:
     _run_git(["init", "-q"], str(root))
     _run_git(["config", "user.email", "t@example.com"], str(root))
     _run_git(["config", "user.name", "t"], str(root))
-    (root / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
+    # `root` may be a managed_temp_dir, whose `.owner.json` stamp is not session work.
+    (root / ".git" / "info" / "exclude").write_text(".coordinator-local/\n.owner.json\n", encoding="utf-8")
     (root / "a.py").write_text("x = 1\n", encoding="utf-8")
     _run_git(["add", "a.py"], str(root))
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"],
         cwd=str(root),
         check=True,
@@ -1006,7 +1008,7 @@ pytestmark = [
 def _commit(root: Path, filename: str, content: str, message: str) -> str:
     (root / filename).write_text(content, encoding="utf-8")
     _run_git(["add", filename], str(root))
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(root),
         check=True,

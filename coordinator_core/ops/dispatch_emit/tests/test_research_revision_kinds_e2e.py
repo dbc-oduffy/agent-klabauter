@@ -1,5 +1,5 @@
-"""A held research run re-emits through `research.rerun_emit` and `dispatch.emit` with its notes kept out of the
-question set and its ask.md rebuilt byte-for-byte from a sealed ask."""
+"""A held research run keeps notes out of its questions. Re-emission preserves sealed bytes
+except for the two generated output paths in asks sealed before workers used absolute paths."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def _drop_record(repo: Path, run_id: str) -> None:
     path.write_text(json.dumps(receipt), encoding="utf-8")
 
 
-#: The D4 ask as sealed by an engine without a notes section.
+#: The D4 ask as sealed by an engine without a notes section; `base` is empty where it named its outputs repo-relative.
 OLD_D4_ASK = """Research the thing
 
 Research questions:
@@ -103,7 +103,7 @@ Research questions:
 1. How does the keeper read a low cross?
 2. Which telemetry proves the dive timing?
 
-Output paths: Unless this request names another output path, the run writes its final document to `scratch/warp/{held}/synthesis.md` and its advisory to `scratch/warp/{held}/outputs/advisory.md`.
+Output paths: Unless this request names another output path, the run writes its final document to `{base}scratch/warp/{held}/synthesis.md` and its advisory to `{base}scratch/warp/{held}/outputs/advisory.md`.
 Requirement coverage: the synthesis closes each row of the `## Requirement coverage` section, keeping its id and revision id, with `evidence: <path#anchor>` or `unresolved gap: <why>`.
 
 ## how-does-the-keeper-read-a-low-cross
@@ -121,10 +121,14 @@ Which telemetry proves the dive timing?
 """
 
 
-def _make_pre_change(repo: Path, held: str) -> tuple[Path, dict]:
+def _base(repo: Path) -> str:
+    return repo.absolute().as_posix() + "/"
+
+
+def _make_pre_change(repo: Path, held: str, relative: bool = False) -> tuple[Path, dict]:
     """The held D4 run as an earlier engine left it: no format record, a `question -` row per note."""
     ask_path = repo / RUN_DIR_ROOT / held / "ask.md"
-    ask_path.write_text(OLD_D4_ASK.format(held=held), encoding="utf-8", newline="\n")
+    ask_path.write_text(OLD_D4_ASK.format(held=held, base="" if relative else _base(repo)), encoding="utf-8", newline="\n")
     _drop_record(repo, held)
     return ask_path, _seal(repo, held)
 
@@ -201,9 +205,27 @@ def test_a_revision_stamped_question_stays_one_through_the_re_emit(repo, fires, 
     assert rerun_op.ask_questions(ask) == [*R1, "Does cell B hold too?"]
 
 
-def test_a_pre_change_sealed_ask_is_rebuilt_byte_for_byte_with_the_notes_in_the_brief(repo, fires, monkeypatch) -> None:  # noqa: F811
+def _anchored_old_ask(ask_path: Path, sealed: dict) -> bytes:
+    original = Path(sealed["path"]).read_bytes()
+    assert hashlib.sha256(original).hexdigest() == sealed["sha256"].lower()
+    [line] = [row for row in original.splitlines(keepends=True) if row.startswith(b"Output paths: ")]
+    scratch = ask_path.parent
+    assert scratch.is_absolute()
+    old = f"`{RUN_DIR_ROOT}/{scratch.name}/".encode()
+    assert line.count(old) == 2
+    return original.replace(line, line.replace(old, f"`{scratch.as_posix()}/".encode()), 1)
+
+
+def _check_brief_notes(ask_path: Path, held: str, notes: tuple) -> None:
+    brief = (ask_path.parent / "brief.md").read_text(encoding="utf-8")
+    entries = [_entry(held, n, body) for n, body in enumerate(notes, 1)]
+    assert "\n".join(entries) in brief
+    assert all(brief.count(entry) == 1 for entry in entries)
+
+
+def test_a_pre_change_sealed_ask_changes_only_the_output_paths_line(repo, fires, monkeypatch) -> None:  # noqa: F811
     sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
-    ask_path, sealed = _make_pre_change(repo, held)
+    ask_path, sealed = _make_pre_change(repo, held, relative=True)
 
     direct = _dispatch_emit({"from_sizing": sizing, "target_root": str(repo), "session_id": "sess-1"})
     assert direct["research_ask"]["format"] == "coverage-rows"
@@ -211,27 +233,43 @@ def test_a_pre_change_sealed_ask_is_rebuilt_byte_for_byte_with_the_notes_in_the_
     assert NOTES_HEADING not in direct_ask and f"- {held}:revision-1 | {held}:revision-1 | question - |" in direct_ask
 
     for owner in ({}, {"question_source": sealed}):
-        _reply, emitted, ask = _rerun(repo, held, **owner)
+        reply, emitted, ask = _rerun(repo, held, **owner)
+        assert ask_path.read_bytes() == _anchored_old_ask(ask_path, sealed)
+        assert rerun_op.ask_questions(ask) == list(D4)
+        _check_brief_notes(ask_path, held, D4_NOTES)
+        if owner:
+            assert reply["question_diff"] == emitted["question_diff"] == []
+            assert emitted["ask_matches_source"] is False
+        else:
+            assert reply["wording_check"] and emitted["wording_check"]
+
+
+def test_a_sealed_ask_with_absolute_outputs_is_rebuilt_byte_for_byte_with_the_notes_in_the_brief(repo, fires, monkeypatch) -> None:  # noqa: F811
+    _sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
+    ask_path, sealed = _make_pre_change(repo, held)
+
+    for owner in ({}, {"question_source": sealed}):
+        _reply, emitted, _ask = _rerun(repo, held, **owner)
         assert ask_path.read_bytes() == Path(sealed["path"]).read_bytes()
-        brief = (ask_path.parent / "brief.md").read_text(encoding="utf-8")
-        for n, body in enumerate(D4_NOTES, 1):
-            assert brief.count(_entry(held, n, body)) == 1
+        _check_brief_notes(ask_path, held, D4_NOTES)
     assert emitted["ask_matches_source"] is True
 
 
 def test_a_note_newer_than_a_pre_change_ask_keeps_the_old_format(repo, fires, monkeypatch) -> None:  # noqa: F811
     _sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
-    ask_path, _sealed = _make_pre_change(repo, held)
+    ask_path, sealed = _make_pre_change(repo, held, relative=True)
     later = "Status: the capture finished uploading."
     pipeline_run.append_revision(repo, held, later, "pm", "verbatim")
 
-    _reply, emitted, ask = _rerun(repo, held)
+    reply, emitted, ask = _rerun(repo, held)
 
     assert emitted["research_ask"]["format"] == "coverage-rows"
+    assert reply["wording_check"] and emitted["wording_check"]
+    assert rerun_op.ask_questions(ask) == list(D4)
     assert NOTES_HEADING not in ask
     row = f"- {held}:revision-3 | {held}:revision-3 | question - | - | finding: pending | gap: no question\n"
-    assert ask == OLD_D4_ASK.format(held=held) + row
-    assert (ask_path.parent / "brief.md").read_text(encoding="utf-8").count(_entry(held, 3, later)) == 1
+    assert ask_path.read_bytes() == _anchored_old_ask(ask_path, sealed) + row.encode()
+    _check_brief_notes(ask_path, held, (*D4_NOTES, later))
 
 
 def test_a_new_run_keeps_notes_out_of_coverage_and_rebuilds_the_same_bytes(repo, fires, monkeypatch) -> None:  # noqa: F811

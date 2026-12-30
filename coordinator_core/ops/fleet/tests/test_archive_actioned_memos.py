@@ -49,6 +49,7 @@ from coordinator_core.ops.fleet.archive_actioned_memos import (
     plan_sweep,
 )
 from coordinator_core.ops.fleet._common import _REASON_DEST_CONFLICT, rel_id
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -69,7 +70,7 @@ _GIT_ENV = {
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     # popup-intentional-last-resort — test-only real-git spawn, mirrors this
     # directory's sibling real-git fixtures.
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

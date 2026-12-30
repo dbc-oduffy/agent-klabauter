@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import checkin_sizes, hash_worktree_blobs_via_spawn
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -27,7 +28,7 @@ ARMS = {
 
 
 def _git(args, cwd, **kw) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(), **kw,
     ).stdout.strip()

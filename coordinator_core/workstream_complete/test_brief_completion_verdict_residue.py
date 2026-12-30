@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session import scope
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.win_portability import no_console_creationflags
@@ -18,7 +19,7 @@ SID = "44444444-4444-4444-4444-444444444444"
 
 
 def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

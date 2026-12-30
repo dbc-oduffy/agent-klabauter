@@ -15,7 +15,7 @@ _SCHEMA = (
     Path(sa.__file__).resolve().parent.parent / "frontmatter" / "schemas" / "sizing-object.schema.json"
 )
 _RULING = "docs/plans/ruling.md"
-_NEW = "The amended criterion text is observable and green."
+_NEW = "`coordinator-invoke sizing.assemble` records the amended criterion; `python -m pytest coordinator_core/sizing_assemble/test_amend_exit_criterion.py` passes"
 _DOC = """schema: sizing-object
 intent: "Amend the thing"
 estimate:

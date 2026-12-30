@@ -42,6 +42,7 @@ def test_guard_under_load_answers_within_the_bar_with_every_worker_held():
     (r,) = probe.measure(guard_secs=2.0, scenarios=(probe.GUARD_SCENARIO,))
     assert _KEYS <= set(r)
     assert r["saturated"] is True and r["answered"] is True
+    assert r["served"] is True  # an eviction reply is an answer too, and it ends this process
     assert r["workers_held"] == server.WORKER_POOL_SIZE
     assert r["spawns"] == 0
     assert r["hold_ms"] <= probe.GUARD_BAR_MS

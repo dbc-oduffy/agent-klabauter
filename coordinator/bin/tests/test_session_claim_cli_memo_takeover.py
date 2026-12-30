@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("_claim_path_never_reaches_real_origin")]
 
@@ -130,7 +131,7 @@ _GIT_FLAGS = ("-c", "user.name=t", "-c", "user.email=t@localhost")
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *_GIT_FLAGS, *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

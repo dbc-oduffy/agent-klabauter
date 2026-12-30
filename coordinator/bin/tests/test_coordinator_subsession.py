@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # C6's own tests git-init a scratch `tmp_path` project (`_git_init`) to give
 # the pre/post-spawn git snapshot something real to diff -- the module under
@@ -222,7 +224,11 @@ def test_armed_spawns_stub_with_marker_env_and_propagates_exit_code(tmp_path, mo
     monkeypatch.setenv("CLAUDE_BIN", str(stub))
     monkeypatch.setenv("RECORD_PATH", str(record_path))
     monkeypatch.setenv("EXIT_CODE", "7")
+    settings_bin = tmp_path / "settings" / "bin"
+    settings_bin.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
     monkeypatch.setattr(sys, "executable", sys.executable)
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path / "no-plugin"))
 
     rc = launcher.main(["--cwd", str(project_dir), "--", "-p", "hello", "world"])
 
@@ -230,9 +236,22 @@ def test_armed_spawns_stub_with_marker_env_and_propagates_exit_code(tmp_path, mo
     record = json.loads(record_path.read_text(encoding="utf-8"))
     assert record["argv"] == ["-p", "hello", "world"]
     assert record["env"].get("COORDINATOR_SUBSESSION_FIDELITY") == "1"
+    assert str(settings_bin) in record["env"]["PATH"].split(os.pathsep)
 
     captured = capfd.readouterr()
     assert captured.out == "stub-claude-stdout-marker\n"
+
+
+def test_the_child_loads_the_plugin_named_or_the_one_of_the_box(tmp_path, monkeypatch):
+    for name in ("coordinator", "hooks-module/watch", "hooks-module/module"):
+        (tmp_path / name / ".claude-plugin").mkdir(parents=True)
+        (tmp_path / name / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    all_three = [word for name in ("hooks-module/watch", "hooks-module/module", "coordinator")
+                 for word in ("--plugin-dir", str(tmp_path / name))]
+    assert launcher._plugin_flags(tmp_path / "coordinator", ["-p", "x"]) == all_three
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path))
+    assert launcher._plugin_flags(None, ["-p", "x"]) == all_three
+    assert launcher._plugin_flags(None, ["-p", "x", "--plugin-dir", "/mine"]) == []
 
 
 class _FakeSizingDirModule:
@@ -270,21 +289,21 @@ class _FakeMisePrepGate:
 
 def _git_init(repo_root: Path) -> None:
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q", str(repo_root)], check=True, creationflags=no_window)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(repo_root)], check=True, creationflags=no_window)
+    git_setup.run(
         ["git", "-C", str(repo_root), "config", "user.email", "t@example.com"],
         check=True, creationflags=no_window,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_root), "config", "user.name", "t"],
         check=True, creationflags=no_window,
     )
     (repo_root / "README.md").write_text("x", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_root), "add", "README.md"],
         check=True, creationflags=no_window,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_root), "commit", "-q", "-m", "init"],
         check=True, creationflags=no_window,
     )
@@ -348,8 +367,8 @@ def test_fired_and_clean_reports_sizing_and_prepped_plan(tmp_path, monkeypatch):
 def _commit_with_session(repo: Path, name: str, session_id: str) -> None:
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     (repo / name).write_text("x", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", name], check=True, creationflags=no_window)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(repo), "add", name], check=True, creationflags=no_window)
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", f"c\n\nSession-Id: {session_id}"],
         check=True, creationflags=no_window,
     )

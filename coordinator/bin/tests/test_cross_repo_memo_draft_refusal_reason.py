@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -22,7 +23,7 @@ _BIN = Path(__file__).resolve().parents[1]
 
 def _init_repo(path: Path) -> None:
     path.mkdir()
-    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True,
+    git_setup.run(["git", "init", "-q", str(path)], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

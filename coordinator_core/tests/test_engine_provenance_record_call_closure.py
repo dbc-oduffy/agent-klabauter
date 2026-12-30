@@ -16,6 +16,7 @@ _DEFERRED = ("coordinator_core.machine_profile", "coordinator_core.session.claim
 
 _SCRIPT = r"""
 import json, sys
+sys.path.insert(0, sys.argv[2])
 from coordinator_core import engine_provenance_counter as e
 before = [m for m in %r if m in sys.modules]
 e.resolve_git_root_cheap = lambda cwd=None: sys.argv[1]
@@ -30,7 +31,7 @@ print(json.dumps(before))
 def test_import_defers_closure_and_call_writes_one_record(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     proc = subprocess.run(
-        [sys.executable, "-I", "-c", _SCRIPT % (list(_DEFERRED),), str(tmp_path)],
+        [sys.executable, "-I", "-c", _SCRIPT % (list(_DEFERRED),), str(tmp_path), str(REPO)],
         cwd=REPO,
         capture_output=True,
         text=True,

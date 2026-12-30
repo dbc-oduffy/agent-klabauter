@@ -122,7 +122,7 @@ from coordinator_core.write_guards._doctrine_edit_sentinel import (
     is_rules_path,
     sentinel_present,
 )
-from coordinator_core.write_guards._doctrine_surface_paths import doctrine_deny_label
+from coordinator_core.write_guards._doctrine_surface_paths import doctrine_deny_label, is_derived_live_copy
 from coordinator_core.write_guards._repo_root import resolve_repo_root
 from coordinator_core.write_guards._sentinel_write_guard import extract_target_path
 
@@ -893,9 +893,7 @@ def edit_admitted(payload: Dict[str, Any], target: str) -> bool:
     Pure: reads nothing but the derived-copy check; writes and unlinks nothing.
     """
     try:
-        from coordinator_core.write_guards import block_derived_global_doctrine_write as derived
-
-        return not derived._is_derived_live_copy(target)
+        return not is_derived_live_copy(target)
     except Exception:
         return False
 

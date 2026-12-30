@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.plan_tasks_mutate import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_tasks_render import load_rows
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
 from coordinator_core.win_portability import no_console_creationflags
@@ -63,8 +64,8 @@ def _fixture(tmp_path):
     plan = _seed_plan(repo, "de.md", _PLAN)
     (repo / "b.py").write_text("x = 1\n", encoding="utf-8")
     flags = no_console_creationflags()
-    subprocess.run(["git", "add", "b.py"], cwd=repo, check=True, capture_output=True, **flags)
-    subprocess.run(["git", "commit", "-m", "b"], cwd=repo, check=True, capture_output=True, **flags)
+    git_setup.run(["git", "add", "b.py"], cwd=repo, check=True, capture_output=True, **flags)
+    git_setup.run(["git", "commit", "-m", "b"], cwd=repo, check=True, capture_output=True, **flags)
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True, **flags
     ).stdout.strip()

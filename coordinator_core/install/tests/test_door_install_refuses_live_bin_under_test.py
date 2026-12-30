@@ -62,9 +62,13 @@ def test_named_forwarder_refuses_live_bin_even_with_a_source(tmp_path, live_home
 
 @pytest.mark.skipif(os.name == "nt", reason="account-home database is POSIX-only")
 def test_real_settings_homes_name_both_default_leaves(monkeypatch):
+    pwd = pytest.importorskip("pwd") if os.name != "nt" else None
     monkeypatch.delenv(door_install._FORBID_REAL_SETTINGS_HOME_ENV, raising=False)
-    leaves = {Path(h).name for h in door_install._real_settings_homes()}
-    assert {".agent-coordinator-settings", ".coordinator-claude-settings"} <= leaves
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir) if pwd else door_install._account_profile_dir()
+    # The legacy name may be a compat link to the new one, so compare resolved targets.
+    expected = [os.path.realpath(account / n) for n in (".agent-coordinator-settings", ".coordinator-claude-settings")]
+    homes = door_install._real_settings_homes()
+    assert len(homes) == len(expected) and set(homes) == {os.path.normcase(p) for p in expected}
 
 
 def test_real_settings_homes_name_both_default_leaves_on_the_nt_branch(tmp_path, monkeypatch):

@@ -14,12 +14,14 @@ import subprocess
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
 from coordinator_core.benchmarks import close_without_script_full_path as bench
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import terminal_commit_full_path as scripted
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.ceremony import close_background
 from coordinator_core.ops.dispatch_emit import close_without_script as cws
-from coordinator_core.ops.dispatch_emit import run_close, terminal_commit
+from coordinator_core.ops.dispatch_emit import land_run, run_close, terminal_commit
 from coordinator_core.ops.dispatch_emit import terminal_commit_closeout
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -91,7 +93,7 @@ class Env:
         return bench.write_task_output(self.repo, list(falsifier), criterion, name)
 
     def git(self, *args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=self.repo, capture_output=True, text=True, check=True, **no_console_creationflags()
         ).stdout
 
@@ -119,8 +121,13 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
     monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(outbox))
     monkeypatch.setenv("COORDINATOR_SESSION_ID", bench.SESSION_ID)
     monkeypatch.setattr(terminal_commit_closeout, "CLOSE_JOB_SCRIPT", str(noop))
+    # trap: the fixture builder replaces this for the whole process; registering it restores it.
+    monkeypatch.setattr(land_run, "_launch_close_job", land_run._launch_close_job)
     monkeypatch.setattr(claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff-claims", "b.md")], []))
+    # The completion gate stamps a plan only on a judge-authored verdict.
+    monkeypatch.setitem(scripted.INLINE_REVIEW["criterion"], "authored_by", JUDGE_AGENT)
     repo, _ = bench.build_fixture(parent)
+    (repo / "archive").mkdir(exist_ok=True)  # onboarded: an un-onboarded repo gets no plan flip
     launches: list = []
     monkeypatch.setattr(close_background, "_launch_close_review", lambda ctx: launches.append(ctx) or True)
     (repo / bench.SCRIPT).unlink(missing_ok=True)
@@ -448,6 +455,24 @@ def test_broken_falsifier_mints_but_withholds_the_flip(env) -> None:
     assert "BROKEN" in out["plan_status_reason"] and env.plan()["status"] == "executing"
 
 
+@pytest.mark.parametrize(
+    "lacking, named",
+    [
+        ({"authored_by": "coordinator:executor"}, "verdict not judge-authored"),
+        ({"falsifier": {}}, "no captured falsifier output"),
+    ],
+)
+def test_rejudge_over_an_unbacked_original_verdict_withholds_the_flip(env, lacking, named) -> None:
+    env.new_record(criterion={**MET, "status": "not_met", "reason": "r", **lacking})
+    env.review_criterion(status="not_met")
+    _rejudge_record(env, {"status": "met", "observation": "now true"})
+
+    out = env.call()
+
+    assert out["plan_status"] == "not-stamped" and named in out["plan_status_reason"]
+    assert env.plan()["status"] == "executing"
+
+
 def test_register_failure_withholds_the_flip_and_the_demotion_sticks(env, monkeypatch: pytest.MonkeyPatch) -> None:
     env.new_record()
     seen: list = []
@@ -758,6 +783,38 @@ def test_run_baton_recorded_at_emit_is_claimed_reviewed_and_shipped(env) -> None
     assert env.record()["settled"]["baton-ship"]["status"] in ("ran", "discharged")
     assert "shipped_in" in (env.repo / scripted.BATON_REL).read_text(encoding="utf-8")
     assert _status(env, scripted.BATON_REL) == ""
+
+
+@pytest.mark.parametrize("status", ["pass", "fail"])
+def test_an_unguided_xs_spine_pays_entry_and_baton_on_a_passing_falsifier_only(
+    env, monkeypatch: pytest.MonkeyPatch, status
+) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract, engine_falsifier
+
+    plan = env.repo / PLAN
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace("---\n", '---\nderived_from: "sizing object"\n', 1),
+        encoding="utf-8",
+    )
+    assert env.plan()["plan_id"]
+
+    def engine(root, run_id, plan_rel, review, xs):
+        if status == "fail":
+            review["criterion"]["status"] = "not_met"
+        return {"status": status, "reason": "r", "exit_code": 0 if status == "pass" else 1}
+
+    monkeypatch.setattr(engine_falsifier, "apply_engine_verdict", engine)
+    env.new_record()
+    env.set_record(claimed_batons=[], settled={})
+    ask_contract.write_run_baton(env.repo, RUN, scripted.BATON_REL)
+
+    out = env.call()
+
+    paid = status == "pass"
+    assert out["review_stamp"] == ("not-applicable" if paid else "refused")
+    assert bool(env.entries()) is paid
+    assert ("baton-ship" in env.record()["settled"]) is paid
+    assert "review_stamp" not in env.plan()
 
 
 def test_run_with_no_recorded_baton_still_claims_none(env) -> None:

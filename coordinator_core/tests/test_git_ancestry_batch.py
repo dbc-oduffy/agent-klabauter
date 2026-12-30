@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core import git_ancestry
+from coordinator_core.testing import git_setup
 from coordinator_core.git_ancestry import ancestors_of, resolve_commit_prefixes
 from pathlib import Path
 
@@ -22,7 +23,7 @@ _ENV = {
 def _git(repo, *args, input=None):
     import os
 
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True,
         input=input.encode() if input is not None else None,
         env={**os.environ, **_ENV}, check=True,

@@ -31,9 +31,13 @@ import pytest
 
 _DOOR_DIR = Path(__file__).resolve().parents[1] / "door"
 
+#: Where both sources open the request of an ordinary call.
+_REQUEST_OPEN = r'\"method\":\"invoke.from_argv\",\"params\":{\"argv\":['
+
 #: The append that closes `params` and opens the transport envelope. Both
 #: sources spell it identically, and everything appended before it is an op
 #: argument while everything after is envelope metadata the server pops.
+#: `door_foreign_request` builds a request of its own with a second one, further up.
 _PARAMS_CLOSE = r'},\"_engine_token\":\"'
 
 #: The `entrypoint` field's own append. Both sources spell this identically
@@ -60,7 +64,10 @@ def test_the_warm_request_carries_entrypoint_inside_params(source_name):
         "non-default name will mis-dispatch to the coordinator-invoke "
         "grammar for as long as a warm server is up."
     )
-    assert text.index(_ENTRYPOINT_KEY) < text.index(_PARAMS_CLOSE), (
+    assert text.count(_ENTRYPOINT_KEY) == 1
+    request = text[text.index(_REQUEST_OPEN):]
+    assert _ENTRYPOINT_KEY in request and _PARAMS_CLOSE in request
+    assert request.index(_ENTRYPOINT_KEY) < request.index(_PARAMS_CLOSE), (
         f"{source_name} appends `entrypoint` AFTER the `}}` that closes "
         "`params`, putting it at the envelope top level where "
         "`_invoke_from_argv` cannot see it."

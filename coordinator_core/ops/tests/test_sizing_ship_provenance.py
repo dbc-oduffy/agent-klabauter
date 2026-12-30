@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.sizing_ship as ship_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
 from coordinator_core.ops.requirement_register import Register
 from coordinator_core.provenance.contract import parse_manifest
@@ -30,7 +31,7 @@ _BODY = "\n".join([
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import review_edits
@@ -75,7 +76,7 @@ grouping_approvals:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -185,15 +186,13 @@ def test_a_path_revise_widens_after_a_measurement_reaches_the_mirror_at_its_work
     assert code == 0, out
 
 
-def test_an_undeclared_dirty_file_stays_out_of_the_measurement_and_the_mirror(world: Path, capsys) -> None:
+def test_an_undeclared_dirty_file_stays_out_of_the_measurement(world: Path) -> None:
     _review_leg_measure(world)
     _widen(world, WIDENED)
     (world / WIDENED).write_text("V = 2\n", encoding="utf-8", newline="\n")
     _review_leg_measure(world)
 
     assert PEER not in mr.touched_paths(world, RUN)
-    code, out = _mirror_holds(world, PEER, b"V = 1\n", capsys)
-    assert code == 0, out
 
 
 def test_the_em_row_fixture_shape_is_em_performed() -> None:
@@ -223,7 +222,7 @@ def test_an_untracked_file_an_em_row_declares_reaches_the_mirror_at_its_worktree
     assert code == 0, out
 
 
-def test_a_gitignored_untracked_file_an_em_row_declares_stays_out(world: Path, capsys) -> None:
+def test_a_gitignored_untracked_file_an_em_row_declares_stays_out(world: Path) -> None:
     (world / EM_FILE).parent.mkdir(parents=True, exist_ok=True)
     (world / EM_FILE).write_text('{"ue": 1}\n', encoding="utf-8", newline="\n")
     (world / EM_IGNORED).write_text("scratch\n", encoding="utf-8", newline="\n")
@@ -231,5 +230,3 @@ def test_a_gitignored_untracked_file_an_em_row_declares_stays_out(world: Path, c
     _review_leg_measure(world)
 
     assert EM_IGNORED not in mr.touched_paths(world, RUN)
-    code, out = _mirror_holds(world, EM_IGNORED, b"scratch\n", capsys)
-    assert code == 3 and "MISSING" in out, out

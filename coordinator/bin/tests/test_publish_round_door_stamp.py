@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -28,6 +29,53 @@ def _load_publish_module():
 
 
 publish = _load_publish_module()
+
+_DOOR_SOURCE_DIR = _BIN_DIR.parents[1] / publish._DOOR_DIR_REL
+
+
+def door_input_blobs() -> "dict[str, bytes]":
+    """This tree's real launcher inputs by rel-id, standing in for a round's transformed ones."""
+    return {rel: (_DOOR_SOURCE_DIR / Path(rel).name).read_bytes() for rel in publish._DOOR_INPUT_RELS}
+
+
+def write_door_inputs(union: Path) -> None:
+    for rel, data in door_input_blobs().items():
+        (union / rel).parent.mkdir(parents=True, exist_ok=True)
+        (union / rel).write_bytes(data)
+
+
+def prebuilt_pair(stamp: str) -> "dict[str, bytes]":
+    """A door pair by rel-id whose provenance records what `build.py` over this tree's sources would."""
+    from coordinator_core.warm.door import build
+
+    pair: "dict[str, bytes]" = {}
+    for image_rel, windowless in zip(publish._DOOR_IMAGE_RELS, (False, True)):
+        image = f"MZ {image_rel}".encode()
+        record = {
+            "engine_stamp": stamp,
+            "image_sha256": hashlib.sha256(image).hexdigest(),
+            "sources": {p.name: build.source_sha256(p) for p in build.SOURCES},
+            "door_c_sha256": build.source_sha256(build._SOURCE),
+            "rendered_source_sha256": build.source_sha256(build._SOURCE),
+            "compile_flags": [build._portable_flag(f) for f in build._compile_flags("clang", windowless)],
+            "compiler": "clang",
+            "compiler_version": "clang version 1",
+            "python_bin": "~/python.exe",
+            "require_warm": False,
+            "built_at": "2026-01-01T00:00:00+00:00",
+        }
+        pair[image_rel] = image
+        pair[f"{image_rel}.provenance.json"] = json.dumps(record).encode()
+    return pair
+
+
+def with_stamp(pair: "dict[str, bytes]", stamp: str) -> "dict[str, dict]":
+    """Each provenance of `pair` as parsed, carrying `stamp`."""
+    return {
+        rel: {**json.loads(data), "engine_stamp": stamp}
+        for rel, data in pair.items()
+        if rel.endswith(".json")
+    }
 
 
 @pytest.fixture
@@ -118,7 +166,7 @@ def test_unrebuilt_door_with_matching_provenance_stays_ok(calls, tmp_path, capsy
 
 
 @pytest.mark.parametrize("stale_image", [None, "door.exe", "door-w.exe"])
-def test_prebuilt_publish_checks_both_engine_stamps_and_images(calls, tmp_path, capsys, stale_image):
+def test_unrebuilt_publish_checks_both_engine_stamps_and_images(calls, tmp_path, capsys, stale_image):
     union = _door_union(tmp_path, core_text=b"same\n", recorded_core=b"same\n")
     sources = json.loads((union / publish._DOOR_ARTIFACT_RELS[1]).read_bytes())["sources"]
     stamp = "sha:abc123"
@@ -169,30 +217,21 @@ def test_windows_rebuild_carries_both_door_pairs(monkeypatch, tmp_path):
 @pytest.mark.parametrize("fault", [None, "manifest-hash", "artifact-hash", "missing", "stamp", "source"])
 def test_pinned_prebuilt_handoff_validates_complete_transformed_pair(tmp_path, monkeypatch, capsys, fault):
     from coordinator_core.install import door_install
-    from coordinator_core.warm.door import build as builder
 
     handoff = tmp_path / "handoff"
     handoff.mkdir()
     union = tmp_path / "transformed"
-    inputs = {}
-    for rel in publish._DOOR_INPUT_RELS:
-        source = union / rel
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(f"fixture {source.name}\n".encode())
-        if source.suffix != ".py":
-            inputs[source.name] = builder.source_sha256(source)
+    write_door_inputs(union)
 
     engine_stamp = "sha:abc123"
-    artifacts = {}
-    for image_name in ("door.exe", "door-w.exe"):
-        image = f"fixture {image_name}".encode()
-        artifacts[image_name] = image
-        record = {
-            "engine_stamp": "sha:old" if fault == "stamp" and image_name == "door-w.exe" else engine_stamp,
-            "image_sha256": hashlib.sha256(image).hexdigest(),
-            "sources": {**inputs, "door.c": "0" * 64} if fault == "source" else inputs,
-        }
-        artifacts[image_name + ".provenance.json"] = json.dumps(record).encode()
+    artifacts = {Path(rel).name: data for rel, data in prebuilt_pair(engine_stamp).items()}
+    if fault in {"stamp", "source"}:
+        record = json.loads(artifacts["door-w.exe.provenance.json"])
+        if fault == "stamp":
+            record["engine_stamp"] = "sha:old"
+        else:
+            record["sources"]["door.c"] = "0" * 64
+        artifacts["door-w.exe.provenance.json"] = json.dumps(record).encode()
     manifest = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}).encode()
     for name, data in artifacts.items():
         (handoff / name).write_bytes(data)
@@ -224,15 +263,19 @@ def test_pinned_prebuilt_handoff_validates_complete_transformed_pair(tmp_path, m
     )
     assert original.read_bytes() == b"source image"
     assert not held
-    if fault == "stamp":
-        assert not ok and not files
-        assert "door-w.exe.provenance.json: does not attest engine stamp" in capsys.readouterr().err
-    elif fault == "source":
+    if fault == "source":
         assert not ok and not files
         assert "transformed door source mismatch: door.c" in capsys.readouterr().err
     else:
         assert ok
-        assert {rel: path.read_bytes() for rel, path in files.items()} == prebuilt
+        published = {rel: path.read_bytes() for rel, path in files.items()}
+        if fault == "stamp":
+            assert {r: json.loads(d) for r, d in published.items() if r.endswith(".json")} == with_stamp(
+                prebuilt, engine_stamp
+            )
+            assert all(published[rel] == prebuilt[rel] for rel in publish._DOOR_IMAGE_RELS)
+        else:
+            assert published == prebuilt
 
 
 def test_failed_door_rebuild_still_fails_the_round(monkeypatch, tmp_path, capsys):
@@ -324,16 +367,8 @@ def test_warm_prebuilt_handoff_replaces_source_artifacts_before_manifest(tmp_pat
     from coordinator_core.install import door_install
 
     monkeypatch.setattr(door_install, "rebuild_door_for_mirror", lambda *a, **k: pytest.fail("unexpected build"))
-    tracked = {rel: f"{rel}\n".encode() for rel in publish._DOOR_INPUT_RELS}
-    sources = {Path(rel).name: hashlib.sha256(data).hexdigest()
-               for rel, data in tracked.items() if not rel.endswith(".py")}
-    prebuilt = {}
-    for image_rel in publish._DOOR_IMAGE_RELS:
-        image = f"new image: {image_rel}".encode()
-        prebuilt[image_rel] = image
-        prebuilt[f"{image_rel}.provenance.json"] = json.dumps({
-            "engine_stamp": "sha:new", "image_sha256": hashlib.sha256(image).hexdigest(), "sources": sources,
-        }).encode()
+    tracked = door_input_blobs()
+    prebuilt = prebuilt_pair("sha:new")
     old = {rel: b"previous source artifact" for rel in publish._DOOR_ARTIFACT_RELS}
     result = _assemble(
         monkeypatch, tmp_path, staged_files=old, held=(), warm=True,
@@ -398,7 +433,7 @@ def test_follow_up_round_with_the_widened_delta_ships_the_full_matching_pair(mon
 
 
 def _git(cwd, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

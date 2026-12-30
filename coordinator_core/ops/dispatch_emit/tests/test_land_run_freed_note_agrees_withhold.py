@@ -19,6 +19,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import land_run, sibling_claims
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -79,6 +80,7 @@ def _halted_spine_only(repo: Path, kept_in_head: bool) -> str:
 
 
 def _land_own_hunks(repo: Path) -> dict:
+    journaled_write(repo, prod.RUN, SRC, OWN)
     prod._author(repo, SRC, OWN)
     prod._declare(repo, SRC)
     prod._record_dir(repo)

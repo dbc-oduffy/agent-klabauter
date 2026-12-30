@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_check
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ def _git_repo(tmp_path, files):
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     for cmd in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
-        subprocess.run(["git", *cmd], cwd=repo, env=env, check=True,
+        git_setup.run(["git", *cmd], cwd=repo, env=env, check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return repo
 

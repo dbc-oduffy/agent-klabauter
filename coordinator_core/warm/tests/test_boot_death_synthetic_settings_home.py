@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from coordinator_core.warm import boot_death, breadcrumb
+from coordinator_core.warm import boot_death, breadcrumb, skew
 
 _PKG = Path(__file__).resolve().parents[2]
 _REPO = _PKG.parent
@@ -50,13 +50,12 @@ def _build_engine_copy(dest: Path) -> Path:
     shutil.copytree(
         _PKG,
         dest / "coordinator_core",
-        ignore=shutil.ignore_patterns("tests", ".pytest_cache"),
+        # The Python server's boot is under test; a tree carrying the native engine starts that one.
+        ignore=shutil.ignore_patterns("tests", ".pytest_cache", "native"),
         copy_function=_link_or_copy,
     )
     shutil.copy2(_REPO / "pyproject.toml", dest / "pyproject.toml")
-    stamp = dest / "coordinator_core" / "_engine_stamp"
-    stamp.unlink(missing_ok=True)
-    stamp.write_text("sha:synthetic-boot-death-repro\n", encoding="utf-8")
+    skew.write_engine_stamp(dest, "sha:synthetic-boot-death-repro")
     return dest
 
 

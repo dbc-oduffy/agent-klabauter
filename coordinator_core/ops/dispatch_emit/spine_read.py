@@ -665,6 +665,9 @@ def _own_plan_key(plan_path: str) -> str:
     return Path(plan_path).resolve().as_posix().lower()
 
 
+_PLAN_BODY_RE = re.compile(r"(^|/)docs/(plans|problems)/(?!evidence/).+\.md$")
+
+
 def _route_own_plan_body_write(writes: list, plan_path) -> list:
     """``writes`` with the plan's own body entry replaced by its evidence sidecar
     when the row also writes a non-body path.
@@ -674,7 +677,6 @@ def _route_own_plan_body_write(writes: list, plan_path) -> list:
     body, and any other plan's or problem-set's body, are left as declared.
     """
     from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path
-    from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
 
     own = _own_plan_key(str(plan_path))
 

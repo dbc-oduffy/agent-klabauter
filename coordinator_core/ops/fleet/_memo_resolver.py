@@ -179,6 +179,7 @@ import sys
 
 import configparser
 import difflib
+import importlib
 import json
 import logging
 import os
@@ -830,22 +831,15 @@ _KLABAUTER_MIRROR_BASENAMES = frozenset({"agent-klabauter", "klabauter"})
 _KLABAUTER_MIRROR_EM_IDS = frozenset(f"{b}-em" for b in _KLABAUTER_MIRROR_BASENAMES)
 
 
-def _klabauter_source_key() -> Optional[str]:
-    """The source repo's name, found by inverting the codename seed's table.
+# The publish rewrite turns this into a mirror basename, so a published copy has no source name.
+_KLABAUTER_SOURCE_REPO = "agent-klabauter"
 
-    The key whose placeholder is the klabauter mirror name; the seed is excluded from the
-    publish rewrite, so the answer is the source id even in published code. Longest key wins
-    (`project-<codename>` over the bare codename). None when the seed has no such key.
-    """
-    try:
-        from coordinator_core.percolate.codename_provenance_seed import CODENAME_TO_PLACEHOLDER
-    except ImportError:
+
+def _klabauter_source_key() -> Optional[str]:
+    """The source repo's name, or None in a published copy (it never reroutes a mirror to itself)."""
+    if _KLABAUTER_SOURCE_REPO in _KLABAUTER_MIRROR_BASENAMES:
         return None
-    keys = [
-        k for k, v in CODENAME_TO_PLACEHOLDER.items()
-        if v == "agent-klabauter" and k == k.lower() and "_" not in k
-    ]
-    return max(keys, key=len) if keys else None
+    return _KLABAUTER_SOURCE_REPO
 
 
 def mirror_source_owner(

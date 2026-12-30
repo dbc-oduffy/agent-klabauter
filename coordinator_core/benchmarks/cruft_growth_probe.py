@@ -332,4 +332,8 @@ def main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    if "--child" not in sys.argv:  # a self-spawned child inherits the declaration
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

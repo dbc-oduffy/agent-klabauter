@@ -51,6 +51,7 @@ def test_the_map_covers_every_op_the_eager_import_registers():
         text=True,
         timeout=120,
         cwd=_ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
     unmapped = [line for line in out.stdout.splitlines() if line.strip()]
@@ -69,6 +70,7 @@ def test_every_hooks_map_entry_registers_its_op_from_its_own_module():
         text=True,
         timeout=120,
         cwd=_ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
     stale = [line for line in out.stdout.splitlines() if line.strip()]

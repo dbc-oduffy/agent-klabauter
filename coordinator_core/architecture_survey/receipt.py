@@ -58,7 +58,7 @@ def _clean(state, by_id, ledger_rows, structure, orphans) -> bool:
     if orphans:
         return False
     if structure:
-        if structure["index"]["state"] == "behind":
+        if structure["index"]["state"] != "current":
             return False
         if any(not n["covered"] for n in structure["needs"].values()):
             return False
@@ -106,8 +106,39 @@ def _run_now(run_id: str) -> datetime:
 def _orphans(digest, structure) -> list[str]:
     if not structure:
         return []
+    needs = structure["needs"]
+    file_index = needs["file-index"]
+    if not (needs["system-map"]["covered"] or file_index["covered"]):
+        return []
     known = {s["name"] for s in structure["systems"]}
+    if file_index["covered"]:
+        known.update(row["system"] for row in file_index["payload"] or [])
     return [s["page"] for s in digest["existing_atlas"]["systems"] if s["name"] not in known]
+
+
+def _index_findings(structure) -> list[str]:
+    """Systems and index lines; a value that was not measured prints as `unmeasured`, never as 0."""
+    parts: list[str] = []
+    system_map = structure["needs"]["system-map"]
+    if system_map["covered"]:
+        parts.append(f"- Structure: {len(structure['systems'])} systems; "
+                     f"{sum(s['file_count'] for s in structure['systems'])} files")
+    else:
+        parts.append(f"- Structure: systems unmeasured: {system_map['reason']}")
+    idx = structure["index"]
+    unmeasured = idx["state"] == "unmeasured"
+    if unmeasured:
+        parts.append(f"- Index commit unmeasured: {idx.get('reason')}")
+    else:
+        parts.append(f"- Index commit {idx['commit']}: {idx['state']}, {idx['commits_behind']} behind HEAD")
+    dropped, unindexed = idx["dropped_paths"], idx["unindexed"]
+    missing = dropped is None or unindexed is None
+    if missing or dropped or unindexed:
+        dropped_txt = "unmeasured" if dropped is None else str(dropped)
+        unindexed_txt = "unmeasured" if unindexed is None else str(len(unindexed))
+        why = f": {idx['reason']}" if missing and not unmeasured and idx.get("reason") else ""
+        parts.append(f"- Dropped paths {dropped_txt}; unindexed {unindexed_txt}{why}")
+    return parts
 
 
 def _dead_path_entries(payload: Any) -> list[tuple[str, str, str | None]]:
@@ -144,12 +175,7 @@ def _findings(digest, structure, agent_results, by_id, orphans, now) -> str:
     if orphans:
         parts.append(f"- Orphan pages: {', '.join(orphans)}")
     if structure:
-        idx = structure["index"]
-        parts.append(f"- Structure: {len(structure['systems'])} systems; "
-                     f"{sum(s['file_count'] for s in structure['systems'])} files")
-        parts.append(f"- Index commit {idx['commit']}: {idx['state']}, {idx['commits_behind']} behind HEAD")
-        if idx["dropped_paths"] or idx["unindexed"]:
-            parts.append(f"- Dropped paths {idx['dropped_paths']}; unindexed {len(idx['unindexed'])}")
+        parts.extend(_index_findings(structure))
         for name, need in structure["needs"].items():
             where = f"door {need['door']}" if need["covered"] else f"uncovered: {need['reason']}"
             parts.append(f"- Need {name}: {where}")

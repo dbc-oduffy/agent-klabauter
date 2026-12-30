@@ -1040,6 +1040,11 @@ class ReverifiedDuplicateGroups:
         }
 
 
+def _member_path(member: Any) -> Any:
+    """A duplicate group member's file. external-constraint: example-retrieval-repo says `file_path`, an older server `path`."""
+    return (member.get("file_path") or member.get("path")) if isinstance(member, dict) else None
+
+
 def _read_span_text(repo_root: Path, rel_path: Any, line_start: Any, line_end: Any) -> Optional[str]:
     """Re-read one reported group member's span from the working tree, 1-indexed inclusive
     (`line_start`/`line_end` as `project_duplicate_blocks` reports them), joined with `\\n`.
@@ -1143,7 +1148,7 @@ def reverify_duplicate_groups(
         for member in members:
             text = _read_span_text(
                 repo_root_resolved,
-                member.get("path") if isinstance(member, dict) else None,
+                _member_path(member),
                 member.get("line_start") if isinstance(member, dict) else None,
                 member.get("line_end") if isinstance(member, dict) else None,
             )
@@ -1298,7 +1303,7 @@ def build_static_waste_report(
     findings_by_path: Dict[str, List[dict]] = {}
     for group in reverified.groups:
         for member in group.get("members") or []:
-            member_path = member.get("path") if isinstance(member, dict) else None
+            member_path = _member_path(member)
             if not isinstance(member_path, str) or not member_path:
                 continue
             rel = _normalize_repo_relative(member_path, root)
@@ -1330,7 +1335,6 @@ def build_static_waste_report(
     )
 
 
-RAG_TOOL_PREFIX = "mcp__project-rag__"
 GREP_TOOL_NAME = "Grep"
 
 
@@ -1352,7 +1356,10 @@ def _read_transcript_entries(path: Path) -> List[dict]:
 
 def count_greps_after_rag(transcript: Path) -> Dict[str, Any]:
     """Read-only meter over a session transcript JSONL: total Grep tool calls, and those after the
-    first `mcp__project-rag__*` tool call. Advisory only; never denies."""
+    first code-index (`rag_servers.TOOL_PREFIXES`) tool call. Advisory only; never denies."""
+    _ensure_engine_on_path()
+    from coordinator_core.rag_servers import TOOL_PREFIXES
+
     total = 0
     after = 0
     first_rag_seen = False
@@ -1367,7 +1374,7 @@ def count_greps_after_rag(transcript: Path) -> Dict[str, Any]:
             name = block.get("name")
             if not isinstance(name, str):
                 continue
-            if name.startswith(RAG_TOOL_PREFIX):
+            if name.startswith(TOOL_PREFIXES):
                 first_rag_seen = True
             elif name == GREP_TOOL_NAME:
                 total += 1
@@ -1416,7 +1423,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Session transcript JSONL path. Prints, as JSON, the total Grep calls and the Grep "
-            "calls after the first mcp__project-rag__* call. Read-only; mutually exclusive with "
+            "calls after the first code-index call. Read-only; mutually exclusive with "
             "a target and --attribute-diff."
         ),
     )

@@ -21,6 +21,10 @@ Usage (argv, mirrors the node CLI verbatim):
     plan-status-transition stamp-landed --plan <path> --reason "<why>" [--no-commit]
     plan-status-transition stamp-deferred --plan <path> --reason "<why>" [--no-commit]
     plan-status-transition stamp-unstaled --plan <path> [--no-commit]
+    plan-status-transition <any verb above> ... --check
+
+``--check`` writes nothing: it exits with the apply's own refusal and exit code, or 0 saying
+what would be stamped (commit and cascade are not evaluated).
 
 ``--override-reason`` (2026-08-10, cross-repo memo example-retrieval-repo-em-close-out-
 stamps-implemented-without-reading-the-ac-table.md): an explicit,
@@ -295,7 +299,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import yaml
 
@@ -432,7 +436,7 @@ class _Opts:
     __slots__ = (
         "verb", "plan", "by", "override_reason", "reason", "findings",
         "falsifier_verdict", "falsifier_output", "prose", "no_commit", "ship_sha",
-        "ledger_met", "cascade", "decision_record",
+        "ledger_met", "cascade", "decision_record", "check",
     )
 
     def __init__(
@@ -451,7 +455,9 @@ class _Opts:
         ledger_met: Optional[str] = None,
         cascade: bool = True,
         decision_record: Optional[str] = None,
+        check: bool = False,
     ) -> None:
+        self.check = check
         self.decision_record = decision_record
         self.cascade = cascade
         self.no_commit = no_commit
@@ -546,6 +552,8 @@ def _parse_args(argv: List[str]) -> _Opts:
                 raise _CliError(f"flag requires a value: {a}")
             i += 1
             opts.findings = argv[i]
+        elif a == "--check":
+            opts.check = True
         elif a == "--no-commit":
             opts.no_commit = True
         elif a == "--no-cascade":
@@ -620,13 +628,18 @@ def _cited_sizing_open(plan_path: str) -> bool:
     return isinstance(doc, dict) and doc.get("status") in _OPEN_SIZING_STATUSES
 
 
+def _recascade_due(plan_path: str, cascade: bool, prior_status: Optional[str]) -> bool:
+    """True when a no-flip `stamp-implemented` still has a cascade to run."""
+    return cascade and prior_status == "implemented" and _cited_sizing_open(plan_path)
+
+
 def _cascade_if_implemented(plan_path: str, state: dict) -> int:
     """Cascade a plan found already `implemented` whose cited sizing never closed.
 
     A plan stamped by a hand or bulk edit never passed through the flip branch, so its
     sizing and baton stay open. Every other repeat stamp stays a genuine no-op (AC6i).
     """
-    if not state.get("cascade", True) or state.get("prior_status") != "implemented" or not _cited_sizing_open(plan_path):
+    if not _recascade_due(plan_path, state.get("cascade", True), state.get("prior_status")):
         return 0
     return _run_cascade(plan_path, state.get("deliverable_id"))
 
@@ -1024,6 +1037,15 @@ def _plan_tracked_in_head(worktree_root: Path, relpath: str) -> bool:
     return result.ok and bool(result.stdout.strip())
 
 
+def _uncommittable_reason(worktree_root: Path, relpath: str) -> Optional[str]:
+    """Why `stamp-implemented` leaves ``relpath`` uncommitted, or None when it may commit it."""
+    if not _head_resolves(worktree_root):
+        return "in a git repo with no commits yet (HEAD does not resolve)"
+    if not _plan_tracked_in_head(worktree_root, relpath):
+        return "not tracked in git (absent from HEAD)"
+    return None
+
+
 def _record_completion(worktree_root: Path, relpath: str, content: str, flip_sha: str) -> None:
     """Append the plan-completion ledger row for a committed completed-status flip and commit
     the ledger path. Never raises and never fails the flip: any failure warns on stderr."""
@@ -1117,6 +1139,11 @@ def _commit_plan_flip(
     """
     if new_file and deliverable_id:
         message = f"{message.rstrip()}\n\nDeliverable-Id: {deliverable_id}\n"
+    if new_file:
+        # commit_authored_new_file attaches no trailers; the message must arrive with them.
+        from coordinator_core.git.commit_trailers import apply_missing_trailers
+
+        message = apply_missing_trailers(message, worktree_root, [relpath])
     with tempfile.NamedTemporaryFile(
         mode="w", suffix=".txt", delete=False, encoding="utf-8",
         dir=managed_tempdir(worktree_root),
@@ -1138,6 +1165,134 @@ def _commit_plan_flip(
     if record_completion and result.ok:
         _record_completion(worktree_root, relpath, content, result.commit_sha or "")
     return result
+
+
+def _validated_resume_text(plan_path: Path, old_text: str) -> str:
+    """`old_text` with LF endings when it carries `status: implemented`; raises `MutateAbort` otherwise."""
+    from coordinator_core.locked_write import MutateAbort
+
+    text = old_text.replace("\r\n", "\n")
+    split = split_frontmatter(text)
+    if split is None:
+        raise MutateAbort(
+            f"{_PROG}: resume commit aborted -- no parseable YAML frontmatter in "
+            f"{plan_path} (expected status: implemented)"
+        )
+    status = read_fm_field(split.fm_text, "status")
+    status = _strip_unquoted_trailing_comment(status)
+    status = unquote_yaml_scalar(status) if status is not None else status
+    if status != "implemented":
+        raise MutateAbort(
+            f"{_PROG}: resume commit aborted -- {plan_path} no longer carries "
+            f"status: implemented on disk (found {status!r}); refusing to commit "
+            "unauthenticated content"
+        )
+    return text
+
+
+def _dry_run_mutate(opts: _Opts, plan_path: Path, mutate: Callable[[str], str]) -> Optional[bool]:
+    """Run a verb's `mutate` over the plan's text without locking or writing.
+
+    Returns whether the apply would write, or None after printing the apply's refusal."""
+    from coordinator_core.locked_write import MutateAbort
+
+    try:
+        old_text = plan_path.read_text(encoding="utf-8")
+        return mutate(old_text) != old_text
+    except FileNotFoundError:
+        print(f"{_PROG}: plan not found: {opts.plan}", file=sys.stderr)
+    except MutateAbort as exc:
+        print(exc.args[0] if exc.args else f"{_PROG}: mutation aborted", file=sys.stderr)
+    return None
+
+
+def _print_would_stamp(opts: _Opts, detail: str, commits: bool, cascades: bool = False) -> None:
+    skipped = [name for name, runs in (("commit", commits), ("cascade", cascades)) if runs]
+    if skipped:
+        detail += f"; {' and '.join(skipped)} not evaluated"
+    print(f"{_PROG}: {opts.plan} --check: {detail}")
+
+
+def _print_check_noop(opts: _Opts, status: Optional[str]) -> None:
+    # stderr: stdout is machine-read for the rung verbs.
+    print(f"{_PROG}: {opts.plan} --check: no-op, status \"{status}\" — nothing to change", file=sys.stderr)
+
+
+def _check_stamp(
+    opts: _Opts,
+    plan_path: Path,
+    mutate: Callable[[str], str],
+    state: dict,
+    worktree_root: Optional[Path],
+    target: Optional[str] = None,
+) -> int:
+    """`--check` for a verb whose only write is its flip. `target` defaults to `state["target"]`,
+    which the verb's `mutate` may set."""
+    writes = _dry_run_mutate(opts, plan_path, mutate)
+    if writes is None:
+        return 1
+    if not writes:
+        _print_check_noop(opts, state["prior_status"])
+        return 0
+    prior = state["prior_status"]
+    target = target or state["target"]
+    _print_would_stamp(
+        opts,
+        f"would stamp frontmatter, status stays \"{prior}\""
+        if target == prior
+        else f"would stamp status \"{prior}\" → {target}",
+        commits=worktree_root is not None and not opts.no_commit,
+    )
+    return 0
+
+
+def _check_implemented(
+    opts: _Opts,
+    plan_path: Path,
+    mutate: Callable[[str], str],
+    state: dict,
+    worktree_root: Optional[Path],
+) -> int:
+    """`--check` for `stamp-implemented`, including its no-flip writes (stale-marker clear,
+    stranded-commit resume, re-cascade), none of which run here."""
+    writes = _dry_run_mutate(opts, plan_path, mutate)
+    if writes is None:
+        return 1
+    prior = state["prior_status"]
+    commits = worktree_root is not None and not opts.no_commit
+    if state["flipped"]:
+        _print_would_stamp(
+            opts, f"would stamp status \"{prior}\" → implemented", commits=commits, cascades=opts.cascade
+        )
+        return 0
+    if writes:
+        _print_would_stamp(
+            opts, f"would clear a stale {_CLOSE_OUT_PARTIAL_FIELD} marker (status \"{prior}\")", commits=commits
+        )
+        return 0
+    cascades = _recascade_due(opts.plan, opts.cascade, prior)
+    if commits:
+        relpath, _ = _relpath_for_commit(plan_path, worktree_root)
+        if (
+            relpath is not None
+            and _uncommittable_reason(worktree_root, relpath) is None
+            and _plan_path_dirty(worktree_root, relpath)
+        ):
+            def resume(old_text: str) -> str:
+                _validated_resume_text(plan_path, old_text)
+                return old_text
+
+            if _dry_run_mutate(opts, plan_path, resume) is None:
+                return 1
+            _print_would_stamp(
+                opts, f"would commit the stranded \"{prior}\" flip", commits=True, cascades=cascades
+            )
+            return 0
+    if cascades:
+        _print_would_stamp(opts, f"no status change (\"{prior}\")", commits=False, cascades=True)
+    else:
+        _print_check_noop(opts, prior)
+    return 0
 
 
 def _read_and_validate_resume_content(
@@ -1181,23 +1336,7 @@ def _read_and_validate_resume_content(
     captured: dict = {}
 
     def _validate(old_text: str) -> str:
-        text = old_text.replace("\r\n", "\n")
-        split = split_frontmatter(text)
-        if split is None:
-            raise MutateAbort(
-                f"{_PROG}: resume commit aborted -- no parseable YAML frontmatter in "
-                f"{plan_path} (expected status: implemented)"
-            )
-        status = read_fm_field(split.fm_text, "status")
-        status = _strip_unquoted_trailing_comment(status)
-        status = unquote_yaml_scalar(status) if status is not None else status
-        if status != "implemented":
-            raise MutateAbort(
-                f"{_PROG}: resume commit aborted -- {plan_path} no longer carries "
-                f"status: implemented on disk (found {status!r}); refusing to commit "
-                "unauthenticated content"
-            )
-        captured["text"] = text
+        captured["text"] = _validated_resume_text(plan_path, old_text)
         return old_text  # validation-only read; never writes
 
     try:
@@ -2083,6 +2222,9 @@ def _stamp_implemented(opts: _Opts) -> int:
         _state["prior_status"] = status
         return rebuild(split, fm_text)
 
+    if opts.check:
+        return _check_implemented(opts, plan_path, mutate, _state, worktree_root)
+
     written_text: Optional[str] = None
     if git_common_dir is not None:
         try:
@@ -2153,10 +2295,7 @@ def _stamp_implemented(opts: _Opts) -> int:
                 file=sys.stderr,
             )
             return 1
-        if not _head_resolves(worktree_root):
-            untracked_reason = "in a git repo with no commits yet (HEAD does not resolve)"
-        elif not _plan_tracked_in_head(worktree_root, relpath):
-            untracked_reason = "not tracked in git (absent from HEAD)"
+        untracked_reason = _uncommittable_reason(worktree_root, relpath)
 
     if not _state["flipped"]:
         if _state.get("cleared_stale_marker"):
@@ -2453,6 +2592,9 @@ def _stamp_superseded(opts: _Opts) -> int:
         _state["prior_status"] = status
         return rebuild(split, fm_text)
 
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "superseded")
+
     written_text: Optional[str] = None
     if git_common_dir is not None:
         try:
@@ -2710,6 +2852,9 @@ def _stamp_reopened(opts: _Opts) -> int:
         _state["reopened_at"] = reopened_at
         return rebuild(split, fm_text)
 
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "landed")
+
     written_text: Optional[str] = None
     if git_common_dir is not None:
         try:
@@ -2897,6 +3042,9 @@ def _stamp_blocked(opts: _Opts) -> int:
         _state["flipped"] = True
         return rebuild(split, fm_text)
 
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "blocked")
+
     written_text: Optional[str] = None
     if git_common_dir is not None:
         try:
@@ -3032,6 +3180,9 @@ def _stamp_unblocked(opts: _Opts) -> int:
 
         _state["flipped"] = True
         return rebuild(split, fm_text)
+
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "approved")
 
     written_text: Optional[str] = None
     if git_common_dir is not None:
@@ -3212,6 +3363,9 @@ def _stamp_abandoned(opts: _Opts) -> int:
 
         _state["flipped"] = True
         return rebuild(split, fm_text)
+
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "abandoned")
 
     written_text: Optional[str] = None
     if git_common_dir is not None:
@@ -3413,6 +3567,9 @@ def _stamp_standdown(opts: _Opts) -> int:
         else:
             fm_text = insert_fm_field(fm_text, "status_reason", _state["reason"], after_key="status")
         return rebuild(split, fm_text)
+
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root)
 
     written_text: Optional[str] = None
     if git_common_dir is not None:
@@ -3624,6 +3781,9 @@ def _stamp_rung(
         if target_status == "approved":
             return stamp_approved_body_sha(flipped_text)
         return flipped_text
+
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, target_status)
 
     written_text: Optional[str] = None
     if git_common_dir is not None:
@@ -3906,6 +4066,9 @@ def _stamp_review_verified(opts: _Opts) -> int:
         _state["by"] = verified_by
         _state["at"] = verified_at
         return rebuild(split, fm_text)
+
+    if opts.check:
+        return _check_stamp(opts, plan_path, mutate, _state, worktree_root, "implemented")
 
     written_text: Optional[str] = None
     if git_common_dir is not None:

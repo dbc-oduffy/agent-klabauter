@@ -63,6 +63,7 @@ from coordinator_core.ops.review_mint.wave_bookkeeping import (
     bookkeep_wave,
     review_wave_bookkeeping_stem,
 )
+from coordinator_core.session.record_homes import home_rel
 
 # Writes per-session subagent-share sidecars, gitignored and unstamped.
 GENERATES = []
@@ -116,7 +117,7 @@ def _existing_records(repo_root: Path, stem: str) -> List[Path]:
     (``<stem>.md``, then ``<stem>.2.md``, ...)."""
     pattern = re.compile(re.escape(stem) + r"(?:\.(\d+))?\.md")
     found = []
-    for path in (repo_root / "state" / "superseding-reviews").glob(f"*/{stem}*.md"):
+    for path in (repo_root / home_rel("superseding-reviews")).glob(f"*/{stem}*.md"):
         match = pattern.fullmatch(path.name)
         if match:
             found.append((int(match.group(1) or 1), path.parent.name, path))

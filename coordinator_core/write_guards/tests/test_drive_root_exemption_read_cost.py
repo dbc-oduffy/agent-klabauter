@@ -15,7 +15,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_DRIVE_ROOTS", str(root))
     monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
     calls = []
-    monkeypatch.setattr(_drive_root, "_cwd_is_exempt_session", lambda cwd: calls.append(cwd) or False)
+    monkeypatch.setattr(_drive_root, "documented_homes", lambda: ())
+    monkeypatch.setattr(_drive_root, "in_general_work_cwd", lambda cwd: calls.append(cwd) or False)
     return root, calls
 
 
@@ -46,5 +47,5 @@ def test_flagging_write_still_denied_and_reads_exemption_once(world):
 
 def test_exempt_session_still_not_denied(world, monkeypatch):
     root, calls = world
-    monkeypatch.setattr(_drive_root, "_cwd_is_exempt_session", lambda cwd: True)
+    monkeypatch.setattr(_drive_root, "in_general_work_cwd", lambda cwd: True)
     assert write_guard.check(_write(root, "newdir")) is None

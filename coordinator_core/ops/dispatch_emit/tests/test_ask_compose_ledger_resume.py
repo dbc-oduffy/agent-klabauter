@@ -184,7 +184,8 @@ def test_a_remaining_work_leg_runs_for_blocking_rows_before_the_verify(monkeypat
     script = _script(monkeypatch)
     guard = "if (_resumeLedger && !_ledgerExec && ((_gate.resume_ledger.blocking ?? []).length || _reviseNoted)) {"
     assert script.count("label: 'ledger-remaining'") == 1
-    assert script.index(guard) < script.index("label: 'ledger-remaining'") < script.index("label: 'verify'")
+    verify_runs = script.index("[_verify, _reviewReverify] = await Promise.all([!_halted ? _runVerify()")
+    assert script.index(guard) < script.index("label: 'ledger-remaining'") < verify_runs
     label_at = script.index("label: 'ledger-remaining'")
     leg = script[script.rindex("Ledger-resume remaining-work leg", 0, label_at) : label_at]
     assert "_gate.resume_ledger.remaining ?? {}" in leg

@@ -412,7 +412,8 @@ class _NoInRunRemedy(Exception):
 def no_research_block_message(sizing_rel: str) -> str:
     """The refusal naming both remedies for a research-routed sizing that carries no research block."""
     return (
-        f"sizing {sizing_rel} has no research block; set one with sizing-assemble --research-class, "
+        f"sizing {sizing_rel} has no research block (closing a research run removes it); "
+        "for more research set one with sizing-assemble --amend-research --research-class, "
         "or re-route with sizing-assemble --amend-route"
     )
 
@@ -1402,11 +1403,13 @@ def _arm_verdict(
         and not research_is_bounded_single_write(sizing, writes)
     ):
         from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_requests_build, sizing_rules_out_builds
+        from coordinator_core.ops.dispatch_emit.research_build_split import is_research_report
 
         build_writes = [w for w in writes if w != RUN_TIME_FOOTPRINT_PLACEHOLDER]
         then_build = research.get("then_build") is True
+        # Report-only writes are the research's own deliverable, not a build.
         if (
-            (sizing_requests_build(sizing) if then_build else bool(build_writes))
+            (sizing_requests_build(sizing) if then_build else not all(map(is_research_report, build_writes)))
             and not sizing_rules_out_builds(sizing)
         ):
             return _research_build_split_verdict(repo_root, sizing, sizing_rel, build_writes)
@@ -2480,6 +2483,13 @@ def _staged_body_refusal(params: dict, root: Path) -> Optional[dict]:
 def _lineage_record_roots(params: dict, root: Path, repo_root: Optional[Path]) -> list[Path]:
     """The checkouts besides `root` whose `run.json` records the lineage walk may read for this gate's run: the
     linked worktree owning the run's record (as `_gate_worktree` resolves it) and the main checkout. Never raises."""
+    from coordinator_core.git.git_dir import resolve_git_dir
+
+    try:
+        if not (resolve_git_dir(root) / "MERGE_HEAD").exists():
+            return []
+    except (OSError, RuntimeError, ValueError):
+        return []
     roots: list[Path] = []
     run_id = params.get("run_id")
     if repo_root is not None and isinstance(run_id, str) and run_id:
@@ -3570,7 +3580,8 @@ def token_retired(root: Path, run_id: str) -> bool:
     refire resumes it.
 
     A claim carrying a `deadline` still in the future is a lander in flight and is not retired; a
-    claim without one cannot be told from a stranded one and reads as retired.
+    claim without one cannot be told from a stranded one and reads as retired. A claim that could not be
+    read may be a lander in flight and is not retired.
     """
     from coordinator_core.ops.dispatch_emit import run_token
 
@@ -3579,6 +3590,8 @@ def token_retired(root: Path, run_id: str) -> bool:
     if not run_token._RUN_ID_RE.match(run_id or "") or run_token.is_live(root, run_id):
         return False
     claim = run_token._read_rec(root, run_id, claimed=True)
+    if run_token.is_unreadable(claim):
+        return False
     if claim is not None:
         deadline = claim.get("deadline")
         return not (isinstance(deadline, (int, float)) and time.time() <= deadline)

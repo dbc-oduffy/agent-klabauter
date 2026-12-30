@@ -855,6 +855,39 @@ def test_genuine_dispatch_reference_still_flagged(tmp_path: Path) -> None:
     assert "coordinator:totally-undocumented-worker" in refs
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- coordinator:posture begin (managed) -->",
+        "<!-- coordinator:posture end -->",
+        "Invoke as `$name` or `coordinator:name`.",
+        "Or `/coordinator:name`.",
+    ],
+)
+def test_managed_block_marker_and_name_placeholder_not_flagged(tmp_path: Path, line: str) -> None:
+    root = _scaffold(tmp_path, {"coordinator": {}}, {"coordinator/docs/a.md": f"# doc\n\n{line}\n"})
+    r = _run(root, root)
+    assert r["exit"] == 0, r["json"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- dispatch coordinator:ghost-worker here -->",
+        "<!-- coordinator:ghost-worker -->",
+        "Run `coordinator:ghost-worker` to begin -->",
+        "<!-- coordinator:posture begin --> then `coordinator:ghost-worker`",
+        "<!-- /coordinator:ghost-worker end -->",
+        "Dispatch `coordinator:names` now.",
+    ],
+)
+def test_marker_and_placeholder_exemptions_still_refuse_real_orphans(tmp_path: Path, line: str) -> None:
+    root = _scaffold(tmp_path, {"coordinator": {}}, {"coordinator/docs/a.md": f"# doc\n\n{line}\n"})
+    r = _run(root, root)
+    assert r["exit"] == 1, r["json"]
+    assert r["json"]["summary"]["violations"] == 1
+
+
 # ---------------------------------------------------------------------------
 # --repo: the default sweep root is the target repo, not cwd
 # ---------------------------------------------------------------------------

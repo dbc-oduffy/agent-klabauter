@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_hunk_claims
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_ledger import _record_withheld_prints
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha, fingerprint
 from coordinator_core.ops.dispatch_emit.write_baseline import WITHHELD_PRINTS_FILE
@@ -20,7 +21,7 @@ OWN_ONLY = b"a\nOWN\nc\nd\ne\n"
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

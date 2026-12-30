@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import commit_paths
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -21,7 +22,7 @@ _BASE = b"".join(b"line%02d\n" % i for i in range(12))
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, input=data, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()

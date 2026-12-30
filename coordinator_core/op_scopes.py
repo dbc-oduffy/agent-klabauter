@@ -27,6 +27,7 @@ _MappingProxyType = type(type.__dict__)
 _OP_KEY_SCOPE: Dict[str, str] = {
     "box.dir_census": "none",
     "box.root_inventory": "none",
+    "box.scratch_inputs": "none",
     "box_memory.admit": "none",
     "box_memory.register": "none",
     "box_memory.release": "none",
@@ -81,7 +82,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.subagent_start_unreal_training_notice": "none",
     "hooks.guard_family_stage_prompt_preamble": "none",
     "hooks.preuse_bash_bulk_cpu_priority": "none",
-    "hooks.example_retrieval_repo_detect":              "common_dir",
+    "hooks.project_rag_detect":              "common_dir",
     "hooks.session_start_group_em_autoenter": "common_dir",
     "hooks.session_start_thread_caps":       "none",
     # Each resolves its repo, where it needs one, from payload["cwd"]; none reads repo_root.
@@ -92,13 +93,14 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.plugin_leg_guard_family_stage_prompt_preamble": "none",
     "hooks.plugin_leg_preuse_write_dispatch": "none",
     "hooks.plugin_leg_pretooluse_config_abs_path_guard": "none",
+    "hooks.plugin_leg_guard_python_syntax_on_write": "none",
     "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": "none",
     "hooks.plugin_leg_postuse_split_readme_autosync": "none",
     "hooks.session_start_codex_windowsapps_heal": "none",
     "hooks.em_presubmit_advisory":            "none",
     "hooks.guard_corpus_first":               "none",
     "hooks.guard_git_merge_dirty_tree":       "none",
-    "hooks.example_retrieval_repo_abort_banner":         "none",
+    "hooks.project_rag_abort_banner":         "none",
     "hooks.preuse_python_thread_caps":        "none",
     "hooks.userpromptexpansion_dispatch":    "common_dir",
     "sizing.accept_unanchored_addition":     "common_dir",
@@ -170,11 +172,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.guard_doctrine_surface_ratio":     "none",
     "hooks.guard_doctrine_changelog_prose":   "none",
     "hooks.preuse_write_dispatch":            "none",
-    "hooks.guard_python_syntax_on_write":     "none",
     "hooks.guard_posix_invocation_doctrine_write": "none",
     "hooks.guard_test_tree_git_fixture_spawn": "none",
     "hooks.guard_handoff_summary_cap_on_write": "none",
-    "hooks.guard_repo_setup_claude_home_refusal": "none",
     "hooks.nudge_plan_test_surface_tier":     "none",
     "hooks.preuse_agent_dispatch":            "none",
     "hooks.preuse_skill_dispatch":            "none",
@@ -185,13 +185,12 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.enforce_agent_dispatch_mode":      "none",
     "hooks.block_unenumerated_agent_type":    "none",
     "hooks.guard_named_dispatch_tool_restriction": "none",
-    "hooks.guard_host_subagent_bash_ban":     "none",
-    "hooks.guard_host_subagent_bash_spawn_shapes": "none",
     "hooks.preuse_bash_dispatch":             "common_dir",
     "hooks.block_workflow_foreign_emission":  "none",
     "hooks.guard_agent_route_admission":      "none",
     "hooks.guard_ue_specialist_advisory":     "none",
     "hooks.guard_brief_prescribed_method":    "none",
+    "hooks.guard_engine_corpus_only":         "none",
     "hooks.nudge_em_agent_dispatch":          "none",
     "hooks.guard_editor_python_direct":       "none",
     "hooks.block_workflow_unmodeled_agent":   "none",
@@ -233,9 +232,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.sessionend_auto_commit":           "none",
     "hooks.subagent_zero_tool_use_detect":    "common_dir",
     "hooks.group_em_park_spool":              "common_dir",
-    "hooks.guard_manufactured_blocker":       "common_dir",
     "hooks.guard_turn_intent":                 "common_dir",
-    "hooks.guard_terminal_review":            "common_dir",
     "warm_guard.evaluate":                   "none",
     "percolate.run":                         "none",
     "percolate.validate_store":              "none",
@@ -276,11 +273,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # _origin_worktree — every handler ignores the repo_root argument entirely and
     # resolves solely from the caller-supplied target_root param (path-guarded).
     # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
-    "cartography.tree":                      "none",
     "cartography.file_index":                "none",
     "cartography.symbols":                   "none",
-    "cartography.edges":                     "none",
-    "cartography.op_edges":                  "none",
     "docindex.emit":                         "none",
     # goals.reassess_krs — no repo_root-derived state access, all paths (goals_dir,
     # bin_dir, signal_repo_root) are explicit caller-supplied params from the DoE-side
@@ -399,6 +393,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "plan.premise_scope":                    "common_dir",
     "plan.premise_record":                   "common_dir",
     "plan.backfill_warp_executing":          "common_dir",
+    "plan.record_landed":                    "common_dir",
     "plan.repin_register":                   "common_dir",
     "plan.stamp_prepped":                    "common_dir",
     "plan.reapprove_mechanical_tags":        "common_dir",
@@ -506,15 +501,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # COMPUTE_ONLY — a resolved write target is mandatory).
     # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C16
     "memo.fate_partition":                    "common_dir",
-    # memo.fate_backfill (2026-08-06, cross-repo ask item 1(a)) — keyed on
-    # git_common_dir: handler resolves the caller's worktree via
-    # main_worktree_root(repo_root) and reads main-worktree-rooted
-    # cross-repo/archive/*.md, same read surface as memo.fate_partition.
-    # COMPUTE_ONLY (no shard write, no memo.transition call) — without this
-    # entry dispatch resolves repo_root=None and the handler returns the
-    # all-zero empty outcome rather than reading the caller's actual corpus.
-    # Spec: cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-fate-coverage-and-legacy-log-reader.md § 1(a)
-    "memo.fate_backfill":                      "common_dir",
     "distill.curation_status":                "common_dir",
     "distill.assemble_disposal_manifest":     "common_dir",
     "distill.stamp_disposal":                  "common_dir",
@@ -712,6 +698,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "groupem.box_register":                   "none",
     "groupem.box_place":                      "none",
     "groupem.box_send":                       "none",
+    "groupem.box_retire":                     "none",
     "groupem.box_roster":                     "none",
     "groupem.fleet_capacity":                 "none",
     "groupem.capacity_admit":                 "none",
@@ -812,6 +799,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # scratch.delete — "show_top", MUTATING: repo_root is the caller's _origin_worktree, so a warm
     # engine whose own cwd is another checkout still reads the run record in the calling repo.
     "scratch.delete":                         "show_top",
+    # ask_spool.serve — "show_top", MUTATING: the native drain calls it in the worktree whose spool it drains.
+    "ask_spool.serve":                        "show_top",
     # ask_spool.withdraw — "show_top", MUTATING: the spool lives under the calling worktree's
     # .coordinator-local/ask-spool, the same root the submit hook spooled into.
     "ask_spool.withdraw":                     "show_top",
@@ -834,7 +823,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "run.hold":                               "show_top",
     # run.false_finished_sweep — "none": reads the caller-named repo_roots, not the calling worktree.
     "run.false_finished_sweep":               "none",
-    "cartography.count_references":           "none",
     "doctrine.assert_cross_reference_counts": "common_dir",
     "percolate.check_inverse_drift":          "none",
     "percolate.build_token_index":            "none",
@@ -851,7 +839,6 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dependency.detect_changed_manifests":    "show_top",
     "detect.plugin_layout":                   "none",
     "detect.primary_languages":                "none",
-    "cartography.stack":                       "none",
     # cartography.chunk_table — "none": same cartography.* target-resolution
     # model as its siblings above (explicit target_root wire param, any repo,
     # NOT the caller's own dispatching tree); repo_root is ignored entirely.
@@ -1015,6 +1002,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.stage_wait_status":               "common_dir",
     "dispatch.test_result_reuse":               "common_dir",
     "dispatch.xs_verify_verdict":               "common_dir",
+    # dispatch.record_falsifier — runs the command in, and writes one record under, the caller's own worktree.
+    "dispatch.record_falsifier":                "show_top",
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.
     "dispatch.minted_run":                      "common_dir",

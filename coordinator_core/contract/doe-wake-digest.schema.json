@@ -164,7 +164,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["halted", "agents"],
-      "description": "Optional: the example-retrieval-repo halt that stopped the run. `layer` and `queries` are required for `example_retrieval_repo_not_serving` and `ue_corpus_gap`.",
+      "description": "Optional: the example-retrieval-repo halt that stopped the run. `layer` and `queries` are required for `project_rag_not_serving` and `ue_corpus_gap`.",
       "properties": {
         "halted": {
           "type": "string",

@@ -26,6 +26,7 @@ Spec backlink: docs/plans/2026-08-15-warm-engine-retires-the-per-invocation-cold
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -275,6 +276,8 @@ def test_registry_snapshot_cache_serves_within_ttl_not_for_process_lifetime(monk
         calls = {"n": 0}
 
         class _FakeRegistry:
+            without_face_projection = staticmethod(contextlib.nullcontext)
+
             def snapshot(self):
                 calls["n"] += 1
                 if calls["n"] == 1:
@@ -305,6 +308,8 @@ def test_registry_snapshot_cache_re_fetches_after_ttl_expiry(monkeypatch):
         calls = {"n": 0}
 
         class _FakeRegistry:
+            without_face_projection = staticmethod(contextlib.nullcontext)
+
             def snapshot(self):
                 calls["n"] += 1
                 if calls["n"] == 1:

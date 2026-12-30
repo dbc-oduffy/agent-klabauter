@@ -14,6 +14,7 @@ from coordinator_core.git.git_state import (  # noqa: E402
     format_publish_trailers,
     format_source_sha_suffix,
 )
+from coordinator_core.testing import git_setup
 from percolate import published_engine_pin as pep  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ REF = "refs/remotes/origin/candidate"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
          "-c", "commit.gpgsign=false", *args],
         capture_output=True, text=True, check=True,

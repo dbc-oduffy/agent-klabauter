@@ -60,6 +60,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import track_touched_files as ttf
+from coordinator_core.testing import git_setup
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops.session.scope_report import assert_paths_in_session_scope
 from coordinator_core.session import touch_record
@@ -177,12 +178,12 @@ class TestAC11NoWriteTimeAttributionNewCallers:
 
 
 def _make_repo(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -625,6 +626,19 @@ _EXPECTED_CLAIM_INDEX_LOOKUP_CALL_SITES = frozenset(
             "coordinator_core/ops/dispatch_emit/land_run.py",
             "_bounded_claim_lookup.work",
         ),
+        # The push sweeper's set-aside: names each blocking dirty path's holders and marks it
+        # `dead` only when every write-kind claimant is provably dead; any live or unanswerable
+        # claimant keeps the path where it is. It gates a restore of dirt, never a commit pathspec.
+        (
+            "coordinator_core/ops/ceremony/dirt_aside.py",
+            "attribute",
+        ),
+        # Hand-edit adoption: is a path another run's or session's? Any claim, or claims that cannot be
+        # read, answer True, so the path stays out of the landing; it never adds one to a pathspec.
+        (
+            "coordinator_core/ops/dispatch_emit/hand_edit_record.py",
+            "held_by_another",
+        ),
         # dispatch.land_credited holds: the bounded form of the same peer-claim read; a slow or raising
         # lookup holds nothing, and a hit only leaves a credited path out of the landing, never adds one.
         (
@@ -859,12 +873,11 @@ _EXPECTED_CLAIM_INDEX_ANSWER_CALL_SITES = frozenset(
             "coordinator_core/ops/session/safe_commit_offer.py",
             "_reconcile_offer",
         ),
-        # research.close's deliverability check: partitions the untracked docs/research strays into
-        # "this session holds the sole claim" (refuse the close) and everything else (a peer's, listed
-        # as `peer_files`, never refused). The claim is only ever read to NARROW the refusal to the
-        # caller's own writes; no session id means nothing is own, and it never adds a path to a
-        # pathspec. Not routable through compute_offer: that answers "what do I commit", this answers
-        # "did I leave files outside the run dir" before any commit exists.
+        # research.close's stray report: partitions the untracked docs/research strays into
+        # "this session holds the sole claim" (listed as `strays`) and everything else (listed as
+        # `peer_files`). Neither refuses the close. No session id means nothing is own, and the claim
+        # never adds a path to a pathspec. Not routable through compute_offer: that answers "what do
+        # I commit", this answers "did I leave files outside the run dir".
         (
             "commit_set",
             "coordinator_core/ops/research_close.py",

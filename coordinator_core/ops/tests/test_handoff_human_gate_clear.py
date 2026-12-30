@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.handoff_human_gate_clear  # noqa: F401 -- fires @register_op
 from coordinator_core.ops import baton_pm_turns
 from coordinator_core.win_portability import no_console_creationflags
@@ -36,7 +37,7 @@ class _Repo:
         self.root = root
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(
+        done = git_setup.run(
             ["git", *args], cwd=str(self.root), capture_output=True, check=True, **_NO_CONSOLE
         )
         return done.stdout.decode().strip()

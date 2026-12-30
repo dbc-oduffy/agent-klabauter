@@ -94,7 +94,7 @@ def test_os_stat_and_lstat_and_opens_are_counted(tmp_path: Path) -> None:
 
 def test_a_python_child_is_counted_and_a_foreign_start_is_not() -> None:
     def spawn_python() -> None:
-        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        subprocess.run([sys.executable, "-c", "pass"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def foreign_start() -> None:
         sys.audit("subprocess.Popen", "git", ["git", "--version"], None, None)

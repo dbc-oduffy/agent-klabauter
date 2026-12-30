@@ -16,6 +16,7 @@ def test_runs_as_a_file_without_pythonpath_and_imports_its_own_root(tmp_path: Pa
     proc = subprocess.run(
         [sys.executable, "-I", walker.__file__, "--help"],
         cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     out = proc.stdout + proc.stderr
     assert "No module named" not in out

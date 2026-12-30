@@ -1040,11 +1040,11 @@ def main(argv: list[str] | None = None) -> int:
     pct = _gauge_value(payload.get("context_window"), _model_block(payload).get("id"))
     effort = _effort_level(payload)
 
-    if not model and pct is None:
-        return 0
-
     fields = _fields_module()
     label = (fields.resolve_name("claude", [session_id]) if fields is not None else None) or _peer_name(session_id)
+    if not label and not model and pct is None:
+        return 0
+
     folder = _folder(payload) if not label else None
     standing = _group_em(payload, session_id)
     # Uhura outranks the Group EM ON THE LABEL ONLY, and the Group EM glyph

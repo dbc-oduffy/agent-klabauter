@@ -59,10 +59,11 @@ def _route_tshirt(argv: list[str]) -> str:
 
 
 def test_evidence_free_s_still_demotes_and_emits_no_evidence_flags():
+    """An evidence-free S stays S: the S -> XS demotion is retired."""
     argv = _flags({})
     for flag in ("--precedent", "--boundary-in-notch", "--probe-signal", "--scout-evidence"):
         assert flag not in argv
-    assert _route_tshirt(argv) == "XS"
+    assert _route_tshirt(argv) == "S"
 
 
 @pytest.mark.parametrize(

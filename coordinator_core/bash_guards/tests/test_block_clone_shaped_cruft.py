@@ -13,6 +13,10 @@ from coordinator_core.bash_guards import dispatch
 from coordinator_core.guard_messages.testing import envelope_of
 
 NAME = "block-clone-shaped-cruft"
+_REAL_RUN, _REAL_POPEN = subprocess.run, subprocess.Popen
+
+_REAL_RUN = subprocess.run
+_REAL_POPEN = subprocess.Popen
 
 EM = {}
 SUBAGENT = {"agent_id": "deadbeef0123", "agent_type": "coordinator:executor"}
@@ -56,8 +60,8 @@ def _shapes(tree):
         "clone": f"git clone {repo} {tree / 'x'}",
         "cp": f"cp -r {repo} {tree / 'x'}",
         "cp-archive": f"cp -a {repo}/ {tree / 'x'}",
-        "robocopy": f"robocopy {repo} {tree / 'x'} /E",
-        "xcopy": f"xcopy {repo} {tree / 'x'} /S /E",
+        "robocopy": "robocopy repo x /E",
+        "xcopy": "xcopy repo x /S /E",
         "archive": f"git archive HEAD | tar -x -C {tree / 'x'}",
         "archive-sub": f"git archive HEAD | (cd {tree / 'x'} && tar xf -)",
     }
@@ -115,6 +119,9 @@ def test_the_deny_record_offers_the_working_tree_never_a_refused_export(tree):
 
 
 def test_the_guard_is_in_the_production_chain_and_denies_a_subagent_cp(tree, monkeypatch):
+    # The no-spawn stub pins this guard alone; other guards in the chain may resolve a git root.
+    monkeypatch.setattr(subprocess, "run", _REAL_RUN)
+    monkeypatch.setattr(subprocess, "Popen", _REAL_POPEN)
     monkeypatch.setenv(dispatch._VERDICT_ONLY_ENV, "1")
     command = _shapes(tree)["cp"]
     chain = dispatch._build_guard_chain(command, "s1", str(tree), _payload(tree, command, SUBAGENT), None, None, None)

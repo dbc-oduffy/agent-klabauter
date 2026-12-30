@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.dispatch_emit import untrack_rows
+from coordinator_core.testing import git_setup
 
 PLAN = (
     "## Tasks\n\n```yaml plan-tasks\n"
@@ -21,7 +22,7 @@ def _chunks():
 
 
 def _git(root, *args):
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

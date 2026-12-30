@@ -43,8 +43,13 @@ _SHARED_READER_TOKEN = b"read_bytes_shared"
 
 _PLAIN_OPEN = "names a registry file and opens with a plain open()/read_text(); migrate to read_bytes_shared"
 
+_NAMES_ONLY = "names a registry file and never opens one; what it opens is another file"
+
 _CEILING: Dict[str, str] = {
+    "coordinator/bin/_unimatrix/hook_roots.py": "installed beside a host's hooks with no coordinator_core; stdlib only",
     "coordinator/bin/break_glass.py": _PLAIN_OPEN,
+    "coordinator/bin/check-dispatch-event-parity.py": "asks for the plugin root before any engine is on sys.path",
+    "coordinator/bin/check-engine-drift.py": "runs at session start before any engine is on sys.path",
     "coordinator/bin/check-projectragignore-fleet-drift.py": _PLAIN_OPEN,
     "coordinator/bin/claude-author.py": _PLAIN_OPEN,
     "coordinator/bin/cruft-sweep.py": _PLAIN_OPEN,
@@ -54,6 +59,7 @@ _CEILING: Dict[str, str] = {
     "coordinator/bin/publish.py": _PLAIN_OPEN,
     "coordinator/bin/refresh-plugin-live-install.py": _PLAIN_OPEN,
     "coordinator/bin/seed-marketplace-enabledplugins.py": _PLAIN_OPEN,
+    "coordinator/bin/warm-idle-cpu-measure.py": _NAMES_ONLY,
     "coordinator/lib/percolate/targets.py": _PLAIN_OPEN,
     "coordinator/lib/resolve-coordinator-clone.py": _PLAIN_OPEN,
     "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py": _PLAIN_OPEN,
@@ -62,6 +68,7 @@ _CEILING: Dict[str, str] = {
     "coordinator_core/bash_guards/block_push_pr_non_owned_remote.py": _PLAIN_OPEN,
     "coordinator_core/cadence/period_mode.py": _PLAIN_OPEN,
     "coordinator_core/execute_plan_assemble/goal_gate.py": _PLAIN_OPEN,
+    "coordinator_core/group_em/low_disk.py": _NAMES_ONLY,
     "coordinator_core/hooks/platform_localize.py": _PLAIN_OPEN,
     "coordinator_core/install/check_install_singularity.py": _PLAIN_OPEN,
     "coordinator_core/install/hook_plane_verdict.py": _PLAIN_OPEN,
@@ -73,6 +80,7 @@ _CEILING: Dict[str, str] = {
     "coordinator_core/ops/completion_ops.py": _PLAIN_OPEN,
     "coordinator_core/ops/detect_hardware.py": _PLAIN_OPEN,
     "coordinator_core/ops/discover_working_repos.py": _PLAIN_OPEN,
+    "coordinator_core/ops/doctor.py": _NAMES_ONLY,
     "coordinator_core/ops/repo_setup.py": "names the TARGET repo's own registry.toml only to choose a tripwire (Path.is_file); never reads the machine registry",
     "coordinator_core/ops/emit/doe_drift.py": _PLAIN_OPEN,
     "coordinator_core/ops/emit/resolvers.py": _PLAIN_OPEN,
@@ -89,12 +97,17 @@ _CEILING: Dict[str, str] = {
     "coordinator_core/plugin_health/release_currency.py": _PLAIN_OPEN,
     "coordinator_core/plugin_health/sentinel.py": _PLAIN_OPEN,
     "coordinator_core/plugin_health/stale_registered_paths.py": _PLAIN_OPEN,
+    "coordinator_core/protected_rm_target.py": "a hook with no engine loads it by path; stdlib only, one bounded read",
+    "coordinator_core/sizing_assemble/__init__.py": _NAMES_ONLY,
     "coordinator_core/snippet_sync/registry.py": _PLAIN_OPEN,
     "coordinator_core/snippet_sync/verify.py": _PLAIN_OPEN,
     "coordinator_core/snippet_sync/verify_registry_consistency.py": _PLAIN_OPEN,
     "coordinator_core/subagent_sandbox/provision_report.py": _PLAIN_OPEN,
     "coordinator_core/trusted_root_guard.py": _PLAIN_OPEN,
+    "coordinator_core/warm/recovery_roots.py": _NAMES_ONLY,
     "coordinator_core/write_guards/guard_doctrine_surface_edits.py": _PLAIN_OPEN,
+    "scripts/flip/hookcheck.py": _NAMES_ONLY,
+    "scripts/setup.py": _NAMES_ONLY,
 }
 
 

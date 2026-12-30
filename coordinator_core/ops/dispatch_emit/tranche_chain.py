@@ -193,7 +193,7 @@ def _fire_routed(script: str, root: str, run_id: Optional[str], *, landed_run_id
             break
     route = native_route.resolve(submitter)
     if route.kind == native_route.NATIVE and run_id:
-        delivery = native_route.handoff_notice(run_id, script, {}, submitter)
+        delivery = native_route.handoff_ready(root, run_id, script, {}, submitter)
         if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
             raise RuntimeError(f"native handoff to {submitter} undelivered ({delivery.status}); run the native_call yourself")
         return {"native": True, "native_call": native_route.native_call(script, {}, run_id), "handoff": delivery.status}

@@ -51,6 +51,8 @@ def test_dispatch_rewrites_incident_command_to_run_under_python(tmp_path: Path) 
         ("a.py && b.py; c.py | d.py", 4),
         ("if true; then bin/x.py; fi", 1),
         ("echo $(bin/x.py)", 1),
+        ("files=(a.py b.py); bin/x.py", 1),
+        ("case $f in a.py) bin/x.py;; b.py) echo b;; esac; bin/y.py", 2),
     ],
 )
 def test_command_positions_are_found(cmd, expected_points) -> None:
@@ -76,11 +78,28 @@ def test_command_positions_are_found(cmd, expected_points) -> None:
         "pytest tests/test_x.py",
         "x.pyc",
         "",
+        "files=(a.py b.py); cat ${files[@]}",
+        "files+=('a b.py' $(ls) c.py)",
+        "case $f in a.py) echo a;; b.py|c.py) echo b;; esac",
+        "case $f in\n  a.py)\n    echo a\n    ;;\n  b.py)\n    echo b\n    ;;\nesac",
+        "$s='tools/x.py'; Get-Content $s",
+        "$files=@('a.py','b.py'); Get-Content $files",
     ],
 )
 def test_interpreter_led_or_non_command_words_are_left_alone(cmd) -> None:
     assert _dc_rewrites._bare_py_insert_points(cmd) == []
     assert _dc_rewrites._bare_py_command_word_rewrite(cmd, None) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "$s='tools/x.py'; Get-Content $s",
+    "$files=@('a.py','b.py'); Get-Content $files",
+    "'tools/x.py' | Set-Clipboard",
+    "& 'tools/x.py'",
+])
+def test_powershell_text_is_never_rewritten(cmd) -> None:
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
+    assert _dc_rewrites._bare_py_command_word_rewrite(cmd, payload) is None
 
 
 INCIDENT_ARG = (

@@ -12,19 +12,20 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from percolate import deleted_history  # noqa: E402
+from coordinator_core.testing import git_setup
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T", *args],
         check=True, capture_output=True, text=True, creationflags=_NO_WINDOW,
     ).stdout.strip()
 
 
 def _capture(repo: Path, *args: str) -> "str | None":
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
         errors="replace", creationflags=_NO_WINDOW,
     )

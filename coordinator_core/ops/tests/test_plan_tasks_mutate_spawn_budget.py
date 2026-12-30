@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
 
@@ -54,7 +55,7 @@ status: ready
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

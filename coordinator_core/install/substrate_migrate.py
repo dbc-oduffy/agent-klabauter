@@ -35,7 +35,7 @@ Idempotent: once the compat pointer is in place at the legacy path,
 
 Reuse (do not re-derive): `coordinator_core.install._shared.is_pointer` for
 POSIX-symlink-or-Windows-junction detection; `coordinator_core.install.substrate`'s
-`_cygpath_w` / `_quiet_output` / `_run` platform helpers are imported lazily
+`_cygpath_w` / `_run` platform helpers are imported lazily
 (function-local import, not module-level) to avoid a circular import — this
 module is itself imported by `substrate.py` at module load time, so a
 module-level `from coordinator_core.install.substrate import ...` would
@@ -73,7 +73,7 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import List, Optional
 
 from coordinator_core.git.run import run_git
@@ -216,11 +216,31 @@ def _migrate_tree(
     return 0
 
 
+def _host_is_windows() -> bool:
+    """True when the compat pointer must be a junction.
+
+    Read from the interpreter, never from `uname`: a stock Windows box has none,
+    and the POSIX branch would then need elevation to create a symlink. MSYS2 and
+    Cygwin interpreters report `os.name == "posix"` on a Windows host, so they are
+    named here."""
+    return os.name == "nt" or sys.platform in ("cygwin", "msys")
+
+
+def _mklink_path(path: Path) -> str:
+    """`path` as `mklink` accepts it: a drive or UNC path is only normalised, any
+    other shape goes through `cygpath`. Empty when it needs `cygpath` and that fails."""
+    from coordinator_core.install import substrate as _substrate_mod
+
+    native = PureWindowsPath(str(path))
+    if native.is_absolute():
+        return str(native)
+    return _substrate_mod._cygpath_w(str(path)) if shutil.which("cygpath") else ""
+
+
 def _install_compat_pointer(legacy_ml: Path, dst_ml: Path, check_only: bool) -> int:
     from coordinator_core.install import substrate as _substrate_mod
 
-    platform = _substrate_mod._quiet_output(["uname", "-s"])
-    is_windows = platform.startswith(("MINGW", "MSYS", "CYGWIN"))
+    is_windows = _host_is_windows()
 
     if check_only:
         kind = "junction" if is_windows else "symlink"
@@ -231,19 +251,20 @@ def _install_compat_pointer(legacy_ml: Path, dst_ml: Path, check_only: bool) -> 
         return 1
 
     if is_windows:
-        if not shutil.which("cygpath"):
+        win_legacy = _mklink_path(legacy_ml)
+        win_dst = _mklink_path(dst_ml)
+        if not (win_legacy and win_dst):
             print(
-                "migrate-substrate-to-settings-home: FATAL — cygpath not found on Windows host.",
+                "migrate-substrate-to-settings-home: FATAL — cygpath not found, or it could not convert "
+                f"{legacy_ml if not win_legacy else dst_ml}.",
                 file=sys.stderr,
             )
-            print("  cygpath is required to convert POSIX paths to Windows paths for mklink /J.", file=sys.stderr)
+            print("  This path is not a Windows path, and mklink /J needs one.", file=sys.stderr)
             print(
                 "  Remediation: ensure cygpath is on PATH (provided by MSYS2, Cygwin, or Git-for-Windows).",
                 file=sys.stderr,
             )
             return 1
-        win_legacy = _substrate_mod._cygpath_w(str(legacy_ml))
-        win_dst = _substrate_mod._cygpath_w(str(dst_ml))
         blocked = _substrate_mod._refuse_machine_mutation(
             str(legacy_ml), what=f"remove legacy machine-local directory {legacy_ml}", check_temp_path=False,
         )

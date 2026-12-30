@@ -7,6 +7,7 @@ import pytest
 
 from coordinator_core.hooks import _engine_ask_gates
 from coordinator_core.ops import engine_ask_submit as submit
+from coordinator_core.ops.workflow_fire import authority
 from coordinator_core.ops.workflow_fire import op as workflow
 from coordinator_core.warm.sandboxed_spawn import SpawnIndeterminate
 
@@ -25,7 +26,9 @@ def invoke(tmp_path, monkeypatch):
         calls.append(kwargs)
         return {"run_id": RUN, "script_path": str(tmp_path / "run.mjs"), "sha256": "a" * 64}
 
-    monkeypatch.setattr(submit, "_em_family", lambda _: None)
+    monkeypatch.setattr(authority, "caller_principal",
+                        lambda *_: authority.Principal("sess-1", "em", {"COORDINATOR_AGENT_VENDOR": "codex"}))
+    monkeypatch.setattr(submit, "_interactive_em_family", lambda *a: ("sess-1", "codex"))
     monkeypatch.setattr(_engine_ask_gates, "submit_ask", mint)
 
     def call(fire_result=None, **overrides):

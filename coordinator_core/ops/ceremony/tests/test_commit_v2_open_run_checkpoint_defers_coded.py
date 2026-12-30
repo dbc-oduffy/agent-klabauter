@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,7 +21,7 @@ _SESSION = "7173d553-49e6-4a96-85a0-60ecb3d359f4"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout.strip()
 

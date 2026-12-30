@@ -36,6 +36,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.testing import git_setup
 
 
 class _FakeCompletedProcess:
@@ -80,18 +81,18 @@ def repo(tmp_path, monkeypatch):
     # placement depends on `sessions_dir()` -> `git --git-common-dir`
     # resolving correctly, which a hand-built `.git` directory would not
     # exercise faithfully.
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(repo_dir)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     _cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"],
         check=True,
         creationflags=_cnw,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_dir), "config", "user.name", "test"],
         check=True,
         creationflags=_cnw,
@@ -195,7 +196,7 @@ def test_build_fire_command_prompt_relays_terminal_commit():
 
 
 def test_resolve_plugin_dir_prefers_native_resolver(monkeypatch):
-    monkeypatch.setattr(fire, "_native_plugin_dir", lambda: "/native/resolved/coordinator")
+    monkeypatch.setattr(fire, "registered_coordinator_dir", lambda: "/native/resolved/coordinator")
 
     def fail_if_called(shim_bin="claude-author"):
         raise AssertionError("shim fallback must not run when the native resolver succeeds")
@@ -225,7 +226,7 @@ def test_resolve_plugin_dir_unmocked_against_real_resolver():
 
 
 def test_resolve_plugin_dir_falls_back_to_shim_when_native_fails(monkeypatch):
-    monkeypatch.setattr(fire, "_native_plugin_dir", lambda: None)
+    monkeypatch.setattr(fire, "registered_coordinator_dir", lambda: None)
 
     def fake_shim(shim_bin="claude-author"):
         assert shim_bin == "claude-author"
@@ -273,7 +274,7 @@ def test_shim_plugin_dir_returns_none_on_missing_binary(monkeypatch):
 
 
 def test_resolve_plugin_dir_fails_loud_when_both_paths_fail(monkeypatch):
-    monkeypatch.setattr(fire, "_native_plugin_dir", lambda: None)
+    monkeypatch.setattr(fire, "registered_coordinator_dir", lambda: None)
     monkeypatch.setattr(fire, "_shim_plugin_dir", lambda shim_bin="claude-author": None)
     with pytest.raises(fire.PluginDirResolutionError):
         fire.resolve_plugin_dir()
@@ -977,7 +978,7 @@ def test_write_record_returns_exactly_what_landed_on_disk(repo, script, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# `_native_plugin_dir` resolves BOTH content layouts. A container registers the
+# `registered_coordinator_dir` resolves BOTH content layouts. A container registers the
 # published flat mirror as its content root, where `<root>/coordinator` cannot
 # exist -- the private-only join left every fired child with no plugin dir.
 # ---------------------------------------------------------------------------
@@ -991,10 +992,10 @@ def _patch_content_root(monkeypatch, root):
 
 
 def test_native_plugin_dir_resolves_the_private_authoring_tree(tmp_path, monkeypatch):
-    root = tmp_path / "DoE-claude"
+    root = tmp_path / "coordinator-content-repo"
     (root / "coordinator").mkdir(parents=True)
     _patch_content_root(monkeypatch, root)
-    assert fire._native_plugin_dir() == str(root / "coordinator")
+    assert fire.registered_coordinator_dir() == str(root / "coordinator")
 
 
 def test_native_plugin_dir_resolves_the_published_flat_mirror(tmp_path, monkeypatch):
@@ -1002,14 +1003,14 @@ def test_native_plugin_dir_resolves_the_published_flat_mirror(tmp_path, monkeypa
     (root / ".claude-plugin").mkdir(parents=True)
     (root / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
     _patch_content_root(monkeypatch, root)
-    assert fire._native_plugin_dir() == str(root)
+    assert fire.registered_coordinator_dir() == str(root)
 
 
 def test_native_plugin_dir_still_rejects_a_bare_directory(tmp_path, monkeypatch):
     root = tmp_path / "bare"
     root.mkdir()
     _patch_content_root(monkeypatch, root)
-    assert fire._native_plugin_dir() is None
+    assert fire.registered_coordinator_dir() is None
 
 
 # ---------------------------------------------------------------------------
@@ -1282,6 +1283,31 @@ def test_fire_workflow_stores_run_id_on_the_record(repo, script, monkeypatch):
     monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
     record = fire.fire_workflow(str(script), cwd=str(repo), run_id="run-f")
     assert record["run_id"] == "run-f"
+
+
+def test_native_fire_publishes_the_matching_admission(repo, script, monkeypatch):
+    from uuid import uuid4
+    from coordinator_core.ops.dispatch_emit import ask_contract, requirements_ledger
+    from coordinator_core.tui_status import session_status
+    from coordinator_core.warm import breadcrumb
+
+    owner = session_status.SessionOwner(str(uuid4()), "gen-native", repo_root=repo)
+    monkeypatch.setattr(session_status, "registered_session_owner", lambda sid: owner if sid == owner.session_id else None)
+    monkeypatch.setattr(session_status, "settings_home", lambda: repo / "test-settings")
+    monkeypatch.setattr(session_status, "current_pm_turn", lambda *_: "turn-1")
+    monkeypatch.setattr(breadcrumb, "handover_pending_remaining_secs", lambda: 0)
+    store = session_status.SessionStatusStore()
+    generation = store.admit_request(owner, repo)
+    route = {"version": 1, "session_id": owner.session_id, "provider": "claude"}
+    requirements_ledger.start(repo, "run-admitted", verified_em_route=route, request_generation=generation)
+    _patch_plugin_dir(monkeypatch)
+    monkeypatch.setattr(fire.subprocess, "Popen", lambda *a, **k: _FakePopen(*a, **k))
+    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
+    record = fire.fire_workflow(str(script), cwd=str(repo), run_id="run-admitted", caller_session_id=owner.session_id)
+    assert record["request_generation"] == generation
+    assert store.request_binding(owner.session_id, repo)["fire_id"] == record["fire_id"]
+    stage = ask_contract.read_run_stage(repo, "run-admitted")
+    assert (stage["fire_id"], stage["registration_generation"]) == (record["fire_id"], owner.generation)
 
 
 @pytest.mark.parametrize(

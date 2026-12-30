@@ -72,6 +72,7 @@ CATEGORIES: tuple[Category, ...] = (
     _record("local-plan-sidecars", f"{_LOCAL}/plan-sidecars", "*", _LOCAL_IGNORE),
     _record("local-workflow-sidecars", f"{_LOCAL}/workflow-sidecars", "*", _LOCAL_IGNORE),
     _record("local-close-jobs", f"{_LOCAL}/close-jobs", "*", _LOCAL_IGNORE),
+    _record("local-falsifier-runs", f"{_LOCAL}/falsifier-runs", "*", _LOCAL_IGNORE),
     _record("local-dispatch-briefs", f"{_LOCAL}/dispatch-briefs", "*", _LOCAL_IGNORE),
     _record("local-ceremony", f"{_LOCAL}/ceremony", "*", _LOCAL_IGNORE),
     _record("housekeeping-cursor-logs", "state", "housekeeping-cursor-*.log", "*.log",

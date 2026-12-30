@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.sizing_assemble as sa
+from coordinator_core.testing import git_setup
 from coordinator_core.session import xs_lane_budget
 from coordinator_core.session.touch_record import KIND_WRITE, append_touch_claims
 from coordinator_core.win_portability import no_console_creationflags
@@ -20,7 +21,7 @@ _S_REL = "state/sizings/2026-10-22-s.yaml"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

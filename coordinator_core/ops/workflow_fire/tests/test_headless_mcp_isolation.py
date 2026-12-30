@@ -10,7 +10,7 @@ import pytest
 
 from coordinator_core.ops.workflow_fire import headless, op
 
-PRIVATE = {"example_retrieval_repo_url": "http://127.0.0.1:9911/mcp"}
+PRIVATE = {"project_rag_url": "http://127.0.0.1:9911/mcp"}
 
 
 def _record(tmp_path: Path, script: str, **extra) -> Path:
@@ -56,14 +56,14 @@ def test_fire_plan_without_the_option_is_unchanged() -> None:
 
 def test_start_refuses_the_shared_listener_before_any_work() -> None:
     with pytest.raises(ValueError, match="mcp_isolation"):
-        headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": "http://localhost:8767/mcp"})
+        headless.start("missing.workflow.mjs", mcp_isolation={"project_rag_url": "http://localhost:8767/mcp"})
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8767/mcp", "http://127.0.0.1:18867/mcp"])
 def test_start_keeps_8767_forbidden_under_a_private_port_env_override(monkeypatch, url) -> None:
     monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "18867")
     with pytest.raises(ValueError, match="mcp_isolation"):
-        headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": url})
+        headless.start("missing.workflow.mjs", mcp_isolation={"project_rag_url": url})
 
 
 pytestmark_node = pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
@@ -86,7 +86,7 @@ def test_every_stage_receives_the_spec_and_the_journal_names_it(tmp_path: Path) 
     assert all(kwargs.get("mcp_isolation") == PRIVATE for _, kwargs in calls)
     events = [json.loads(line) for line in Path(result["journal_path"]).read_text().splitlines()]
     noted = [e for e in events if e["type"] == "mcp-isolation"]
-    assert [e["url"] for e in noted] == [PRIVATE["example_retrieval_repo_url"]]
+    assert [e["url"] for e in noted] == [PRIVATE["project_rag_url"]]
 
 
 @pytestmark_node

@@ -173,7 +173,7 @@ def test_a_run_process_that_dies_is_acted_on_at_the_next_tick(registry, tmp_path
     repo = tmp_path / "repo"
     refreshed: list = []
     monkeypatch.setattr(completion, "refresh_and_notify", lambda path: refreshed.append(path) or fire._read_record(path))
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         path = registry / "run.json"
         path.write_text(
@@ -260,5 +260,38 @@ def test_a_new_marker_is_found_and_a_failed_delivery_keeps_retrying(notices, tmp
     marker = pending / "run-9.json"
     marker.write_text(json.dumps({"run_dir": str(runs / "run-9"), "target": "peer"}), encoding="utf-8")
     assert session_ceremonies.retry_pending_notifications() is True
+    assert session_ceremonies.retry_pending_notifications() is True
+    assert attempts == [marker]  # the second tick is inside the failed delivery's backoff
+    later = time.time() + session_ceremonies._PENDING_RETRY_BASE_S + 1
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert session_ceremonies.retry_pending_notifications() is True
+    assert attempts == [marker, marker]
+
+
+def test_a_delivery_that_keeps_failing_is_read_again_only_when_its_backoff_falls_due(notices, tmp_path, monkeypatch):
+    runs, pending = notices
+    row = tmp_path / "row.json"
+    row.write_text("{}", encoding="utf-8")
+    _age(row)
+    monkeypatch.setattr(completion, "_note_recipient_rows", lambda target: idle_watch.note_path(row))
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: False)
+    run_dir = runs / "run-1"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text("{}", encoding="utf-8")
+    marker = pending / "run-1.json"
+    marker.write_text(json.dumps({"run_dir": str(run_dir), "target": "peer"}), encoding="utf-8")
+    _age(run_dir / "result.json", run_dir, marker, pending)
+    attempts = []
+    monkeypatch.setattr(session_ceremonies, "_notify", lambda run_dir, target, marker: attempts.append(marker))
+    clock = {"now": time.time()}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+    for _ in range(3):
+        session_ceremonies.retry_pending_notifications()
+        clock["now"] += 1.0
+    assert attempts == [marker]
+    with _Counted() as seen:
+        assert session_ceremonies.retry_pending_notifications() is True
+    assert [p for p in seen["opens"] + seen["lists"] if str(runs) in p] == []
+    clock["now"] += session_ceremonies._PENDING_RETRY_BASE_S
     assert session_ceremonies.retry_pending_notifications() is True
     assert attempts == [marker, marker]

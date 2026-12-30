@@ -204,7 +204,7 @@ def _put_stamp(repo, seconds_old, **fields):
 
 
 def test_expired_freshness_stamp_starts_one_child(probes, repo):
-    _put_stamp(repo, 7 * 3600, head=_HEAD_A)
+    _put_stamp(repo, 25 * 3600, head=_HEAD_A)
     payload = _payload(repo, env={"COORDINATOR_PROBE_MARK": "session"})
     m.freshness_autofire(payload)
     m.freshness_autofire(payload)
@@ -220,13 +220,13 @@ def test_expired_freshness_stamp_starts_one_child(probes, repo):
 def test_sessions_stopping_together_start_one_probe_run(probes, repo):
     for _ in range(10):
         probes.clear()
-        _put_stamp(repo, 7 * 3600, head=_HEAD_A)
+        _put_stamp(repo, 25 * 3600, head=_HEAD_A)
         _together(8, lambda: m.freshness_autofire(_payload(repo)))
         assert len(probes) == 1
 
 
 def test_a_stamp_rewritten_after_the_age_read_starts_none(probes, repo, monkeypatch):
-    _put_stamp(repo, 7 * 3600, head=_HEAD_A)
+    _put_stamp(repo, 25 * 3600, head=_HEAD_A)
     real_age = m._age
 
     def age_then_rewrite(path):
@@ -238,6 +238,21 @@ def test_a_stamp_rewritten_after_the_age_read_starts_none(probes, repo, monkeypa
     monkeypatch.setattr(m, "_age", age_then_rewrite)
     m.freshness_autofire(_payload(repo))
     assert probes == []
+
+
+def test_an_unchanged_repo_is_checked_again_only_on_another_day(probes, repo, monkeypatch):
+    monkeypatch.setattr(m.time, "localtime", lambda *_a: (2026, 1, 1))
+    _put_stamp(repo, 25 * 3600, head=_HEAD_A)
+    m.freshness_autofire(_payload(repo))
+    assert probes == []
+
+
+def test_the_probes_run_as_the_sweep_does_below_normal_priority(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(m._disk_budget(), "spawn_detached", lambda argv, env, cwd: calls.append((argv, env, cwd)))
+    m._spawn_probes("child.py", str(tmp_path), "s", "due", {"A": "1"})
+    assert calls == [([sys.executable, "child.py", "--child", "--repo", str(tmp_path), "--session-id", "s",
+                       "--due-dir", "due"], {"A": "1"}, str(tmp_path))]
 
 
 def test_fresh_freshness_stamp_starts_none(probes, repo):

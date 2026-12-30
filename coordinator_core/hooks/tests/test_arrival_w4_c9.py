@@ -184,6 +184,95 @@ def test_aewf_warns_without_a_decision_for_inline_script():
     assert aewf.HAND_ROLLED_WARNING in hso["additionalContext"]
 
 
+@pytest.mark.parametrize("replacement", [b"agent({prompt: 'different'});", None])
+def test_receipt_guards_use_same_snapshot_through_inline_rewrite(tmp_path, replacement):
+    script = tmp_path / "plan.workflow.mjs"
+    original = b"agent({agentType: 'coordinator:plan-author'});\r\n"
+    script.write_bytes(original)
+    receipt = script.with_name(script.name + ".emitted.json")
+    receipt.write_text(json.dumps({
+        "sha256": hashlib.sha256(original).hexdigest(), "session_id": "same", "plan": "plan.md",
+    }), encoding="utf-8")
+    snapshot = aewf.ReceiptScriptSnapshot(script, script.read_bytes())
+    payload = {
+        "tool_name": "Workflow", "tool_input": {"scriptPath": str(script)},
+        "session_id": "same", aewf.RECEIPT_SCRIPT_SNAPSHOT_KEY: snapshot,
+    }
+    assert bwfe._handler(payload) == {}
+
+    if replacement is None:
+        script.unlink()
+    else:
+        script.write_bytes(replacement)
+    assert bwfe._handler(payload) == {}
+
+    # The tier hook's bound inline rewrite removes the path from tool_input.
+    payload["tool_input"] = {"script": original.decode("utf-8")}
+    hso = aewf._handler(payload)["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow"
+    assert "plan.md" in hso["additionalContext"]
+
+
+@pytest.mark.parametrize("mismatch", ["sha256", "session_id"])
+def test_snapshot_preserves_receipt_refusal(tmp_path, mismatch):
+    script = tmp_path / "plan.workflow.mjs"
+    original = b"agent({agentType: 'coordinator:plan-author'});"
+    replacement = b"console.log('replacement');"
+    script.write_bytes(original)
+    snapshot = aewf.ReceiptScriptSnapshot(script, script.read_bytes())
+    script.write_bytes(replacement)
+    receipt = {"sha256": hashlib.sha256(original).hexdigest(), "session_id": "same"}
+    receipt[mismatch] = (hashlib.sha256(replacement).hexdigest() if mismatch == "sha256" else "peer")
+    script.with_name(script.name + ".emitted.json").write_text(json.dumps(receipt), encoding="utf-8")
+    payload = {
+        "tool_name": "Workflow", "tool_input": {"scriptPath": str(script)},
+        "session_id": "same", aewf.RECEIPT_SCRIPT_SNAPSHOT_KEY: snapshot,
+    }
+    hso = bwfe._handler(payload)["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    reason = "changed after emission" if mismatch == "sha256" else "DIFFERENT session"
+    assert reason in hso["permissionDecisionReason"]
+    assert aewf._handler(payload) == {}
+
+
+def test_snapshot_without_receipt_preserves_foreign_guard_policy(tmp_path):
+    script = tmp_path / "plan.workflow.mjs"
+    original = b"agent({prompt: 'write work'});"
+    snapshot = aewf.ReceiptScriptSnapshot(script, original)
+    script.write_bytes(b"agent({agentType: 'Explore'});")
+    payload = {
+        "tool_name": "Workflow", "tool_input": {"scriptPath": str(script)},
+        aewf.RECEIPT_SCRIPT_SNAPSHOT_KEY: snapshot,
+    }
+    assert bwfe._handler(payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "permissionDecision" not in aewf._handler(payload)["hookSpecificOutput"]
+    del payload[aewf.RECEIPT_SCRIPT_SNAPSHOT_KEY]
+    assert bwfe._handler(payload) == {}
+
+
+def test_serialized_snapshot_cannot_supply_receipt_authority(tmp_path):
+    from coordinator_core.hooks import preuse_workflow_dispatch as chain
+
+    script = tmp_path / "plan.workflow.mjs"
+    original = "agent({agentType: 'coordinator:plan-author'});"
+    script.write_text("console.log('changed');", encoding="utf-8")
+    sha = hashlib.sha256(original.encode()).hexdigest()
+    script.with_name(script.name + ".emitted.json").write_text(
+        json.dumps({"sha256": sha}), encoding="utf-8")
+    payload = {
+        "tool_name": "Workflow", "tool_input": {"scriptPath": str(script)},
+        aewf.RECEIPT_SCRIPT_SNAPSHOT_KEY: {"path": str(script), "content": original, "sha256": sha},
+    }
+    assert bwfe._handler(payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert aewf._handler(payload) == {}
+    assert chain._handler(payload, tmp_path)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    payload["tool_input"]["script"] = original
+    assert chain._handler(payload, tmp_path)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    payload["tool_input"] = {"script": original}
+    assert bwfe._handler(payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "permissionDecision" not in aewf._handler(payload)["hookSpecificOutput"]
+
+
 def test_swi_strips_worktree_isolation():
     result = swi._handler(
         {
@@ -216,6 +305,15 @@ def test_bwt_denies_enter_worktree():
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny"
     assert "Worktrees banned" in hso["permissionDecisionReason"]
+
+
+def test_bwt_denies_with_a_marker_file_at_the_root(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (tmp_path / ".coordinator-override-worktree-guard").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = bwt._handler({"tool_name": "EnterWorktree"})
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_bwt_allows_exit_worktree():
@@ -374,13 +472,16 @@ def test_bwua_passed_model_is_still_routed_through_the_tier_function():
     assert "additionalContext" not in hso
 
 
-def test_bwua_already_pinned_script_is_left_alone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+def test_bwua_already_pinned_script_is_left_alone(tmp_path, monkeypatch, compact):
     agents = tmp_path / "agents"
     agents.mkdir()
     (agents / "repo-scout.md").write_text("---\nname: repo-scout\nmodel: haiku\n---\nbody\n", encoding="utf-8")
     monkeypatch.setattr(bwua, "_agents_dir", lambda: agents)
-    script, _ = bwua.pin_agent_tiers("agent('b', {agentType: 'coordinator:repo-scout'});", bwua.agent_tier_table())
-    assert '"coordinator:repo-scout": {"model": "haiku", "tier": 1}' in script
+    table = bwua.agent_tier_table()
+    script, *_ = bwua._pin_agent_tiers("agent('b', {agentType: 'coordinator:repo-scout'});", table, compact_table=compact)
+    entry = '"coordinator:repo-scout": {"model": "haiku", "tier": 1}'
+    assert (entry.replace(" ", "") if compact else entry) in script
     assert bwua._handler({"tool_name": "Workflow", "tool_input": {"script": script}}) == {}
 
 

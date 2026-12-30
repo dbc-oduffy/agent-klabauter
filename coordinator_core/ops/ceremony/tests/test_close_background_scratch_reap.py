@@ -76,6 +76,18 @@ def test_landed_run_scratch_reaped(tmp_path):
     assert len(list((tmp_path / "scratch" / ".deleted").iterdir())) == 3
 
 
+def test_a_held_repo_keeps_the_closed_runs_scratch(tmp_path):
+    _tree(tmp_path, f"scratch/warp/{RUN}")
+    local = tmp_path / ".coordinator-local"
+    local.mkdir(exist_ok=True)
+    (local / "records-off.json").write_text("{}", encoding="utf-8")
+
+    result = _run(tmp_path)
+
+    assert result.status == "ran" and "removed 0" in result.detail and "records-off.json" in result.detail
+    assert (tmp_path / f"scratch/warp/{RUN}").is_dir()
+
+
 def test_halted_run_keeps_only_resume_inputs_until_landed(tmp_path):
     warp = _tree(tmp_path, f"scratch/warp/{RUN}")
     (warp / "run-base").write_text("sha", encoding="utf-8")

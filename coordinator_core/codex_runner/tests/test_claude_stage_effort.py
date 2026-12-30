@@ -25,7 +25,7 @@ def stub(monkeypatch):
         seen.append(list(argv))
         stdout.write(json.dumps({"result": "ok", "is_error": False}).encode())
         stdout.flush()
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -136,7 +136,7 @@ def codex_stub(tmp_path, monkeypatch):
     def spawn(argv, prompt, *, env, repo_root, stdout, stderr, **_kw):
         seen.append(list(argv))
         (tmp_path / "art" / "last.txt").write_text('{"verdict": "v", "rationale": "r"}', encoding="utf-8")
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

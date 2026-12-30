@@ -53,10 +53,10 @@ def _state_file(root: Path) -> Path:
 def _json_object(file: Path) -> dict:
     """`file`'s JSON object, {} when absent; OSError or ValueError when it exists and is not one."""
     try:
-        raw = file.read_bytes()
+        raw = call_io_scope.record_text(file)
     except FileNotFoundError:
         return {}
-    data = json.loads(raw.decode("utf-8"))
+    data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"{file} is not an object")
     return data
@@ -167,9 +167,9 @@ def _held_paths(root: Path, run_id: str, marker: dict) -> tuple:
 
     def journaled() -> None:
         try:
-            raw = own_edit_journal.journal_path(home).read_bytes()
+            raw = call_io_scope.record_text(own_edit_journal.journal_path(home), errors="replace")
         except FileNotFoundError:
-            raw = b""
+            raw = ""
         entries = own_edit_journal.entries(home)
         if raw and not entries:
             raise ValueError("journal has bytes and no readable entry")
@@ -251,7 +251,7 @@ def _read_run(root: Path, run_id: str, marks: list, fresh: bool) -> object:
     if marker is None and not unreadable:
         return marks
     # A scope of its own: the caller's memoised records can be older than the stamps taken here.
-    with call_io_scope.call_io_scope():
+    with call_io_scope.call_io_scope(records=True):
         files = _record_stamps(root, run_id)
         paths, broken = _held_paths(root, run_id, marker or {})
     return {"m": marks, "f": files, "p": sorted(paths), "u": unreadable or broken}

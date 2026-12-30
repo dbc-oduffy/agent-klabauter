@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -31,7 +32,7 @@ _mod = _load_module()
 
 
 def _git(repo: Path, *args: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args),
         cwd=str(repo),
         capture_output=True,

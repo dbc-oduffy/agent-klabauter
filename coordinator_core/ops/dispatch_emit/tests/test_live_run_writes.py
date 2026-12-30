@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
 
 from coordinator_core import warp_live
 from coordinator_core.ops.dispatch_emit import live_run_index, live_run_writes, run_token
+from coordinator_core.ops.dispatch_emit.tests.split_overlap_fixture import restamp_claim
 from pathlib import Path
 
 SCRIPT = "scratch/warp/x.mjs"
@@ -282,7 +284,7 @@ def test_an_unlocked_mint_that_landed_is_not_redone(repo, monkeypatch: pytest.Mo
 
 def _stage(root, run_id, rows=(), declared=(), docs=()) -> None:
     d = root / "scratch" / "warp" / run_id
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     (d / "manifest.json").write_text(
         json.dumps(
             {
@@ -331,6 +333,47 @@ def test_ended_run_is_absent(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     real = warp_live.time.time()
     monkeypatch.setattr(warp_live.time, "time", lambda: real + warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
     assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {}
+
+
+def _landing(root, run_id, *, age: float = 60.0) -> None:
+    """A staged, submitted run whose claimed token is past its deadline and held by a live pid."""
+    token = run_token.mint(root, run_id, SCRIPT, session_id="s")
+    _submit(root, run_id)
+    _stage(root, run_id, rows=[["a.py"]])
+    live_run_writes.index_stage(root, run_id, {"rows": [{"writes": ["a.py"]}]})
+    d = warp_live._ask_record_dir(root, run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+    (d / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "session_id": "s", "last_activity_at": stamp}), encoding="utf-8"
+    )
+    assert run_token.redeem(root, run_id, token, SCRIPT, budget_secs=600.0)
+    restamp_claim(root, run_id)
+
+
+STALE_AGE = live_run_index.STALE_RUN_SECONDS + 3600
+
+
+def test_deep_prune_and_footprints_keep_a_landing_run(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _landing(repo, "r1")
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    assert live_run_writes.prune_index(repo, deep=True) == []
+    assert _index(repo) == {"r1": frozenset({"a.py"})}
+    assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {"r1": frozenset({"a.py"})}
+    assert live_run_writes.live_footprints(repo, exclude_run_id="r1") == {}
+    _mark(repo, "r1", "landed")
+    assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {}
+    assert live_run_writes.prune_index(repo, deep=True) == ["r1"]
+
+
+@pytest.mark.parametrize("dead_holder, age", [(True, 60.0), (False, STALE_AGE)])
+def test_a_dead_or_stale_claim_is_pruned_and_unlisted(repo, monkeypatch: pytest.MonkeyPatch, dead_holder, age) -> None:
+    _landing(repo, "r1", age=age)
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    if dead_holder:
+        monkeypatch.setattr(run_token, "_holder_alive", lambda pid: False)
+    assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {}
+    assert live_run_writes.prune_index(repo, deep=True) == ["r1"]
 
 
 def test_overlaps_exact_dir_prefix_and_none() -> None:

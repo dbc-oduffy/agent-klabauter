@@ -24,6 +24,18 @@ HERE = Path(__file__).resolve().parent
 NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _roster() -> "ModuleType":
     """The sibling roster module, which owns settings-home resolution."""
     spec = importlib.util.spec_from_file_location("unimatrix_roster_nonce_probe", HERE / "unimatrix-roster.py")
@@ -50,7 +62,7 @@ def newest_delivery_row(path: Path, since: float) -> "dict | None":
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="unimatrix-nonce-probe.py", description=__doc__.split("\n\n")[0])
-    parser.add_argument("to", help="recipient name as unimatrix-send --list shows it, e.g. Agent-klabauter-e7.Mac-mini")
+    parser.add_argument("to", help="recipient name as unimatrix-send --list shows it, e.g. <repo>-e7.Mac-mini")
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for the send to finish")
     args = parser.parse_args(argv)
     roster = _roster()
@@ -71,7 +83,7 @@ def main(argv=None) -> int:
     started = time.time() - 1
     text = f"{nonce}: unimatrix nonce probe; reply with this nonce to confirm you received it"
     try:
-        done = subprocess.run([sys.executable, str(HERE / "unimatrix-send.py"), "--to", to, text],
+        done = subprocess.run([_python(), str(HERE / "unimatrix-send.py"), "--to", to, text],
                               capture_output=True, text=True, timeout=args.timeout, creationflags=NO_CONSOLE)
     except subprocess.TimeoutExpired:
         print(f"nonce: {nonce}")

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import index_write
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import commit_paths
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -17,7 +18,7 @@ _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout
 

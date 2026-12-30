@@ -90,3 +90,15 @@ def test_never_raises(world, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(sibling_claims, "sibling_run_claims", boom)
     assert live_write_guard.check_live_write(world["root"], "me", PATH, b"") is None
+
+
+@pytest.mark.parametrize("status,held", [("halted", False), ("resumed", True)])
+def test_a_dead_run_holds_no_lines_until_it_is_resumed(world, status, held) -> None:
+    import json
+
+    rec = world["root"] / "state" / "warp" / "peer-run"
+    rec.mkdir(parents=True)
+    (rec / "halted.json").write_text(json.dumps({"status": status, "halted": "abandoned"}), encoding="utf-8")
+    world["write_live"]([b"a\n", b"PEER\n", b"b\n", b"c\n", b"d\n"])
+    merged, refusal = live_write_guard.merge_or_refuse(world["root"], "me", PATH, b"a\nMINE\nb\nc\nd\n")
+    assert (merged is None) is held and ("peer-run" in (refusal or "")) is held

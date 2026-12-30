@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from coordinator_core.git import call_io_scope
 from coordinator_core.session import record_homes
 
 JOURNAL_FILE = "own-edits.jsonl"
@@ -40,7 +41,10 @@ def append(
     run_id: Optional[str] = None,
     agent_id: Optional[str] = None,
 ) -> None:
-    """Append one entry as a single ``O_APPEND`` write of one line, creating ``record_dir`` when absent.
+    """Append one entry as one LF-terminated line, creating ``record_dir`` when absent.
+
+    The line goes through ``atomic_append.append_line``, so concurrent appenders never damage or lose it, and
+    the call returns only once it is on disk. A write failure raises.
 
     ``kind`` is ``edit`` (``old`` replaced by ``new``) or ``write`` (``new`` is the file's full content,
     ``old`` is ignored). ``run_id`` and ``agent_id``, when given, name the dispatching run and the agent
@@ -63,11 +67,9 @@ def append(
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
     target = journal_path(record_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(target), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, line)
-    finally:
-        os.close(fd)
+    from coordinator_core.atomic_append import append_line
+
+    append_line(target, line, wait_secs=None)
     _index_edit(record_dir, record["path"], kind, new)
 
 
@@ -112,7 +114,7 @@ def _repo_root_of(record_dir: Path) -> Optional[Path]:
 
 def _run_json(record_dir: Path) -> dict:
     try:
-        data = json.loads((record_dir / "run.json").read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(record_dir / "run.json"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -225,10 +227,10 @@ def _lineage_lines(record_dir) -> List[str]:
     lines: List[str] = []
     for rec in _lineage_dirs(record_dir):
         try:
-            raw = journal_path(rec).read_bytes()
+            raw = call_io_scope.record_text(journal_path(rec), errors="replace")
         except OSError:
             continue
-        own = [ln for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        own = [ln for ln in raw.splitlines() if ln.strip()]
         counts = Counter(own)
         skip = {ln: merged[ln] for ln in counts}
         for ln in own:
@@ -265,6 +267,17 @@ def entries(record_dir) -> Dict[str, List[dict]]:
 def has_journal(record_dir) -> bool:
     """True when ``entries(record_dir)`` holds at least one valid entry from the run or its lineage."""
     return bool(entries(record_dir))
+
+
+def whole(record_dir) -> bool:
+    """True when every journal line of the run and its lineage reads as a valid entry; `entries` skips the others."""
+    for line in _lineage_lines(record_dir):
+        try:
+            if not _valid(json.loads(line)):
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 def _lf(text: str) -> bytes:

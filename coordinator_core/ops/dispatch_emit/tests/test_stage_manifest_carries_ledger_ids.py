@@ -32,8 +32,8 @@ title: fixture
 """
 
 
-def _row(rid: str, status: str = "open", ref: str | None = None) -> dict:
-    row = {"id": rid, "source_text": f"requirement {rid}", "anchor": "ask", "surface": "internal", "status": status}
+def _row(rid: str, status: str = "open", ref: str | None = None, anchor: str = "plan-row:U1") -> dict:
+    row = {"id": rid, "source_text": f"requirement {rid}", "anchor": anchor, "surface": "internal", "status": status}
     if ref:
         row["status"] = "deferred"
         row["ruling"] = {"ref": ref, "on": "2026-10-20"}
@@ -75,6 +75,12 @@ def test_open_rows_are_items_and_ruled_out_rows_are_withheld(tmp_path: Path) -> 
     assert reply["ledger_item_ids"] == ["R1"]
     assert reply["withheld_ids"] == ["R2"]
     assert (reply["ledger_item_ids"], reply["withheld_ids"]) == tuple(list(t) for t in rl.ledger_ids([_row("R1"), _row("R2", ref=f"workflow.revise:{RUN}:out_of_scope")]))
+
+
+def test_a_ruled_out_row_of_the_original_ask_is_staged_as_an_item(tmp_path: Path) -> None:
+    ruling = f"workflow.revise:{RUN}:out_of_scope"
+    reply = _stage(tmp_path, [_row("R1", ref=ruling, anchor="ask"), _row("R2", ref=ruling)])
+    assert (reply["ledger_item_ids"], reply["withheld_ids"]) == (["R1"], ["R2"])
 
 
 def test_manifest_json_without_the_keys_reads_empty() -> None:

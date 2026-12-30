@@ -1544,6 +1544,23 @@ def test_blocked_guard_answers_fail_open_within_the_wall_and_records_hook_wall(h
     assert [r["cause"] for r in rows] == ["hook_wall"] and rows[0]["host"] == "agy"
 
 
+def test_an_irreversible_command_is_refused_when_the_wall_expires(home, monkeypatch, capsys):
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(pre, "run_guard", lambda raw, root: release.wait(30) or dict(PASS_ASK))
+    monkeypatch.setattr(pre, "HOOK_WALL_SECS", 0.3)
+    monkeypatch.setattr(pre, "_hard_exit", lambda code: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(run_payload(cmd="git reset --hard"))))
+    try:
+        assert pre.main() == 0
+    finally:
+        release.set()
+    out = json.loads(capsys.readouterr().out)
+    assert out["decision"] == "deny" and "(hook_wall)" in out["reason"]
+    (row,) = (home / "host-hooks" / "host-guard-degrades.jsonl").read_text().splitlines()
+    assert json.loads(row)["verdict"] == "deny"
+
+
 def test_prompt_guard_does_not_trip_the_wall(home, monkeypatch, capsys):
     stub_guard(monkeypatch, {"decision": "deny", "reason": "blocked"})
     exits = []
@@ -1762,3 +1779,19 @@ def test_hook_log_refuses_a_conversation_id_that_is_not_a_leg_name(home):
     pre.log_hook("../escape", "PreToolUse")
     assert not (home / "unimatrix" / "escape.log").exists()
     assert not (home / "unimatrix" / "agy-legs").exists()
+
+
+def test_pretool_wall_preserves_the_fallback_deny(home, monkeypatch, capsys):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(pre, "run_guard", lambda *_: release.wait(20))
+    monkeypatch.setattr(pre, "HOOK_WALL_SECS", 0.25)
+    monkeypatch.setattr(pre, "_hard_exit", lambda _: None)
+    raw = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git stash drop"}}})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    try:
+        assert pre.main(["--engine-root", str(Path(pre.__file__).resolve().parents[2])]) == 0
+        assert json.loads(capsys.readouterr().out)["decision"] == "deny"
+    finally:
+        release.set()

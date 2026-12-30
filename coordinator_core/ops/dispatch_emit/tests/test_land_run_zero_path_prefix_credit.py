@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import credit_gate, land_run, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, StageManifest
@@ -31,11 +32,11 @@ REPORT_X2 = "reports/X2.md"
 PRODUCT = "exp/r5/a.txt"
 PREFIX = "docs/decisions/"
 DRS = (PREFIX + "DR-1.md", PREFIX + "DR-2.md")
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

@@ -464,7 +464,7 @@ def test_content_root_rejects_foreign_plugin_root_over_explicit_override(monkeyp
 
 def test_content_root_resolves_via_registry_live_path_rung(monkeypatch: pytest.MonkeyPatch) -> None:
     """machine-local
-    plugin.mirrors.coordinator-claude.live_path is now routed through the
+    plugin.mirrors.agent-coordinator.live_path is now routed through the
     same CLAUDE_PLUGIN_ROOT-shaped normalizer (not trusted as a repo root
     unconverted) and gated on `<cand>/state` being a directory (BLOCKER-2)."""
     with _tempfile.TemporaryDirectory() as _fake_root:
@@ -476,7 +476,7 @@ def test_content_root_resolves_via_registry_live_path_rung(monkeypatch: pytest.M
         monkeypatch.setattr(
             reg,
             "_registry_machine_local_get",
-            lambda key: _fake_root if key == "plugin.mirrors.coordinator-claude.live_path" else None,
+            lambda key: _fake_root if key == "plugin.mirrors.agent-coordinator.live_path" else None,
         )
         assert reg.content_root() == _fake_root
 
@@ -487,7 +487,7 @@ def test_content_root_rejects_live_path_content_root_without_git(monkeypatch: py
         monkeypatch.setattr(
             reg,
             "_registry_machine_local_get",
-            lambda key: _content_root if key == "plugin.mirrors.coordinator-claude.live_path" else None,
+            lambda key: _content_root if key == "plugin.mirrors.agent-coordinator.live_path" else None,
         )
         with pytest.raises(reg._DoeUnresolvable):
             reg.content_root()

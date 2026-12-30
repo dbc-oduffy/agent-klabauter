@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_retest, landing_targeted_tests as ltt, retest_targeted
+from coordinator_core.testing import git_setup
 
 A, B = "pkg/tests/test_a.py::t0", "pkg/tests/test_b.py::t1"
 RUN_ID = "run-x"
@@ -122,7 +123,7 @@ def _git_repo(tmp_path: Path, files: list[str]) -> Path:
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("def test_x():\n    pass\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root
 
 

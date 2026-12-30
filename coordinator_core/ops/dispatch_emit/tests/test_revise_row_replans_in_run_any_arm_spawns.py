@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl, run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import SIZING_REL, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -28,7 +29,7 @@ def test_live_revise_adding_a_row_is_neither_refused_nor_told_to_resize(repo, mo
         "deliverable_id": "dlv-xs-abc123",
     }
     (repo / SIZING_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     rl.start(repo, "ra1")
     rl.bind(repo, "ra1", SIZING_REL)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)

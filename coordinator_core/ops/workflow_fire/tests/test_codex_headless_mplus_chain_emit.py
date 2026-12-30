@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.codex_runner import workflow as native_agents
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_gate
 from coordinator_core.ops.dispatch_emit import op as emit_op
 from coordinator_core.ops.workflow_fire import fire, headless, headless_agents
@@ -40,7 +41,7 @@ def worker_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission) -> 
     main = tmp_path / "main"
     main.mkdir()
     for args in (("init", "-q"), ("-c", "user.email=a@b", "-c", "user.name=n", "commit", "-q", "--allow-empty", "-m", "x")):
-        subprocess.run(["git", *args], cwd=main, check=True, capture_output=True,
+        git_setup.run(["git", *args], cwd=main, check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     script = main / "state" / "warp" / RUN_ID / f"{RUN_ID}.workflow.mjs"
     script.parent.mkdir(parents=True)

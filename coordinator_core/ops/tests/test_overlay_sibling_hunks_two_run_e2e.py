@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_reverify as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import (
     clean_overlay_verify as cov,
     stranded_sibling,
@@ -50,7 +51,7 @@ TEST_SRC = (
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, **no_console_creationflags(),
     ).stdout.decode("utf-8")

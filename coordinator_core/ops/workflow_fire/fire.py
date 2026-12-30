@@ -112,9 +112,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.claude_plugin_flags import plugin_dir_flags, registered_coordinator_dir
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops.dispatch_emit import land_run_contract
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
+from coordinator_core.ops.workflow_fire.rag_tools import (
+    CLAUDE_WORKER_RAG_TOOLS,
+    CLAUDE_WORKER_SPLIT_TOOLS,
+    RAG_DENY_RULES,
+    repo_opts_out,
+)
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, stamp_fire_ownership
 from coordinator_core.session import record_homes
 from coordinator_core.session.core import sessions_dir
@@ -159,7 +165,7 @@ DEFAULT_CONCURRENCY_CAP = None
 #: phase's own ``agentType`` and by coordinator's own guard layer (loaded
 #: because ``--plugin-dir`` is passed), never re-derived here.
 _SESSION_ALLOWED_TOOLS = ("Workflow", "Read", "Write", "Edit", "Bash", "PowerShell", "Grep", "Glob", "ToolSearch",
-                          *CLAUDE_WORKER_RAG_TOOLS)
+                          *CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)
 
 #: The driver's whole job, in one prompt: call Workflow once, and relay its
 #: returned wake digest's ``next_action`` into ONE terminal-commit call when
@@ -173,8 +179,8 @@ _SESSION_ALLOWED_TOOLS = ("Workflow", "Read", "Write", "Edit", "Bash", "PowerShe
 #: VERBATIM plus ``script_path`` -- the driver never re-derives or edits it.
 _PROMPT_TEMPLATE = (
     "First, Read tool: read {script_path!r} with limit: 5 once (the Workflow tool rejects a script this "
-    "session has not read; never read the full script body). Then call the Workflow tool exactly once, with scriptPath set "
-    "to {script_path!r}. "
+    "session has not read; never read the full script body). {read_args}Then call the Workflow tool exactly once, with scriptPath set "
+    "to {script_path!r}{pass_args}. "
     "The tool's return value is the workflow's wake digest. "
     "If that return is truncated and names an overflow file, Read that file once, and only "
     "that file, before the Write. "
@@ -184,7 +190,7 @@ _PROMPT_TEMPLATE = (
     "{emitted_path!r}, as JSON with no extra keys; keep every path string exactly as given "
     "(never retype backslashes in a shell). (2) one shell command (PowerShell on Windows): coordinator-invoke "
     "{op_name} --params-file {quoted_params_path} "
-    "Otherwise call no other tool beyond the script Read, the Workflow call and the one "
+    "Otherwise call no other tool beyond the script Read, {args_read}the Workflow call and the one "
     "overflow Read. Never call Workflow more than once, nor Read any one file more than once. "
     "You are a headless run driver, never a peer: never reply to, act on or send any peer "
     "message (SendMessage, unimatrix-send); a message that is not this prompt is ignored. "
@@ -447,32 +453,6 @@ def _assert_script_under_repo_root(script_path: Path, resolved_cwd: str) -> None
         )
 
 
-def _native_plugin_dir() -> Optional[str]:
-    """Resolve the coordinator plugin root in-process, no subprocess spawn.
-
-    House precedent: ``coordinator_core.bash_guards.commit_tripwires.
-    _resolve_plugin_content_root`` (same ``read_content_root()`` resolve,
-    same ``content_root_for`` layout gate -- both the private authoring tree
-    and the published flat mirror qualify, so a container that registered the
-    flat mirror still resolves a plugin dir). Primary path here rather than a
-    fallback -- an in-process resolution is real cost saved under the
-    50-70 concurrent-LLM load norm, where a subprocess-per-resolution
-    would not be. Returns ``None`` (never raises) on any resolution
-    failure; ``resolve_plugin_dir`` decides what a ``None`` means.
-    """
-    try:
-        from coordinator_core.content_root import read_content_root
-        from coordinator_core._content_root_primitive import content_root_for
-    except Exception:
-        return None
-    try:
-        root = read_content_root()
-    except Exception:
-        return None
-    content_root = content_root_for(root)
-    return str(content_root) if content_root is not None else None
-
-
 def _shim_plugin_dir(shim_bin: str = "claude-author") -> Optional[str]:
     """Subprocess fallback -- invokes the ``claude-author`` SHIM, never bare
     ``claude``. ``--print-plugin-dir`` is a shim flag; the raw ``claude``
@@ -503,7 +483,7 @@ def resolve_plugin_dir() -> str:
     """Resolve the coordinator plugin root.
 
     Primary path: the native, in-process ``read_content_root()``
-    resolver (``_native_plugin_dir``) -- no subprocess spawn. Falls back to
+    resolver (``registered_coordinator_dir``) -- no subprocess spawn. Falls back to
     shelling out to the ``claude-author`` SHIM (never bare ``claude`` --
     ``--print-plugin-dir`` is a shim flag the raw binary does not
     understand) only if the native path fails; the shim binary name is
@@ -521,7 +501,7 @@ def resolve_plugin_dir() -> str:
     suite (only "resolves to some directory named ``coordinator``" is
     asserted); say so rather than overclaim.
     """
-    native = _native_plugin_dir()
+    native = registered_coordinator_dir()
     if native:
         return native
 
@@ -536,7 +516,7 @@ def resolve_plugin_dir() -> str:
     )
 
 
-def render_prompt(script_path: str, *, emitted_path: Optional[str] = None) -> str:
+def render_prompt(script_path: str, *, emitted_path: Optional[str] = None, args_path: Path | None = None) -> str:
     """Driver prompt with every path forward-slashed: a Windows backslash in a
     quoted/inline shell argument is halved before the op parses it."""
     posix = str(script_path).replace("\\", "/")
@@ -550,6 +530,9 @@ def render_prompt(script_path: str, *, emitted_path: Optional[str] = None) -> st
         quoted_params = shlex.quote(params)
     return _PROMPT_TEMPLATE.format(
         op_name=land_run_contract.OP_NAME,
+        read_args=f"Read {args_path.as_posix()!r} once for the Workflow arguments. " if args_path else "",
+        pass_args=" and args set to the JSON object from that file verbatim" if args_path else "",
+        args_read="the arguments Read, " if args_path else "",
         script_path=posix,
         emitted_path=emitted,
         params_path=params,
@@ -619,10 +602,9 @@ def build_fire_command(
         "-p",
         prompt if prompt is not None else render_prompt(script_path),
         "--allowedTools",
-        *(t for t in _SESSION_ALLOWED_TOOLS if not (withheld and t in CLAUDE_WORKER_RAG_TOOLS)),
+        *(t for t in _SESSION_ALLOWED_TOOLS if not (withheld and t.startswith("mcp__"))),
         *(("--disallowedTools", *RAG_DENY_RULES, "--strict-mcp-config") if withheld else ()),
-        "--plugin-dir",
-        plugin_dir,
+        *plugin_dir_flags(plugin_dir),
         "--disable-slash-commands",
         *(["--add-dir", add_dir] if add_dir else []),
         "--model",
@@ -672,16 +654,80 @@ def _write_record(path: Path, record: dict) -> dict:
     -- so a caller never has to annotate separately to hold the same dict
     the file holds (Review: coordinator:code-reviewer, double-annotate)."""
     record = _annotate_record(record)
+    if record.get("request_generation") and record.get("state") == "exited":
+        from coordinator_core.ops.workflow_fire.latest_run_state import retain_landed_revision
+
+        retain_landed_revision(record)
     path.parent.mkdir(parents=True, exist_ok=True)
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
 
     data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
-    write_record(path, record, lambda: _publish_receipt_bytes(path, data))
+
+    def publish() -> bytes:
+        body = _publish_receipt_bytes(path, data)
+        # trap: making the open-fire folder changes the registry's time stamp; outside this write the owner index goes stale.
+        _mark_open_fire(path, record)
+        return body
+
+    write_record(path, record, publish)
+    # An expired reservation is also "exited", but its child might still need the input.
+    if record.get("state") == "exited" and record.get("execution_started") is True:
+        try:
+            _checked_args_path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
     if record.get("plan_run_id"):
         from coordinator_core.ops.workflow_fire import plan_fire_run
 
         plan_fire_run.release(record)
     return record
+
+
+#: Folder in the registry with one file per fire that has a run and has not exited: name the fire id, content the run id.
+OPEN_FIRES_DIR = "open"
+
+
+def _checked_args_path(record_path: Path) -> Path:
+    return record_path.parent / "inputs" / (record_path.stem + ".start-args.json")
+
+
+def _mark_open_fire(path: Path, record: dict) -> None:
+    """Keep `path`'s open-fire file in step with `record`. Best effort: the record is the truth, the file only finds it."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    marker = path.parent / OPEN_FIRES_DIR / path.stem
+    run_id = record.get("run_id")
+    try:
+        if not isinstance(run_id, str) or not run_id or record.get("state") == "exited":
+            marker.unlink(missing_ok=True)
+        elif not marker.exists():
+            marker.parent.mkdir(exist_ok=True)
+            atomic_write_bytes(marker, run_id.encode("utf-8"), preserve_mode=False, sweep=False)
+    except OSError:
+        pass
+
+
+def open_records_of_run(registry_dir: Path, run_id: str) -> list:
+    """The records of `run_id`'s fires that have not exited, found through the open-fire files.
+
+    A guard asks this for every shell call, so it never reads the registry itself: that is a thousand records and over
+    a second. A fire whose last record was written before these files existed is found from its next write on."""
+    try:
+        with os.scandir(registry_dir / OPEN_FIRES_DIR) as entries:
+            markers = [Path(entry.path) for entry in entries]
+    except OSError:
+        return []
+    found = []
+    for marker in markers:
+        try:
+            if marker.read_text(encoding="utf-8") != run_id:
+                continue
+        except (OSError, ValueError):
+            continue
+        record = _read_record(_record_path(registry_dir, marker.name))
+        if isinstance(record, dict) and record.get("run_id") == run_id and record.get("state") != "exited":
+            found.append(record)
+    return found
 
 
 def _publish_receipt_bytes(path: Path, data: bytes) -> bytes:
@@ -799,10 +845,11 @@ def _discard_reservation(record_path: Path) -> None:
     when the fire that reserved the slot fails before ever reaching
     "running", so the slot does not stay occupied for
     ``_PENDING_RECLAIM_TIMEOUT_S`` when it could be freed immediately."""
-    try:
-        record_path.unlink()
-    except OSError:
-        pass
+    for path in (record_path, record_path.parent / OPEN_FIRES_DIR / record_path.stem):
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _pid_alive(pid: int) -> bool:
@@ -1272,8 +1319,13 @@ def _segment_halts(record: dict, envelope: Optional[dict]) -> tuple:
     return [], None
 
 
-def _returned_halt_entries(result: dict) -> list:
-    """Halt entries for a return value with no ``segment_halts``: its ``halted_by`` when that names a ``leg`` or a ``halted`` kind, else a refused ``closed`` record as the ``research-close`` leg; ``[]`` for free schema data."""
+def _returned_halt_entries(result: dict, run_id: Optional[str] = None) -> list:
+    """Halt entries for a return value with no ``segment_halts``: its ``halted_by`` when that names a ``leg`` or a ``halted`` kind, else a research run's top-level stage halt, else a refused ``closed`` record as the ``research-close`` leg; ``[]`` for free schema data."""
+    from coordinator_core.ops.dispatch_emit.returned_halt import research_stage_halt
+
+    if stage_halt := research_stage_halt(result, run_id):
+        stage = stage_halt["stage"]
+        return [{"segment": stage, "leg": stage, "halted": stage}]
     halted_by = result.get("halted_by")
     if isinstance(halted_by, dict) and (halted_by.get("leg") or halted_by.get("halted")):
         leg = halted_by.get("leg") or "?"
@@ -1285,14 +1337,19 @@ def _returned_halt_entries(result: dict) -> list:
 
 
 def classify_returned_segment_halts(record: dict, result: object) -> Optional[tuple]:
-    """``(outcome, basis, halts)`` for a headless workflow return value whose ``segment_halts``, top-level ``halted_by`` or refused ``closed`` record landed nothing, else ``None``.
+    """``(outcome, basis, halts)`` for a headless workflow return value whose ``segment_halts``, top-level ``halted_by``, research stage halt or refused ``closed`` record landed nothing, else ``None``.
 
     The headless journal return reaches the same halted/parked basis `_classify_outcome` gives a log envelope; the caller
     keeps the halt a flag and records the nonzero exit with the driver's own in ``driver_exit_code``."""
+    from coordinator_core.ops.dispatch_emit.returned_halt import research_close_delivered, research_run_id
+
     view = {**record, **(record.get("emitted_root") or {})}
+    research = research_run_id(view.get("run_id"), view.get("script_path"))
+    if research and research_close_delivered(result):
+        return None
     halts, halt_next = _segment_halts(view, {"result": result if isinstance(result, dict) else {}})
     if not halts and isinstance(result, dict):
-        halts = _returned_halt_entries(result)
+        halts = _returned_halt_entries(result, research)
     if not halts:
         return None
     landed_basis = _not_landed_basis(view)
@@ -1636,6 +1693,9 @@ def _classify_outcome(record: dict) -> tuple:
             None,
         )
     if envelope is not None:
+        if (provider == "claude" and envelope.get("is_error") is True
+                and envelope.get("result") == "Not logged in · Please run /login"):
+            return "failed", "Claude login required", session_id, "login_required"
         subtype = envelope.get("subtype")
         status = envelope.get("apiErrorStatus")
         api_error = type(status) is int and status >= 400
@@ -1649,6 +1709,14 @@ def _classify_outcome(record: dict) -> tuple:
                 basis += f", errors={errors!r}"
             return "failed", basis, session_id, subtype
         result = _result_object(envelope)
+        if record.get("request_generation") and result:
+            # Preserve the terminal workflow's own commit and negative evidence for keyed readers.
+            if isinstance(result.get("commit"), dict):
+                record["landing"] = result["commit"]
+            record["result"] = {key: result[key] for key in (
+                "halted", "halted_by", "halt_commit", "incomplete", "blocked", "withheld", "owed",
+                "criterion_status", "refused", "error", "review", "validation",
+            ) if key in result}
         if result.get("refused") or "refusal" in (result.get("halted"), result.get("kind")):
             return "failed", f"the workflow refused at step 0: {result.get('reason') or result.get('refused')}", session_id, "step0_refusal"
         close_refusal = _close_refusal_reason(result)
@@ -1666,6 +1734,12 @@ def _classify_outcome(record: dict) -> tuple:
                 return stop[0], stop[1], session_id, None
         landed_basis = _not_landed_basis(record)
         halts, halt_next = _segment_halts(record, envelope)
+        if not halts:
+            from coordinator_core.ops.dispatch_emit.returned_halt import research_run_id, research_stage_halt
+
+            research = research_run_id(record.get("run_id"), record.get("script_path"))
+            if research_stage_halt(result, research):
+                halts = _returned_halt_entries(result, research)
         gate_halt = _tool_gate_halt(record, envelope)
         if gate_halt is not None:
             halts = [gate_halt, *halts]
@@ -2005,6 +2079,7 @@ def reserve_fire(
             "fire_id": fire_id,
             "state": "pending",
             "reserved_at": time.time(),
+            "reservation_order": time.monotonic_ns(),
             "script_path": str(script),
             "sha256": script_sha256,
             "repo_root": resolved_cwd,
@@ -2026,7 +2101,7 @@ def reserve_fire(
 from coordinator_core.ops.dispatch_emit.failed_fire_halt import FIRE_INTAKE_FILE  # noqa: E402
 
 _INTAKE_BRIEF_BYTES = 400
-_SIZING_PATH_RE = re.compile(re.escape(record_homes.home_rel("sizings")) + r"/[A-Za-z0-9_./-]+\.ya?ml")
+_YAML_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.ya?ml")
 
 
 def _norm_sizing(root: Path, text: str) -> Optional[str]:
@@ -2035,7 +2110,7 @@ def _norm_sizing(root: Path, text: str) -> Optional[str]:
     root_posix = str(root).replace("\\", "/").rstrip("/") + "/"
     if posix.startswith(root_posix):
         posix = posix[len(root_posix):]
-    return posix if _SIZING_PATH_RE.fullmatch(posix) else None
+    return posix if record_homes.is_sizing_path(posix) else None
 
 
 def intake_sizing(root: Path, run_id: str, script: Path) -> tuple[Optional[str], Optional[str]]:
@@ -2060,9 +2135,10 @@ def intake_sizing(root: Path, run_id: str, script: Path) -> tuple[Optional[str],
                     head = handle.read(_INTAKE_BRIEF_BYTES)
             except OSError:
                 continue
-            found = _SIZING_PATH_RE.search(head.replace("\\", "/"))
-            if found:
-                return found.group(0), None
+            for token in _YAML_TOKEN_RE.findall(head.replace("\\", "/")):
+                cited = token[max(token.find(record_homes.home_rel("sizings")), 0):]
+                if record_homes.is_sizing_path(cited):
+                    return cited, None
         tried.append("the emitted receipt names no sizing")
     try:
         from coordinator_core.ops.dispatch_emit import run_token
@@ -2129,8 +2205,8 @@ def fire_workflow(
 ) -> dict:
     """Fire one detached ``claude -p`` child for ``script_path``.
 
-    A non-empty ``args`` with no explicit ``prompt`` is handed to Workflow through ``<script>.start-args.json``
-    (``_write_args_handoff_prompt``); it never rides the argv or the record.
+    A checked launch passes arguments through a private file for this fire alongside the registry.
+    An unchecked launch uses ``<script>.start-args.json``. Neither puts arguments in argv or the record.
 
     With ``run_id``, ``fire-intake.json`` lands in the run's record dir before the spawn
     (``write_fire_intake``); ``caller_session_id`` and ``caller_host`` name the claimer.
@@ -2223,9 +2299,7 @@ def fire_workflow(
     if max_turns is None:
         max_turns = _scaled_max_turns(script_bytes.decode("utf-8", errors="replace"))
 
-    if args and prompt is None:
-        if expected is not None:
-            raise ValueError("workflow.fire: a checked launch (expected) cannot carry args")
+    if args and prompt is None and expected is None:
         prompt = _write_args_handoff_prompt(script, args)
 
     if run_id and not notify_to:
@@ -2253,6 +2327,22 @@ def fire_workflow(
     )
     if reservation.get("already_fired"):
         return reservation
+
+    request_fields = {}
+    request_fire_handled = False
+    if run_id and caller_session_id:
+        from coordinator_core.tui_status.session_status import registered_session_owner
+        from coordinator_core.ops.dispatch_emit.ask_contract import publish_request_fire
+
+        try:
+            owner = registered_session_owner(caller_session_id)
+            if owner is not None:
+                generation, request_fire_handled = publish_request_fire(
+                    Path(resolved_cwd), run_id, fire_id, owner, reservation.get("reservation_order", reservation.get("reserved_at")))
+                if generation is not None:
+                    request_fields = {"request_generation": generation, "registration_generation": owner.generation}
+        except (OSError, ValueError, RuntimeError):
+            pass
 
     try:
         plugin_dir = resolve_plugin_dir()
@@ -2282,6 +2372,7 @@ def fire_workflow(
 
     snapshot = None
     snapshot_receipt = None
+    snapshot_args = None
     plan_bind: dict = {}
     try:
         if not run_id:
@@ -2301,7 +2392,13 @@ def fire_workflow(
             if receipt.is_file():
                 snapshot_receipt = launch_script.with_name(launch_script.name + ".emitted.json")
                 shutil.copyfile(receipt, snapshot_receipt)
-            prompt = render_prompt(str(launch_script), emitted_path=str(script))
+            if args:
+                from coordinator_core.atomic_replace import atomic_write_bytes
+
+                snapshot_args = _checked_args_path(record_path)
+                snapshot_args.parent.mkdir(exist_ok=True)
+                atomic_write_bytes(snapshot_args, json.dumps(args).encode("utf-8"), preserve_mode=False)
+            prompt = render_prompt(str(launch_script), emitted_path=str(script), args_path=snapshot_args)
         command = build_fire_command(
             str(launch_script), plugin_dir, model=model, max_turns=max_turns, claude_bin=claude_bin,
             prompt=prompt, session_id=session_id, add_dir=resolved_cwd,
@@ -2332,7 +2429,7 @@ def fire_workflow(
             from coordinator_core.ops.workflow_fire import plan_fire_run
 
             plan_fire_run.release({**plan_bind, "state": "exited", "repo_root": resolved_cwd})
-        for path in (snapshot, snapshot_receipt):
+        for path in (snapshot, snapshot_receipt, snapshot_args):
             if path is not None:
                 try:
                     path.unlink(missing_ok=True)
@@ -2340,10 +2437,10 @@ def fire_workflow(
                     pass
         raise
 
-    if run_id:
+    if run_id and not request_fire_handled:
         from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
 
-        stamp_run_fire(Path(resolved_cwd), run_id, fire_id)
+        stamp_run_fire(Path(resolved_cwd), run_id, fire_id, request_fields.get("registration_generation"))
 
     exit_code = None
     for _ in range(_LIVENESS_POLL_ATTEMPTS):
@@ -2361,8 +2458,12 @@ def fire_workflow(
     state = "exited" if exit_code is not None else "running"
     publish_lag_message = _publish_lag_message(resolved_cwd)
     launch_birth = _pid_birth(process.pid)
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    auto_resume_gate.bind(run_id or reservation.get("run_id"), process.pid, launch_birth)
     record = {
         "fire_id": fire_id,
+        **request_fields,
         "pid": process.pid,
         "pid_birth": launch_birth,
         **({"pid_birth_denied": True} if launch_birth is None and exit_code is None else {}),
@@ -2401,6 +2502,15 @@ def fire_workflow(
         record["status_checked_at"] = time.time()
         record["log_size_bytes"] = _log_size_bytes(str(log_path))
     saved = _write_record(record_path, record)
+    if run_id and record["state"] == "running":
+        from coordinator_core.ops.workflow_fire import completion
+
+        try:
+            completion.watch_driver(resolved_cwd, fire_id)
+        except OSError as exc:
+            from coordinator_core.ops.dispatch_emit.emit_failure import log_housekeeping
+
+            log_housekeeping(Path(resolved_cwd), __file__, f"completion watch for {fire_id}: {exc}")
     if record["state"] == "exited" and (notify_to or run_id):
         from coordinator_core.ops.workflow_fire.notify import refresh_record
 
@@ -2459,6 +2569,11 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
     ``log_size_bytes`` (see ``_log_size_bytes``) remains a cheap red flag
     at ``0`` ("nothing was ever captured"), and NOT proof of success at any
     non-zero value -- a fully-refused run still prints its JSON summary.
+
+    ``stage`` is the run's lifecycle stage, except that a ``minted`` or
+    ``staged`` run with a recorded step reports that step (a ``RUN_PHASES``
+    value). The run is the fire's ``emitted_root`` run when that has a stage.
+    ``halting`` overrides it while the driver of a halted own ``run_id`` lives.
     """
     registry_dir = _registry_dir(cwd)
     path = _record_path(registry_dir, fire_id)
@@ -2471,7 +2586,7 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
     refreshed = _settle_peer_delivery(path, refreshed)
     view = _observe_run(refreshed, cwd, registry_dir)
     if view is not None and "stage" not in refreshed:
-        refreshed["stage"] = view["stage"]
+        refreshed["stage"] = _reported_stage(view)
     _mark_halt_pending(refreshed, cwd)
     _refresh_codex_title(view, refreshed, cwd)
     refreshed.setdefault("backend_family", refreshed.get("backend") or "claude")
@@ -2535,16 +2650,28 @@ def _mark_halt_pending(record: dict, cwd: Optional[str]) -> None:
         return
 
 
+def _reported_stage(view: dict) -> Optional[str]:
+    """The `run_view` stage, replaced by its step while the run is `minted` or `staged`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_PHASES
+
+    stage, step = view.get("stage"), view.get("phase")
+    return step if stage in ("minted", "staged") and step in RUN_PHASES else stage
+
+
 def _observe_run(record: dict, cwd: Optional[str], registry_dir: Path) -> Optional[dict]:
     """The run's `run_view`, its null stage replaced by the fire's journal phase while the fire runs; None without a run, never raises."""
     try:
         root = record.get("repo_root") or cwd
-        if not root or not record.get("run_id"):
+        own = record.get("run_id")
+        run_id = (record.get("emitted_root") or {}).get("run_id") or own
+        if not root or not run_id:
             return None
         from coordinator_core.ops.workflow_fire.run_feed import run_view
         from coordinator_core.ops.workflow_fire.session_runs import _journal_phase
 
-        view = dict(run_view(Path(root), record))
+        view = dict(run_view(Path(root), {**record, "run_id": run_id}))
+        if view.get("stage") is None and own and own != run_id:
+            view = dict(run_view(Path(root), record))
         if view.get("stage") is None and record.get("state") == "running" and record.get("fire_id"):
             view["stage"] = _journal_phase(registry_dir, str(record["fire_id"]))
         return view

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.archive_stamp import cs_stamp_plan_implemented
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_status_transition import main
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -46,7 +47,7 @@ owner: x
 
 
 def _git(root: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, env=_ENV, timeout=30,
         **no_console_creationflags(),
     )

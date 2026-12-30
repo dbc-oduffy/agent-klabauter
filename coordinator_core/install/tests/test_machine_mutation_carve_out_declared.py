@@ -47,7 +47,7 @@ _INSTALL_PLANE_OUTSIDE_SETTINGS_HOME = {
 }
 
 # Modules that write into the settings home yet carry no AST reference to it.
-_CALLER_TARGETED_SETTINGS_HOME_WRITERS = frozenset({"door_install", "door_uninstall"})
+_CALLER_TARGETED_SETTINGS_HOME_WRITERS = frozenset({"door_install", "door_uninstall", "engine_floor_decide"})
 
 # Classes whose members never decide a settings-home write themselves.
 _NON_DECIDING_CLASSES = frozenset({substrate.CARVE_OUT_CALLER_GATED, substrate.CARVE_OUT_NOT_A_WRITE})

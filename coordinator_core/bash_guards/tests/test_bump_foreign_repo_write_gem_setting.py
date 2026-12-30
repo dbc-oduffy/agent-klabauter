@@ -17,7 +17,7 @@ from coordinator_core.bash_guards import bump_foreign_repo_write as guard
 from coordinator_core.bash_guards._write_bump_marker import marker_basename, resolve_gitdir
 from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
-    _repo_template,  # noqa: F401 -- module-scoped autouse fixture `repos` copies from
+    _repo_template,  # noqa: F401 -- autouse fixture `repos`/`_init_repo` copy from
     _commit_advisory_off,  # noqa: F401 -- autouse fixture reused
     _posix,
     _reset_git_root_cache,  # noqa: F401 -- autouse fixture reused

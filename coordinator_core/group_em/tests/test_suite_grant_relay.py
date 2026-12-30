@@ -22,6 +22,7 @@ from coordinator_core.group_em import (
 )
 from coordinator_core.ops import group_em_box_federation as op
 from coordinator_core.session import grant as session_grant
+from coordinator_core.session import suite_authority
 
 HOLDER, PEER = "sid-holder", "sid-peer"
 CLI = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "tier-u-grant-cli.py"
@@ -49,6 +50,7 @@ def two_boxes(tmp_path, monkeypatch):
         nomination, "is_live", lambda rec: nomination.LivenessResult(rec.get("session_id") in live, "live")
     )
     monkeypatch.setattr(suite_grant, "session_live", lambda sid, cwd=None: sid in live)
+    monkeypatch.setattr(suite_authority, "cloud_box_basis", lambda env=None: None)  # a cloud box needs no grant
     monkeypatch.setattr(
         session_registry,
         "read_rows",

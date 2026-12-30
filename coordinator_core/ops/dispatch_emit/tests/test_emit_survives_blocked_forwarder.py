@@ -93,8 +93,8 @@ def test_the_injected_block_is_live(blocked_forwarder) -> None:
     """Pins the fixture: a launch of the forwarder does fail with the SAC signature, so the emit tests are not vacuous."""
     exe = Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "bin" / "coordinator-invoke.exe"
     with pytest.raises(OSError) as caught:
-        subprocess.run([str(exe), "--version"])
+        subprocess.run([str(exe), "--version"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert caught.value.winerror == WINERROR_CODE_INTEGRITY
     blocked_forwarder.mode["kind"] = "exit126"
-    done = subprocess.run([str(exe), "--version"])
+    done = subprocess.run([str(exe), "--version"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == EXIT_PERMISSION_DENIED and "Permission denied" in done.stderr

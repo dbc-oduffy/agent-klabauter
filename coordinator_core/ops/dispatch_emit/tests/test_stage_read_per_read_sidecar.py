@@ -15,7 +15,8 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_roadmap
-from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_plan_blitz_ready_restage import _PLAN, _script
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_plan_blitz_ready_restage import _PLAN, _repo_root, _script  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import stage_root  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
 _DIR_RE = re.compile(r"sidecar_dir: (\S+)")

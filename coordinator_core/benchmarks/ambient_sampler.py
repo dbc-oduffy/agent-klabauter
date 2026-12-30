@@ -4,13 +4,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
 import sys
 import time
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core import atomic_append
+from coordinator_core import atomic_append, host_facts
 
 MIN_INTERVAL_SECONDS = 10.0
 DEFAULT_INTERVAL_SECONDS = 30.0
@@ -88,7 +87,7 @@ def _non_windows_process_sample() -> "tuple[Optional[int], Optional[float], Opti
 def take_sample() -> dict:
     live_sessions = _resolve_live_sessions_count()
 
-    if platform.system() == "Windows":
+    if host_facts.system() == "Windows":
         claude_procs, cpu_pct, ram_free_mb, ram_total_mb = _windows_process_and_memory_sample()
     else:
         claude_procs, cpu_pct, ram_free_mb, ram_total_mb = _non_windows_process_sample()

@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import merge_branch_into_workstream as mbw
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
@@ -32,7 +33,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

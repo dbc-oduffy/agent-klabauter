@@ -44,6 +44,7 @@ from typing import Callable, Optional, Sequence
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 from coordinator_core.benchmarks.interleave import Primitive, run_interleaved
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 from coordinator_core.benchmarks.process_time import batched_process_time_ms
 from coordinator_core.benchmarks.terminal_commit_launch import _ONBOARDED_LAUNCH, ONBOARDED_PIN
 from coordinator_core.benchmarks.tests.test_terminal_commit_process_budget import (
@@ -52,7 +53,6 @@ from coordinator_core.benchmarks.tests.test_terminal_commit_process_budget impor
 )
 from coordinator_core.git.run import run_git
 from coordinator_core.owner_safe_rmtree import make_removable
-from coordinator_core.temp_layout import make_managed_temp_dir
 from coordinator_core.win_portability import no_console_creationflags
 
 DRIVER = "coordinator_core.benchmarks.terminal_commit_full_path"
@@ -555,7 +555,7 @@ def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     if args.out_dir is not None:
         check_out_dir(args.out_dir).mkdir(parents=True, exist_ok=True)
-    work = make_managed_temp_dir(prefix="terminal-commit-ab-")
+    work = mkdtemp_for_clone(_REPO_ROOT, prefix="terminal-commit-ab-")
     with fixture_settings_home(work):
         return _measure(args, work)
 

@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -25,7 +26,7 @@ def _load_cli_module():
 
 
 def _git(root: pathlib.Path, *argv: str) -> str:
-    return subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    return git_setup.run(["git", *argv], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture()

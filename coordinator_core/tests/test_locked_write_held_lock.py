@@ -79,6 +79,7 @@ from coordinator_core.locked_write import (  # noqa: E402
     LockTimeout,
     held_lock,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.lifecycle import git_common_dir  # noqa: E402
 from coordinator_core.locked_write import _lock_dir_path  # noqa: E402
 
@@ -87,7 +88,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,
@@ -534,7 +535,7 @@ def _make_fake_install(root: Path) -> Path:
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     for name in (
         "locked_write.py", "timestamps.py", "bounded_io.py", "atomic_append.py",
-        "run_scratch.py", "_settings_home.py",
+        "run_scratch.py", "_settings_home.py", "shared_read.py",
     ):
         source = Path(_PROJECT_ROOT) / "coordinator_core" / name
         (pkg / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
@@ -931,6 +932,7 @@ class TestProvenDeadHolderReclaim:
         assert dead({}) is False
         assert dead(None) is False  # unreadable record
 
+    @pytest.mark.deliberate_wall_clock(reason="the holder is dead; the lock must be taken without its timeout")
     def test_dead_pid_holder_is_reclaimed_at_once(self, tmp_path):
         target, lock_dir = tmp_path / "repo", tmp_path / "locks"
         fd, _ = _plant_holder(lock_dir, target, {"pid": _dead_pid(), "holder": "gone"})
@@ -942,6 +944,7 @@ class TestProvenDeadHolderReclaim:
         finally:
             _release_planted(fd)
 
+    @pytest.mark.deliberate_wall_clock(reason="the holder is dead; the lock must be taken without its timeout")
     def test_reused_pid_holder_is_reclaimed_at_once(self, tmp_path):
         from coordinator_core import run_scratch
 

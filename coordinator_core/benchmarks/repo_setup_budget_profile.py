@@ -172,10 +172,13 @@ def main(argv: List[str] | None = None) -> int:
         base.mkdir(parents=True, exist_ok=True)
         rows = profile(base)
     else:
-        from coordinator_core.temp_layout import managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-        with managed_temp_dir(prefix="repo-setup-profile-") as tmp:
-            rows = profile(Path(tmp))
+        tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="repo-setup-profile-")
+        try:
+            rows = profile(tmp)
+        finally:
+            rmtree_or_raise(tmp, label="repo-setup-profile")
     if args.json:
         print(json.dumps([asdict(r) for r in rows], indent=2, sort_keys=True))
     else:
@@ -190,4 +193,8 @@ def main(argv: List[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

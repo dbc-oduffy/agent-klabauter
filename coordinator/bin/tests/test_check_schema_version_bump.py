@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -50,7 +51,7 @@ def _seed_schema_version(path: str) -> None:
 
 
 def _git(cwd: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
 def _init_repo(path: str) -> None:

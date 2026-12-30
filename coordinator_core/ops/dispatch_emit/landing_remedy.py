@@ -18,6 +18,8 @@ _PLACEHOLDER = "TASK_OUTPUT_PATH"
 _GENERIC_DRIFT = "Re-review the current bytes and pass their blob, or leave the path out."
 _DRIFT_REASON = "blob-drift: bytes changed after the run's review"
 REVIEW_CARRIED_REASON = "review-only carried: uncommitted at emit, outside the committed range the review read"
+REVIEW_LEFT_OUT_FILE = "review-left-out.jsonl"
+REVIEW_LEFT_OUT_REASON = "left out of review"
 _RECORDED_AT = re.compile(r"^recorded_at:\s*['\"]?([0-9T:.\-+Z]+)", re.MULTILINE)
 
 
@@ -92,6 +94,57 @@ def review_carried_withholds(request) -> dict:
     if not getattr(request, "review_only", False):
         return {}
     return {p: REVIEW_CARRIED_REASON for p in getattr(request, "review_carried", ())}
+
+
+def record_review_left_out(root: Path, run_id: str, looked_at: Sequence, left_out: dict) -> None:
+    """Append what this prep left out of review, ``{path: (reason, owners)}``, and which held paths it did review.
+
+    invariant: one line per prep and never a rewrite, since a run may cut each slice with a prep of its own, two at a
+    time: a prep lifts only a path it looked at. Raises OSError or ValueError: an unrecorded path would land unreviewed."""
+    from coordinator_core.atomic_append import append_line
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    sink = record_dir(Path(root), run_id) / REVIEW_LEFT_OUT_FILE
+    reviewed = sorted(set(_left_out_held(sink)) & {str(p) for p in looked_at} - set(left_out))
+    if not left_out and not reviewed:
+        return
+    held = {p: {"reason": why, "owners": list(owners)} for p, (why, owners) in sorted(left_out.items())}
+    sink.parent.mkdir(parents=True, exist_ok=True)
+    if append_line(sink, (json.dumps({"left_out": held, "reviewed": reviewed}) + "\n").encode("utf-8")) is False:
+        raise TimeoutError(f"{REVIEW_LEFT_OUT_FILE} of run {run_id} was not written in time")
+
+
+def _left_out_held(sink: Path) -> dict:
+    """``{path: {reason, owners}}`` still left out after every line of ``sink``, in order; ``{}`` without the file.
+    ValueError when a line cannot be read."""
+    held: dict = {}
+    try:
+        for line in sink.read_text(encoding="utf-8").splitlines():
+            entry = json.loads(line)
+            for path in entry["reviewed"]:
+                held.pop(path, None)
+            held.update({p: {"reason": str(e["reason"]), "owners": list(e["owners"])} for p, e in entry["left_out"].items()})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{REVIEW_LEFT_OUT_FILE} of run {sink.parent.name} is unreadable: {exc}") from exc
+    return held
+
+
+def review_left_out_withholds(root: Path, run_ids: Sequence, inline_review: object) -> dict:
+    """``{path: reason}`` for the paths the runs' preps left out of review, less those the landing's own review
+    sliced. An unreadable record raises ValueError: which files went unreviewed is then unknown."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
+    sliced = prep.get("slice_files") if isinstance(prep, dict) else None
+    reviewed = set(sliced) if isinstance(sliced, list) else set()
+    out: dict = {}
+    for run_id in dict.fromkeys(r for r in run_ids if isinstance(r, str) and r):
+        for path, e in _left_out_held(record_dir(Path(root), run_id) / REVIEW_LEFT_OUT_FILE).items():
+            if path not in reviewed:
+                out[path] = f"{REVIEW_LEFT_OUT_REASON}: {e['reason']} (held by {', '.join(e['owners']) or 'none named'})"
+    return out
 
 
 def _epoch(stamp: str) -> Optional[float]:

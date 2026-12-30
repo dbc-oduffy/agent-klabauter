@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "output-tree-migrate.py"
 _NC = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -12,7 +13,7 @@ _INDEX = f"{_TREE}/REDIRECTS.md"
 
 def _git(repo: Path, *args: str, date: str | None = None) -> str:
     env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date) if date else None
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+    return git_setup.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
                           check=True, creationflags=_NC, env=env).stdout
 
 

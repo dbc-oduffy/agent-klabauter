@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import claims, core
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _repo(tmp_path):
     kw = no_console_passthrough_kwargs()
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, **kw)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, **kw)
     return tmp_path
 
 

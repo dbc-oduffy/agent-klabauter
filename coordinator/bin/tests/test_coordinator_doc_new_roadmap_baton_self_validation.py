@@ -50,6 +50,7 @@ from pathlib import Path
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -92,8 +93,8 @@ def _tmp_git_repo():
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(root)], capture_output=True, **_NO_CONSOLE)
+    git_setup.run(
         [
             "git", "-C", str(root), "-c", "user.email=test@test", "-c", "user.name=Test",
             "commit", "-q", "--allow-empty", "-m", "init",

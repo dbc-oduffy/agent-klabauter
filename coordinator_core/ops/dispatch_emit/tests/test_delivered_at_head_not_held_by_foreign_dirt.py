@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run, measured_rev, own_checkpoint_paths, requirements_ledger
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import ManifestRow, StageManifest
@@ -30,7 +31,7 @@ OLD = "2020-01-01T00:00:00 +0000"
 
 def _git(root: Path, *args: str, date: str | None = None) -> None:
     env = {**os.environ, **({"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date} if date else {})}
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, env=env,
         **no_console_creationflags(),
     )

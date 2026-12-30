@@ -310,18 +310,12 @@ def _scan(command: str, cwd: str | None, depth: int = 0) -> tuple[str, str] | No
 def _deny_reason(dest: str, tree: str) -> str:
     if tree == _SCRATCHPAD:
         return (
-            f"[guard] {SCRATCHPAD_TRIPWIRE}: `git clone` into {dest[:160]} lands in a session scratchpad "
-            "(`<system temp>/claude/...`), which is never pruned per clone and fills the disk with full "
-            "checkouts. Clone under `<scratch_root>/<repo>/...` (`scratch_dir(repo, tool, run_id)` in "
-            "`_scratch_root.py`; `machine-local get paths.scratch_root`), or `~/.coordinator-temp/`; "
-            f"its maker deletes it after use. Tripwire: {SCRATCHPAD_TRIPWIRE}."
+            f"[guard] {SCRATCHPAD_TRIPWIRE}: `git clone` into {dest[:160]} lands in a session scratchpad.\n"
+            "Use instead: a destination under `<scratch_root>/<repo>/` or `~/.coordinator-temp/`."
         )
     return (
-        f"[guard] {TRIPWIRE}: `git clone` into {dest[:160]} lands inside the work tree {tree[:160]}; a "
-        "clone left in a repo tree is litter nothing owns. Clone under "
-        "`<scratch_root>/<repo>/...` (`scratch_dir(repo, tool, run_id)` in `_scratch_root.py`; "
-        "`machine-local get paths.scratch_root`), or `~/.coordinator-temp/` (auto-pruned after 24h); "
-        f"its maker deletes it after use. Tripwire: {TRIPWIRE}."
+        f"[guard] {TRIPWIRE}: `git clone` into {dest[:160]} lands inside the work tree {tree[:160]}.\n"
+        "Use instead: a destination under `<scratch_root>/<repo>/` or `~/.coordinator-temp/`."
     )
 
 

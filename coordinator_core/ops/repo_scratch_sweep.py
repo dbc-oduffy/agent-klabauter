@@ -21,7 +21,7 @@ Negative spec:
       its own lstat mtime is aged. A young link is counted under ``skipped.link``.
     - The only process spawned is the deletion journal's one ``git grep``, on a run
       that deletes something. One scandir walk per entry, stopping at the first
-      mtime inside the threshold. Directory mtimes are ignored when the tree holds
+      mtime inside the threshold, and a second for an entry about to go. Directory mtimes are ignored when the tree holds
       any non-directory entry: deleting children bumps the parent's mtime, which
       would make a half-swept tree look young to the next cycle.
     - Windows liveness probe: rename the aged entry to a sibling tombstone and back;
@@ -29,8 +29,12 @@ Negative spec:
       A tombstone whose rename-back failed is left in place and reported under
       ``tombstones``.
     - Every unlink/rmdir counts against the batch; the call stops at the cap.
+    - Never remove ``RESERVED_DIRNAMES``: copies there have a maker to check, which
+      only scratch hygiene and the clone helper's reaper do.
     - ``scratch/codex-home`` and ``scratch/codex-tmp`` are kept (counted under
       ``skipped.held``) while a Codex worker runs in the repo.
+    - An entry with a git repository inside is ``skipped.held`` without asking git;
+      ``repo_byproduct_prune`` and ``fleet.scratch_hygiene`` remove a clean, pushed one.
 
 A real run records each entry through ``DeletionJournal`` before its first removal
 and merges ``named_inputs``, ``tracked_deleted`` and ``log_unwritable`` into the result.
@@ -47,7 +51,12 @@ from typing import Dict, List, Optional, Tuple
 
 from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch_in_use
 from coordinator_core.ops.records_off_switch import prune_held
+from coordinator_core.ops.unique_git_work import holds_repository
 from coordinator_core.session import record_homes
+from coordinator_core.temp_layout import THROWAWAY_DIRNAME
+
+#: Top-level ``scratch/`` folders of throwaway copies, left to the maker-checking reapers.
+RESERVED_DIRNAMES = frozenset({THROWAWAY_DIRNAME, "benchmark-clones"})
 
 DEFAULT_MAX_AGE_DAYS = 7
 DEFAULT_BATCH = 200
@@ -165,6 +174,8 @@ def _list_items(scratch: str) -> List[Tuple[str, Optional[str]]]:
         return []
     items: List[Tuple[str, Optional[str]]] = []
     for e in top:
+        if e.name in RESERVED_DIRNAMES:
+            continue
         if e.name == _WARP_DIRNAME:
             try:
                 st = e.stat(follow_symlinks=False)
@@ -192,7 +203,18 @@ def _lstat_bytes(paths: List[str]) -> int:
     return total
 
 
-def _finish(result: dict, journal: Optional[DeletionJournal]) -> dict:
+def _open_kept(repo_root: str):
+    try:
+        from coordinator_core.ops import kept_runs
+
+        return kept_runs.open_pass(repo_root, "repo_scratch_sweep")
+    except Exception:  # noqa: BLE001 -- invariant: no reader, nothing goes
+        return None
+
+
+def _finish(result: dict, journal: Optional[DeletionJournal], run_list) -> dict:
+    if run_list is not None:
+        result["kept_runs_unmatched"] = run_list.report()
     if journal is not None:
         result.update(journal.finish())
     return result
@@ -239,11 +261,16 @@ def sweep_repo_scratch(
     from coordinator_core.ops.fleet.scratch_hygiene_plan import kept_scratch_paths, manifest_covers
 
     kept = kept_scratch_paths(Path(repo_root))
+    run_list = _open_kept(repo_root)
+
+    def listed(target: str) -> bool:
+        return run_list is None or run_list.holds(os.path.abspath(target))
+
     for idx, (path, run_id) in enumerate(items):
         if budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return _finish(result, journal)
+            return _finish(result, journal, run_list)
         if run_id is not None and not _run_is_terminal(repo_root, run_id):
             skipped["run_named"] += 1
             continue
@@ -265,6 +292,9 @@ def sweep_repo_scratch(
             if st.st_mtime > cutoff:
                 skipped["link"] += 1
                 continue
+            if listed(path):
+                skipped["held"] += 1
+                continue
             if journal is not None:
                 journal.before([(path, st.st_size)])
                 try:
@@ -285,6 +315,13 @@ def sweep_repo_scratch(
             skipped["held"] += 1
             continue
         files, dirs = walked
+        if dirs and holds_repository(path, lambda: False):
+            skipped["held"] += 1
+            continue
+        # trap: the probe below renames the entry, so ask first.
+        if listed(path):
+            skipped["held"] += 1
+            continue
         if not dry_run:
             held, tomb = _held_probe(path)
             if tomb:
@@ -321,5 +358,5 @@ def sweep_repo_scratch(
         if done < len(ops) and budget <= 0:
             result["batch_exhausted"] = True
             result["remaining"] = len(items) - idx
-            return _finish(result, journal)
-    return _finish(result, journal)
+            return _finish(result, journal, run_list)
+    return _finish(result, journal, run_list)

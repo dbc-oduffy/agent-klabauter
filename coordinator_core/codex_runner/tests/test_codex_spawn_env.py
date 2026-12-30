@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.codex_runner import sandbox_preflight
-from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh, shape_codex_child
+from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh, rekey_hook_trust, shape_codex_child
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 
 
@@ -611,3 +613,14 @@ def test_project_record_for_another_repo_is_not_selected_and_does_not_age_the_us
     assert not any("older-than-installed" in t for t in trail)
     assert not any(os.path.normcase(str(roots["newer"])) in os.path.normcase(t) and t.endswith("selected") for t in trail)
     assert cse.judge_plugin_root(str(roots["user"]), repo_root=roots["repo"])[0] is True
+
+
+@pytest.mark.parametrize("old, new", [
+    ("/home/me/.codex/hooks.json", "/run/codex-home/hooks.json"),
+    ('/home/a "b"\\c/hooks.json', "/run/é\\d/hooks.json"),
+])
+def test_hook_trust_follows_the_copy_when_codex_wrote_double_quoted_keys(old, new):
+    """Codex's own spelling on macOS and Linux; an unmoved key leaves the copied hook guard untrusted."""
+    text = "".join(f'[hooks.state.{json.dumps(p + ":pre_tool_use:0:0")}]\ntrusted_hash = "sha256:aa"\n' for p in (old, "/other/hooks.json"))
+    keys = set(tomllib.loads(rekey_hook_trust(text, Path(old), Path(new)))["hooks"]["state"])
+    assert keys == {f"{Path(new)}:pre_tool_use:0:0", "/other/hooks.json:pre_tool_use:0:0"}

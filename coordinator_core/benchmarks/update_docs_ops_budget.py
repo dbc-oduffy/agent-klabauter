@@ -23,7 +23,7 @@ Output keys (C6 and C7 consume them; pinned by the test):
 
 `--source <sha>` measures a `git archive <sha>` export of coordinator_core, coordinator/bin and coordinator/lib under the work
 directory, never the live tree. Default arguments measure the live tree. The work directory defaults to a fresh
-directory under `<repo>/scratch` and is removed afterwards.
+directory in the throwaway folder (unless `--workdir`) and is removed afterwards.
 """
 
 from __future__ import annotations
@@ -269,7 +269,7 @@ def measure_op(op: str, source: Path, repo: Path, scratch: Path) -> dict:
 def installed_door(name: str = "coordinator-invoke") -> Optional[Path]:
     from coordinator_core._settings_home import settings_home_under
 
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     for candidate in (Path(home) / "bin" / f"{name}.exe", Path(home) / "bin" / name):
         if candidate.is_file():
             return candidate
@@ -378,11 +378,9 @@ def main(argv: list[str]) -> int:
     callers = opts["callers"] or default_callers()
     own_dir = opts["workdir"] is None
     if own_dir:
-        scratch_root = repo_root() / "scratch"
-        scratch_root.mkdir(exist_ok=True)
-        from coordinator_core.temp_layout import mkdtemp_in
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        workdir = mkdtemp_in("update-docs-ops-budget-", scratch_root)
+        workdir = mkdtemp_for_clone(repo_root(), prefix="update-docs-ops-budget-")
     else:
         workdir = Path(opts["workdir"]).resolve()
         workdir.mkdir(parents=True, exist_ok=True)

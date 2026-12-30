@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_deadline, land_leg_record, land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -19,7 +20,7 @@ RUN = "ask-20261030T000000-abcdef"
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
     monkeypatch.setattr("coordinator_core.lifecycle.main_worktree_root", lambda repo_root: tmp_path)
     return tmp_path
 
@@ -36,6 +37,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     now = [100.0]
     monkeypatch.setattr(land_deadline, "_now", lambda: now[0])
     monkeypatch.setattr(land_deadline, "_cpu", lambda: now[0] / 1000.0)
+    # invariant: the one stall retry is off, so the first overrun is the halt the ledger records.
+    monkeypatch.setattr(land_run, "_gate_stall_retryable", lambda mode, exc: False)
     return now
 
 
@@ -92,6 +95,8 @@ def test_landed_call_leaves_the_ledger_and_no_dirt(repo, clock, monkeypatch: pyt
 
     reply = land_run._dispatch({"run_id": RUN, "script_path": "run.mjs"}, repo)
 
+    for stamped in ("record_commit", "push_line", "push_state"):
+        reply.pop(stamped, None)
     assert reply == {"committed": True, "sha": "a" * 40}
     record = json.loads(_legs_file(repo).read_text(encoding="utf-8"))
     assert record["outcome"] == "landed" and record["leg"] is None
@@ -105,7 +110,7 @@ STAT_CLEAN = 12
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

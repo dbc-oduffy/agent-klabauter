@@ -8,6 +8,7 @@ from typing import Callable
 import pytest
 
 from coordinator_core.git.git_state import index_read_cache_scope
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import git_native
 
 from .fixtures.real_git import make_diverged_path, real_git_repo
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _git(args: list[str], cwd: Path, **kwargs) -> subprocess.CompletedProcess:
     run_kwargs = {**no_console_creationflags(), **kwargs}
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **run_kwargs
     )
 

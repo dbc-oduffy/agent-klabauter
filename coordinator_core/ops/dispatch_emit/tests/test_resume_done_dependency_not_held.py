@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git.checkpoint_guard import checkpoint_plan_matches
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.emit import resume_landed_state
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,7 +20,7 @@ OTHER_FLAT = "docs/plans/2026-11-12-some-other-plan-aaaaaa.md"
 
 
 def _git(repo, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

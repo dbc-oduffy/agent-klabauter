@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.invoke.__main__ import _dispatch_argv
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -22,7 +23,7 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 def _git_init(path):
     path.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(path), check=True, capture_output=True, **no_console_creationflags())
     return path
 
 

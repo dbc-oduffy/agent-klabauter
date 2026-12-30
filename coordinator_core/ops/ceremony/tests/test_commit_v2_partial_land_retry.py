@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import CommitRefused
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ _N_DOCS = 157
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

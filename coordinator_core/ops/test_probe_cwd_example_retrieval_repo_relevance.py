@@ -129,8 +129,18 @@ def test_non_ue_bound_mcp_broken_emits_broken(test_home, tmp_path, monkeypatch, 
     _write_mcp_sentinel(test_home, red=True)
     out, rc = _run(monkeypatch, _fake_pwd(tmp_path), capsys)
     assert rc == 0
-    assert "[example-retrieval-repo-relevance] broken:" in out
+    assert "[project-rag-relevance] broken:" in out
     assert "healthy:" not in out
+
+
+@pytest.mark.parametrize("server", ("this-repo", "reference-library", "index-builder"))
+def test_a_split_server_binds_and_breaks_like_example_retrieval_repo(test_home, tmp_path, monkeypatch, capsys, server):
+    (test_home / ".claude.json").write_text(json.dumps({"mcpServers": {server: {"url": "http://localhost"}}}))
+    pwd = _fake_pwd(tmp_path)
+    assert "[project-rag-relevance] healthy:" in _run(monkeypatch, pwd, capsys)[0]
+    sentinel = test_home / ".claude/plugins/coordinator-claude/data/mcp-registration-last-check.json"
+    sentinel.write_text(json.dumps({"red_servers": [server]}))
+    assert "[project-rag-relevance] broken:" in _run(monkeypatch, pwd, capsys)[0]
 
 
 def test_ue_bound_healthy_corpus_present(test_home, tmp_path, monkeypatch, capsys):
@@ -143,7 +153,7 @@ def test_ue_bound_healthy_corpus_present(test_home, tmp_path, monkeypatch, capsy
 
     out, rc = _run(monkeypatch, pwd, capsys)
     assert rc == 0
-    assert "[example-retrieval-repo-relevance] healthy-ue:" in out
+    assert "[project-rag-relevance] healthy-ue:" in out
     assert "suggest-engine-corpus:" not in out
     assert "p0-broken-ue:" not in out
 
@@ -157,7 +167,7 @@ def test_ue_bound_healthy_corpus_missing(test_home, tmp_path, monkeypatch, capsy
 
     out, rc = _run(monkeypatch, pwd, capsys)
     assert rc == 0
-    assert "[example-retrieval-repo-relevance] healthy-ue:" in out
+    assert "[project-rag-relevance] healthy-ue:" in out
     assert "suggest-engine-corpus:" in out
 
 
@@ -170,7 +180,7 @@ def test_ue_bound_mcp_broken(test_home, tmp_path, monkeypatch, capsys):
 
     out, rc = _run(monkeypatch, pwd, capsys)
     assert rc == 0
-    assert "[example-retrieval-repo-relevance] p0-broken-ue:" in out
+    assert "[project-rag-relevance] p0-broken-ue:" in out
     assert "healthy" not in out
 
 
@@ -225,8 +235,8 @@ def test_healthy_ue_not_throttled_and_idempotent(test_home, tmp_path, monkeypatc
     out_b, rc_b = _run(monkeypatch, pwd, capsys)
 
     assert rc_a == 0 and rc_b == 0
-    assert "[example-retrieval-repo-relevance] healthy-ue:" in out_a
-    assert "[example-retrieval-repo-relevance] healthy-ue:" in out_b
+    assert "[project-rag-relevance] healthy-ue:" in out_a
+    assert "[project-rag-relevance] healthy-ue:" in out_b
     assert out_a == out_b
 
 
@@ -257,7 +267,7 @@ def test_malformed_mcp_sentinel_defaults_healthy(test_home, tmp_path, monkeypatc
     ).write_text("{not valid json")
     out, rc = _run(monkeypatch, _fake_pwd(tmp_path), capsys)
     assert rc == 0
-    assert "[example-retrieval-repo-relevance] healthy:" in out
+    assert "[project-rag-relevance] healthy:" in out
 
 
 def test_malformed_ue_addon_sentinel_treated_as_missing(test_home, tmp_path, monkeypatch, capsys):

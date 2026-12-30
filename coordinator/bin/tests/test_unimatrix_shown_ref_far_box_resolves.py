@@ -50,7 +50,7 @@ def test_relay_refuses_a_ref_that_is_not_this_sessions_own_box_address(relay, re
 
 def test_receipt_and_delivery_rows_quote_the_name_box_ref(relay, monkeypatch, capsys):
     class Stdin:
-        buffer = io.BytesIO(b'{"from":"uds:/a","message":"x"}\n')
+        buffer = io.BytesIO(b'{"from":"uds:/a","message":{"content":"x"}}\n')
 
     monkeypatch.setattr(relay.sys, "stdin", Stdin)
     monkeypatch.setattr(relay, "_write_line", lambda p, l: None)
@@ -82,5 +82,5 @@ def test_failure_notice_and_delivery_row_quote_the_name_box_ref(tmp_path, monkey
     finally:
         bridge.log.close()
     (notice,) = sent
-    assert notice.startswith("Delivery failed: your message to example-game-repo-19.machine-a (")
-    assert "[" not in notice.split("did not reach")[0]
+    assert notice.startswith("Hand-off failed: your message to example-game-repo-19.machine-a (")
+    assert "[" not in notice.split("was not handed")[0]

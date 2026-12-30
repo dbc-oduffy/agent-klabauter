@@ -7,7 +7,7 @@ cold run and the median of `--runs` warm runs. Figures are in-process CPU: a spa
 not in them, only its spawn count.
 
 Run: `python coordinator_core/benchmarks/commit_paths_pin_loop_budget.py [--runs N] [--enforce-bar]`.
-Scratch lives in a managed temp dir this script removes.
+Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -97,9 +97,9 @@ def _call_once(root: Path, names: list[str]) -> dict:
 
 def measure(runs: int = DEFAULT_RUNS) -> dict:
     """Build the fixture; one cold call, then the median of `runs` warm calls."""
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="commit-paths-pin-loop-")
+    scratch = mkdtemp_for_clone(_REPO_ROOT, prefix="commit-paths-pin-loop-")
     try:
         root = scratch / "repo"
         root.mkdir()

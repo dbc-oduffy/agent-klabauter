@@ -9,7 +9,7 @@ A relay MAY expose ``set_service_hook(service, next_timeout)``: the loop then ca
 loop; without it the supervisor's timer thread services them. The handler passed to
 ``Transport.serve`` is the Supervisor itself: ``sup(req, peer) -> dict`` waits for a forced
 delivery, while ``sup.submit(req, peer, reply)`` replies by callback: a transport sharing a
-selectors loop uses it so no force settle ever blocks that loop.
+selectors loop uses it so no settle wait ever blocks that loop.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -42,6 +43,19 @@ HOOK_EVENTS = P.TURN_EVENTS
 DISCOVERY_REFRESH_S = 1.0
 TRANSPORT_BIND_TIMEOUT_S = 5.0
 FORCE_REPLY_GRACE_S = 5.0
+# Ctrl-H, Ctrl-J, Ctrl-K, Ctrl-W, Ctrl-Y, undo, Backspace: they edit the box or refill it.
+EDIT_KEYS = frozenset((0x08, 0x0A, 0x0B, 0x17, 0x19, 0x1F, 0x7F))
+# One key or terminal message starting with ESC: string (OSC, DCS), CSI, SS3, Alt+key, or a lone Esc.
+SEQUENCE = re.compile(
+    rb"\x1b(?:[\]P_^](?s:.*?)(?:\x07|\x1b\\)|\[M(?s:...)|\[[0-?]*[ -/]*[@-~]|O[ -~]|(?s:[^\x1b\[O]))|\x1b")
+UNFINISHED = re.compile(rb"\x1b(?:[\]P_^](?s:.*)|\[(?:M(?s:.{0,2})|[0-?]*[ -/]*))\Z")
+# Focus, device, cursor and mode reports: the terminal sent them, no key was pressed.
+TERMINAL_REPORT = re.compile(rb"\x1b(?:\[[IO]|\[\?[0-9;:]*(?:[cnu]|\$y)|\[[>=][0-9;]*c|\[[0-9]+;[0-9]+R|[\]P_^](?s:.*))\Z")
+# Arrows, Home, End, page keys, shift-tab, F-keys, mouse, Alt+B, Alt+F, lone Esc: the text stays as it was.
+MOVES_ONLY = re.compile(
+    rb"\x1b(?:\[[0-9;:]*[A-FHPQSZ]|\[(?:1|[4-8]|1[0-9]|2[0-4])(?:;[0-9:]+)?~|\[<[0-9;]*[Mm]|\[M(?s:...)|O[A-FHP-S]|[bf])?\Z")
+# A key spelled as code and modifiers: `ESC [ code ; mods : event u` or `ESC [ 27 ; mods ; code ~`.
+SPELLED_KEY = re.compile(rb"\x1b\[(?:27;([0-9]+);([0-9]+)~|([0-9]+)(?::[0-9:]*)?(?:;([0-9]*)(?::([0-9]))?)?(?:;[0-9:]*)?u)\Z")
 
 
 def _env_ms(name: str, default: int) -> int:
@@ -149,6 +163,12 @@ class Supervisor:
         self.deadlines = _Deadlines(clock)
         self.last_key: Optional[float] = None
         self.draft_dirty = False
+        self._one_line_draft = True
+        self._last_key_byte: Optional[int] = None
+        self._key_tail = b""  # a key sequence the last read cut short
+        self._in_paste = False
+        self._esc_at: Optional[float] = None  # own Esc whose restored text is not yet cleared
+        self._clear_presses = P.MIN_CLEAR_PRESSES
         self.paste_mode = False
         self._mode_tail = b""
         self.known_session_id: Optional[str] = None
@@ -161,19 +181,69 @@ class Supervisor:
             self._track_draft(data)
 
     def _track_draft(self, data: bytes) -> None:
-        if data == P.ESC:
-            self.draft_dirty = False
+        """invariant: errs towards dirty. A false dirty refuses with busy_user; a false clean
+        lets a later clear wipe text a person typed."""
+        data = self._key_tail + data
+        self._key_tail = b""
+        at = 0
+        while at < len(data):
+            if self._in_paste:
+                end = data.find(P.PASTE_END, at)
+                if end < 0:
+                    self._key_tail = data[max(at, len(data) - len(P.PASTE_END) + 1):]
+                    return
+                self._in_paste = False
+                at = end + len(P.PASTE_END)
+            elif data[at] == 0x1B:
+                if len(data) - at > 1 and UNFINISHED.match(data, at):
+                    self._key_tail = data[at:]
+                    return
+                key = SEQUENCE.match(data, at).group()
+                at += len(key)
+                self._track_sequence(key)
+            else:
+                self._track_byte(data[at])
+                at += 1
+
+    def _track_sequence(self, key: bytes) -> None:
+        """One ESC sequence. A sequence not known to leave the text alone counts as an edit."""
+        if TERMINAL_REPORT.match(key):
             return
-        if data.startswith(P.PASTE_START):
+        spelled = SPELLED_KEY.match(key)
+        if spelled:
+            mods, code = (spelled[1], spelled[2]) if spelled[2] else (spelled[4], spelled[3])
+            held, code = int(mods or 1) - 1, int(code)
+            if spelled[5] == b"3" or code == 0x1B or code >= 57344:  # a release, Esc, a lone modifier
+                return
+            if held & ~0xC0 == 4 and 0x61 <= code <= 0x7A:  # Ctrl+letter
+                self._track_byte(code & 0x1F)
+                return
+            if held & ~0xC0 == 0 and code == 0x0D:
+                self._track_byte(code)
+                return
+        # trap: Esc stops a turn and leaves the draft in the box, so it never cleans.
+        self._one_line_draft = False
+        self._last_key_byte = None
+        self._in_paste = key == P.PASTE_START
+        if not MOVES_ONLY.match(key):
             self.draft_dirty = True
-            return
-        if data.startswith(P.ESC):
-            return  # a cursor/function-key sequence edits nothing
-        for b in data:
-            if b in (0x0D, 0x03, 0x15):
-                self.draft_dirty = False
-            elif b >= 0x20 and b != 0x7F:
-                self.draft_dirty = True
+
+    def _track_byte(self, b: int) -> None:
+        if b == 0x0D and self._last_key_byte != 0x5C:  # backslash-Enter adds a line, it does not submit
+            self._box_emptied()
+        elif b == 0x03 and not self.turn_state()[0]:  # in a turn, Ctrl-C only interrupts
+            self._box_emptied()
+        elif b == 0x15 and self._one_line_draft and self._esc_at is None:
+            self._box_emptied()
+        elif b >= 0x20 or b in EDIT_KEYS or b == 0x0D:
+            self.draft_dirty = True
+            self._one_line_draft = self._one_line_draft and b not in (0x0A, 0x0D, 0x19)
+        self._last_key_byte = b
+
+    def _box_emptied(self) -> None:
+        self.draft_dirty = False
+        self._one_line_draft = True
+        self._esc_at = None
 
     def on_output(self, data: bytes) -> None:
         buf = self._mode_tail + data
@@ -229,6 +299,7 @@ class Supervisor:
 
     def _supervisor_ended_turn(self) -> None:
         self._override = (self.wallclock(), self.clock())
+        self._esc_at = self.clock()
 
     # ------------------------------------------------------------ dispatch
     def handle(self, req, peer) -> dict:
@@ -249,8 +320,8 @@ class Supervisor:
         return self.handle(req, peer)
 
     def submit(self, req, peer, reply: Callable[[dict], None]) -> None:
-        """Dispatch ``req``; ``reply`` is called exactly once, inline except for a forced
-        delivery, which replies from the deadline that services the settle window."""
+        """Dispatch ``req``; ``reply`` is called exactly once, inline except for a delivery
+        inside the settle window of our own Esc, which replies from the deadline that ends it."""
         ident = P.identity_for(peer, req.on_behalf_of)
         try:
             if req.op == "status":
@@ -275,28 +346,49 @@ class Supervisor:
                 self._supervisor_ended_turn()
                 reply(P.ok_response(req.id, "injected", ident))
                 return
-            if not force:
-                active = req.op in ("prompt", "compact") and self.turn_state()[0]
-                self.relay.write(data)
-                reply(P.ok_response(req.id, "queued" if active else "injected", ident))
+            if force:
+                self.relay.write(P.FORCE_PREFIX)
+                self._supervisor_ended_turn()
+            wait = self._settle_left()
+            if not force and wait <= 0:
+                reply(P.ok_response(req.id, self._type(req, data), ident))
                 return
-            self.relay.write(P.FORCE_PREFIX)
-            self._supervisor_ended_turn()
-        self.deadlines.add(self.settle_ms / 1000.0,
-                           lambda: self._deliver_forced(req, ident, reply))
+        self.deadlines.add(max(0.0, wait), lambda: self._deliver_settled(req, ident, reply))
 
-    def _deliver_forced(self, req, ident: dict, reply) -> None:
+    def _settle_left(self) -> float:
+        """Seconds until the text our latest Esc put back is in the box; 0 or less when it is."""
+        if self._esc_at is None:
+            return 0.0
+        return self._esc_at + self.settle_ms / 1000.0 - self.clock()
+
+    def _type(self, req, data: bytes) -> str:
+        """Write one op's keystrokes, first clearing the text our own Esc made Claude Code
+        put back in the box; returns the reply state. Caller holds ``write_lock``."""
+        active = req.op in P.FORCE_OPS and not req.force and self.turn_state()[0]
+        if self._esc_at is not None:
+            data = P.encode_clear(self._clear_presses) + data
+        self.relay.write(data)
+        self._esc_at = None
+        text = req.args.get("text") or req.args.get("instructions") or ""
+        self._clear_presses = max(self._clear_presses, P.clear_presses_for(text))
+        return "queued" if active else "injected"
+
+    def _deliver_settled(self, req, ident: dict, reply) -> None:
         try:
             with self.write_lock:
                 if self.relay is None or not self.relay.alive():
-                    raise P.ProtocolError("pty_dead", "child exited during the force settle")
+                    raise P.ProtocolError("pty_dead", "child exited during the settle wait")
                 if self.gate_closed():
                     raise P.ProtocolError(
-                        "busy_user", "keystroke during force settle; Esc already sent, "
+                        "busy_user", "keystroke during the settle wait; Esc already sent, "
                                      "text not delivered")
-                self.relay.write(P.encode_op(req.op, req.args, self.paste_mode,
-                                             on_behalf_of=req.on_behalf_of, relayed=True))
-            reply(P.ok_response(req.id, "injected", ident))
+                wait = self._settle_left()
+                if wait > 0:  # another Esc went out during the wait
+                    self.deadlines.add(wait, lambda: self._deliver_settled(req, ident, reply))
+                    return
+                state = self._type(req, P.encode_op(req.op, req.args, self.paste_mode,
+                                                    on_behalf_of=req.on_behalf_of, relayed=True))
+            reply(P.ok_response(req.id, state, ident))
         except P.ProtocolError as e:
             reply(P.error_response(req.id, e.code, e.msg))
 

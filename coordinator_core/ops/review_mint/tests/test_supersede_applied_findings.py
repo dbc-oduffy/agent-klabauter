@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.review_mint import supersede
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,7 +21,7 @@ _JUDGE = {"status": "met", "observation": "green at head", "sidecar_path": ""}
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -28,7 +29,7 @@ def _run(args, cwd=None):
 
 def _init_git_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "-b", "main", str(path)],
         check=True,
         **no_console_creationflags(),

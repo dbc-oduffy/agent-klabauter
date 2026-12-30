@@ -7,6 +7,7 @@ import pytest
 from coordinator_core.git import commit as git_commit
 from coordinator_core.git.ref_cas_retry import REF_CAS_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.tests.test_land_run_cas_retry import _lose_first_cas
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_halt_record import (  # noqa: F401
     RUN,
     _call,
@@ -56,6 +57,21 @@ def test_a_halt_commit_raced_by_a_disjoint_commit_lands_on_the_new_head(repo, mo
     assert out["sha"] == head
     assert f"{RECORD_DIR_ROOT}/{RUN}/ask.md" in _names(repo, head)
     assert _git(repo, "show", "HEAD~1:docs/peer2.md") == "peer 1\n"
+
+
+def test_a_peer_commit_landing_inside_the_halt_commit_keeps_both_changes(repo, monkeypatch):
+    """The peer moves the ref after the halt commit built its tree, so only a tree rebuilt on the new HEAD keeps it."""
+    _record(repo)
+    peers = _lose_first_cas(monkeypatch, repo, "docs/peer2.md")
+
+    out = _call(repo, halted={"halted": "refusal", "reason": "r"})
+
+    assert len(peers) == 1 and out["committed"] is True, out
+    assert out["sha"] == _git(repo, "rev-parse", "HEAD").strip()
+    assert _git(repo, "log", "-1", "--format=%s", "HEAD~1").strip() == "peer 1"
+    assert _git(repo, "show", "HEAD:docs/peer2.md") == "peer\n"
+    assert _git(repo, "show", f"HEAD:{RECORD_DIR_ROOT}/{RUN}/ask.md") == "ask.md\n"
+    assert "docs/peer2.md" not in _names(repo, "HEAD")
 
 
 def test_a_halt_commit_raced_by_a_commit_of_its_own_path_refuses_with_overlap(repo, monkeypatch):

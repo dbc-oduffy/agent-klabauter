@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from coordinator_core.ceremony_common import apply_halt
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.contract.decision_object.envelope import ENVELOPE_KEYS
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
@@ -709,7 +710,7 @@ _SLICE_TEST_NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW
 
 
 def _git_slice(args: list[str], cwd: Path, **kwargs: Any):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, **_SLICE_TEST_NO_CONSOLE, **kwargs
     )
 
@@ -3137,12 +3138,12 @@ def _init_git_repo(root: Path, floor_for: "str | None" = None) -> None:
     """Seeded repo; `floor_for` names the session whose `head_at_start` is the seed commit."""
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "README.md"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
     if floor_for is not None:
         _write_session_floor(root, floor_for)
 
@@ -3155,8 +3156,8 @@ def _commit_with_session_trailer(root: Path, name: str, sid: str) -> None:
     implies_excluded_from_commits_arm`, extracted per this module's own
     `_init_git_repo` precedent of a module-level fixture helper."""
     (root / name).write_text(f"{name}\n", encoding="utf-8")
-    subprocess.run(["git", "add", name], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", name], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "-q", "-m", f"add {name}", "--trailer", f"Session-Id: {sid}"],
         cwd=root,
         check=True,
@@ -3298,8 +3299,8 @@ def test_classify_session_authored_files_git_failure_degrades_predicate_a_to_fal
 
     _init_git_repo(tmp_path)
     (tmp_path / "tracked-dirty.md").write_text("committed\n", encoding="utf-8")
-    subprocess_module.run(["git", "add", "tracked-dirty.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess_module.run(["git", "commit", "-q", "-m", "add tracked-dirty"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "tracked-dirty.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add tracked-dirty"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     session_start_time = datetime.now(timezone.utc) - timedelta(hours=1)
     # Dirty (but not untracked) the already-committed file so predicate (b)
@@ -3338,8 +3339,8 @@ def test_classify_session_authored_files_equivalent_to_per_path_predicate(tmp_pa
 
     # Committed before session_start_time -- not session-authored via (a).
     (tmp_path / "old-file.md").write_text("old\n", encoding="utf-8")
-    subprocess_module.run(["git", "add", "old-file.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess_module.run(["git", "commit", "-q", "-m", "old"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "old-file.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "old"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     # `--since` compares at whole-second granularity -- pad on both sides so
     # the old/new commits land unambiguously before/after session_start_time.
@@ -3349,8 +3350,8 @@ def test_classify_session_authored_files_equivalent_to_per_path_predicate(tmp_pa
 
     # Committed after session_start_time -- session-authored via (a).
     (tmp_path / "new-file.md").write_text("new\n", encoding="utf-8")
-    subprocess_module.run(["git", "add", "new-file.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess_module.run(["git", "commit", "-q", "-m", "new"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "new-file.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "new"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     # Dirty the committed files so both appear in porcelain status.
     (tmp_path / "old-file.md").write_text("old edited\n", encoding="utf-8")
@@ -3389,8 +3390,8 @@ def test_classify_session_authored_files_batched_path_handles_quoted_filename(tm
 
     weird_name = "café-notes.md"
     (tmp_path / weird_name).write_text("notes\n", encoding="utf-8")
-    subprocess_module.run(["git", "add", weird_name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess_module.run(["git", "commit", "-q", "-m", "add weird name"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", weird_name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add weird name"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     session_start_time = datetime.now(timezone.utc) - timedelta(hours=1)
 
@@ -3571,8 +3572,8 @@ def test_resolve_known_concurrent_paths_excludes_live_peer_committed_file(tmp_pa
     _make_live_session_claim_dir(tmp_path, peer_sid)
 
     (tmp_path / "peer-committed.md").write_text("peer work\n", encoding="utf-8")
-    subprocess.run(["git", "add", "peer-committed.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "peer-committed.md"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         [
             "git",
             "commit",
@@ -3840,7 +3841,7 @@ def test_decisions_template_lands_under_preflight_never_a_9th_envelope_key(monke
 def _git(tmp_path: Path, *args: str) -> str:
     import subprocess
 
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(tmp_path), *args],
         capture_output=True,
         text=True,
@@ -5696,17 +5697,17 @@ def test_review_scale_measurement_excludes_merge_commit_even_with_own_trailer(tm
         **no_console_creationflags(),
     ).stdout.strip()
 
-    subprocess.run(["git", "checkout", "-q", "-b", "other", base_sha], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-b", "other", base_sha], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "other1.py").write_text("o1 = 1\no1b = 2\n", encoding="utf-8")
     (tmp_path / "other2.py").write_text("o2 = 1\no2b = 2\n", encoding="utf-8")
-    subprocess.run(["git", "add", "other1.py", "other2.py"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "unrelated peer work (no trailer)"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "other1.py", "other2.py"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "unrelated peer work (no trailer)"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     other_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
 
-    subprocess.run(["git", "checkout", "-q", "-b", "session-branch", base_sha], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-b", "session-branch", base_sha], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     _commit_with_session_trailer(tmp_path, "mine.py", own_sid)
     subprocess.run(
         ["git", "merge", "-q", "--no-ff", "-m", f"Merge other\n\nSession-Id: {own_sid}", other_sha],
@@ -5770,7 +5771,7 @@ def test_no_walk_without_a_floor_on_the_review_scale_path(tmp_path):
 
     for gone in ("_session_owned_shas", "_session_owned_shas_from_map", "_measure_session_review_scale_inputs"):
         assert not hasattr(wsc, gone), f"`{gone}` is back: the brief reads one bounded SessionHistory"
-    assert list(inspect.signature(session_history.read_session_history).parameters) == ["root", "sid"]
+    assert list(inspect.signature(session_history.read_session_history).parameters) == ["root", "sid", "numstat"]
 
     sid = "11111111-1111-1111-1111-111111111111"
     _init_git_repo(tmp_path)
@@ -5881,8 +5882,8 @@ def test_commit_count_measured_path_carries_no_scope_clause(monkeypatch, tmp_pat
     for i in range(6):
         name = f"f{i}.py"
         (tmp_path / name).write_text(f"{i}\n", encoding="utf-8")
-        subprocess.run(["git", "add", name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", f"c{i}", "--trailer", f"Session-Id: {own_sid}"],
             cwd=tmp_path,
             check=True,
@@ -5921,8 +5922,8 @@ def test_commit_count_unmeasured_on_call_one_never_argues_for_less_review(
     for i in range(6):
         name = f"f{i}.py"
         (tmp_path / name).write_text(f"{i}\n", encoding="utf-8")
-        subprocess.run(["git", "add", name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", name], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "-m", f"c{i}", "--trailer", f"Session-Id: {own_sid}"],
             cwd=tmp_path,
             check=True,
@@ -6141,9 +6142,8 @@ def test_completion_verdict_present_on_brief_envelope_with_verdict_enum_and_inde
     """AC1: `gates.completion_verdict` is present on every `brief()`
     envelope, carrying a `verdict` in the declared enum and an ALWAYS-
     populated `indeterminate_gates[]` -- verified over a fixture session
-    with no governing plan resolved (open_spine_row_worklist and
-    landed_reconciliation both read `indeterminate` in that shape, per
-    their own gates' "no governing plan resolved" arm), doubling as this
+    with no governing plan resolved and no git repo (the two plan gates and
+    the two residue gates all read `indeterminate` in that shape), doubling as this
     chunk's AC8 end-to-end case: no reading is `clean`, so `verdict` is
     `indeterminate`, never `complete`."""
     _patch_gate(monkeypatch, _gate("single-session", consumed_handoff_paths=()))
@@ -6156,9 +6156,13 @@ def test_completion_verdict_present_on_brief_envelope_with_verdict_enum_and_inde
     assert set(completion_verdict["indeterminate_gates"]) == {
         "open_spine_row_worklist",
         "landed_reconciliation",
+        "owned_uncommitted",
+        "unstamped_run_batons",
     }
     reading_gates = {r["gate"] for r in completion_verdict["readings"]}
     assert reading_gates == {
+        "owned_uncommitted",
+        "unstamped_run_batons",
         "completeness_checklist",
         "open_spine_row_worklist",
         "consumed_handoff_completeness",
@@ -6491,7 +6495,8 @@ def test_unrecognised_supplied_decision_is_ignored(monkeypatch, tmp_path):
 
 def test_session_shape_disposition_from_decisions_direct():
     assert wsc._session_shape_disposition_from_decisions({}) is None
-    assert wsc._session_shape_disposition_from_decisions({"jp-session-shape": {}}) is None
+    with pytest.raises(ValueError, match="jp-session-shape"):
+        wsc._session_shape_disposition_from_decisions({"jp-session-shape": {}})
     assert wsc._session_shape_disposition_from_decisions(
         {"jp-session-shape": {"disposition": "single-session"}}
     ) == wsc.SINGLE_SESSION
@@ -6560,7 +6565,7 @@ def test_superseding_directive_plan_path_records_the_plan_id_mint_matches(tmp_pa
     from coordinator_core.ops.review_mint.supersede import SupersedeRefused, record_superseding_review
 
     def _git(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
             cwd=tmp_path, capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

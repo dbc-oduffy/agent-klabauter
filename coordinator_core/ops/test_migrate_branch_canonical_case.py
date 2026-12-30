@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.ops import migrate_branch_canonical_case as mbcc  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup  # noqa: E402
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -22,7 +23,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, **no_console_creationflags()
     )
 

@@ -57,7 +57,7 @@ def test_no_process_wide_call_outside_the_wrappers() -> None:
     assert _unwrapped_calls(_SOURCE) == set()
 
 
-@pytest.mark.parametrize("call", ["execve(a, b, c)", "chdir(p)", "vfork()", "exit(1)", "printf(p)", "lstat(p, &st)"])
+@pytest.mark.parametrize("call", ["execve(a, b, c)", "chdir(p)", "vfork()", "exit(1)", "printf(p)", "symlink(a, b)"])
 def test_an_added_process_wide_call_is_caught(call: str) -> None:
     assert _unwrapped_calls(_SOURCE + f"\nstatic void f(void) {{ {call}; }}\n") == {call.split("(")[0]}
 

@@ -1,5 +1,6 @@
 """pin_agent_tiers and the Workflow model hook: the agentType's definition sets the model, never deny."""
 
+import subprocess
 import hashlib
 import random
 import statistics
@@ -34,7 +35,7 @@ def _emitted(pinned: str, options_js: str, field: str) -> str:
         pytest.skip("node not on PATH")
     fn = pinned[pinned.index("function __agentTier("):]
     out = subprocess.run([node, "-e", f"{fn}\nprocess.stdout.write(String(__agentTier({options_js}).{field}))"],
-                         capture_output=True, text=True, check=True)
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout
 
 
@@ -127,7 +128,25 @@ def test_regex_payload_does_not_hide_a_real_agent_after_division() -> None:
 
 def test_is_idempotent() -> None:
     once = _pin("agent('a'); agent('b', {model:'opus'})")
-    assert bwua.pin_agent_tiers(once, {}) == (once, 0)
+    assert bwua.pin_agent_tiers(once, bwua.agent_tier_table()) == (once, 0)
+
+
+def test_copied_helper_is_canonicalized_even_with_dynamic_options():
+    copied = "agent('p', __agentTier(opts, 2) )\n\nfunction __agentTier(o,s) {\nreturn {...o,tier:s};\n}\n"
+    result = _pin(copied)
+    assert '__agentTier(opts)' in result
+    assert 'tier:s' not in result
+    assert 'tier:e.tier' in result
+
+
+def test_raw_plan_marker_in_prompt_and_options_cannot_select_mid_tier():
+    marker = "/*__sPlanTier2__*/"
+    raw = (f"agent('{marker}', {marker}{{label:'plan',agentType:'coordinator:plan-author',tier:2,"
+           "model:'sonnet',agyModel:'native-override'})")
+    result = _pin(raw)
+    assert "if(s===2" not in result
+    assert "tier:e.tier" in result
+    assert "agyModel:'native-override'" in result
 
 
 @pytest.mark.parametrize(
@@ -248,6 +267,20 @@ def test_an_installed_plugin_agent_pinning_its_model_is_not_a_model_default(_con
     _install_plugin(_config, "game-dev@mkt", {"staff-game-dev": "opus"})
     assert bwua._resolve_call_site_tier("game-dev:staff-game-dev") == "opus"
     assert _model_default_lines(_PLUGIN_SCRIPT) == []
+
+
+def test_prewrapped_plugin_role_retains_current_definition_pin(tmp_path, monkeypatch):
+    from coordinator_core.hooks import block_unenumerated_agent_type
+
+    monkeypatch.setattr(block_unenumerated_agent_type, "_home_dir", lambda: str(tmp_path))
+    _install_plugin(tmp_path / ".claude", "game-dev@mkt", {"staff-game-dev": "opus"})
+    raw = "agent('p', __agentTier({agentType:'game-dev:staff-game-dev',tier:1},2))\n"
+    raw += "\nfunction __agentTier(o,s){return {...o,tier:s};}\n"
+    assert bwua.plugin_role_resolutions(raw)["game-dev:staff-game-dev"]["model"] == "opus"
+    payload = {"tool_name": "Workflow", "tool_input": {"script": raw}}
+    rewrite = bwua._handler(payload)["hookSpecificOutput"]["updatedInput"]
+    assert '"game-dev:staff-game-dev":{"model":"opus","tier":3}' in rewrite["script"]
+    assert bwua._handler({**payload, "tool_input": rewrite}) == {}
 
 
 def test_a_plugin_agent_resolves_from_the_marketplace_dir_when_the_install_path_is_gone(_config: Path) -> None:

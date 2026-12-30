@@ -108,3 +108,25 @@ def test_both_scripts_parse_under_node(tmp_path: Path) -> None:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("text,hit", [
+    (r"C:\Temp\pytest\25159-ab\repo", False), (r"C:\\Temp\\pytest\\25159-ab\\repo", False), (r"D:\UE\UBT\.cache", False),
+    ("/tmp/pytest/1/repo", False),
+    (r"C:\Py\Scripts\pytest -q", True), (r'run \"pytest\" now', True), ("pytest -q a.py", True),
+])
+def test_a_folder_named_like_a_runner_is_not_a_test_command(text, hit):
+    assert bool(comp._RUNNER.search(text)) is hit
+
+
+def test_a_row_staged_by_another_family_runs_under_a_tier_name_every_backend_takes() -> None:
+    from coordinator_core.codex_runner import workflow
+
+    manifest = {**MANIFEST, "rows": [{**MANIFEST["rows"][0], "model": "gpt-6.2-sol"}]}
+    script = comp.compose_source(
+        manifest, SPINE, OWED, run_id="r1", plan_path="docs/plans/p.md", binding=BIND, exact_tests=[]
+    )
+    assert "gpt-" not in script and '"model": "sonnet"' in script
+    options = {"model": "sonnet", "agentType": "coordinator:executor"}
+    assert workflow._resolve_launch("claude", options)[1] == "sonnet"
+    assert workflow._resolve_launch("codex", options)[1].startswith("gpt-")

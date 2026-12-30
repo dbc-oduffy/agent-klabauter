@@ -93,7 +93,7 @@ _COMMIT_LAND = {
 
 
 def _withdrawn_commit_store(tmp_path, resolver) -> AckStore:
-    dispatch_ack.record_land_intent(tmp_path, _COMMIT_KEY, dict(_COMMIT_LAND))
+    dispatch_ack.record_land_intent(tmp_path, _COMMIT_KEY, {**_COMMIT_LAND, "repo_root": str(tmp_path)})
     store = AckStore(boot_ns=1_000_000, journal_dir=str(tmp_path))
     store.set_land_resolver(resolver)
     store.admit(_COMMIT_KEY, "ceremony.commit_v2")

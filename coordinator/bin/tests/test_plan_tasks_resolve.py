@@ -11,6 +11,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -561,7 +562,7 @@ class TestParseWrittenIdMatchesRealAddTaskMessage(unittest.TestCase):
         repo.mkdir()
 
         def _git(*args: str) -> None:
-            subprocess.run(["git"] + list(args), cwd=str(repo), capture_output=True, check=True)
+            git_setup.run(["git"] + list(args), cwd=str(repo), capture_output=True, check=True)
 
         _git("init", "-b", "main")
         _git("config", "user.email", "plan-tasks-resolve-test@agent-klabauter.test")

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import (
     ChunkCommit,
     CommitRequest,
@@ -52,7 +53,7 @@ def _dirty_in_a_git_tree(root: Path, rel: str) -> None:
     import subprocess
 
     def git(*args: str) -> None:
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
+        git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
                        capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     _write(root, rel, "x = 1\n")

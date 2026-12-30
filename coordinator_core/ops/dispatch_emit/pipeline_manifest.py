@@ -765,13 +765,22 @@ def _check_inputs(manifest: Manifest, inputs: PipelineInputs, reasons: list[str]
     if manifest.subjects_mode and len({subject_slug(k) for k in keys}) != len(keys):
         reasons.append("subjects have duplicate (or slug-colliding) keys; their scratch dirs would collide")
     scratch = inputs.scratch_dir
-    if _under_local_research_root(scratch):
+    if _under_local_research_root(scratch) or _under_run_root(scratch, inputs.run_root):
         return
     if (
         not scratch or "\\" in scratch or scratch.startswith("/") or _DRIVE_RE.match(scratch)
         or ".." in scratch.split("/")
     ):
         reasons.append(f"scratch_dir {scratch!r} must be a repo-relative POSIX path without '..'")
+
+
+def _under_run_root(scratch: str, run_root: str | None) -> bool:
+    """An absolute POSIX scratch dir strictly under the run repo's root, with no `..`."""
+    if not scratch or not run_root or "\\" in scratch or ".." in scratch.split("/"):
+        return False
+    if not (scratch.startswith("/") or _DRIVE_RE.match(scratch)):
+        return False
+    return scratch.startswith(run_root.rstrip("/") + "/")
 
 
 def _under_local_research_root(scratch: str) -> bool:

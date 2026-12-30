@@ -99,21 +99,28 @@ def _incident_shape(root) -> None:
     write_run_scripts(root, _REFIRE_RUN)
 
 
+_VERIFIED = {
+    **_MET, "late_rows": [],
+    "items": [{**_MET["items"][0], "id": r, "evidence": f"landed at {_SHA[:10]}"} for r in ("R1", "R2")],
+}
+
+
 def _compose_and_run(root) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    gate_reply = agent_gate_reply(root, _handler({"sizing_path": REL, "run_id": _REFIRE_RUN}, repo_root=root))
+    composed_gate = _handler({"sizing_path": REL, "run_id": _REFIRE_RUN}, repo_root=root)
+    gate_reply = agent_gate_reply(root, composed_gate)
     ask_sizing = _gate_sizing_at_emit(root, REL, [])
     script = compose_ask_script(
         staged_out={}, repo_root="REPO", prompt=None, sizing_rel=REL, run_id=_REFIRE_RUN, session_id=None,
         script_path=f"scratch/warp/{_REFIRE_RUN}.workflow.mjs", plan_blitz_args=ask_sizing.get("plan_blitz_args"),
         writes=ask_sizing.get("writes", ()), baton=ask_sizing.get("baton"),
         accept_pending=bool(ask_sizing.get("accept_pending")), in_run_commit=True, ask_source=ASK_SOURCE_PM,
-        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", **REVIEW_KW,
+        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", gate_reply=composed_gate, **REVIEW_KW,
     )
     cfg = {
-        "token": _TOKEN, "verify": _MET, "commit": _LANDED, **readers_cfg(root),
+        "token": _TOKEN, "verify": _VERIFIED, "commit": _LANDED, **readers_cfg(root),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply},
     }
     proc = subprocess.run(

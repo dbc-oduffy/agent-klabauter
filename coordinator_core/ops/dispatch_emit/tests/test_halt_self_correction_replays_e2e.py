@@ -77,7 +77,7 @@ _DISK = {
     "run_dir": "d", "plan_id": "p", "rows": _ROWS, "review_declared_paths": [_A, _A_TEST, _B],
     "test_targets": [], "marker_path": "m", "head_sha": "c" * 40,
 }
-_MET = {"id": "R1", "status": "met", "wired": True}
+_MET = {"id": "R1", "status": "met", "wired": True, "evidence": "re-ran the row check: green"}
 _DONE = {"status": "DONE", "paths": [_A], "reason": "fixed", "needs_paths": []}
 
 _NODE_PROGRAM = (
@@ -109,6 +109,10 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 
 def _script(monkeypatch, disk: dict) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(
+        ask_compose, "compose_time_gate_reply",
+        lambda *_a, **_k: {**_GATE, "run_id": "run-1", "sizing_path": _SIZING, "stage_reply": stage_reply(disk)},
+    )
     ready = {"planPath": _PLAN, "readyOpReply": stage_reply(disk)}
     blitz = f"  async function planBlitz(args) {{\n    return {{ ready: [{json.dumps(ready)}] }};\n  }}"
     return compose_ask_script(
@@ -125,7 +129,7 @@ def _fresh_run(monkeypatch, replies: dict, disk: dict | None = None) -> dict:
     cfg = {
         "token": _TOKEN, "commit": _LANDED, **readers_cfg(),
         "replies": {
-            "gate": _GATE, "gate-stage": _GATE, "verify": {"items": [_MET]},
+            "gate": _GATE, "gate-stage": _GATE, "verify": {"items": [_MET], "late_rows": []},
             **{f"work:{r['id']}": f"DONE: {r['id']}" for r in disk["rows"]}, **replies,
         },
     }
@@ -270,7 +274,7 @@ _FIX_B = {"status": "DONE", "paths": [_B], "reason": "fixed"}
 
 
 def _row_met(rid: str) -> dict:
-    return {"id": rid, "status": "met", "wired": True}
+    return {"id": rid, "status": "met", "wired": True, "evidence": "re-ran the row check: green"}
 
 
 def _ledger_run(monkeypatch, replies: dict) -> dict:
@@ -335,7 +339,7 @@ def test_b4dcfa_a_repeated_remaining_stops_after_one_attempt_and_the_run_does_no
     assert loop._record(out)["chunks"]["C2"]["status"] == "fixed"
     assert out["result"]["halted_by"] is None
     assert "C1" in out["result"]["incomplete"] and "C2" not in out["result"]["incomplete"]
-    assert f'"{lr.RECOVERY_WITHHELD_PARAM}":["C1"]' in loop._commit_prompt(out)
+    assert loop._params(loop._commit_prompt(out))[lr.RECOVERY_WITHHELD_PARAM] == ["C1"]
 
 
 def test_b4dcfa_a_repeated_remaining_lands_the_other_chunks_and_reports_the_row_open_with_its_reason(monkeypatch, repo):  # noqa: F811
@@ -388,11 +392,11 @@ def _c04_tree(repo) -> None:
     led._request(repo, {"C1": [_SLOT, _SLOT_TEST]})
 
 
-def test_c04f17_foreign_reds_run_no_fix_leg_no_halt_and_are_recorded_on_the_reverify_record(monkeypatch):
+def test_c04f17_foreign_reds_get_one_bounded_fix_leg_no_halt_and_are_recorded_on_the_reverify_record(monkeypatch):
     out = _c04_run(monkeypatch)
 
     labels = _labels(out)
-    assert HALT_FIX_LABEL not in labels and HALT_REVERIFY_LABEL not in labels, labels
+    assert labels.count(HALT_FIX_LABEL) == 1 and labels.count(HALT_REVERIFY_LABEL) == 2, labels  # retest, one fix, stop on no progress
     assert "halt-commit" not in labels and labels.index("verify") < labels.index("commit")
     assert out["result"]["halted_by"] is None
     reverify = out["result"]["review"]["reverify"]

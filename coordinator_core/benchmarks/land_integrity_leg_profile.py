@@ -20,7 +20,7 @@ foreign paths in the run session's touch record, the set `halted_record_eviction
 leaves the integrity leg flat and is the control. `--mirror-dirty ROOT` reads ROOT's dirty path list (read-only
 `git status`, tracked paths only) and adds one row reproducing its count and `.py` share. Exit 2 when the largest row's
 `integrity_ms` is at or over `BAR_MS`, or its `spawns` or `bytes_read` exceed the smallest row's. The fixture
-lives under `<repo>/scratch/` and is removed on exit; the settings home is pinned inside it. Launch it with the
+lives in the throwaway folder and is removed on exit; the settings home is pinned inside it. Launch it with the
 repo's BLAS thread-cap environment.
 """
 
@@ -182,7 +182,7 @@ def _touch_record(root: Path, run_id: str, rels: Sequence[str]) -> None:
     session_core.init(SESSION, cwd=str(root))
     sink = touch_record.sink_path(session_dir_for(root / ".git", SESSION))
     for rel in rels:
-        session_scope.touch(SESSION, rel, cwd=str(root))
+        session_scope.touch(SESSION, rel, cwd=str(root), kind="w")
         touch_record.append_event(
             sink, session_id=SESSION, agent_id=None, verb="T", path=rel,
             content_hash=touch_record.compute_content_hash(root / rel), kind="w",
@@ -372,17 +372,21 @@ def main(argv: list) -> int:
     os.environ["COORDINATOR_SESSION_ID"] = SESSION
     os.environ.pop("CLAUDE_SESSION_ID", None)
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-    scratch = _REPO / "scratch"
-    scratch.mkdir(exist_ok=True)
-    rows = [profile_dirty_paths(n, scratch, attribute=args.attribute, touched_share=args.touched_share)
-            for n in (args.dirty_paths or DEFAULT_DIRTY_PATHS)]
-    if args.mirror_dirty is not None:
-        count, share = mirror_shape(args.mirror_dirty.resolve())
-        mirrored = profile_dirty_paths(count, scratch, attribute=args.attribute, py_share=share,
-                                       touched_share=args.touched_share)
-        mirrored.attribution["mirror_of"] = str(args.mirror_dirty.resolve())
-        mirrored.attribution["py_share"] = round(share, 3)
-        rows.append(mirrored)
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    scratch = mkdtemp_for_clone(_REPO, prefix="lilp-run-")
+    try:
+        rows = [profile_dirty_paths(n, scratch, attribute=args.attribute, touched_share=args.touched_share)
+                for n in (args.dirty_paths or DEFAULT_DIRTY_PATHS)]
+        if args.mirror_dirty is not None:
+            count, share = mirror_shape(args.mirror_dirty.resolve())
+            mirrored = profile_dirty_paths(count, scratch, attribute=args.attribute, py_share=share,
+                                           touched_share=args.touched_share)
+            mirrored.attribution["mirror_of"] = str(args.mirror_dirty.resolve())
+            mirrored.attribution["py_share"] = round(share, 3)
+            rows.append(mirrored)
+    finally:
+        rmtree_or_raise(scratch, label="land-integrity-leg-profile")
     print(json.dumps([asdict(r) for r in rows], indent=1))
     failure = verdict(rows)
     if failure:

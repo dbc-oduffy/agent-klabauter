@@ -70,7 +70,7 @@ def test_data_root_colocated_hit(tmp_path, monkeypatch) -> None:
 def test_data_root_doe_resident_fallback(tmp_path, monkeypatch) -> None:
     colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "DoE-claude"
+    content_root_dir = tmp_path / "coordinator-content-repo"
     (content_root_dir / "coordinator" / "snippets").mkdir(parents=True)
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -106,7 +106,7 @@ def test_data_root_fail_loud_when_neither_rung_resolves(tmp_path, monkeypatch) -
 def test_data_root_fail_loud_doe_candidate_missing(tmp_path, monkeypatch) -> None:
     colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "DoE-claude"
+    content_root_dir = tmp_path / "coordinator-content-repo"
     content_root_dir.mkdir()
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -195,7 +195,7 @@ def test_f6_flat_layout_rung_claude_home_matches_registry_twin(tmp_path, monkeyp
     `_mp_flat_layout_probe_rung()`. Convention A (P174-C2): the fixture lives
     under `<CLAUDE_HOME>/.claude`, not under `CLAUDE_HOME` directly."""
     claude_home_env = tmp_path / "f6-flat-claude-home-set-directly"
-    flat_root = claude_home_env / ".claude" / "plugins" / "coordinator-claude"
+    flat_root = claude_home_env / ".claude" / "plugins" / "agent-coordinator"
     (flat_root / ".claude-plugin").mkdir(parents=True)
     (flat_root / ".claude-plugin" / "plugin.json").write_text("{}")
 

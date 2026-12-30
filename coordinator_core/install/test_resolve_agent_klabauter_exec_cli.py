@@ -143,6 +143,9 @@ def _invoke_posix_subprocess(
             target_path = coord_bin / _FIXTURE_TARGET_NAME
             target_path.write_text(target_body, encoding="utf-8")
             target_path.chmod(target_mode)
+        stamp = agent_klabauter_root / "coordinator_core" / "_engine_stamp"
+        stamp.parent.mkdir()
+        stamp.write_text("fixture-stamp\n", encoding="utf-8")
         (ml_dir / "registry.local.toml").write_text(
             f"[repos]\nagent_klabauter = '{agent_klabauter_root}'\n", encoding="utf-8"
         )
@@ -497,6 +500,9 @@ def test_forwarder_target_can_import_bin_lib_modules_from_a_bare_env(tmp_path):
     (settings_home / "machine-local" / "registry.local.toml").write_text(
         f"[repos]\nagent_klabauter = '{agent_klabauter_root}'\n", encoding="utf-8"
     )
+    stamp = agent_klabauter_root / "coordinator_core" / "_engine_stamp"
+    stamp.parent.mkdir()
+    stamp.write_text("fixture-stamp\n", encoding="utf-8")
 
     env = {k: v for k, v in os.environ.items() if k not in (
         "PYTHONPATH", "COORDINATOR_ENGINE_ROOT", "MACHINE_LOCAL_REGISTRY_DIR")}

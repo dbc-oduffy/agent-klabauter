@@ -5,10 +5,12 @@ import time
 import pytest
 
 from coordinator_core import _settings_home
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import engine_record_home as erh
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from coordinator_core.ops.dispatch_emit import live_run_index as idx
 from coordinator_core.ops.dispatch_emit import live_run_writes
+from coordinator_core.ops.dispatch_emit.tests.split_overlap_fixture import restamp_claim
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +117,7 @@ def test_stalled_index_write_degrades_instead_of_hanging(tmp_path, monkeypatch):
     assert idx.add(root, "r0", 1.0) is True
     gate = threading.Event()
     real = hrr.atomic_write_bytes
-    monkeypatch.setattr(hrr, "atomic_write_bytes", lambda p, d: (gate.wait(5), real(p, d))[1])
+    monkeypatch.setattr(hrr, "atomic_write_bytes", lambda p, d, **kw: (gate.wait(5), real(p, d, **kw))[1])
     monkeypatch.setattr(idx, "WRITE_DEADLINE_MS", 50.0)
     t0 = time.perf_counter()
     assert idx.add(root, "r1", 1.0) is False
@@ -234,6 +236,60 @@ def test_claim_ignores_an_abandoned_peer_and_refuses_a_live_one(tmp_path, monkey
     assert idx.claim(root, "mine", ["a.py"]) == {}
 
 
+def _landing_run(root, run_id, *, last_activity_at):
+    """A staged run whose claimed token is past its deadline and held by a live pid."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    token = run_token.mint(root, run_id, "scratch/w.mjs", session_id="s1")
+    record = warp_live._ask_record_dir(root, run_id)
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "session_id": "s1", "last_activity_at": last_activity_at}), encoding="utf-8"
+    )
+    assert run_token.redeem(root, run_id, token, "scratch/w.mjs", budget_secs=600.0)
+    restamp_claim(root, run_id)
+
+
+def test_a_landing_run_keeps_its_claim_until_it_goes_stale(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+
+    root = _root(tmp_path)
+    _landing_run(root, "recent", last_activity_at=_iso(time.time() - 60))
+    _landing_run(root, "old", last_activity_at=_iso(time.time() - idx.STALE_RUN_SECONDS - 3600))
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    assert not idx.run_holds_no_claim(root, "recent")
+    assert idx.run_holds_no_claim(root, "old")
+    assert idx.claim(root, "recent", ["a.py"]) == {}
+    assert idx.claim(root, "mine", ["a.py"]) == {"recent": ["a.py"]}
+
+
+def test_a_claim_whose_record_cannot_be_read_still_holds(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    root = _root(tmp_path)
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    _landing_run(root, "r1", last_activity_at=_iso(time.time() - 60))
+    claimed = run_token._record_path(root, "r1", claimed=True)
+    read = run_token._read
+    monkeypatch.setattr(run_token, "_read", lambda p: run_token._unread_record(p) if p == claimed else read(p))
+    assert run_token.is_unreadable(run_token._read_rec(root, "r1", claimed=True))
+    assert not idx.run_holds_no_claim(root, "r1")
+
+
+def test_a_claim_with_a_dead_holder_holds_no_claim(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    root = _root(tmp_path)
+    _landing_run(root, "r1", last_activity_at=_iso(time.time() - 60))
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: False)
+    assert not idx.run_holds_no_claim(root, "r1")
+    monkeypatch.setattr(run_token, "_holder_alive", lambda pid: False)
+    assert idx.run_holds_no_claim(root, "r1")
+
+
 def test_release_returns_the_marker_count(tmp_path):
     root = _root(tmp_path)
     assert idx.claim(root, "r1", ["a.py", "b.py"]) == {}
@@ -258,7 +314,7 @@ def test_large_claim_skips_markers_yet_still_refuses_and_is_refused(tmp_path, mo
 def _git(root, *args):
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
     ).stdout.strip()

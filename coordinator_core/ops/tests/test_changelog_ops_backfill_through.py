@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 
 import pytest
 
@@ -18,7 +19,15 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     wc = tmp_path / "repo" / "state" / "week-changelog"
     wc.mkdir(parents=True)
     (wc / "HEADER.md").write_text("**Week starting:** 2026-03-02\n", encoding="utf-8")
-    monkeypatch.setattr(changelog_ops, "_git_log_for_date", lambda wt, d, n: f"abc commit {d}")
+    def commits(worktree, first, last):
+        day = datetime.date.fromisoformat(max(first, "2026-03-02"))
+        out = {}
+        while day.isoformat() <= last:
+            out[day.isoformat()] = [changelog_ops.Commit("abc", "abc", f"commit {day}")]
+            day += datetime.timedelta(days=1)
+        return out
+
+    monkeypatch.setattr(changelog_ops, "_collect_week_commits", commits)
     monkeypatch.setattr(changelog_ops, "declare_write", lambda p: None)
     return git_dir, wc
 
@@ -107,12 +116,12 @@ def test_archived_day_is_not_regenerated(repo) -> None:
     assert "2026-03-03" in result["skipped"]
 
 
-def test_unset_anchor_starts_at_earliest_live_dated_file(repo) -> None:
+def test_unset_anchor_with_dated_files_takes_the_90_day_window(repo) -> None:
     git_dir, wc = repo
     (wc / "HEADER.md").write_text("no anchor\n", encoding="utf-8")
     (wc / "2026-03-03.md").write_text("x", encoding="utf-8")
     result = changelog_ops.backfill_gaps(repo_root=git_dir, host="h", today_override="2026-03-05")
-    assert _dates(result) == ["03-04", "03-05"]
+    assert _dates(result) == ["03-02", "03-04", "03-05"]
 
 
 def test_unset_anchor_without_dated_files_is_a_noop(repo) -> None:

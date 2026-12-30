@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -51,7 +52,7 @@ publish = _load_publish_module()
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 
@@ -128,6 +129,7 @@ class World:
     def _wire(self, monkeypatch) -> None:
         tmp = self.tmp
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp))
+        publish._bootstrap_engine()
         monkeypatch.setattr(publish, "_REPO_ROOT", self.engine_repo)
         row = f"row-a|mirror|{self.default_root}|{self.dest}|||{self.routed}=bin"
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (tmp, "test-rung"))
@@ -137,7 +139,6 @@ class World:
             def resolve_target(self, store, name):
                 raise KeyError(name)
 
-        publish._bootstrap_engine()
         from percolate import publish_sync as real_publish_sync
 
         monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())

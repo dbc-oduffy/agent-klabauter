@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.research_close import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.session import claim_index, touch_record
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )
@@ -427,19 +428,24 @@ def _hold(sessions: Path, sid: str, path: str) -> None:
     )
 
 
-def test_an_own_untracked_research_file_written_during_the_run_refuses_the_close_with_no_write(
+def test_an_own_untracked_research_file_outside_the_run_dir_is_reported_and_left_uncommitted(
     repo, scratch, claims
 ):
     stray = repo / "docs" / "research" / "2026-10-09-elsewhere.md"
     stray.parent.mkdir(parents=True)
-    stray.write_text("duplicate\n", encoding="utf-8")
+    stray.write_bytes(b"duplicate\n")
     _hold(claims, "me", "docs/research/2026-10-09-elsewhere.md")
-    head = _git(repo, "rev-parse", "HEAD")
+    peer = repo / "docs" / "research" / "peer-live.md"
+    peer.write_bytes(b"peer\n")
+    _hold(claims, "peer", "docs/research/peer-live.md")
     out = _close(repo, scratch, "corpus", outputs=["final.md"], session_id="me")
-    assert out["exit_code"] == 1 and out["committed"] is False and out["deliverable"] is False, out
+    assert out["exit_code"] == 0 and out["committed"] is True and out["deliverable"] is True, out
     assert out["strays"] == ["docs/research/2026-10-09-elsewhere.md"]
-    assert _git(repo, "rev-parse", "HEAD") == head
-    assert sorted(p.name for p in (repo / "docs" / "research").iterdir()) == ["2026-10-09-elsewhere.md"]
+    assert out["peer_files"] == ["docs/research/peer-live.md"]
+    committed = _git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert sorted(committed) == sorted([*out["paths"], _TRAIL])
+    assert stray.read_bytes() == b"duplicate\n"
+    assert "?? docs/research/2026-10-09-elsewhere.md" in _git(repo, "status", "--porcelain", "--untracked-files=all")
 
 
 def test_a_peer_untracked_research_file_is_noted_once_not_refused_and_left_intact(
@@ -489,7 +495,7 @@ def test_a_file_inside_the_run_dir_is_not_a_stray(repo, scratch):
     assert out["exit_code"] == 0 and "strays" not in out, out
 
 
-def test_strays_then_the_printed_remedy_then_reclose_records_every_output(repo, scratch, claims):
+def test_moving_reported_strays_into_scratch_then_reclosing_records_every_output(repo, scratch, claims):
     research = repo / "docs" / "research"
     research.mkdir(parents=True)
     names = ["head-nlm.md", "head-nlm-advisory.md"]
@@ -497,8 +503,7 @@ def test_strays_then_the_printed_remedy_then_reclose_records_every_output(repo, 
         (research / n).write_text(f"{n} body\n", encoding="utf-8")
         _hold(claims, "me", f"docs/research/{n}")
     first = _close(repo, scratch, "corpus", outputs=["final.md"], session_id="me")
-    assert first["exit_code"] == 1 and sorted(first["strays"]) == sorted(f"docs/research/{n}" for n in names)
-    assert "move each into the run's scratch dir and re-close" in first["error"]
+    assert first["exit_code"] == 0 and sorted(first["strays"]) == sorted(f"docs/research/{n}" for n in names)
 
     for n in names:
         shutil.move(str(research / n), str(scratch / n))

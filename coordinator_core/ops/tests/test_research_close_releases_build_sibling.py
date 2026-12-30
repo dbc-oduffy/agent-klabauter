@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
 from coordinator_core.ops.research_close import _handler
 
@@ -31,7 +32,7 @@ _BUILD_SIZING = "state/sizings/build-slice.yaml"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )
@@ -761,6 +762,73 @@ def test_default_close_still_refuses_citation_absent_from_root_and_outputs(repo,
     refused = _close_default(repo, scratch)
     assert refused["exit_code"] == 1 and not refused["committed"], refused
     assert refused["evidence_reason"] == "missing_citation", refused
+
+
+@pytest.mark.parametrize("cited", [
+    "outputs/fit-inputs.md, outputs/more.md",
+    "fit-inputs.md,more.md",
+])
+def test_default_close_accepts_several_paths_on_one_evidence_line(repo, tmp_path, cited):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, cited)
+    (scratch / "outputs" / "more.md").write_text("More\n", encoding="utf-8")
+    closed = _close_default(repo, scratch)
+    assert closed["exit_code"] == 0 and closed["committed"] and closed["released_runs"] == [_BUILD], closed
+
+
+def test_recovery_accepts_several_paths_on_one_evidence_line(repo):
+    _reserved_split(repo)
+    sha, trail = _committed_trail(repo, producer=_ASK, answer=(
+        "## How does admission select the route?\n\nThe sibling record decides.\n\n"
+        "Evidence: outputs/notes.md, notes.md\n"
+    ))
+    replay = _recover(repo, sha, trail)
+    assert replay["exit_code"] == 0 and replay["released_runs"] == [_BUILD], replay
+
+
+@pytest.mark.parametrize("cited", [
+    "outputs/fit-inputs.md, outputs/absent.md",
+    "outputs/fit-inputs.md,",
+])
+def test_one_bad_path_on_an_evidence_line_refuses_naming_section_and_line(repo, tmp_path, cited):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, cited)
+    head = _git(repo, "rev-parse", "HEAD")
+    refused = _close_default(repo, scratch)
+    assert refused["exit_code"] == 1 and not refused["committed"], refused
+    assert refused["evidence_reason"] == "missing_citation", refused
+    assert "`## How does admission select the route?`" in refused["error"], refused
+    assert f"`Evidence: {cited}`" in refused["error"], refused
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+
+def test_a_section_with_no_evidence_line_is_refused_naming_the_section(repo, tmp_path):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, "outputs/fit-inputs.md")
+    (scratch / "synthesis.md").write_text(
+        "## How does admission select the route?\n\nThe route is local.\n", encoding="utf-8",
+    )
+    refused = _close_default(repo, scratch)
+    assert refused["evidence_reason"] == "missing_citation", refused
+    assert "`## How does admission select the route?` has no `Evidence:` line" in refused["error"], refused
+
+
+def test_recovery_citation_refusal_names_section_and_line(repo):
+    _reserved_split(repo)
+    sha, trail = _committed_trail(repo, producer=_ASK, answer=(
+        "## How does admission select the route?\n\nThe sibling record decides.\n\n"
+        "Evidence: outputs/unlisted.md\n"
+    ))
+    replay = _recover(repo, sha, trail)
+    assert replay["evidence_reason"] == "missing_citation", replay
+    assert "`## How does admission select the route?`" in replay["error"], replay
+    assert "`Evidence: outputs/unlisted.md`" in replay["error"], replay
+
+
+def test_a_cited_name_containing_the_separator_still_resolves():
+    from coordinator_core.ops.research_close import _verify_answer
+
+    _verify_answer("## Result\n\nThe answer.\n\nEvidence: outputs/a, b.md\n", ("Result",), {"outputs/a, b.md"})
 
 
 def test_explicit_outputs_path_escaping_scratch_is_still_refused(repo, tmp_path):

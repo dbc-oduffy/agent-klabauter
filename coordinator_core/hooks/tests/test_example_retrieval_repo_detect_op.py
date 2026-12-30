@@ -8,6 +8,7 @@ import time
 import pytest
 
 from coordinator_core.hooks import example_retrieval_repo_detect as hook
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import rag_freshness
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -55,7 +56,7 @@ def test_current_verdict_without_a_recorded_commit_claims_nothing(tmp_path):
 
 
 def _run_git(root, *args):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         capture_output=True,
         text=True,
@@ -209,7 +210,8 @@ def test_banner_freshness_and_nudge_compose_in_order(tmp_path, monkeypatch):
     lines = hook.compose_session_context(str(repo)).split("\n")
     assert lines[0] == "project-rag: fresh (HEAD aligned)"
     assert lines[1].startswith("Use the project index before Grep/Glob for symbols")
-    assert "mcp__project-rag__project_symbol_brief" in lines[1]
+    select = 'ToolSearch("select:mcp__this-repo__symbol,mcp__project-rag__project_symbol_brief")'
+    assert select in lines[1] and select in hook._STALE_INSTRUCTION
     assert len(lines) == 2
 
 

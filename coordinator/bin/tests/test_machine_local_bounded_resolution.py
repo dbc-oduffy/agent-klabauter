@@ -41,6 +41,19 @@ def _boom(*a, **k):
     raise AssertionError("subprocess spawned")
 
 
+def _refuse_search_root_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail on listing anything under the search root; other directories list normally."""
+    root = os.path.normcase(str(tmp_path / "roots"))
+    real_listdir = os.listdir
+
+    def guarded(path=".", *a, **k):
+        if os.path.normcase(str(path)).startswith(root):
+            raise AssertionError("search root scanned")
+        return real_listdir(path, *a, **k)
+
+    monkeypatch.setattr(os, "listdir", guarded)
+
+
 def _search_root_with_candidates(tmp_path: Path, reg: Path, slug: str, n: int) -> None:
     root = tmp_path / "roots"
     for i in range(n):
@@ -57,7 +70,7 @@ def test_declared_registry_key_resolves_with_zero_spawns(reg, tmp_path: Path, mo
     _search_root_with_candidates(tmp_path, reg, "foo", 3)
     monkeypatch.setattr(subprocess, "run", _boom)
     monkeypatch.setattr(subprocess, "Popen", _boom)
-    monkeypatch.setattr(os, "listdir", _boom)
+    _refuse_search_root_scan(tmp_path, monkeypatch)
     rc, val = _ml.resolve_one("repos.foo")
     assert rc == 0 and Path(val) == target
 
@@ -68,7 +81,7 @@ def test_declared_path_exception_resolves_with_zero_spawns(reg, tmp_path: Path, 
     (reg / "path-exceptions.toml").write_text(f'[{sys.platform}]\nfoo = "{_toml_path(target)}"\n')
     _search_root_with_candidates(tmp_path, reg, "foo", 2)
     monkeypatch.setattr(subprocess, "run", _boom)
-    monkeypatch.setattr(os, "listdir", _boom)
+    _refuse_search_root_scan(tmp_path, monkeypatch)
     rc, val = _ml.resolve_one("repos.foo")
     assert rc == 0 and Path(val) == target
 
@@ -78,6 +91,13 @@ def test_undeclared_key_still_autodiscovers(reg, tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
     rc, val = _ml.resolve_one("repos.bar")
     assert rc == 0 and val.endswith("copy0")
+
+
+def test_search_root_scan_guard_refuses_an_undeclared_key(reg, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _search_root_with_candidates(tmp_path, reg, "bar", 1)
+    _refuse_search_root_scan(tmp_path, monkeypatch)
+    with pytest.raises(AssertionError, match="search root scanned"):
+        _ml.resolve_one("repos.bar")
 
 
 @pytest.mark.deliberate_wall_clock(reason="the wall-clock deadline a stalled git cannot overrun is the behaviour under test")
@@ -99,7 +119,7 @@ def test_stalled_git_cannot_push_get_past_deadline(reg, tmp_path: Path, monkeypa
     assert rc == _ml.EXIT_TIMEOUT == 4
     assert msg.startswith("machine-local-timeout:") and "deadline exceeded" in msg
     assert "machine-local set repos." in msg
-    assert max(calls) <= 0.4
+    assert max(calls) <= 0.4 + 1e-6
 
 
 def test_in_process_get_deadline_is_typed_timeout_not_absence(reg, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

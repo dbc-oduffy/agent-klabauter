@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
@@ -29,7 +30,7 @@ HALT_SOURCES = ("halted_record_commit.py", "commit_stage_halt.py", "halt_landing
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -76,15 +77,16 @@ def test_a_refused_first_attempt_names_the_alternative_and_stages_nothing(repo):
 def test_the_halt_commit_lands_only_named_paths_and_leaves_peer_dirt(repo):
     out = _call(repo)
 
-    assert out.get("error") is None, out
-    assert out["committed"] is True, out
-    assert halted_record_commit.HALT_REFUSAL_ALTERNATIVE not in json.dumps(out)
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert out["missing_code_writes"] == ["pkg/c1.py"], out
+    assert halted_record_commit.HALT_REFUSAL_ALTERNATIVE in out["error"], out
+    assert not BLANKET.search(json.dumps(out)), out
     landed = set(_git(repo, "show", "--name-only", "--format=", "HEAD").split())
     assert any(p.startswith(f"{RECORD_DIR_ROOT}/{RUN}/") for p in landed), landed
     assert all(RUN in p for p in landed), landed
     assert "peer_dirt.py" not in landed and "pkg/c1.py" not in landed
     assert "peer_dirt.py" in _git(repo, "status", "--porcelain")
-    assert not BLANKET.search(_git(repo, "log", "-1", "--format=%B"))
+    assert not BLANKET.search(_git(repo, "log", "-1", "--format=%B", out["halt_commit"]["sha"]))
 
 
 def test_a_landed_reply_passes_through_unchanged():

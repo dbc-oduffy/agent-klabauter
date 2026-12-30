@@ -3,14 +3,12 @@
 Covers the DENY set (`rm`/`unlink`, `mv` source, `git rm`/`git mv` source,
 `find -delete`/`find -exec rm`, targeted `python -c`), the mirror-image ALLOW
 set (mentions/reads/`mv`-as-destination, which is the sentinel-CREATION
-guard's territory, not this one's), the ADVISORY set for unexaminable
-indirection, the override env var, and dispatch-level (end-to-end via
+guard's territory), indirection, the override env var, and dispatch-level
 `dispatch.evaluate_payload_json`) ordering ahead of `offer-git-c`.
 
 Pure Python -- no shell spawns, no filesystem writes.
 
 Spec backlink: coordinator_core/bash_guards/block_dev_repo_sentinel_removal.py
-Precedent test shape: coordinator_core/bash_guards/tests/test_block_worktree_sentinel_creation.py
 """
 
 from __future__ import annotations
@@ -64,14 +62,6 @@ def _deny_reason(out):
     hso = out["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny"
     return hso["permissionDecisionReason"]
-
-
-def _advisory_text(out):
-    assert out is not None, "expected an advisory envelope, got allow"
-    hso = out["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert "additionalContext" in hso
-    return hso["additionalContext"]
 
 
 class TestNonBashOrEmpty:
@@ -160,32 +150,16 @@ class TestPassSet:
         assert _enveloped(guard.check)(_payload("mv something %s" % SENTINEL)) is None
 
 
-class TestAdvisoryOnUnexaminableIndirection:
-    """Unexaminable indirection advises via `check_advisory()`; `check()`
-    (deny-only) returns None for it."""
-
-    def test_xargs_advisory_not_deny(self):
-        out = _enveloped(guard.check_advisory)(_payload("echo %s | xargs rm" % SENTINEL))
-        _advisory_text(out)
-
+class TestIndirection:
     def test_xargs_check_leg_allows_with_no_content(self):
         assert _enveloped(guard.check)(_payload("echo %s | xargs rm" % SENTINEL)) is None
 
     def test_bare_file_interpreter_unrelated_allows(self):
-        out = _enveloped(guard.check_advisory)(_payload("bash /tmp/some-script.sh"))
+        out = _enveloped(guard.check)(_payload("bash /tmp/some-script.sh"))
         assert out is None
-
-    def test_stdin_piped_interpreter_advisory(self):
-        out = _enveloped(guard.check_advisory)(_payload("echo %s | bash" % SENTINEL))
-        _advisory_text(out)
 
     def test_stdin_check_leg_allows_with_no_content(self):
         assert _enveloped(guard.check)(_payload("echo %s | bash" % SENTINEL)) is None
-
-    def test_advisory_does_not_name_sentinel(self):
-        out = _enveloped(guard.check_advisory)(_payload("echo %s | xargs rm" % SENTINEL))
-        text = _advisory_text(out)
-        assert SENTINEL not in text
 
 
 class TestOverrideEnvVar:
@@ -193,13 +167,9 @@ class TestOverrideEnvVar:
         monkeypatch.setenv("COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL", "1")
         assert _enveloped(guard.check)(_payload("rm %s" % SENTINEL)) is None
 
-    def test_override_allows_indirection_advisory(self, monkeypatch):
+    def test_override_allows_indirection(self, monkeypatch):
         monkeypatch.setenv("COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL", "1")
         assert _enveloped(guard.check)(_payload("echo %s | xargs rm" % SENTINEL)) is None
-
-    def test_override_allows_advisory_leg(self, monkeypatch):
-        monkeypatch.setenv("COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL", "1")
-        assert _enveloped(guard.check_advisory)(_payload("echo %s | xargs rm" % SENTINEL)) is None
 
 
 class TestDenyMessageDiscipline:
@@ -275,14 +245,7 @@ class TestReachableThroughTheDispatchChain:
         assert self._decision("cd /repo && rm %s" % SENTINEL) == "advisory"
 
 
-class TestAdvisoryLegAtItsNewChainPosition:
-    """The guard registers two legs: `block-dev-repo-sentinel-removal`
-    (CONFINEMENT_DENY) and `block-dev-repo-sentinel-removal-advisory`
-    (ADVISORY_REWRITE, after every CONFINEMENT_DENY entry, ahead of
-    `offer-git-c`). Covers the gap named in `state/audits/2026-08-05-
-    confinement-deny-band-return-shapes.md`: the three trigger shapes
-    proven live-reachable there, plus the non-shadowing property the audit
-    calls out as undefended."""
+class TestDirectRemovalDispatch:
 
     _TRIGGER_SHAPES = [
         "bash s.sh  # %s" % SENTINEL,
@@ -290,7 +253,7 @@ class TestAdvisoryLegAtItsNewChainPosition:
         "find . -name '%s' | xargs rm" % SENTINEL,
     ]
 
-    def test_both_legs_sit_ahead_of_offer_git_c_in_their_bands(self):
+    def test_direct_check_precedes_offer_git_c(self):
         chain = dispatch._build_guard_chain(
             cmd="echo x",
             session_id="chain-position-probe",
@@ -301,19 +264,11 @@ class TestAdvisoryLegAtItsNewChainPosition:
         )
         names = [e.name for e in chain]
         deny_idx = names.index("block-dev-repo-sentinel-removal")
-        advisory_idx = names.index("block-dev-repo-sentinel-removal-advisory")
         offer_git_c_idx = names.index("offer-git-c")
 
         assert chain[deny_idx].band == dispatch.GuardBand.CONFINEMENT_DENY
         assert chain[deny_idx].fail_closed
-        assert chain[advisory_idx].band == dispatch.GuardBand.ADVISORY_REWRITE
-
-        last_confinement_deny_idx = max(
-            i for i, e in enumerate(chain) if e.band == dispatch.GuardBand.CONFINEMENT_DENY
-        )
         assert deny_idx < offer_git_c_idx
-        assert advisory_idx > last_confinement_deny_idx
-        assert advisory_idx < offer_git_c_idx
 
     def test_direct_deny_leg_never_returns_the_advisory_envelope(self):
         """The CONFINEMENT_DENY-registered `check()` must not return the
@@ -323,29 +278,7 @@ class TestAdvisoryLegAtItsNewChainPosition:
             out = _enveloped(guard.check)(_payload(cmd))
             assert out is None, (cmd, out)
 
-    def test_advisory_leg_fires_for_each_trigger_shape(self):
-        for cmd in self._TRIGGER_SHAPES:
-            out = _enveloped(guard.check_advisory)(_payload(cmd))
-            _advisory_text(out)
-
-    def test_advisory_no_longer_shadows_a_downstream_deny(self):
-        """An input that trips this guard's advisory AND is denied by a
-        LATER hard-deny guard in the chain (here, `block-disarm-marker-
-        sentinel-creation`, a CONFINEMENT_DENY entry sitting well before
-        this guard's own advisory leg) must still
-        return that deny end-to-end. If this guard's ADVISORY_REWRITE
-        entry ever regressed into shadowing (an `allow`+`additionalContext`
-        return that `evaluate_payload_json` treated as terminal), it would
-        short-circuit before the later guard was ever reached -- the exact
-        band-contract violation `state/audits/2026-08-05-confinement-deny-
-        band-return-shapes.md` found. Directly probes this guard's own
-        `check()` first (proving IT specifically returns `None`, not
-        content) before
-        checking the overall end-to-end decision -- `block-approval-
-        sentinel-creation` (an unrelated, earlier guard) also denies
-        indirection shapes by construction and would mask this property if
-        only the end-to-end decision were asserted, per this dispatch's
-        own audit finding."""
+    def test_indirect_mention_does_not_shadow_stash_deny(self):
         cmd = "echo %s | xargs rm; git stash drop" % SENTINEL
         payload = _payload(cmd)
 
@@ -364,13 +297,11 @@ class TestAdvisoryLegAtItsNewChainPosition:
             policy_file=None,
             host_is_windows=False,
         )
-        names = [e.name for e in chain]
         start = 0
         first_non_none = None
         for i in range(start, len(chain)):
             envelope = envelope_of(chain[i].fn(), "em")
-            # DR-475: earlier off-allowlist guards fire as advisories; the registry-listed
-            # block-stash-destruction is the downstream deny this advisory must not shadow.
+            # DR-475 leaves the registered stash denial in effect.
             if envelope is not None and envelope["hookSpecificOutput"]["permissionDecision"] == "deny":
                 first_non_none = (i, chain[i].name, envelope)
                 break
@@ -455,13 +386,13 @@ class TestPowerShellDialect:
 
     def test_unrecognized_tool_name_records_silent_not_a_guess(self):
         with _verdict.collecting() as silences:
-            out = _enveloped(guard.check_advisory)(
+            out = _enveloped(guard.check)(
                 _payload("Remove-Item %s" % SENTINEL, tool_name="Zsh")
             )
         assert out is None
         assert _verdict.was_silent(guard._GUARD_NAME, silences)
 
-    def test_check_leg_also_silent_on_unrecognized_dialect(self):
+    def test_direct_check_silent_on_unrecognized_dialect(self):
         with _verdict.collecting() as silences:
             out = _enveloped(guard.check)(_payload("rm %s" % SENTINEL, tool_name="Zsh"))
         assert out is None
@@ -480,7 +411,7 @@ class TestPowerShellIndirectionDeclinesRatherThanClean:
     @requires_powershell_grammar
     def test_xargs_wrapper_records_silent_not_clean(self):
         with _verdict.collecting() as silences:
-            out = _enveloped(guard.check_advisory)(
+            out = _enveloped(guard.check)(
                 _payload("echo %s | xargs rm" % SENTINEL, tool_name="PowerShell")
             )
         assert out is None
@@ -489,7 +420,7 @@ class TestPowerShellIndirectionDeclinesRatherThanClean:
     @requires_powershell_grammar
     def test_dash_c_flag_wrapper_records_silent_not_clean(self):
         with _verdict.collecting() as silences:
-            out = _enveloped(guard.check_advisory)(
+            out = _enveloped(guard.check)(
                 _payload('bash -c "rm %s"' % SENTINEL, tool_name="PowerShell")
             )
         assert out is None
@@ -512,6 +443,6 @@ class TestPowerShellIndirectionDeclinesRatherThanClean:
     @requires_powershell_grammar
     def test_ordinary_command_does_not_record_silent(self):
         with _verdict.collecting() as silences:
-            out = _enveloped(guard.check_advisory)(_payload("Get-ChildItem", tool_name="PowerShell"))
+            out = _enveloped(guard.check)(_payload("Get-ChildItem", tool_name="PowerShell"))
         assert out is None
         assert not _verdict.was_silent(guard._GUARD_NAME, silences)

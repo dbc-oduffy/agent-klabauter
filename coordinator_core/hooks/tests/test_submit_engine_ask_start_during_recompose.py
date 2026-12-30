@@ -52,7 +52,7 @@ def _payload(repo: Path) -> dict:
 def _bound_run_id(script_text: str) -> str:
     """The run id a script binds: `const _runId = '<id>'`, or the minified `const <name>='<id>';` ahead of the gate call."""
     found = re.findall(r"const _runId = '([^']*)';", script_text) or re.findall(
-        r"const \w+='(warp-[^']*)';async function \w+\(params\)", script_text
+        r"const \w+='(warp-[^']*)';", script_text
     )
     (only,) = set(found)
     return only
@@ -63,7 +63,8 @@ def _fallback_is_guarded(script_text: str) -> None:
     hits = [m.start() for m in re.finditer(_NO_ENGINE_PHRASE, script_text)]
     assert hits
     for at in hits:
-        assert "typeof engineOp === 'function' && _runId ?" in script_text[max(0, at - 700) : at]
+        # minified: the 'function' literal and the run-id const carry short names
+        assert re.search(r"typeof engineOp === [\w$']+ && [\w$]+ \?", script_text[max(0, at - 700) : at])
 
 
 def _launched_child(env: dict) -> dict:

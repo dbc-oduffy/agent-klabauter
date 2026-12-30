@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.handoff_transition as ht
+from coordinator_core.testing import git_setup
 from coordinator_core.locked_write import MutateAbort
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -39,7 +40,7 @@ _SID = "22222222-2222-2222-2222-222222222222"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         env=_GIT_ENV,
@@ -61,6 +62,19 @@ def repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
+def _head_sha(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        env=_GIT_ENV,
+        timeout=15,
+        stdin=subprocess.DEVNULL,
+        check=True,
+        **no_console_creationflags(),
+    ).stdout.strip()
+
+
 def _baton(repo: Path, name: str) -> Path:
     path = repo / "state" / "handoffs" / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +86,8 @@ def _baton(repo: Path, name: str) -> Path:
         'predecessor: "none"\n'
         "deployment_state: in_flight\n"
         "pickup_ready: true\n"
+        f"shipped_in: {_head_sha(repo)}\n"
+        "shipped_in_kind: ship-commit\n"
         f'claimed_at: 2026-01-01T00:00:00Z\nclaimed_by: "{_SID}"\n'
     )
     path.write_text(f"---\n{fm}---\n\n# Handoff\n\nBody.\n", encoding="utf-8")

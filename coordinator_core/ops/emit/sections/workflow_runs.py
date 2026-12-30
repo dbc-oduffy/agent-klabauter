@@ -8,7 +8,8 @@ comes from the run's ``run.json``; a run without ``run-stage.json`` (legacy) is 
 ``outcome`` is the run's newest fire record outcome (``failed``/``clean``/``unknown``) once that fire exited, else null.
 Emits nothing while the vendored schema pin lacks
 ``workflow-run.schema.json``, so emit never fails validation before the pin is re-vendored.
-Ceremony runs under ``settings_home()/ceremony-runs`` follow the warp rows, ``outcome`` led by ``ceremony_verdict``.
+Ceremony runs under ``settings_home()/ceremony-runs`` follow the warp rows, ``outcome`` led by ``ceremony_verdict``
+and ``scope`` ``machine``: they belong to no repo, and every repo's list carries the same ones. A warp row's ``scope`` is ``repo``.
 
 Read cost is bounded by what moved, not by corpus size. A run-dir root whose ``st_mtime_ns`` is unchanged is not rescanned
 (a create, rename or unlink of a run dir moves it); a live or recent run is ``_sig``-checked every call, so its row is never stale.
@@ -87,6 +88,7 @@ def _project(
         "last_activity_at": stage_rec.get("last_activity_at"),
         "steps_planned": stage_rec.get("steps_planned"),
         "outcome": None,
+        "scope": "repo",
     }
     for name in _CLAIMED:
         claim = stage_rec.get(name)
@@ -143,7 +145,7 @@ class _RootMemo:
 _MEMO: dict[str, _RootMemo] = {}
 _MEMO_MAX_ROOTS = 8
 _SNAP_REL = (".coordinator-local", "workflow-runs-index.json")
-_SNAP_VERSION = 3
+_SNAP_VERSION = 4
 _PERSIST_EVERY_S = 5.0
 _RUN_ROOTS = (RECORD_DIR_ROOT, RUN_DIR_ROOT)
 # How many dormant run dirs one call may re-verify: a slice of 512 is ~512 stats (a few ms warm), so the whole
@@ -361,6 +363,7 @@ def _ceremony_row(run_id: str, run_dir: str, res_sig: tuple[int, int] | None, re
         "steps_planned": None,
         "outcome": f"ceremony {request.get('ceremony')}/{request.get('phase')}: {verdict}"
         + (f" ({pending} pending)" if pending else ""),
+        "scope": "machine",
     }
     try:
         WorkflowRun.model_validate(row)
@@ -397,6 +400,13 @@ def _ceremony_rows(memo: _RootMemo, now: datetime) -> list[dict]:
             rows.append(dict(row))
     memo.ceremony = fresh
     return rows
+
+
+def newest_first(rows: list[dict]) -> list[dict]:
+    """The repo's runs, most recent activity first, then the machine's runs in the same order."""
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    ordered = sorted(rows, key=lambda r: _parse_ts(r["last_activity_at"]) or epoch, reverse=True)
+    return sorted(ordered, key=lambda r: r["scope"] == "machine")
 
 
 def _unclaimed(row: dict | None) -> dict | None:

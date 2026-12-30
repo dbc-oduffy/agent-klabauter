@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from subprocess import CompletedProcess
     from types import ModuleType
 
-pytestmark = pytest.mark.complete
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("ssh_reaches_no_box")]
 
 BIN = Path(__file__).resolve().parents[1]
 REPO = BIN.parents[1]
@@ -176,16 +176,41 @@ def test_tree_kill_reaches_a_grandchild(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("n", [1, 5])
-def test_tree_kill_many_on_win32_is_one_taskkill_for_any_pid_count(monkeypatch: pytest.MonkeyPatch, n) -> None:
+def test_without_psutil_one_taskkill_stops_only_the_named_pids(monkeypatch: pytest.MonkeyPatch, n) -> None:
     roster = load("roster")
+    monkeypatch.setattr(roster, "_win_tree_kill", lambda pids: False)
     calls = []
     monkeypatch.setattr(roster.sys, "platform", "win32")
     monkeypatch.setattr(roster, "no_window", lambda: 0)
     monkeypatch.setattr(roster.subprocess, "run", lambda argv, **kw: calls.append(argv))
     roster.tree_kill_many(range(100, 100 + n))
     assert len(calls) == 1
-    assert calls[0][:3] == ["taskkill", "/T", "/F"]
+    assert calls[0][:2] == ["taskkill", "/F"] and "/T" not in calls[0]
     assert calls[0].count("/PID") == n
+
+
+class _Proc:
+    def __init__(self, pid, parent, born, below=()):
+        self.pid, self._parent, self._born, self._below = pid, parent, born, below
+
+    def create_time(self) -> float:
+        return self._born
+
+    def ppid(self) -> int:
+        return self._parent
+
+    def children(self, recursive=False) -> list:
+        return list(self._below)
+
+
+def test_a_service_whose_dead_parents_number_was_given_out_again_is_not_in_the_tree() -> None:
+    roster = load("roster")
+    relay = _Proc(20, 10, 200.0)
+    service = _Proc(30, 20, 150.0)
+    server = _Proc(31, 30, 151.0)
+    helper = _Proc(21, 20, 201.0)
+    bridge = _Proc(10, 1, 100.0, (server, helper, service, relay))
+    assert [p.pid for p in roster._own_tree(bridge)] == [10, 20, 21]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX-only")
@@ -1629,18 +1654,26 @@ def test_fetch_roster_retries_one_transient_stall_but_not_a_persistent_failure(m
     monkeypatch.setattr(roster, "lan_reachable", lambda alias: True)
     calls = []
 
-    def flaky(argv, **kw) -> "CompletedProcess[bytes]":
-        calls.append(argv)
+    def far_answers(dial):
+        def run(argv, **kw) -> "CompletedProcess[bytes]":
+            if argv[1] == "-G":  # the route, asked only while no earlier dial left an answer
+                return subprocess.CompletedProcess(argv, 0, b"hostname lan\n", b"")
+            calls.append(argv)
+            return dial(argv)
+
+        monkeypatch.setattr(roster.subprocess, "run", run)
+
+    def flaky(argv) -> "CompletedProcess[bytes]":
         if len(calls) == 1:
             raise subprocess.TimeoutExpired(argv, 20)
         return subprocess.CompletedProcess(argv, 0, b'{"entry": {}}\n', b"")
 
-    monkeypatch.setattr(roster.subprocess, "run", flaky)
+    far_answers(flaky)
     assert roster.fetch_roster("lan", "k", None) == [{"entry": {}}]
     assert len(calls) == 2 and f"ConnectTimeout={roster.ROSTER_CONNECT_TIMEOUT_SECONDS}" in calls[0] and "ServerAliveInterval=5" in calls[0]
 
     calls.clear()
-    monkeypatch.setattr(roster.subprocess, "run", lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(
+    far_answers(lambda argv: subprocess.CompletedProcess(
         argv, 255, b"", b"ssh: connect to host lan port 22: Operation timed out\n"))
     with pytest.raises(OSError, match="rc=255"):
         roster.fetch_roster("lan", "k", None)

@@ -104,7 +104,7 @@ def test_an_earlier_halt_is_never_overwritten_by_the_retrieval_cause(script):
 
 
 def test_the_returned_script_value_carries_halted_by_and_the_rag_use_receipt(script):
-    assert re.search(r"halted_by: _halted, halt_commit: _haltCommit,\s*rag_degraded: _ragDegraded, rag_use: _runRagUse", script)
+    assert re.search(r"halted_by:\s*_halted,\s*halt_commit:\s*_haltCommit,[^{}]*?rag_degraded:\s*_ragDegraded,\s*rag_use:\s*_runRagUse", script)
 
 
 _UNCITED = [{"path": "Source/A.cpp", "agent_id": "a1", "agent_type": "coordinator:executor", "label": "exec-A", "reason": "no_citation"}]

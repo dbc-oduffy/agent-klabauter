@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
 from coordinator_core.git import checkin_attrs, commit
-from coordinator_core.git.git_dir import resolve_git_dir
+from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import flush_object_batch, object_batch, write_object
 from coordinator_core.git.git_state import head_sha, read_tree_spine
 from coordinator_core.git.scoped_changed import scoped_changed
@@ -109,12 +109,10 @@ def _run_landing_paths(root: Path, run_id: str) -> list[str]:
 
 
 def _withheld_paths(root: Path, run_id: str) -> frozenset[str]:
-    """Paths the EM withheld through `workflow.revise withhold_paths`, read from the run's record dirs."""
+    """Paths the EM withheld through `workflow.revise withhold_paths` on this run or a predecessor."""
     from coordinator_core.ops.dispatch_emit import run_withhold
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 
-    homes = dict.fromkeys((record_dir(root, run_id), root / RUN_DIR_ROOT / run_id))
-    return frozenset(p.replace("\\", "/") for p in run_withhold.read(homes))
+    return frozenset(p.replace("\\", "/") for p in run_withhold.read(run_withhold.lineage_dirs(root, run_id)))
 
 
 def _drop_unmeasurable(root: Path, run_id: str, rels: Sequence[str], spine: Dict[str, Any]) -> list[str]:
@@ -376,7 +374,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     rels = [r for r in rels if r not in skipped]
     _refuse_changed_declared_excluded(root, run_id, [d for d in declared if d not in skipped], rels, spine)
 
-    gitdir = resolve_git_dir(root)
+    gitdir = resolve_git_common_dir(root)
     assembled: Dict[str, object] = {}
     written: list[str] = []
     changed: list[str] = []
@@ -610,7 +608,7 @@ def _handler(params: dict, repo_root: Path | None = None) -> Dict[str, Any]:
 
         # Trap: without these scopes every measured path re-parses the whole .git/index (15.8 MB
         # on agent-klabauter) through _text_pin_checkin; a many-path run re-read it per path, per call.
-        with call_io_scope(), index_read_cache_scope():
+        with call_io_scope(records=True), index_read_cache_scope():
             return measured_rev(run_id, paths, repo_root)
     except (OSError, ValueError) as exc:
         return {"error": str(exc), "refused": "measured-rev"}

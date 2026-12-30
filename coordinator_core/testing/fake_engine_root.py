@@ -70,6 +70,12 @@ def write_fake_engine_root(root: str | os.PathLike[str], *, overlay: bool = Fals
     with open(os.path.join(pkg, "__init__.py"), "w", encoding="utf-8", newline="\n") as fh:
         if overlay:
             fh.write(f"__path__.append({_REAL_PACKAGE_DIR!r})\n")
+            # Real modules import names from the package itself, so the stub runs the real __init__ too.
+            real_init = os.path.join(_REAL_PACKAGE_DIR, "__init__.py")
+            fh.write(
+                f"__file__ = {real_init!r}\n"
+                "exec(compile(open(__file__, encoding='utf-8').read(), __file__, 'exec'))\n"
+            )
     with open(os.path.join(pkg, "engine_root.py"), "w", encoding="utf-8", newline="\n") as fh:
         if overlay:
             fh.write(_overlay_engine_root_prelude())

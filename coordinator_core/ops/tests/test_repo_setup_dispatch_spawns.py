@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import repo_setup as mod
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -61,7 +62,7 @@ def _dispatch(params: dict, origin: Path) -> dict:
 def test_root_only_dispatch_returns_the_four_verdict_arrays(tmp_path, sandbox) -> None:
     repo = tmp_path / "target"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     d = _dispatch({"root": str(repo)}, origin=tmp_path)
     assert "error" not in d, d
     result = d["result"]
@@ -75,7 +76,7 @@ def test_root_only_dispatch_returns_the_four_verdict_arrays(tmp_path, sandbox) -
 def test_dispatch_migrates_an_existing_claude_md_byte_for_byte(tmp_path, sandbox) -> None:
     repo = tmp_path / "target"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (repo / "CLAUDE.md").write_bytes(b"mine\r\n\xff\n")
     d = _dispatch({"root": str(repo)}, origin=tmp_path)
     assert "error" not in d, d
@@ -86,7 +87,7 @@ def test_dispatch_migrates_an_existing_claude_md_byte_for_byte(tmp_path, sandbox
 def test_bad_answers_key_dispatches_to_needs_attention_naming_the_key(tmp_path, sandbox) -> None:
     repo = tmp_path / "target"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     d = _dispatch({"root": str(repo), "answers": {"bogus_key": 1}}, origin=tmp_path)
     assert "error" not in d, d
     items = d["result"]["needs_attention"]

@@ -146,6 +146,7 @@ def _registry_file_root() -> Optional[str]:
     held by any of those other sources, or one that is not a directory, is None.
     """
     from coordinator_core import machine_resolver
+    from coordinator_core.shared_read import read_bytes_shared
 
     slug = _ENGINE_REPO_KEY.partition(".")[2]
     if "REPO_" + slug.upper() in os.environ:
@@ -159,7 +160,7 @@ def _registry_file_root() -> Optional[str]:
 
         for name in ("registry.toml", "path-exceptions.toml", "registry.local.toml"):
             if (reg_dir / name).exists():
-                tomllib.loads((reg_dir / name).read_text(encoding="utf-8"))
+                tomllib.loads(read_bytes_shared(reg_dir / name).decode("utf-8"))
     except (ImportError, OSError, ValueError):
         return None  # the program reports a broken file; never answer past one
     if machine_resolver.load_flat_registry_file(reg_dir / "registry.toml").get(_ENGINE_REPO_KEY):

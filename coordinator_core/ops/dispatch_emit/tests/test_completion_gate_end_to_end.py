@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_landed as landed_op
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -27,6 +28,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
 from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -68,7 +70,7 @@ _SESSION = "11111111-2222-3333-4444-555555555555"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(cwd),
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -96,7 +98,7 @@ def _land(base: Path, name: str, criterion: dict, *, pre_halt: bool = False) -> 
     root = _repo(base, name)
     _template_sidecar(root)
     rid = f"run-{name}"
-    (root / "a.py").write_text("a\n", encoding="utf-8")
+    journaled_write(root, rid, "a.py", "a\n")
     run_dir = root / RUN_DIR_ROOT / rid
     run_dir.mkdir(parents=True)
     request = CommitRequest(chunks=(ChunkCommit(id="C3", title="t3", paths=("a.py",)),), plan_path="docs/plan.md")
@@ -115,7 +117,6 @@ def _land(base: Path, name: str, criterion: dict, *, pre_halt: bool = False) -> 
         "tests": dict(_PASS), "criterion": criterion,
     }
     record = root / "state" / "warp" / rid
-    record.mkdir(parents=True)
     write_run_outcome(root, rid, {"inline_review": inline_review, "plan_path": "docs/plan.md"})
     if pre_halt:
         halted_run.write_halt_marker(record, halted="ledger-check", sizing_rel=None, blocking=("R1",))
@@ -135,8 +136,9 @@ def _plan_text(run: dict) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _no_launch(monkeypatch):
+def _contained(monkeypatch, tmp_path):
     monkeypatch.setattr(landed_op, "_launch", lambda root, run_id: True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
 
 
 @pytest.fixture(scope="module")
@@ -144,6 +146,7 @@ def runs(tmp_path_factory):
     base = tmp_path_factory.mktemp("completion-gate-e2e")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(landed_op, "_launch", lambda root, run_id: True)
+        mp.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path_factory.mktemp("completion-gate-settings")))
         fixtures = {
             "halt": _land(base, "halt", dict(_BACKED), pre_halt=True),
             "withheld": _land(base, "withheld", {**_BACKED, "withheld_clauses": [{"clause": "wired", "rows": ["C3"]}]}),
@@ -163,7 +166,7 @@ def runs(tmp_path_factory):
         halted_run.write_halt_marker(control, halted="ledger-check", sizing_rel=None)
         halted_run.mark_landed(control, "b" * 40)
         fixtures["_rows"] = {r["run_id"]: r for r in audit_mod.audit(str(corpus), True)}
-        yield fixtures
+    return fixtures
 
 
 @pytest.mark.parametrize("name", ["halt", "withheld", "template", "nofalsifier"])

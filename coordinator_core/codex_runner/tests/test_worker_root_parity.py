@@ -141,7 +141,7 @@ class Box:
         cache = self.claude / "plugins" / "cache" / "agent-coordinator" / "coordinator"
         self.old = _plugin_root(cache / "0.1.10", gate_note="0.1.10: no evidence verb")
         self.new = _plugin_root(cache / "0.1.13")
-        self.checkout_tree = tmp / "DoE-claude"
+        self.checkout_tree = tmp / "coordinator-content-repo"
         self.checkout = _plugin_root(self.checkout_tree / "coordinator")
         (self.checkout_tree / ".coordinator-dev-repo").write_text("", encoding="utf-8")
         self.run = tmp / "run"
@@ -154,7 +154,7 @@ class Box:
         self.settings.mkdir()
         (self.registry / "registry.toml").write_text(
             f'"repos.content_root" = {json.dumps(str(self.checkout_tree))}\n'
-            f'"plugin.mirrors.coordinator-claude.live_path" = {json.dumps(str(self.checkout))}\n',
+            f'"plugin.mirrors.agent-coordinator.live_path" = {json.dumps(str(self.checkout))}\n',
             encoding="utf-8",
         )
         registry = {"plugins": {"coordinator@agent-coordinator": [{"version": "0.1.13", "installPath": str(self.new)}]}}

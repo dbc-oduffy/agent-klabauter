@@ -68,7 +68,8 @@ def test_the_three_named_causes_are_composed(script):
 def test_a_sized_in_run_scout_arm_is_case_folded_before_the_fold_site_reads_it():
     sized = _compose(prompt="add a thing", sizing_rel=None, writes=["a.py"])
     fold = ask_compose._GATE_ARM_FOLD_CASE_JS
-    assert sized.count(fold) == 1
+    # Two sites: the scout gate binding, and the XL-exit fallback re-gate.
+    assert sized.count(fold) == 2
     gate_at = sized.index("let _gate = ")
     site = "await _adoptStageReply(_scouted.stage_reply); }"
     assert gate_at < sized.index(fold) < sized.index(site)

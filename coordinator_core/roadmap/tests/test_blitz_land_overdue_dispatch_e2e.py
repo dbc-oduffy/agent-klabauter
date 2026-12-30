@@ -24,6 +24,7 @@ import psutil
 import pytest
 
 from coordinator_core.warm import dispatch_ack, server
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -107,7 +108,7 @@ def _held_blitz_worker(msg, caller, dispatch_key=None, claim_dir=None, stall_sec
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -160,7 +161,7 @@ class _Rig:
 
         def _build():
             pool = concurrent.futures.ProcessPoolExecutor(
-                max_workers=2,
+                max_workers=1,  # with a free worker left, the server parks an overdue one instead of killing it
                 mp_context=multiprocessing.get_context("spawn"),
                 initializer=server._worker_process_init,
                 initargs=(str(stderr_dir),),
@@ -199,7 +200,11 @@ class _Rig:
 
     def close(self) -> None:
         for pool in self.pools:
+            workers = list((pool._processes or {}).values())
             pool.shutdown(wait=False, cancel_futures=True)
+            # trap: a worker that ignores SIGTERM outlives the shutdown, and the interpreter's exit then waits on it forever.
+            for worker in workers:
+                worker.kill()
 
 
 @pytest.fixture

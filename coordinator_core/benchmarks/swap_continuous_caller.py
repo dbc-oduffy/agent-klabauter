@@ -64,8 +64,8 @@ GAP_BUDGET_MS = 500.0
 PROCESS_BUDGET_MS = 200.0
 HOOK_METHOD = "warm_guard.evaluate"
 DOOR_HOOK_ENTRYPOINT = "hooks.preuse_bash_dispatch"
-#: The door's one-line fail-open advisory (`door_engine_failure_allow_envelope`): the guard did not run.
-DOOR_FAIL_OPEN_MARKER = "guard did not run"
+#: The door's one-line fail-open advisory, in either of its two wordings: the guard did not run.
+DOOR_FAIL_OPEN_MARKERS = ("guard did not run", "guard not evaluated")
 #: A door that has not exited by now is a no response; the door's own live bound is 8000ms.
 DOOR_CALL_TIMEOUT_SECS = 15.0
 _DOOR_DIR = Path(__file__).resolve().parents[1] / "warm" / "door"
@@ -471,7 +471,8 @@ def _child_cpu_ms(proc: "subprocess.Popen") -> float:
 def _run_door(argv, *, input: bytes, timeout: float, **kw) -> "tuple[subprocess.CompletedProcess, float]":
     """`subprocess.run` that also returns the child's own CPU ms."""
     with subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        creationflags=kw.pop("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0)), **kw
     ) as proc:
         try:
             out, err = proc.communicate(input, timeout=timeout)
@@ -520,7 +521,7 @@ def door_dispatch(root: Path, door: Path) -> Dispatch:
         except Exception:  # noqa: BLE001 -- the stamp is mid-swap; the token is a label only
             token = "unversioned"
         out = proc.stdout.decode("utf-8", errors="replace")
-        if proc.returncode != 0 or DOOR_FAIL_OPEN_MARKER in out:
+        if proc.returncode != 0 or any(marker in out for marker in DOOR_FAIL_OPEN_MARKERS):
             return {"error": out.strip() or f"exit {proc.returncode}: {proc.stderr[:200]!r}"}, token
         return {"jsonrpc": "2.0", "id": 1, "result": out}, token
 
@@ -537,7 +538,7 @@ def client_pointed_at(root: Path, dispatch: Optional[Dispatch] = None) -> Iterat
     if sys.platform == "win32":
         from coordinator_core.warm import election
 
-        sid = election.current_user_sid()
+        sid = election.engine_owner_sid(root)
     seen = getattr(dispatch, "seen", threading.local())
 
     def token() -> str:

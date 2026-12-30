@@ -9,6 +9,7 @@ import pytest
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.bash_guards import block_subagent_destructive_action as guard
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture
@@ -39,7 +40,7 @@ def _p(path):
 
 
 def _git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

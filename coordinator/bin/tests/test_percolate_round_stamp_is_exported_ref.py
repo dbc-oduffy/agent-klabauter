@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -32,7 +33,7 @@ publish = _load("publish_stamp_exported_ref_under_test", "publish.py")
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -171,7 +172,7 @@ def test_root_stamp_decision_skips_the_refusal_for_a_partly_published_root(tmp_p
 
 
 def _origin(source: Path, bare: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

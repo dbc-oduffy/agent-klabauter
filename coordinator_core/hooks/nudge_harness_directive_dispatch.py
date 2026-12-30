@@ -269,7 +269,7 @@ def _session_key(payload: dict) -> tuple[str, bool]:
         safe = re.sub(r"[^A-Za-z0-9_-]", "", sid.strip())
         if safe:
             return safe, True
-    return f"pid-{os.getpid()}", False
+    return "", False
 
 
 def _repo_root(payload: dict) -> str | None:
@@ -294,7 +294,9 @@ def _sentinel_path(payload: dict) -> str | None:
     git_dir = _resolve_git_dir(os.path.join(probe, ".git"))
     if not git_dir:
         return None
-    session_key, _has_true_sid = _session_key(payload)
+    session_key, has_true_sid = _session_key(payload)
+    if not has_true_sid:
+        return None
     return os.path.join(
         str(session_dir_for(Path(git_dir), session_key)),
         "harness-directive-nudge.fired",
@@ -381,7 +383,9 @@ def _session_has_dispatched(payload: dict) -> bool:
         common_dir = git_common_dir(Path(repo_root))
     except Exception:
         return False
-    session_key, _has_true_sid = _session_key(payload)
+    session_key, has_true_sid = _session_key(payload)
+    if not has_true_sid:
+        return False
     dispatched = session_dir_for(common_dir, session_key) / "dispatched-agents.txt"
     try:
         return dispatched.is_file() and dispatched.stat().st_size > 0
@@ -508,8 +512,8 @@ def op(payload: dict) -> dict | None:
     message = _NUDGE_MESSAGE
     if not has_true_sid:
         message += (
-            "\n[nudge] (sentinel is invocation-scoped: no session_id was"
-            " present, so this nudge may repeat.)\n"
+            "\n[nudge] (no session_id was present, so no invocation-scoped"
+            " sentinel is written and this nudge may repeat.)\n"
         )
     envelope = context_only("Stop", message)
     return {"message": envelope["hookSpecificOutput"]["additionalContext"]}

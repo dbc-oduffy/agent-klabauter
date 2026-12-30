@@ -165,7 +165,11 @@ def _agent_worktrees_reader(repo_root: Path) -> Result:
             build_judgment_point(
                 None,
                 id=f"j-worktree-dirty-{n}",
-                question=f"Agent worktree {root} holds uncommitted changes; what happens to it?",
+                question=(
+                    f"Git did not answer for agent worktree {root}; what happens to it?"
+                    if verdict.state == "unreadable"
+                    else f"Agent worktree {root} holds uncommitted changes; what happens to it?"
+                ),
                 dispositions=[build_disposition("pm_reviews_manually"), build_disposition("leave_for_now")],
                 evidence=f"{verdict.dirty_count} dirty path(s), {verdict.commits_ahead} commit(s) ahead of {branch}",
                 reason="recommendation-forbidden",

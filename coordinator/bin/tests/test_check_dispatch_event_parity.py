@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.rag_servers import ANY_TOOL_MATCHER
+
 _BIN = Path(__file__).resolve().parents[1]
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dispatch_event_parity"
 
@@ -179,18 +181,18 @@ _HOME_ROOT_ADVISORY = {"hookSpecificOutput": {
 
 def test_a_recorded_diff_prints_its_reason_and_exits_zero(mod, monkeypatch, plugin, settings, capsys):
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
-    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), json.dumps(_HOME_ROOT_ADVISORY))
+    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), "")
     rc = mod.main(["--event", "PreToolUse", "--fixture", str(_FIXTURES / "pretooluse_write.json")])
     out = capsys.readouterr().out
     assert rc == 0
     assert "recorded: guard-home-root-write: " in out
-    assert "ADVISORY_BY_RULING" in out
+    assert "plugin refuses writes to the home root" in out
     assert "parity: equal" not in out
 
 
 def test_a_recorded_marker_with_the_wrong_native_answer_is_unexplained(mod, monkeypatch, plugin, settings, capsys):
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
-    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), "")
+    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), json.dumps(_HOME_ROOT_ADVISORY))
     rc = mod.main(["--event", "PreToolUse", "--fixture", str(_FIXTURES / "pretooluse_write.json")])
     out = capsys.readouterr().out
     assert rc == 1
@@ -223,7 +225,7 @@ def test_corpus_mode_reports_each_payload_and_the_unexplained_count(mod, monkeyp
     for name in ("PreToolUse-Write.json", "PreToolUse-Workflow_other.json"):
         (corpus / name).write_text((_FIXTURES / "saved_corpus" / name).read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(mod, "CORPUS_DIR", corpus)
-    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), json.dumps(_HOME_ROOT_ADVISORY))
+    _stub_runs(monkeypatch, mod, json.dumps(_HOME_ROOT_DENY), "")
     rc = mod.main(["--corpus"])
     out = capsys.readouterr().out
     assert "PreToolUse-Write.json: recorded: guard-home-root-write: " in out
@@ -438,7 +440,7 @@ def test_diverging_envelopes_print_a_diff_and_exit_one(mod, monkeypatch, plugin,
 
 def test_native_op_legs_are_not_listed_as_production_only(mod, plugin):
     ledger = mod.load_ledger()
-    assert mod.production_only_legs(plugin, "PreToolUse", "Write", ledger) == []
+    assert mod.production_only_legs(plugin, "PreToolUse", "Write", ledger) == ["guard-home-root-write.py"]
     assert mod.production_only_legs(plugin, "PreToolUse", "Bash", ledger) == []
     assert mod.production_only_legs(plugin, "PreToolUse", "Workflow", ledger) == [
         "block-unharvested-canvas-dispatch.py"]
@@ -466,6 +468,7 @@ _DENY_FIXTURES = {
 }
 #: Blocking rows with no deny payload from a non-git cwd, each with the probed reason.
 _NO_FOREIGN_CWD_DENY = {
+    f"Bash|PowerShell|{ANY_TOOL_MATCHER}": "guard_engine_corpus_only denies only a worker whose own spawn transcript carries the engine-corpus-only line; a fixture has none",
     "Agent|Workflow": "guard_brief_prescribed_method judges a brief against the repo's .claude/route-table.json; a non-git cwd has none",
     "Agent": "at the default guard level an unenumerated agent type answers an advisory, never a deny, and a suite-command brief answers nothing",
     "SendMessage": "preuse_sendmessage_dispatch is advisory only and never denies",
@@ -595,6 +598,13 @@ def test_a_control_the_script_stays_silent_on_exits_one(mod, monkeypatch, plugin
     assert rc == 0, out
 
 
+def test_a_control_row_counts_as_one_check_not_two(mod, monkeypatch, plugin, settings, tmp_path, capsys):
+    rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
+                     [_row(expect="run", control=True)], {_SPAWN: "prints"}, skips=False)
+    assert rc == 0, out
+    assert out.strip().splitlines()[-1] == "applicability: 1 checks, 0 skipped, 0 wrong"
+
+
 def test_a_control_whose_only_answer_is_the_friction_log_is_not_silent(mod, monkeypatch, plugin, settings, tmp_path, capsys):
     rc, out = _rules(mod, monkeypatch, plugin, settings, tmp_path, capsys,
                      [_row(_CONFIG, expect="run", control=True)], {_CONFIG: "friction"}, skips=False)
@@ -690,7 +700,8 @@ def test_all_clean_exits_zero_and_counts_each_check(mod, monkeypatch, plugin, se
 def test_applicability_cases_cover_every_reason_only_leg_with_both_labels_and_name_no_user_path(mod):
     rows = json.loads((_FIXTURES / "applicability_cases.json").read_text(encoding="utf-8"))
     legs = {leg for leg, entry in mod.load_ledger().items() if entry.reason}
-    legs -= {"claude_external_registry", "hook-launch-select"}  # each applies to every payload: no skip case
+    # each applies to every payload of its registration: no skip case
+    legs -= {"claude_external_registry", "guard-home-root-write", "hook-launch-select"}
     assert {row["leg"] for row in rows} == legs
     for leg in legs:
         assert {row["expect"] for row in rows if row["leg"] == leg} == {"run", "skip"}, leg
@@ -997,6 +1008,21 @@ def test_a_leg_started_directly_counts_as_a_start_and_is_not_a_hosted_answer(mod
     deny = json.loads(deny) if isinstance(deny, str) else deny
     why, _ = mod.judge_script_leg(_RUNAWAY, {"payload": {"tool_input": {"command": "x"}}}, deny, deny, row)
     assert "direct:not_started" in why
+
+
+def test_a_refusal_the_engine_makes_advice_is_looked_for_in_its_context(mod):
+    from coordinator_core.hooks import plugin_script_legs as legs
+
+    leg = "guard-python-syntax-on-write"
+    case = {"payload": {"tool_input": {"file_path": "coordinator/x.py"}}, "expect": "deny"}
+    script = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "x.py is unparseable, so it cannot land."}}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(legs, "run_script_leg", lambda *_a: script)
+        engine = legs._python_syntax({"hook_event_name": "PreToolUse", "tool_name": "Write", **case["payload"]})
+    row = {"script_leg_guard_python_syntax_on_write": "done"}
+    assert mod.judge_script_leg(leg, case, script, engine, row) == (None, "deny")
+    assert "context differs or is missing" in mod.judge_script_leg(leg, case, script, {}, row)[0]
+    assert "refuses what is advice" in mod.judge_script_leg(leg, case, script, script, row)[0]
 
 
 def test_a_dropped_rewrite_is_explained_and_doubled_caps_are_not(mod):

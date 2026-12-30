@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import pytest
 
 from coordinator_core.ipc import get_op_handler
-from coordinator_core.ops.dispatch_emit import halted_hold_release, release_halted_path
+from coordinator_core.testing import git_setup
+from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, release_halted_path
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -25,7 +26,7 @@ OTHER = "src/other.py"
 
 
 def _repo(tmp_path, *, status: str = "halted", manifest=None):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
     (tmp_path / OTHER).parent.mkdir(parents=True)
     (tmp_path / OTHER).write_text("wip\n", encoding="utf-8")  # dirty: a clean withheld path frees the run
     rdir = record_dir(tmp_path, RUN)
@@ -251,16 +252,49 @@ def test_a_run_with_no_marker_whose_stage_reads_landed_is_ok(tmp_path: Path) -> 
     assert out["ok"] is True and out["released"] is False
 
 
-def test_a_superseded_run_is_ok_released_false_and_its_marker_is_unchanged(tmp_path: Path) -> None:
+def test_a_superseded_release_drops_only_that_path_from_both_records(tmp_path: Path) -> None:
     root = _repo(tmp_path, status="superseded")
-    before = _marker(root)
+    halted_withheld_index.add_run(root, RUN, [HELD, OTHER], declared=[HELD, OTHER], at_ns=1)
 
-    out = _call(root, run_id=RUN, path=HELD, reason="r")
+    out = _call(root, run_id=RUN, path=HELD, reason="why")
 
     assert out == {
         "ok": True, "run_id": RUN, "path": HELD, "released": False, "reason": release_halted_path.RELEASE_RECORDED_SUPERSEDED,
     }
-    assert _marker(root) == before
+    marker = _marker(root)
+    assert marker["status"] == "superseded"
+    assert marker["run_artifacts"]["withheld"] == {OTHER: "peer-held"}
+    assert marker["released_paths"][HELD]["reason"] == "why"
+    entry = halted_withheld_index.run_entry(root, RUN)
+    assert entry.paths == (OTHER,) and entry.at_ns == 1
+
+
+@pytest.mark.parametrize("path", [HELD, "src/never.py"])
+def test_a_superseded_release_with_nothing_to_drop_writes_nothing(tmp_path: Path, path: str) -> None:
+    root = _repo(tmp_path, status="superseded")
+    halted_withheld_index.add_run(root, RUN, [HELD, OTHER])
+    _call(root, run_id=RUN, path=HELD, reason="first")
+    marker_file = record_dir(root, RUN) / "halted.json"
+    index_file = root / halted_withheld_index.INDEX_DIR / f"{RUN}.json"
+    before = (marker_file.read_bytes(), index_file.read_bytes())
+
+    out = _call(root, run_id=RUN, path=path, reason="second")
+
+    assert out["reason"] == release_halted_path.RELEASE_RECORDED_SUPERSEDED and out["released"] is False
+    assert (marker_file.read_bytes(), index_file.read_bytes()) == before
+
+
+def test_a_superseded_release_clears_an_index_entry_its_marker_already_dropped(tmp_path: Path) -> None:
+    root = _repo(tmp_path, status="superseded")
+    halted_withheld_index.add_run(root, RUN, ["src/stale.py"])
+    before = _marker(root)
+
+    _call(root, run_id=RUN, path="src/stale.py", reason="r")
+
+    assert halted_withheld_index.run_entry(root, RUN) is None
+    after = _marker(root)
+    assert after["released_paths"]["src/stale.py"]["reason"] == "r"
+    assert after["run_artifacts"]["withheld"] == before["run_artifacts"]["withheld"]
 
 
 @pytest.mark.parametrize("status", ["resumed"])
@@ -380,7 +414,7 @@ def _never_staged(tmp_path: Path):
     """The fe7232 shape: a run dir with only its resume script files and a live-index declaration."""
     from coordinator_core.ops.dispatch_emit import live_run_index
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
     rdir = record_dir(tmp_path, FE)
     rdir.mkdir(parents=True)
     (rdir / "resume-script.workflow.mjs").write_text("// resume\n", encoding="utf-8")
@@ -526,9 +560,10 @@ def test_a_staged_run_with_an_old_started_at_is_settled_though_its_stage_file_is
     assert marker["halted"] == "abandoned" and marker["released_paths"][FE_PATH]["reason"] == "old stamp"
 
 
-@pytest.mark.parametrize("started_at", [None, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")])
-def test_a_freshly_staged_markerless_run_is_still_refused_and_unmarked(tmp_path: Path, started_at) -> None:
-    root = _a8a776(tmp_path, age_s=0, started_at=started_at)
+@pytest.mark.parametrize("stamped", [False, True])
+def test_a_freshly_staged_markerless_run_is_still_refused_and_unmarked(tmp_path: Path, stamped: bool) -> None:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    root = _a8a776(tmp_path, age_s=0, started_at=now if stamped else None)
 
     out = _call(root, run_id=FE, path=FE_PATH, reason="r")
 
@@ -546,3 +581,27 @@ def test_a_stale_staged_run_with_a_live_token_is_still_refused_and_unmarked(tmp_
 
     assert out["ok"] is False and "neither halted nor landed" in out["error"]
     assert not (record_dir(root, FE) / "halted.json").exists()
+
+
+@pytest.mark.parametrize("status,settles", [("halted", False), (None, True)])
+def test_only_a_release_that_settles_a_stopped_run_commits_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: "str | None", settles: bool
+) -> None:
+    from coordinator_core.ops.dispatch_emit import run_record_set
+
+    root = _repo(tmp_path, manifest={"rows": [{"id": "C1", "writes": [HELD, OTHER]}]})
+    if status is None:
+        rdir = record_dir(root, RUN)
+        (rdir / "halted.json").unlink()
+        (rdir / "run-stage.json").write_text(
+            json.dumps({"stage": "staged", "started_at": "2020-01-01T00:00:00Z"}), encoding="utf-8"
+        )
+    calls = []
+    landed = {"sha": "abc", "paths": []}
+    monkeypatch.setattr(run_record_set, "commit_run_record", lambda *a: calls.append(a[2]) or landed)
+
+    out = _call(root, run_id=RUN, path=HELD, reason="r")
+
+    assert out["ok"] is True, out
+    assert out.get("record_commit") == (landed if settles else None)
+    assert calls == ([RUN] if settles else [])

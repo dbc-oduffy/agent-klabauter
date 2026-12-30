@@ -1,7 +1,9 @@
 """Tests for own_edit_journal: append, entries and replay onto HEAD."""
 from __future__ import annotations
 
+import json
 import subprocess
+import threading
 
 import pytest
 
@@ -98,6 +100,41 @@ def test_append_survives_an_index_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(own_delta_index, "append", boom)
     j.append(tmp_path, "p", "edit", "a", "b")
     assert [e["old"] for e in j.entries(tmp_path)["p"]] == ["a"]
+
+
+def test_short_write_is_completed_and_the_line_is_whole(tmp_path, monkeypatch):
+    from coordinator_core import atomic_append
+
+    real_write = atomic_append.os.write
+    sizes = []
+
+    def short(fd, data):
+        if not threading.current_thread().name.startswith("atomic-append-writer"):
+            return real_write(fd, data)
+        sizes.append(len(data))
+        return real_write(fd, data[:1000])
+
+    monkeypatch.setattr(atomic_append.os, "write", short)
+    j.append(tmp_path, "p", "write", "", "x" * 5000)
+
+    assert len(sizes) > 1
+    assert [e["new"] for e in j.entries(tmp_path)["p"]] == ["x" * 5000]
+    assert j.journal_path(tmp_path).read_bytes().endswith(b"\n")
+
+
+def test_entries_reads_old_crlf_lines_beside_new_lf_lines(tmp_path):
+    old = {"path": "p", "kind": "edit", "old": "a", "new": "b", "replace_all": False}
+    j.journal_path(tmp_path).write_bytes((json.dumps(old) + "\r\n").encode())
+    j.append(tmp_path, "p", "edit", "c", "d")
+
+    assert [e["old"] for e in j.entries(tmp_path)["p"]] == ["a", "c"]
+    assert j.journal_path(tmp_path).read_bytes().count(b"\r") == 1
+
+
+def test_append_raises_when_the_journal_cannot_be_written(tmp_path):
+    j.journal_path(tmp_path).mkdir()
+    with pytest.raises(OSError):
+        j.append(tmp_path, "p", "edit", "a", "b")
 
 
 def test_append_rejects_unknown_kind(tmp_path):

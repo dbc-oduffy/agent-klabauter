@@ -19,6 +19,85 @@ def _event(command, tool_name: str = "Bash", cwd: str = "/nonexistent-backstop-c
     )
 
 
+@pytest.mark.parametrize("verb,spelling,ps", [
+    ("push", "pu's'h", False), ("push", 'pu"s"h', False),
+    ("push", r"pu\sh", False), ("push", "pu`sh", True),
+    ("stash", "sta's'h", False), ("stash", 'sta"s"h', False),
+    ("stash", r"sta\sh", False), ("stash", "sta`sh", True),
+])
+def test_split_git_word_reaches_backstop(verb, spelling, ps):
+    tool = "PowerShell" if ps else "Bash"
+    if verb == "push":
+        result = backstop.match(_event(f"git {spelling} --force origin main", tool))
+        assert result and "force-pushes main" in result["reason"]
+    else:
+        result = backstop.degrade_match(_event(f"git {spelling} drop", tool))
+        assert result and "stash drop" in result["reason"]
+
+
+@pytest.mark.parametrize("command", [
+    r"g\it push -f origin main", r"git \-C . push -f origin main",
+    r"git \-c advice.detachedHead=false push --force origin main",
+    r"git push origin \+HEAD:main",
+    r"git pu\sh --force origin main", r"git push \-f origin main",
+    r"git push -f origin ma\in", r"git push --for\ce origin HEAD:refs/heads/ma\ster",
+    r"git -C C:\src\repo pu\sh -f origin main", "git push \\\n-f origin main",
+])
+def test_force_push_escapes_preserve_the_old_refusal(command):
+    assert backstop._force_push_to_main(command, "")
+
+
+@pytest.mark.parametrize("command", [
+    r"git 'pu\sh' --force origin main", r"git pu\\sh -f origin main",
+    r'git -C "C:\users\dev\push\main" status',
+    r"git commit -m 'git pu\sh -f origin main; git sta\sh drop; git bran\ch -D x'",
+    "cat > notes <<'TEXT'\ngit pu\\sh -f origin main\ngit sta\\sh drop\ngit bran\\ch -D x\nTEXT",
+])
+def test_escaped_examples_and_paths_are_data(command):
+    assert backstop.degrade_match(_event(command)) is None
+
+
+def test_escaped_force_push_to_topic_is_not_force_main():
+    assert backstop.match(_event(r"git pu\sh -f origin topic")) is None
+
+
+@pytest.mark.parametrize("command,ps,expected", [
+    (r"git branch \-D unique", False, ("git branch -D",)),
+    (r"git bran\ch --dele\te --for\ce unique", False, ("git branch -D",)),
+    ("git bran`ch `-D unique", True, ("git branch -D",)),
+    (r"git sta\sh drop", False, ("git stash drop",)),
+    (r"git stash cl\ear", False, ("git stash clear",)),
+    ("git sta`sh dr`op", True, ("git stash drop",)),
+    ("git push `-f origin ma`in", True, ("git push",)),
+    ("git 'pu`sh' -f origin main", True, ()),
+    (r"git 'sta\sh' drop", False, ()),
+    (r"git pu\sh origin main", True, ()),
+])
+def test_git_escape_comparison_is_dialect_specific(command, ps, expected):
+    from coordinator_core.host_hooks.host_commands import forms
+
+    assert forms(command, ps) == expected
+
+
+@pytest.mark.parametrize("command", [
+    "bash <<'END'\ngit stash drop\nEND", "ssh host <<'END'\ngit stash drop\nEND",
+    "cat <<'END' | sh\ngit stash drop\nEND", 'echo "$(git stash drop)"',
+    "env LANG=C bash <<'END'\ngit stash drop\nEND", "git stash drop 'stash@{3}'",
+])
+def test_an_unsplit_stash_call_needs_no_second_question(command):
+    from coordinator_core.host_hooks.host_commands import stash_questions
+
+    assert not list(stash_questions({"tool_input": {"command": command}}, command))
+
+
+def test_git_escape_comparison_preserves_option_values():
+    from coordinator_core.host_hooks.host_commands import calls
+
+    command = r"git -C C:\src\app -c key=C:\tmp\file sta\sh dr\op stash@{1}"
+    assert calls(command) == [("git", ["-C", r"C:\src\app", "-c", r"key=C:\tmp\file",
+                                       "stash", "drop", "stash@{1}"])]
+
+
 def test_guard_set_equals_irreversible_host_session_registry_entries() -> None:
     expected = {
         g for g, c in deny_registry.GUARD_DENY_CLASS.items()

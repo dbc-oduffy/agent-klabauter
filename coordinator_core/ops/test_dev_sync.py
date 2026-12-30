@@ -31,12 +31,33 @@ def _make_repo(tmp_path: Path) -> Path:
     return repo
 
 
+_MARKET = "agent-coordinator"
+
+
+def _register_marketplace(home: Path, name: str) -> None:
+    plugins = home / ".claude" / "plugins"
+    location = plugins / "marketplaces" / name
+    (location / ".claude-plugin").mkdir(parents=True)
+    (location / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": name, "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({name: {"installLocation": str(location)}}), encoding="utf-8"
+    )
+
+
 @pytest.fixture
-def fake_home(tmp_path, monkeypatch):
+def bare_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     return home
+
+
+@pytest.fixture
+def fake_home(bare_home):
+    _register_marketplace(bare_home, _MARKET)
+    return bare_home
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +67,7 @@ def _no_bound_sessions(monkeypatch):
 
 
 def _stale_cache(repo: Path, home: Path) -> Path:
-    cache_target = home / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "1.2.3"
+    cache_target = home / ".claude" / "plugins" / "cache" / _MARKET / "coordinator" / "1.2.3"
     cache_target.mkdir(parents=True)
     (cache_target / "stale.txt").write_text("old\n")
     return cache_target
@@ -96,9 +117,32 @@ def test_sync_all_creates_cache_and_skips_no_version(tmp_path, fake_home, monkey
     assert "SYNC: coordinator (1.2.3) — 2 files" in out
     assert "SKIP: other-noversion (no .claude-plugin/plugin.json)" in out
 
-    cache_target = fake_home / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "1.2.3"
+    cache_target = fake_home / ".claude" / "plugins" / "cache" / _MARKET / "coordinator" / "1.2.3"
     assert (cache_target / "skills" / "foo.md").read_text() == "test\n"
     assert (cache_target / ".claude-plugin" / "plugin.json").is_file()
+
+
+def test_sync_lands_in_the_registered_marketplace_cache(tmp_path, fake_home, monkeypatch, capsys):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("DEV_SYNC_REPO_ROOT", str(repo))
+
+    assert main(["coordinator"]) == 0
+
+    cache = fake_home / ".claude" / "plugins" / "cache"
+    assert (cache / _MARKET / "coordinator" / "1.2.3" / "skills" / "foo.md").is_file()
+    assert sorted(p.name for p in cache.iterdir()) == [_MARKET]
+
+
+def test_no_registered_marketplace_fails_without_writing(tmp_path, bare_home, monkeypatch, capsys):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setenv("DEV_SYNC_REPO_ROOT", str(repo))
+
+    assert main([]) == 1
+
+    captured = capsys.readouterr()
+    assert "ERROR: no registered marketplace ships the coordinator plugin" in captured.err
+    assert "SYNC" not in captured.out
+    assert not (bare_home / ".claude" / "plugins" / "cache").exists()
 
 
 def test_sync_specific_target_missing_source_dir_skips(tmp_path, fake_home, monkeypatch, capsys):
@@ -117,7 +161,7 @@ def test_orphaned_at_marker_preserved_across_resync(tmp_path, fake_home, monkeyp
     monkeypatch.setenv("DEV_SYNC_REPO_ROOT", str(repo))
 
     assert main(["coordinator"]) == 0
-    cache_target = fake_home / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "1.2.3"
+    cache_target = fake_home / ".claude" / "plugins" / "cache" / _MARKET / "coordinator" / "1.2.3"
     (cache_target / ".orphaned_at").write_text("2026-01-01T00:00:00Z")
 
     (repo / "plugins" / "coordinator" / "skills" / "foo.md").write_text("test\nnew-content\n")
@@ -147,14 +191,6 @@ def test_cache_target_safety_guard_rejects_outside_expected_prefix(tmp_path, fak
     repo = _make_repo(tmp_path)
     monkeypatch.setenv("DEV_SYNC_REPO_ROOT", str(repo))
 
-    # Point Path.home() somewhere that does NOT match the marketplace/cache
-    # constant baked into the module (MARKETPLACE/cache_dir composition is
-    # always under Path.home(), so this path is exercised via an alternate
-    # home whose cache_dir the module itself computes — verifying the guard
-    # requires forcing a mismatch, done here by monkeypatching Path.home
-    # AFTER the module resolved cache_dir once already in a prior call is
-    # out of scope; instead we assert the guard fires when cache_dir logic
-    # is bypassed via directly calling _sync_plugin with a foreign cache_dir.
     from coordinator_core.ops.dev_sync import _sync_plugin
 
     foreign_cache_dir = tmp_path / "not-under-home"

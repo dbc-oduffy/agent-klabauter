@@ -49,11 +49,12 @@ def _write_handoff(repo: Path, name: str, fm_extra: str) -> Path:
 def test_continued_with_resolving_successor_blocks_coast_and_names_it(tmp_path: Path):
     repo = tmp_path / "repo"
     _init_repo(repo)
-    _write_handoff(
+    successor = _write_handoff(
         repo,
         "successor.md",
         "deployment_state: in_flight\n",
     )
+    successor_rel = successor.relative_to(repo).as_posix()
     _write_handoff(
         repo,
         "predecessor.md",
@@ -69,8 +70,9 @@ def test_continued_with_resolving_successor_blocks_coast_and_names_it(tmp_path: 
     assert "j-supersession" in jp_ids
     assert d["directives"] == []
     assert d["gates"]["supersession"]["successor_resolves"] is True
-    assert d["gates"]["supersession"]["successor_path"] == "state/handoffs/successor.md"
-    assert "state/handoffs/successor.md" in d["narration"]
+    # The flat cite in `continued_into` resolves to where the record was filed.
+    assert d["gates"]["supersession"]["successor_path"] == successor_rel
+    assert successor_rel in d["narration"]
 
 
 def test_continued_with_dangling_continued_into_still_blocks_and_states_it(tmp_path: Path):

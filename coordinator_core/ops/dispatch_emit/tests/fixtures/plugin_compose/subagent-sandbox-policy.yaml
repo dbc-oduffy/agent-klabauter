@@ -1,0 +1,618 @@
+
+
+# subagent-sandbox-policy.yaml
+#
+# Policy contract — the doctrine-owned half of the contract-vs-engine split.
+#
+# SCOPE: the write-sandbox confinement half is DEAD. The
+# `confined:` / `exempt:` / `sanctioned_dirs:` deny grammar was removed
+# end-to-end — this doctrine, the Python enforcement engine that reads it, and
+# this file — and the pinned contract grammar table was dropped in lockstep.
+# This file's surviving surface is `report_sidecar:` — the
+# run-report-sidecar provisioning eligibility list — plus the additive
+# `report_type_map:` key (agent-citizenship provisioning) layered on
+# top of it; neither restructures the other.
+#
+# Read by:
+#   (a) a PostToolUse hook (coordinator/hooks/scripts/enforce-agent-dispatch-mode.py),
+#       which resolves a spawning subagent_type against report_sidecar: to decide
+#       eligibility for an auto-provisioned run-report sidecar, and
+#   (b) the provisioning engine's `provision_report` entrypoint.
+# This key's name and value grammar are pinned against that engine's contract
+# for the `report_sidecar` section. Any change to the key name or value
+# grammar here is a breaking drift against that pinned contract and must be
+# relayed to the engine side in lockstep — never silently changed.
+#
+#   report_sidecar:  list[str] of subagent_type values — the run-report-sidecar
+#                     eligibility list. EXACT STRING MATCH — no globbing. Seeded with
+#                     the write-capable / multi-step subagent classes; short read-only
+#                     2-call spawns deliberately stay off it. A subagent_type present
+#                     in this list is ELIGIBLE for an auto-provisioned run-report
+#                     sidecar at spawn time; a subagent_type ABSENT is a lookup-miss,
+#                     which fail-opens to "not eligible — provision nothing" (never a
+#                     hard failure, never a blocked spawn). The provision engine (reader
+#                     (b) above) emits either exactly one {"report_sidecar":"<path>"}
+#                     line (eligible) or empty stdout (ineligible or any fail-open leg),
+#                     exit 0 either way.
+#
+# Fail-open — an empty, absent, unreadable, or malformed policy resolves to an empty
+# policy: every report_sidecar lookup then misses, and every spawn provisions nothing.
+#
+
+
+report_sidecar:
+  - coordinator:lean-research-shell
+  - coordinator:lean-research-file
+  - coordinator:lean-repo-scout
+  - coordinator:lean-notebooklm-preflight
+  - coordinator:lean-web-researcher
+  - coordinator:lean-web-editor
+  - coordinator:executor
+  - coordinator:enricher
+  - coordinator:repo-scout
+  - coordinator:repo-specialist
+  - coordinator:research-scout
+  - coordinator:research-specialist
+  - coordinator:notebooklm-research-scout
+  - coordinator:research-worker
+  - coordinator:spike-worker
+  - coordinator:code-reviewer
+  - coordinator:docs-checker
+  - coordinator:staff-eng
+  - game-dev:staff-game-dev
+  - coordinator:staff-data-sci
+  - coordinator:senior-front-end
+  - coordinator:staff-ux
+  - coordinator:vp-product
+  - coordinator:eng-director
+  - coordinator:overengineering-reviewer
+  - coordinator:apm
+  - coordinator:code-reviewer-weekly
+  - coordinator:doc-link-checker
+  - coordinator:plan-coverage-checker
+  - coordinator:plan-reviewer
+  - coordinator:prior-art-checker
+  - coordinator:research-sweep
+  - coordinator:research-synthesizer
+  - coordinator:structured-synthesizer
+  - coordinator:security-audit-worker
+  - coordinator:external-pattern-checker
+  - coordinator:test-runner
+  - coordinator:atlas-clarity-reviewer
+  
+  
+  - coordinator:premise-checker
+
+
+report_type_map:
+  coordinator:lean-research-shell: run-report
+  coordinator:lean-research-file: run-report
+  coordinator:lean-repo-scout: run-report
+  coordinator:lean-notebooklm-preflight: run-report
+  coordinator:lean-web-researcher: run-report
+  coordinator:lean-web-editor: run-report
+  coordinator:executor: run-report
+  coordinator:enricher: run-report
+  coordinator:distill-writer: run-report
+  coordinator:distill-synth: run-report
+  coordinator:lesson-synth: run-report
+  coordinator:code-reviewer: review-findings
+  coordinator:code-reviewer-weekly: review-findings
+  coordinator:plan-coverage-checker: review-findings
+  coordinator:plan-reviewer: review-findings
+  coordinator:security-audit-worker: review-findings
+  
+  
+  coordinator:test-runner: run-report
+  coordinator:staff-eng: staff-eng-review
+  game-dev:staff-game-dev: staff-eng-review
+  coordinator:staff-data-sci: staff-eng-review
+  coordinator:senior-front-end: staff-eng-review
+  coordinator:staff-ux: staff-eng-review
+  coordinator:vp-product: staff-eng-review
+  coordinator:eng-director: staff-eng-review
+  
+  
+  coordinator:overengineering-reviewer: staff-eng-review
+  coordinator:apm: staff-eng-review
+  
+  
+  coordinator:premise-checker: review-findings
+  
+  
+  # Typed for the coverage invariant, NOT provisioned — each is absent from
+  # report_sidecar: on its own dispatch_tier: rationale below. A type here selects a
+  # template for an agent that gets a sidecar; for one that does not, it is inert.
+  # Coverage is over every DECLARED agent (coordinator/tests/test_report_type_map.py
+  # § invariant 3, decoupled from report_sidecar 2026-07-30), so leaving an agent out
+  # asserts nothing about eligibility and only breaks the enumeration.
+  
+  
+  coordinator:falsifier-integrity-reviewer: review-findings
+  coordinator:subtractive-adjudicator: review-findings
+  coordinator:external-reviewer: review-findings
+  coordinator:sizing-scout: review-findings
+  coordinator:blitz-em: staff-eng-review
+  coordinator:plan-author: run-report
+  coordinator:plan-author-residue: run-report
+  coordinator:residue-author: run-report
+  coordinator:roadmap-planner: run-report
+  coordinator:exit-criterion-falsifier: run-report
+  coordinator:exit-criterion-judge: run-report
+  coordinator:objective-reacher: run-report
+  coordinator:group-em-assistant: run-report
+  coordinator:family-stage-runner: run-report
+  coordinator:repo-scout: assessment
+  coordinator:repo-specialist: assessment
+  coordinator:research-scout: assessment
+  coordinator:research-specialist: assessment
+  coordinator:research-brief-author: assessment
+  coordinator:research-worker: assessment
+  coordinator:spike-worker: assessment
+  coordinator:research-sweep: assessment
+  coordinator:research-synthesizer: assessment
+  coordinator:structured-synthesizer: assessment
+  coordinator:notebooklm-research-scout: assessment
+  coordinator:docs-checker: assessment
+  coordinator:doc-link-checker: assessment
+  
+  
+  # MCP tool-holding retrieval workers. Both return facts as final message text —
+  # neither carries Write/Edit, so neither can author a sidecar itself. Mapped for
+  # coverage-invariant completeness; the type is the retrieval-worker default.
+  # DISCHARGED 2026-07-30 (dispatch-tiering, Leg B): this row USED to also keep both
+  # agents report_sidecar-eligible, which meant the provisioning engine auto-
+  # scaffolded a sidecar at every dispatch that could never be filled in (no
+  # Write/Edit tool), leaving a permanently-empty state/subagent-share/<session>/
+  # <key>.md behind every real dispatch. That was a named tradeoff, and the
+  # no-sidecar escape hatch it called out as a "known follow-up" now exists:
+  # dispatch_tier: (below) classifies both as exploration tier, and both have been
+  # removed from report_sidecar: accordingly — the coverage invariant
+  # (report_type_map:, this key) and the provisioning trigger (report_sidecar:) are
+  # no longer the same list, by design. This row stays for report_type_map's
+  # coverage invariant only; it no longer implies provisioning.
+  
+  
+  coordinator:atlassian-worker: assessment
+  coordinator:drive-worker: assessment
+  coordinator:prior-art-checker: assessment
+  coordinator:external-pattern-checker: assessment
+  
+  
+  coordinator:git-commit-agent: run-report
+  
+  
+  coordinator:atlas-clarity-reviewer: assessment
+  
+  
+  coordinator:workflow-maker: run-report
+  
+  
+  coordinator:queue-grind-op-runner: run-report
+  coordinator:op-relay: run-report
+  coordinator:lean-reader: run-report
+  coordinator:lean-shell: run-report
+  coordinator:lean-editor: run-report
+  coordinator:lean-web: run-report
+
+
+# A surface is REVIEW-EXECUTION tier (sidecar provisioned) only if it satisfies BOTH:
+
+
+#         (a) TRANSPORT — consumed by another agent downstream rather than by the
+
+#         (b) ACCUMULATED across more than one independent unit of work (chunk, file,
+
+
+#         (c) LARGE OR UNBOUNDED PAYLOAD — its output is a table/list/report whose
+
+
+# Everything else is EXPLORATION tier: findings come back inline in the final message
+
+
+# report_sidecar: stays the PROVISIONING TRIGGER (fail-open lookup-miss = "provision
+
+
+# so clause (2) decides them. TRANSPORT is read off actual downstream wiring, not
+
+
+# it) are transport/accumulated by construction. ACCUMULATED covers doc-link-checker
+
+
+
+
+dispatch_tier:
+  coordinator:lean-research-shell: review-execution
+  coordinator:lean-research-file: review-execution
+  coordinator:lean-repo-scout: review-execution
+  coordinator:lean-notebooklm-preflight: review-execution
+  coordinator:lean-web-researcher: review-execution
+  coordinator:lean-web-editor: review-execution
+  coordinator:executor: review-execution
+  coordinator:enricher: review-execution
+  coordinator:code-reviewer: review-execution
+  coordinator:code-reviewer-weekly: review-execution
+  coordinator:staff-eng: review-execution
+  coordinator:staff-data-sci: review-execution
+  coordinator:senior-front-end: review-execution
+  coordinator:staff-ux: review-execution
+  coordinator:vp-product: review-execution
+  coordinator:eng-director: review-execution
+  coordinator:overengineering-reviewer: review-execution
+  coordinator:apm: review-execution
+  coordinator:docs-checker: review-execution
+  coordinator:doc-link-checker: review-execution
+  coordinator:plan-coverage-checker: review-execution
+  coordinator:plan-reviewer: review-execution
+  coordinator:prior-art-checker: review-execution
+  coordinator:repo-scout: review-execution
+  coordinator:repo-specialist: review-execution
+  coordinator:research-scout: review-execution
+  coordinator:research-specialist: review-execution
+  coordinator:research-brief-author: review-execution
+  coordinator:research-sweep: review-execution
+  coordinator:research-synthesizer: review-execution
+  coordinator:research-worker: review-execution
+  coordinator:spike-worker: review-execution
+  coordinator:notebooklm-research-scout: review-execution
+  coordinator:structured-synthesizer: review-execution
+  coordinator:security-audit-worker: review-execution
+  coordinator:external-pattern-checker: review-execution
+  coordinator:atlassian-worker: exploration
+  coordinator:drive-worker: exploration
+  
+  
+  coordinator:test-runner: review-execution
+  coordinator:exit-criterion-judge: review-execution
+  coordinator:objective-reacher: review-execution
+  
+  coordinator:git-commit-agent: exploration
+  
+  
+  coordinator:exit-criterion-falsifier: exploration
+  
+  
+  coordinator:group-em-assistant: exploration
+  coordinator:family-stage-runner: exploration
+  
+  
+  coordinator:atlas-clarity-reviewer: review-execution
+  
+  
+  coordinator:workflow-maker: exploration
+  coordinator:distill-writer: exploration
+  coordinator:distill-synth: exploration
+  coordinator:lesson-synth: exploration
+  
+  
+  coordinator:premise-checker: review-execution
+  coordinator:external-reviewer: review-execution
+  
+  # Read/Grep/Glob only — clause (1) forces exploration, same as the other Write-less
+  # reviewers. Its verdict (SOUND/BROKEN/UNREVIEWABLE plus the tell) returns as final
+  # message text. Absent from report_sidecar: accordingly.
+  
+  coordinator:falsifier-integrity-reviewer: exploration
+  coordinator:subtractive-adjudicator: exploration
+  coordinator:sizing-scout: exploration
+  
+  
+  coordinator:queue-grind-op-runner: exploration
+  coordinator:op-relay: exploration
+  coordinator:lean-reader: exploration
+  coordinator:lean-shell: exploration
+  coordinator:lean-editor: exploration
+  coordinator:lean-web: exploration
+  
+  
+  coordinator:blitz-em: exploration
+  coordinator:plan-author: exploration
+  coordinator:plan-author-residue: exploration
+  coordinator:residue-author: exploration
+  coordinator:roadmap-planner: exploration
+
+
+# personas. DEFAULT-TO-ALL-TO-ALL (seam adjudication / G1 C2, F9 the Director of Engineering): the
+
+
+# guard-encounter-preamble are NOT injected — they stay RESIDENT (pasted)
+
+
+# strip the resident copies" — is RESOLVED as of 2026-07-28. The strip landed
+
+
+contract_blocks:
+  coordinator:lean-research-shell:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:lean-research-file:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:lean-repo-scout:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:lean-notebooklm-preflight:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:lean-web-researcher:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:lean-web-editor:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:staff-eng:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - enriched-artifact-review-contract
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+    - record-corpus-consultation
+  game-dev:staff-game-dev:
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+  coordinator:eng-director:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - enriched-artifact-review-contract
+    - record-corpus-consultation
+  coordinator:staff-data-sci:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+  coordinator:senior-front-end:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+  coordinator:overengineering-reviewer:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+  coordinator:apm:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+    - subagent-messaging-constraints
+    - enriched-artifact-review-contract
+  coordinator:staff-ux:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+  coordinator:vp-product:
+    - persona-dispatch-contract
+    - provisioned-scaffold-precedence
+    - persona-persisting-findings
+  coordinator:prior-art-checker:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+    - return-tldr
+    - record-corpus-consultation
+  coordinator:plan-coverage-checker:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+    - return-tldr
+  coordinator:plan-reviewer:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+    - return-tldr
+    - enriched-artifact-review-contract
+  coordinator:premise-checker:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+    - return-tldr
+    - record-corpus-consultation
+  coordinator:docs-checker:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+  coordinator:external-pattern-checker:
+    - provisioned-scaffold-precedence
+    - sidecar-emission-contract
+  coordinator:enricher:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+    - return-tldr
+    - record-corpus-consultation
+  coordinator:plan-author:
+    - return-tldr
+    - record-corpus-consultation
+  coordinator:plan-author-residue:
+    - return-tldr
+    - inline-return-cap
+  coordinator:residue-author:
+    - return-tldr
+    - inline-return-cap
+  coordinator:roadmap-planner:
+    - return-tldr
+
+  # G3 (review-pipeline agents, 2nd pass) rows. subagent-sandbox-preamble is a
+  # separate resident-paste VARIANT mechanism (not registry.toml/contract_blocks).
+  
+  
+  coordinator:code-reviewer:
+    - provisioned-scaffold-precedence
+    - review-findings-body-contract
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+    - record-corpus-consultation
+
+
+  coordinator:code-reviewer-weekly:
+    - provisioned-scaffold-precedence
+    - comment-justification-reviewer
+    - test-claim-evidence-reviewer
+  coordinator:security-audit-worker:
+    - provisioned-scaffold-precedence
+    - subagent-box-guards
+
+
+  coordinator:test-runner:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:exit-criterion-judge:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:objective-reacher:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+  coordinator:doc-link-checker:
+    - provisioned-scaffold-precedence
+
+
+  coordinator:atlas-clarity-reviewer:
+    - provisioned-scaffold-precedence
+
+
+  # G4 (execute-pipeline, 2nd pass) rows: the third contract_blocks
+  # artifact-type family (run-report-citizenship — see that snippet's own
+  # header for why it is not a shoehorn onto sidecar-frontmatter-contract or
+  # sidecar-emission-contract).
+  
+  coordinator:executor:
+    - provisioned-scaffold-precedence
+    - run-report-citizenship
+    - subagent-box-guards
+    - comment-justification-author
+    - test-claim-evidence-author
+
+  # subagent-box-guards: shell-running types that run python and hit the
+  # spawn/pytest/rm guards. general-purpose is a built-in type with no agent file.
+  general-purpose:
+    - subagent-box-guards
+    - comment-justification-author
+    - test-claim-evidence-author
+  coordinator:family-stage-runner:
+    - subagent-box-guards
+    - comment-justification-author
+    - test-claim-evidence-author
+
+
+  # RESIDENT (same transient-duplication note applies). No G2-style
+  
+  
+  # in the ~30%-Haiku TEXT-ONLY-hallucination risk population named in
+  
+  
+  coordinator:research-scout:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay-named-scout
+  coordinator:research-specialist:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+  coordinator:research-brief-author:
+    - inline-return-cap
+  coordinator:research-sweep:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+  coordinator:research-synthesizer:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+  coordinator:research-worker:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+  coordinator:spike-worker:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+    - subagent-box-guards
+  coordinator:repo-scout:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay-named-scout
+  coordinator:repo-specialist:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+    - subagent-box-guards
+  coordinator:structured-synthesizer:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay
+  coordinator:notebooklm-research-scout:
+    - provisioned-scaffold-precedence
+    - disk-first-protocol
+    - named-dispatch-relay-named-scout
+  
+  
+  coordinator:atlassian-worker:
+    - inline-return-cap
+  coordinator:drive-worker:
+    - inline-return-cap
+
+
+  coordinator:group-em-assistant:
+    - subagent-messaging-constraints
+    - inline-return-cap
+
+  # 2026-09-26-light-subagent-return-payloads: exploration tier, no sidecar, reply is the
+  # deliverable — inline-return-cap pins the 40-line inline reply shape for these six.
+  coordinator:git-commit-agent:
+    - inline-return-cap
+  coordinator:exit-criterion-falsifier:
+    - inline-return-cap
+  coordinator:workflow-maker:
+    - inline-return-cap
+  coordinator:distill-writer:
+    - inline-return-cap
+  coordinator:distill-synth:
+    - inline-return-cap
+  coordinator:lesson-synth:
+    - inline-return-cap
+  coordinator:falsifier-integrity-reviewer:
+    - inline-return-cap
+    - return-tldr
+  coordinator:subtractive-adjudicator:
+    - inline-return-cap
+  coordinator:external-reviewer:
+    - inline-return-cap
+  coordinator:sizing-scout:
+    - inline-return-cap
+    - record-corpus-consultation
+  coordinator:queue-grind-op-runner:
+    - inline-return-cap
+  coordinator:lean-reader:
+    - inline-return-cap
+  coordinator:lean-shell:
+    - inline-return-cap
+    - subagent-box-guards
+  coordinator:lean-editor:
+    - inline-return-cap
+    - subagent-box-guards
+    - comment-justification-author
+    - test-claim-evidence-author
+  coordinator:lean-web:
+    - inline-return-cap
+
+
+# Generality (AC10): a second CONFINED subagent_type is a plain additional row
+
+
+# fired: reopening a write/edit leg requires a CONCRETE incident where a
+
+
+  # atlassian-worker / drive-worker: SUPERSEDED 2026-07-30 (dispatch-tiering, Leg
+  
+  
+# DECLARED KEYS ARE LOAD-BEARING; DECLARED RULESETS ARE NOT. The keys of this
+# table decide WHO is confined, by exact-key SET MEMBERSHIP, so a confined type
+# must remain a key. The table carries no ruleset: what a confined type may run
+# is decided solely by coordinator_core.bash_guards.block_reviewer_bash_outside_allowlist
+# (`_resolve_ruleset`, `_default_ruleset`, `_DEFAULT_RULESET_TYPE_OVERRIDES`),
+# which does not read this table's values at all. A second copy of the allowed
+# set here is a trap.
+bash_policy:
+  coordinator:code-reviewer:
+    declaration_only: true

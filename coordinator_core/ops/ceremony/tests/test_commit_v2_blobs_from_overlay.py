@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -26,7 +27,7 @@ _NPZ_BYTES = bytes([0, 1, 2, 255, 254, 13, 10, 0, 80, 75])
 
 def _git(repo: Path, *args: str, stdin: str | bytes | None = None, text: bool = True):
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=text,
         input=stdin, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

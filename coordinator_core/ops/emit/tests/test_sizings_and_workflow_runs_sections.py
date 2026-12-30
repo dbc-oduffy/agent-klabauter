@@ -78,6 +78,8 @@ def test_workflow_runs_lists_ceremony_runs_with_distinct_verdicts(tmp_path, pinn
     assert (by[done_id]["stage"], by[done_id]["status"]) == ("landed", "closed")
     assert by[done_id]["outcome"] == "ceremony pickup/apply: completed"
     assert (by[run_id]["status"], by[run_id]["outcome"]) == ("live", "ceremony handoff/brief: running")
+    assert {i: r["scope"] for i, r in by.items()} == {
+        "r-warp": "repo", pending_id: "machine", done_id: "machine", run_id: "machine"}
     for r in by.values():
         WorkflowRun.model_validate(r)
 
@@ -177,6 +179,32 @@ def test_sizings_pinned_projects_and_resolves(tmp_path, pinned):
     for r in records:
         SizingSummary.model_validate(r)
     assert [m["path"].rsplit("/", 1)[-1] for m in malformed] == ["2026-10-04-bad.yaml"]
+
+
+def test_sizings_newest_reads_only_what_it_serves_across_month_folders(tmp_path, pinned, monkeypatch):
+    from coordinator_core.ops import records_query
+
+    good = _BASE.format(status="routed", extra="")
+    (tmp_path / "state" / "sizings" / "2026-10").mkdir(parents=True)
+    for name in ("2026-08-01-a", "2026-10-05-moved", "2026-09-01-b", "undated", "2026-10/2026-10-09-c", "2026-10/2026-10-02-d"):
+        _sizing(tmp_path, f"{name}.yaml", good)
+    _sizing(tmp_path, "2026-10/2026-10-08-bad.yaml", "schema: sizing-object\nstatus: routed\n")
+    loaded: list[str] = []
+    real = records_query._load_record_uncached
+    monkeypatch.setattr(records_query, "_load_record_uncached",
+                        lambda p, *a, **kw: (loaded.append(p.stem), real(p, *a, **kw))[1])
+
+    records, malformed, total = sizings.newest(_ctx(tmp_path), 2)
+    assert [r["path"].rsplit("/", 1)[-1] for r in records] == ["2026-10-09-c.yaml", "2026-10-05-moved.yaml"]
+    assert loaded == ["2026-10-09-c", "2026-10-08-bad", "2026-10-05-moved"]
+    assert [m["path"] for m in malformed] == ["state/sizings/2026-10/2026-10-08-bad.yaml"]
+    assert total == 6
+    assert not [p for p in records_query._LISTING if str(p).startswith(str(tmp_path))]
+
+    records, malformed, total = sizings.newest(_ctx(tmp_path), None)
+    assert [r["created"] for r in records] == ["2026-10-09", "2026-10-05", "2026-10-02", "2026-09-01", "2026-08-01"]
+    assert sorted(m["path"].rsplit("/", 1)[-1] for m in malformed) == ["2026-10-08-bad.yaml", "undated.yaml"]
+    assert total == 5
 
 
 def test_workflow_runs_pinned_selects_window_and_status(tmp_path, pinned):

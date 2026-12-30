@@ -44,7 +44,7 @@ def _msg(params: dict) -> dict:
 def _params() -> dict:
     return {
         "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": _REVIEWED, "session_id": _SID,
-        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]},
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "the delivered chunk landed in the fixture repo"}]},
     }
 
 

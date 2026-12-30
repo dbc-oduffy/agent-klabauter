@@ -121,9 +121,14 @@ GUARD_DENIAL_OF_JS = (
 )
 
 
+#: A whole `test_*` word under `LATER_OWNER_JS`'s own boundaries.
+_TEST_WORD = re.compile(r"(?<![a-z0-9_])test_[a-z0-9_]+")
+
+
 def owner_seed(rows, row_plans) -> dict:
-    """``{row id: {"i": spine position, "p": plan path, "t": lowercased writes + body}}`` for the
-    emitted row gate's later-row ownership lookup. ``rows`` are spine-ordered; ``row_plans`` maps
+    """``{row id: {"i": spine position, "p": plan path, "t": test names}}`` for the
+    emitted row gate's later-row ownership lookup. ``t`` holds the distinct whole ``test_*`` words of the row's
+    lowercased writes and body, all the lookup ever searches it for. ``rows`` are spine-ordered; ``row_plans`` maps
     a row id to its source plan, absent for a single-plan run."""
     seed: dict = {}
     for i, row in enumerate(rows):
@@ -131,7 +136,7 @@ def owner_seed(rows, row_plans) -> dict:
         parts = [str(w) for w in writes] if isinstance(writes, (list, tuple)) else []
         parts.extend(str(w) for w in (getattr(row, "writes_under", None) or ()))
         parts.append(str(getattr(row, "body", "") or ""))
-        seed[row.id] = {"i": i, "p": (row_plans or {}).get(row.id) or "", "t": "\n".join(parts).lower()}
+        seed[row.id] = {"i": i, "p": (row_plans or {}).get(row.id) or "", "t": " ".join(dict.fromkeys(_TEST_WORD.findall("\n".join(parts).lower())))}
     return seed
 
 

@@ -1198,7 +1198,9 @@ def _compute_on_copy(compute, commit_msg_file: str, paths: "list | None") -> lis
     """Run `compute` on a private copy of the message, since it may rewrite attribution
     lines; the rewrite reaches the real file only while this invocation may still write it."""
     original = Path(commit_msg_file).read_bytes()
-    with tempfile.TemporaryDirectory(prefix="commit-msg-") as scratch:
+    from coordinator_core.temp_layout import managed_tempdir
+
+    with tempfile.TemporaryDirectory(prefix="commit-msg-", dir=managed_tempdir()) as scratch:
         copy = Path(scratch) / "COMMIT_EDITMSG"
         copy.write_bytes(original)
         trailer_args = compute(str(copy), _work_dir(), paths)
@@ -1209,6 +1211,9 @@ def _compute_on_copy(compute, commit_msg_file: str, paths: "list | None") -> lis
 
 
 def _operator_trailer_args(commit_msg_file: str, git_dir: str) -> list:
+    # A commit outside a coordinator session names no operator.
+    if not _UUID_RE.fullmatch(_resolve_session_id(git_dir) or ""):
+        return []
     try:
         if _has_trailer_line(commit_msg_file, "Operator:"):
             return []

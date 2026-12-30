@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from coordinator_core.atomic_replace import atomic_write_bytes
@@ -66,17 +66,19 @@ def _codex_binding(target: str) -> dict | None:
     return None
 
 
-def deliver(subject: str, from_identity: str, target: str, text: str, *,
-            already_notified: bool = False) -> bridge.Delivery:
-    """Send `text` to `target` unless this exact outcome was already sent; returns the bridge Delivery.
+@dataclass(frozen=True)
+class _Notice:
+    path: Path
+    outcomes: dict
+    fingerprint: str
+    msg: bridge.BridgeMessage
+    state: str | None
 
-    `already-delivered` (no route call) means the outcome is recorded sent. `already_notified` seeds a
-    legacy record as delivered only when the notice has no ledger file. An `attempting` Codex entry is read
-    back via `codex_app_server.submission_state` before any resend: present is delivered, absent is routed
-    again with the same id, a read failure is `unroutable` with nothing sent. A refused or unroutable
-    send that did not reach Codex drops the attempting entry only when this call created it. Ledger I/O
-    errors propagate so nothing is sent unrecorded.
-    """
+    def mark(self, state: str) -> None:
+        _set(self.path, self.outcomes, self.fingerprint, state, self.msg.id)
+
+
+def _notice(subject: str, from_identity: str, target: str, text: str) -> _Notice:
     fingerprint = _sha(text)
     message_id = uuid.uuid5(uuid.NAMESPACE_URL, "\0".join((from_identity, subject, target, fingerprint))).hex
     msg = replace(bridge.make_message(from_identity, target, text), id=message_id)
@@ -84,31 +86,48 @@ def deliver(subject: str, from_identity: str, target: str, text: str, *,
     outcomes = _read(path)
     entry = outcomes.get(fingerprint)
     state = entry.get("state") if isinstance(entry, dict) else None
+    return _Notice(path, outcomes, fingerprint, msg, state)
 
-    if state == DELIVERED:
-        return bridge.Delivery(ALREADY_DELIVERED, None, msg)
-    if state is None and already_notified and not outcomes:
-        _set(path, outcomes, fingerprint, DELIVERED, message_id)
-        return bridge.Delivery(ALREADY_DELIVERED, None, msg)
-    if state == ATTEMPTING:
+
+def deliver_workflow(subject: str, from_identity: str, target: str, text: str) -> bridge.Delivery:
+    """A Claude start command can only be delivered to a mailbox, including after a crash."""
+    return _send(_notice(subject, from_identity, target, text), workflow_only=True)
+
+
+def deliver(subject: str, from_identity: str, target: str, text: str, *,
+            already_notified: bool = False) -> bridge.Delivery:
+    """Send an outcome once. Seed old notifications only when the ledger is empty.
+
+    A Codex retry checks acceptance before resending. An inconclusive read leaves the attempt pending.
+    """
+    notice = _notice(subject, from_identity, target, text)
+    if already_notified and not notice.outcomes:
+        notice.mark(DELIVERED)
+        return bridge.Delivery(ALREADY_DELIVERED, None, notice.msg)
+    if notice.state == ATTEMPTING:
         binding = _codex_binding(target)
         if binding is not None:
             try:
-                present = codex_app_server.submission_state(binding["argv"], binding["id"], message_id)
+                present = codex_app_server.submission_state(binding["argv"], binding["id"], notice.msg.id)
             except Exception as exc:  # noqa: BLE001 - unknown acceptance must neither resend nor mark delivered
-                return bridge.Delivery("unroutable", f"codex acceptance unknown: {exc}", msg)
+                return bridge.Delivery("unroutable", f"codex acceptance unknown: {exc}", notice.msg)
             if present:
-                _set(path, outcomes, fingerprint, DELIVERED, message_id)
-                return bridge.Delivery("queued", "already accepted", msg)
+                notice.mark(DELIVERED)
+                return bridge.Delivery("queued", "already accepted", notice.msg)
+    return _send(notice, workflow_only=False)
 
-    created = state != ATTEMPTING
+
+def _send(notice: _Notice, *, workflow_only: bool) -> bridge.Delivery:
+    if notice.state == DELIVERED:
+        return bridge.Delivery(ALREADY_DELIVERED, None, notice.msg)
+    created = notice.state != ATTEMPTING
     if created:
-        _set(path, outcomes, fingerprint, ATTEMPTING, message_id)
-    delivery = bridge.route(msg)
+        notice.mark(ATTEMPTING)
+    delivery = bridge.route(notice.msg, workflow_only=True) if workflow_only else bridge.route(notice.msg)
     reason = getattr(delivery, "reason", None) or ""
     if delivery.status in _ACCEPTED:
-        _set(path, outcomes, fingerprint, DELIVERED, message_id)
+        notice.mark(DELIVERED)
     elif created and not (delivery.status == "unroutable" and reason.startswith(_CODEX_SEND_FAILED)):
-        outcomes.pop(fingerprint, None)
-        _store(path, outcomes)
+        notice.outcomes.pop(notice.fingerprint, None)
+        _store(notice.path, notice.outcomes)
     return delivery

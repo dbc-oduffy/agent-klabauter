@@ -92,6 +92,14 @@ def blocks_launch(root: Path, run_id: str) -> bool:
         return False
 
 
+def release_hint(run_id: str) -> str:
+    """Only an explicit, authorized clear may release a held start."""
+    return (
+        f"{run_id} is blocked by held.json. When authorized to release it, use run.hold "
+        f'with your session_id, run_id="{run_id}", clear=true and continue_held="{run_id}".'
+    )
+
+
 def write_hold(record_dir: Path, hold: HeldRun) -> Path:
     """Write `hold` atomically to `<record_dir>/held.json` and return the path."""
     target = Path(record_dir) / HELD_FILE

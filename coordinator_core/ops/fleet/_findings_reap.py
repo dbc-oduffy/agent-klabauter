@@ -17,6 +17,8 @@ act-time re-verify of the classify predicate immediately before delete —
 this closes the race between a stale preview and a later act (mirrors
 archive_shipped_handoffs._handle_act's T3 terminality re-check).
 
+A candidate of a kept run (`ops.kept_runs`) is skipped with reason "kept-run".
+
 Spec backlinks:
   - DR-211: docs/decisions/DR-211-fleet-op-substrate-write-boundary.md (D3/D4 git mechanics)
   - DR-218: docs/decisions/DR-218-review-trail-aged-unintegrated-reap-boundary.md
@@ -443,6 +445,25 @@ async def _is_tracked_batch(worktree_root: Path, paths: List[Path]) -> Dict[Path
     return {p: "indeterminate" for p in paths}
 
 
+class _KeepEverything:
+    def holds(self, path) -> bool:
+        return True
+
+    def report(self) -> list:
+        return []
+
+
+def _open_kept(worktree_root: Path):
+    """One keep-list pass; its `holds(path)` is asked before each delete."""
+    try:
+        from coordinator_core.ops import kept_runs
+
+        return kept_runs.open_pass(worktree_root, "findings_reap")
+    except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+        print(f"skip: findings_reap: keep list reader failed, keeping everything: {exc}", file=sys.stderr)
+        return _KeepEverything()
+
+
 async def reap_findings(
     worktree_root: Path,
     paths: List[Path],
@@ -486,6 +507,7 @@ async def reap_findings(
     """
     skipped: List[dict] = []
     survivors: List[Path] = []
+    kept = _open_kept(worktree_root)
 
     for path in paths:
         rel = rel_id(path, worktree_root)
@@ -499,7 +521,13 @@ async def reap_findings(
             skipped.append({"id": rel, "reason": "terminality-drift"})
             continue
 
+        if kept.holds(path):
+            skipped.append({"id": rel, "reason": "kept-run"})
+            continue
+
         survivors.append(path)
+
+    kept.report()
 
     tracked_survivors: List[Path] = []
     untracked_survivors: List[Path] = []

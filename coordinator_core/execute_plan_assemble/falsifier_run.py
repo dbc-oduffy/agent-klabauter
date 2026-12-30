@@ -5,10 +5,12 @@ Indeterminate (unparseable, unanchored, timed out, unlaunchable) is never a pass
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -35,16 +37,26 @@ def _indeterminate(note: str) -> FalsifierObservation:
     return FalsifierObservation(ran=False, exit_code=None, output=note, passed=None)
 
 
-def _argv(how: str, root: Optional[Path] = None) -> Optional[list]:
-    """A foreign `root`'s `python -m pytest` runs under its pinned interpreter; an unresolved pin raises `InterpreterPinDefect`."""
+def command_argv(how: str) -> Optional[list]:
+    """The backticked command of `how` split into arguments, or None. On Windows a backslash is a path separator."""
     match = _BACKTICK_RE.search(how)
     if match is None:
         return None
+    lexer = shlex.shlex(match.group(1), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
     try:
-        argv = shlex.split(match.group(1))
+        return list(lexer) or None
     except ValueError:
         return None
-    if not argv:
+
+
+def _argv(how: str, root: Optional[Path] = None) -> Optional[list]:
+    """A foreign `root`'s `python -m pytest` runs under its pinned interpreter; an unresolved pin raises `InterpreterPinDefect`."""
+    argv = command_argv(how)
+    if argv is None:
         return None
     if argv[0] in ("python", "python3"):
         argv[0] = sys.executable
@@ -77,21 +89,25 @@ def run_recorded_falsifier(how: str, *, repo_root: Path, timeout_s: float) -> Fa
     # command (pytest spawns git and interpreters), so it is not a leaf:
     # no_console_creationflags, never leaf_spawn_creationflags (DETACHED_PROCESS
     # would pop a console per grandchild).
+    # Trap: output goes to a file, never a pipe. After a timeout a pipe read waits for every
+    # grandchild that holds it, which outlives the bound.
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            shell=False,
-            **no_console_creationflags(),
-        )
+        with tempfile.TemporaryFile() as sink:
+            proc = subprocess.run(
+                argv,
+                cwd=str(repo_root),
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                timeout=timeout_s,
+                shell=False,
+                **no_console_creationflags(),
+            )
+            sink.seek(max(0, sink.seek(0, os.SEEK_END) - 4 * _OUTPUT_CAP))
+            output = sink.read().decode("utf-8", errors="replace").replace("\r\n", "\n")[-_OUTPUT_CAP:]
     except subprocess.TimeoutExpired:
         return _indeterminate("falsifier timed out")
     except (OSError, ValueError) as exc:
         return _indeterminate(f"falsifier could not launch: {exc}")
-    output = ((proc.stdout or "") + (proc.stderr or ""))[-_OUTPUT_CAP:]
     return FalsifierObservation(
         ran=True, exit_code=proc.returncode, output=output, passed=proc.returncode == 0
     )

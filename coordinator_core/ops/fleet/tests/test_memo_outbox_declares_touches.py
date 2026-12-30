@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet.memo_reconcile_outbox import _memo_reconcile_outbox
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.memo_send import _memo_send
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -40,7 +41,7 @@ _OUTBOX = ("state", "memo-outbox")
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )

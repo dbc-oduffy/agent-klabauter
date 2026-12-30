@@ -77,7 +77,7 @@ def test_unmeasured_record_names_the_scoped_command(tmp_path, monkeypatch, recor
     _record(monkeypatch, record)
     root = _repo(tmp_path)
     with pytest.raises(CallerFacingValidationError) as exc:
-        leg._test_leg({"plan_path": "plan.md", "run_base_sha": SHA}, repo_root=root)
+        leg._test_leg({"plan_path": "plan.md", "run_base_sha": SHA, "wait": True}, repo_root=root)
     message = str(exc.value)
     assert "coordinator_core.ops.test_leg_run" in message
     assert "coordinator_core/ops/tests/test_widget.py" in message

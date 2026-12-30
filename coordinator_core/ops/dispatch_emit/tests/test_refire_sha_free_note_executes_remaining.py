@@ -55,7 +55,7 @@ def _setup(repo, note, claims="register_claims:\n  rows: [R1]\n"):  # noqa: F811
         blocking_items=[{"id": "R1", "remaining": ["do the thing"], "evidence": "e"}],
     )
     (record / "manifest.json").write_text(
-        json.dumps({"rows": [{"id": "C1", "writes": WRITES}]}), encoding="utf-8"
+        json.dumps({"rows": [{"id": "C1", "writes": WRITES, "register_rows": ["R1"]}]}), encoding="utf-8"
     )
     _git(repo, "add", "-A")
     msg = halted_record_message(HALTED, {"halted": "ledger-check", "plan": PLAN_REL})

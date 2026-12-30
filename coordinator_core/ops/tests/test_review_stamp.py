@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_stamp as m
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -25,7 +26,7 @@ _FLAGS = no_console_creationflags()
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo,
         check=True,
@@ -782,6 +783,51 @@ def test_mint_repair_builds_record_when_no_sidecar_resolves_at_all(tmp_path: Pat
     assert stamp["fixes_applied"] == 1
 
 
+def test_mint_repair_does_not_count_a_fix_outside_the_terminal_commit(tmp_path: Path) -> None:
+    repo = _setup_repo(tmp_path)
+    plan_path = repo / "docs" / "plans" / "example.md"
+    share = repo / ".coordinator-local" / "subagent-share" / "sess1"
+    share_rel = ".coordinator-local/subagent-share/sess1"
+    _write_sidecar(
+        share / "2026-09-28-prep.md",
+        {
+            "run_base_sha": "deadbeef",
+            "product_files": ["coordinator_core/foo.py"],
+            "foreign_claims": [],
+            "slices": [{"id": "A"}],
+            "whole_diff_sidecars": {"delivery": f"{share_rel}/2026-09-28-delivery.md"},
+        },
+    )
+    _write_sidecar(share / "2026-09-28-delivery.md", {"verdict": "PASS"})
+    (share / "2026-09-28-wave-code-reviewer.md").write_text(
+        "---\n"
+        "agent_type: coordinator:code-reviewer\n"
+        "applied: 2\n"
+        "baseline_sha256:\n"
+        f"  coordinator_core/foo.py: {_FOO_PY_SHA}\n"
+        f"  coordinator_core/bar.py: {_FOO_PY_SHA}\n"
+        "---\n"
+        "## Findings Ledger\n\n```json\n"
+        '[{"id": "finding-1", "file": "coordinator_core/foo.py", "before": "x = 1", "after": "x = 2"},\n'
+        ' {"id": "finding-2", "file": "coordinator_core/bar.py", "before": "x = 1", "after": "x = 2"}]\n'
+        "```\n",
+        encoding="utf-8",
+    )
+    (repo / "coordinator_core").mkdir(exist_ok=True)
+    (repo / "coordinator_core" / "bar.py").write_text("x = 2\n", encoding="utf-8")
+    _commit(repo, "bar, before the terminal commit")
+    (repo / "coordinator_core" / "foo.py").write_text("x = 2\n", encoding="utf-8")
+    _commit(repo, "land\n\nInline-Review: applies None -- execute-review: 1 slices, 2 fixes")
+    build_test = share / "2026-09-28-test-runner.md"
+    _write_sidecar(build_test, {"status": "pass", "run": 1, "failed": 0})
+    plan_path.with_name("example.workflow.mjs.emitted.json").write_text(
+        '{"session_id": "sess1", "plan": "example.md"}', encoding="utf-8"
+    )
+
+    stamp = m.mint(plan_path, repo, build_test_path=str(build_test), repair=True)
+    assert stamp["fixes_applied"] == 1
+
+
 def test_mint_repair_never_fires_when_flag_is_unset(tmp_path: Path) -> None:
     """`repair` defaults False -- an ordinary caller (no flag) gets the
     unchanged refusal even though a repairable shape exists."""
@@ -805,6 +851,7 @@ def test_mint_succeeds_against_a_zero_integration_stage_bookkeeping_record(tmp_p
 
     from coordinator_core.ops.review_mint.wave_bookkeeping import (
         bookkeep_wave,
+        landing_run_diff,
         review_wave_bookkeeping_stem,
     )
 
@@ -855,6 +902,7 @@ def test_mint_succeeds_against_a_zero_integration_stage_bookkeeping_record(tmp_p
         plan_id=plan_id,
         prep_sidecar=prep_rel,
         record_stem=stem,
+        run_diff=landing_run_diff({"tests": {"edited": ["coordinator_core/foo.py"]}}),
     )
 
     terminal_sha = _commit(repo, f"land\n\nInline-Review: applies {stem} -- execute-review: 1 slices, 2 fixes")

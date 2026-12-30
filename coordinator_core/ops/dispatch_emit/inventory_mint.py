@@ -2097,6 +2097,7 @@ def select_part(
     count: int,
     excluded_out: Optional[Dict[str, str]] = None,
     by_row: bool = False,
+    count_out: Optional[List[int]] = None,
 ) -> List[dict]:
     """The rows of part `index` (1-based) of `count`: whole plan items ordered so
     every in-set predecessor sits in the same or an EARLIER part, balanced by row
@@ -2125,6 +2126,8 @@ def select_part(
     if not order:
         raise InventoryPartError("no plan item is placeable into a part")
     count = min(count, len(order))
+    if count_out is not None:
+        count_out.append(count)
     size = {item: owners.count(item) for item in order}
     total = sum(size.values())
     part_of_item: Dict[str, int] = {}
@@ -2885,8 +2888,10 @@ def mint_spine(
         all_ids = [_strip_backtick(r["id"]) for r in chunk_rows]
         before = set(_row_item_ids(rows, all_ids))
         held_back: Dict[str, str] = {}
+        cut_count: List[int] = []
         rows = select_part(
-            rows, all_ids, index, count, excluded_out=held_back, by_row=bool(cut_flags and cut_flags[0])
+            rows, all_ids, index, count, excluded_out=held_back, by_row=bool(cut_flags and cut_flags[0]),
+            count_out=cut_count,
         )
         run_id = part_run_id(run_id, index)
         in_part = list(dict.fromkeys(_row_item_ids(rows, all_ids)))
@@ -2906,7 +2911,7 @@ def mint_spine(
     if deliverable_id:
         frontmatter_lines.append(f"deliverable_id: {deliverable_id}")
     if part is not None:
-        frontmatter_lines += [f"part_index: {part[0]}", f"part_count: {part[1]}"]
+        frontmatter_lines += [f"part_index: {part[0]}", f"part_count: {cut_count[0]}"]
 
     spine_body = _dump_rows(rows)
     assert_spine_parses(spine_body)

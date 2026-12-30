@@ -218,10 +218,15 @@ def default_far_sshd_log(run, no_window=0, routes=()):
 
     Asks over plain ssh without sudo, trying each of `routes` (a second network path to the same box, such as the
     tunnel alias) before the direct dial, which is the link whose failure we are classifying; a forced-command
-    relay key, a refusal or empty output on every route reads as None."""
+    relay key, a refusal or empty output on every route reads as None. A route is checked under `remote`'s box."""
     def read(remote, host):
         for target in dict.fromkeys([*routes, remote]):
-            cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5", target, FAR_LOG_CMD]
+            held = []
+            if target != remote:
+                box = _load("unimatrix_box_mux", "lib/unimatrix_box_mux.py").resolve_remote(remote)[1]
+                held = ["-o", f"HostKeyAlias={box}", "-o", "StrictHostKeyChecking=accept-new"]
+            cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", *held, "-o", "ConnectTimeout=5", target,
+                   FAR_LOG_CMD]
             try:
                 r = run(cmd, capture_output=True, timeout=15, creationflags=no_window)
             except (OSError, subprocess.SubprocessError):
@@ -612,12 +617,12 @@ def roster_failure_problems(ctx, name, remote, own_probs) -> list:
     return probs
 
 
-def python_pin_problems(ctx):
+def python_pin_problems(ctx) -> list:
     """A problem line when the machine-local `unimatrix.python` pin is unset or names a missing file."""
     al, roster = ctx["autolink"], ctx["roster"]
-    val = al.pin_key_value(roster, run=ctx["run"])
+    val = al.pin_key_value(roster)
     if val is None:
-        return [f"{al.PYTHON_KEY} is unset in machine-local (or the reader or a console python is unavailable); supervisors fall back to an unpinned interpreter; "
+        return [f"{al.PYTHON_KEY} is unset in machine-local (or the reader is unavailable); supervisors fall back to an unpinned interpreter; "
                 f"remedy: python {roster.settings_home() / 'bin' / '_machine_local.py'} set {al.PYTHON_KEY} <absolute console python path>"]
     if not os.path.isfile(val):
         return [f"{al.PYTHON_KEY} names a missing interpreter: {val}; remedy: set it to an existing console python"]
@@ -650,6 +655,15 @@ def router_generation_problems(autolink, installed):
     recorded = observed if isinstance(observed, str) and re.fullmatch(r"[0-9a-f]{64}", observed) else "unavailable"
     return [f"router lease is held; recorded codeDigest {recorded}, installed {expected}; "
             "remedy: run unimatrix-autolink.py restart in a maintenance window"]
+
+
+def native_routing_problems(autolink, roster, installed) -> list:
+    """A problem line when the native engine's server routes a box that was not handed to it."""
+    if not autolink.router_lock_held(installed) or not autolink.native_server_routes(roster, installed):
+        return []
+    record, _ = _json_object(installed / "router" / "router.pid.json")
+    return [f"the native engine's server (pid {(record or {}).get('pid')}) routes this box in place of "
+            "unimatrix-peer-router.py, and it dials other addresses; remedy: run unimatrix-autolink.py restart"]
 
 
 def _router_list_reply(ctx, home) -> tuple:
@@ -825,12 +839,12 @@ def member_alias(ctx, name, host=None):
     return name
 
 
-def relay_key(ctx, name, host=None):
+def relay_key(ctx, name, host=None) -> str:
     """The relay key autolink would use toward `name` at `host` (resolved by `member_alias`), with every lookup
     spawn routed through the injected run."""
     al, roster, run = ctx["autolink"], ctx["roster"], ctx["run"]
     name = member_alias(ctx, name, host)
-    return al.resolve_key(roster, name, local_fn=lambda r, a: al.machine_local_key(r, a, run=run),
+    return al.resolve_key(roster, name, local_fn=al.machine_local_key,
                           ssh_fn=lambda r, a: al.ssh_identity_file(r, a, run=run))
 
 
@@ -908,6 +922,7 @@ def diagnose(ctx) -> tuple:
         probs.extend(relay_session_problems((ctx["relay_ps"] or sessions.ps_snapshot)(), roster.pid_alive, sessions,
                                             script_dir=installed if installed.is_dir() else HERE))
     probs.extend(router_generation_problems(al, home / "unimatrix"))
+    probs.extend(native_routing_problems(al, roster, home / "unimatrix"))
     probs.extend(interpreter_split_problems(ctx))
     probs.extend(python_pin_problems(ctx))
     probs.extend(agy_sidecar_problems(ctx))
@@ -1043,6 +1058,20 @@ def confirm(name, ctx, out, sessions_dir=None, deliveries=None, channel=None):
     return 1
 
 
+def cloud_report(door, run, out) -> int:
+    """What `unimatrix-https check` says, or why it cannot run."""
+    if not door.program().is_file():
+        print(f"problem: {door.program()} is missing; run unimatrix-install", file=out)
+        return 1
+    try:
+        done = run([str(door.program()), "check"], capture_output=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"problem: unimatrix-https check did not run: {type(exc).__name__}", file=out)
+        return 1
+    print(done.stdout.decode("utf-8", "replace").rstrip(), file=out)
+    return 1 if done.returncode else 0
+
+
 def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=socket.create_connection,
          authorized_keys=None, self_names=None, platform=None, out=None, roster=None,
          autolink=None, far_sshd_log=None, launchctl_list=None, relay_ps=None, environ=None, read_key=None,
@@ -1063,6 +1092,9 @@ def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=sock
         # Every check below roots at the settings home; unset, it is the one finding.
         print(f"problem: {exc}", file=out)
         return 1
+    if roster._core_module("cloud_door").configured():
+        # Every other line of this report is about ssh links, which a cloud session does not have.
+        return cloud_report(roster._core_module("cloud_door"), run, out)
     mem = al._membership()
     plat = platform or sys.platform
     relay = _load("unimatrix_relay_doctor", "unimatrix-relay.py")

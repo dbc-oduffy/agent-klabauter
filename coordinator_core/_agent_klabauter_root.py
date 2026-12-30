@@ -128,18 +128,18 @@ def _machine_local_get_many(keys: Tuple[str, ...]) -> Dict[str, Optional[str]]:
         return out
     dumped: Dict[str, Optional[str]] = {}
     if os.path.exists(impl):
+        from coordinator_core import machine_local_spawn
+
         try:
-            result = subprocess.run(
+            result = machine_local_spawn.run_bounded(
                 [console_python(sys.executable), impl, "dump"],
-                capture_output=True,
-                text=True,
                 timeout=_MACHINE_LOCAL_TIMEOUT,
-                **no_console_creationflags(),
             )
-            parsed = json.loads(result.stdout) if result.stdout.strip() else {}
-            if isinstance(parsed, dict):
-                dumped = parsed
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+            if result is not None and result.stdout.strip():
+                parsed = json.loads(result.stdout)
+                if isinstance(parsed, dict):
+                    dumped = parsed
+        except (OSError, ValueError):
             dumped = {}
     for key in pending:
         raw = dumped.get(key)

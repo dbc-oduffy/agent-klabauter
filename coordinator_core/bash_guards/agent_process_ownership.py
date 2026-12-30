@@ -14,6 +14,7 @@ Traps:
 
 from __future__ import annotations
 
+from coordinator_core.atomic_append import append_line
 from coordinator_core.bounded_io import run_bounded
 
 import json
@@ -59,15 +60,11 @@ def record_agent_command(session_id: str, agent_id: str, command: str) -> None:
 
         def _append() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            try:
-                os.write(fd, (row + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
+            append_line(path, (row + "\n").encode("utf-8"), wait_secs=None, mode=0o600)
 
         # A kernel-blocked mkdir/open drops the ledger row; the hook is never held.
         run_bounded(f"agent-ledger:{path}", _append, deadline=0.4, default=None)
-    except OSError:
+    except (OSError, RuntimeError):
         return
 
 

@@ -38,7 +38,8 @@ def test_xs_with_no_writes_composes_one_footprint_leg_before_the_gate(arm):
     arm("xs")
     script = _compose(writes=(), baton={"path": "state/handoffs/b.md", "deliverable_id": "dlv-1"})
     assert script.count("label: 'footprint'") == 1
-    assert script.index("label: 'footprint'") < script.index("label: 'gate'")
+    assert "writes: _writes" in script[script.index("label: 'footprint'") :]
+    assert "_xsNoLeg" not in script and "_xsNoAgent" not in script
     assert "state/handoffs/b.md" in script[script.index("label: 'footprint'") - 2500 : script.index("label: 'footprint'")]
     assert "_writes = (Array.isArray(_fp?.writes)" in script
     assert "&& !_writes.length) { const _fp = await" in script
@@ -46,7 +47,9 @@ def test_xs_with_no_writes_composes_one_footprint_leg_before_the_gate(arm):
 
 def test_xs_with_writes_composes_no_footprint_leg(arm):
     arm("xs")
-    assert "label: 'footprint'" not in _compose(writes=["a.py"])
+    script = _compose(writes=["a.py"])
+    assert "label: 'footprint'" not in script
+    assert "_xsNoAgent(" in script
 
 
 def test_non_xs_or_unknown_arm_composes_no_footprint_leg(arm):

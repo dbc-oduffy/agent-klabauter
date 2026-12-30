@@ -212,10 +212,15 @@ def _measure(op: str, params: dict, corpus: Path, work: Path) -> dict:
 def run(files: int = DEFAULT_FILES, candidates: int = DEFAULT_CANDIDATES,
         base_dir: Optional[Path] = None, keep: bool = False) -> list[dict]:
     """Runs assemble then stamp (unmeasured) then apply; returns the two measured rows."""
-    scratch = base_dir or (Path(__file__).resolve().parents[2] / "scratch")
-    scratch.mkdir(parents=True, exist_ok=True)
-    from coordinator_core.temp_layout import mkdtemp_in
-    top = mkdtemp_in("distill-bench-", scratch)
+    if base_dir is None:
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+        top = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="distill-bench-")
+    else:
+        from coordinator_core.temp_layout import mkdtemp_in
+
+        base_dir.mkdir(parents=True, exist_ok=True)
+        top = mkdtemp_in("distill-bench-", base_dir)
     try:
         corpus = top / "corpus"
         work = top / "work"

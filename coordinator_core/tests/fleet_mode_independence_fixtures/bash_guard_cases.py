@@ -12,14 +12,12 @@ listed in the test's `_ADVISORY_ONLY`, not given fixtures.
 from __future__ import annotations
 
 import shutil
-import tempfile
 from collections import namedtuple
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.tests.fleet_mode_independence_fixtures import Case, GuardFixtures
 
 _G = "coordinator_core.bash_guards."
@@ -92,15 +90,6 @@ def _push(command: str) -> Case:
 
 
 # --- config-file driven guards ---------------------------------------------
-
-
-def _configured(command: str, frontmatter: str, *, tool: str = "Bash", agent_id: str | None = "dispatched-1") -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        (root / "coordinator.local.md").write_text(f"---\n{frontmatter}\n---\n", encoding="utf-8")
-        extra = {"agent_id": agent_id} if agent_id is not None else {}
-        return _cmd(command, tool, cwd=str(root), **extra)
-
-    return case
 
 
 # --- identity-stubbed guards -------------------------------------------------
@@ -195,50 +184,6 @@ def _heavy_identity(command: str, *, agent_id: str | None) -> Case:
     return case
 
 
-def _post_executor(*, executor_ran: bool) -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        from coordinator_core.hooks import nudge_em_code_dispatch as nd
-
-        g = _guard("guard_post_executor_verification")
-        sid = "sess-verify-1"
-        repo = root / "repo"
-        (repo / ".git").mkdir(parents=True)
-        (repo / "pkg").mkdir()
-        (repo / "pkg" / "__init__.py").write_text("")
-        (root / "tmp").mkdir()
-        mp.setattr(tempfile, "gettempdir", lambda: str(root / "tmp"))
-        mp.setattr(nd, "_is_bootstrap_or_out_of_repo", lambda p: False)
-        g._PKG_CACHE.clear()
-        if executor_ran:
-            d = session_dir_for(repo / ".git", sid)
-            d.mkdir(parents=True)
-            (d / "dispatched-agents.txt").write_text("abcdef0123456789\tsonnet\tcoordinator:executor\t1\n")
-        payload = {
-            "tool_name": "Bash",
-            "session_id": sid,
-            "cwd": str(repo),
-            "tool_input": {"command": "python -m pytest pkg"},
-        }
-        if executor_ran:
-            assert g.check(dict(payload)) is None  # the first verification run is free; the second denies
-        return payload
-
-    return case
-
-
-def _home_with_claude(command: str, *, in_claude_home: bool) -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        home = root / "home"
-        claude_home = home / ".claude"
-        claude_home.mkdir(parents=True)
-        clone = root / "clone"
-        clone.mkdir()
-        env = {"HOME": str(home), "USERPROFILE": str(home)}
-        return _cmd(command, cwd=str(claude_home if in_claude_home else clone), env=env)
-
-    return case
-
-
 # --- advisory-by-ruling guards: the deny logic runs, the guard level is forced to floor ---
 
 
@@ -308,10 +253,72 @@ def _doctrine_surface(command: str) -> Case:
     return case
 
 
-_SCAFFOLD = "python3 -m coordinator_core.install.scaffold_structure --manifest-root x"
-_PLAN_WRITE = 'echo "in progress" >> docs/plans/2026-07-30-x.md'
+
+def _clone_shape(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        (root / "repo" / ".git").mkdir(parents=True)
+        return _cmd(command, cwd=str(root), agent_id="deadbeef0123")
+
+    return case
+
+
+def _held_push(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        git = root / ".git"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/work/probe/day\n", encoding="utf-8")
+        (git / "config").write_text('[branch "work/probe/day"]\n\tcoordinatorPushHold = hold\n', encoding="utf-8")
+        return _cmd(command, cwd=str(root))
+
+    return case
+
+
+def _symlink_escape(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        (root / "repo" / ".git").mkdir(parents=True)
+        (root / "repo" / "scratch").mkdir()
+        outside = root / "python3"
+        outside.write_text("py", encoding="utf-8")
+        mp.setattr(_guard("block_symlink_escape_bash_write"), "_shared_roots", lambda: [])
+        mp.setattr(shutil, "which", lambda name: str(outside) if name == "python3" else None)
+        return _cmd(command, cwd=str(root / "repo"))
+
+    return case
+
 
 FIXTURES: dict[str, GuardFixtures] = {
+    _G + "block_clone_shaped_cruft": {
+        "deny": [_clone_shape("cp -r repo repo-copy")],
+        "allow": [_clone_shape("git status && ls -la")],
+    },
+    _G + "block_doctrine_guard_lowering": {
+        "deny": [_plain("doctrine-guard-break-glass")],
+        "allow": [_ALLOW_LS, _plain("machine-local get coordinator.guard_level.guard-doctrine-surface-edits")],
+    },
+    _G + "block_empty_source_push": {
+        "deny": [_plain("git push origin :refs/heads/x")],
+        "allow": [_ALLOW_LS, _plain("git push origin HEAD")],
+    },
+    _G + "block_held_push": {
+        "deny": [_held_push("git push origin HEAD")],
+        "allow": [_held_push("git status"), _plain("git push origin HEAD")],
+    },
+    _G + "block_kill_by_port_or_tree": {
+        "deny": [_plain("taskkill /PID 4242 /T /F"), _plain("kill -9 $(lsof -ti :3000)")],
+        "allow": [_ALLOW_LS, _plain("kill -9 1234")],
+    },
+    _G + "block_symlink_escape_bash_write": {
+        "deny": [_symlink_escape("ln -s $(command -v python3) scratch/agy && cp /bin/bash scratch/agy")],
+        "allow": [_symlink_escape("cp /bin/bash scratch/agy")],
+    },
+    _G + "deny_subagent_engine_fire": {
+        "deny": [_plain("coordinator-invoke engine_ask.submit", agent_id="deadbeef0123")],
+        "allow": [_plain("coordinator-invoke engine_ask.submit"), _plain("git status", agent_id="deadbeef0123")],
+    },
+    _G + "refuse_unrecordable_detached_spawn": {
+        "deny": [_plain("nohup $CMD &")],
+        "allow": [_ALLOW_LS, _plain("nohup sleep 1 &")],
+    },
     _G + "block_approval_sentinel_creation": {
         "deny": [_floored("touch .coordinator-doctrine-edit-approved")],
         "allow": [_floored("git status && ls -la"), _floored("touch unrelated.txt")],
@@ -334,10 +341,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "block_external_workspace_vcs_write": {
         "deny": [_external_workspace("git commit -m x", inside=True)],
         "allow": [_external_workspace("git commit -m x", inside=False), _external_workspace("git status", inside=True)],
-    },
-    _G + "block_home_root_bash_write": {
-        "deny": [_under_root("echo x > {top}")],
-        "allow": [_under_root("echo x > {top}", existing=True), _under_root("ls {top}")],
     },
     _G + "block_noncanonical_branch_creation": {
         "deny": [_hazard_repo("git checkout -b foo", hazard=True)],
@@ -363,13 +366,6 @@ FIXTURES: dict[str, GuardFixtures] = {
         "deny": [_plain("git commit -m x", agent_id="a1", agent_type="general-purpose")],
         "allow": [_plain("git commit -m x"), _plain("git status", agent_id="a1", agent_type="general-purpose")],
     },
-    _G + "block_subagent_plan_body_bash_write": {
-        "deny": [_identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "coordinator:executor")],
-        "allow": [
-            _identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "", agent_id=None),
-            _identity_stubbed("block_subagent_plan_body_bash_write", _PLAN_WRITE, "coordinator:enricher"),
-        ],
-    },
     _G + "block_whole_filesystem_scan": {
         "deny": [_plain("find / -name foo")],
         "allow": [_plain("ls")],
@@ -377,10 +373,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "block_worktree_creation": {
         "deny": [_plain("git worktree add ../x")],
         "allow": [_plain("ls")],
-    },
-    _G + "block_worktree_sentinel_creation": {
-        "deny": [_floored("touch .coordinator-override-worktree-guard")],
-        "allow": [_floored("git status && ls -la"), _floored("touch unrelated.txt")],
     },
     _G + "check_raw_pid_liveness": {
         "deny": [_plain("kill -0 1234")],
@@ -443,28 +435,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "guard_heavy_command_admission": {
         "deny": [_heavy_identity("tsc --noEmit", agent_id="deadbeef0123")],
         "allow": [_heavy_identity("git status", agent_id=None), _heavy_identity("git status", agent_id="deadbeef0123")],
-    },
-    _G + "guard_host_subagent_bash_ban": {
-        "deny": [_configured("ls -la", "subagent_bash_policy: deny")],
-        "allow": [
-            _configured("ls -la", "subagent_bash_policy: deny", agent_id=None),
-            _configured("ls -la", "project_type: general"),
-        ],
-    },
-    _G + "guard_host_subagent_bash_spawn_shapes": {
-        "deny": [_configured("for f in *.py; do echo $f; done", "subagent_bash_spawn_shapes: deny")],
-        "allow": [
-            _configured("cat one-known-file.txt", "subagent_bash_spawn_shapes: deny"),
-            _configured("for f in *.py; do echo $f; done", "project_type: general"),
-        ],
-    },
-    _G + "guard_post_executor_verification": {
-        "deny": [_post_executor(executor_ran=True)],
-        "allow": [_post_executor(executor_ran=False)],
-    },
-    _G + "guard_repo_setup_claude_home_refusal": {
-        "deny": [_home_with_claude(_SCAFFOLD, in_claude_home=True)],
-        "allow": [_home_with_claude(_SCAFFOLD, in_claude_home=False), _home_with_claude("ls", in_claude_home=True)],
     },
     _G + "guard_ue_automation_nullrhi": {
         "deny": [_plain('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"')],

@@ -83,7 +83,8 @@ def test_worker_prime_posix_issues_no_setpriority_19(monkeypatch, applied):
     seen: list = []
     monkeypatch.setattr(os, "setpriority", lambda which, who, prio: seen.append(prio))
     monkeypatch.setattr(os, "getpriority", lambda which, who: 0)
-    monkeypatch.delenv(server._BASE_NICE_ENV, raising=False)
+    monkeypatch.setenv(server._BASE_NICE_ENV, "")  # registers the restore; prime writes the variable
+    monkeypatch.delenv(server._BASE_NICE_ENV)
     _set_prime(monkeypatch, True)
     _stub_worker_init(monkeypatch)
     server._worker_process_init()

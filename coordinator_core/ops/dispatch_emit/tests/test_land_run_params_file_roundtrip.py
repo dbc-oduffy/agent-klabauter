@@ -45,6 +45,7 @@ const _retestAttempts = 0;
 const _halted = %(halted)s;
 const _consumedReturns = [];
 const _planRel = null;
+const _recoveryRecordDoc = {};
 const _refireNextAction = () => {};
 """
 
@@ -72,7 +73,7 @@ def _halt_prompt(node, repo, token, halted=_HALTED_BY) -> str:
         head="H", anchor="A", script_path=_SCRIPT, repo_root=str(repo), run_id=_RUN_ID
     )
     prog = (
-        chan.PARAMS_BLOCK_JS
+        chan.PARAMS_LINE_JS + "\n"
         + _NODE_PROLOGUE % {"run_id": json.dumps(_RUN_ID), "token": json.dumps(token), "halted": json.dumps(halted)}
         + "(async () => {\n"
         + fn

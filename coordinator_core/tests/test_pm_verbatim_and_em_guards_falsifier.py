@@ -101,10 +101,10 @@ def _denied(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
-def test_p2_em_product_write_with_no_engine_run_draws_only_the_tenth_edit_reminder(em_root):
+def test_p2_em_product_writes_with_no_engine_run_draw_a_reminder_then_a_timed_pause(em_root):
     results = [_em_write(em_root) for _ in range(12)]
-    assert [n for n, result in enumerate(results, 1) if result is not None] == [10]
-    assert not _denied(results[9])
+    assert [n for n, result in enumerate(results, 1) if result is not None] == [5, 10, 11, 12]
+    assert [n for n, result in enumerate(results, 1) if _denied(result)] == [10, 11, 12]
 
 
 def test_p2_a_worker_write_is_never_denied_by_the_em_guard(em_root):

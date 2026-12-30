@@ -1,7 +1,8 @@
 """Standing gate: the submit hook's `evaluate` on a 14-ask independent submission under the 500ms bar.
 
 UNIT: process time (`time.process_time`) and spawn count, never wall clock (CLAUDE.md, The
-brightline). Real fan-out and real launcher write, in-process against a tmp_path repo.
+brightline). Real mints in-process against a tmp_path repo; the emit of each run is a detached child's
+work, so its hand-over is recorded here and starts nothing.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import time
 
 from coordinator_core import warp_fire
 from coordinator_core.hooks import submit_engine_ask as mod
+from coordinator_core.hooks.tests import test_submit_engine_ask_minted_parent_reuse as reuse
+from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
 from coordinator_core.ops import baton_pm_turns as PT
 from coordinator_core.session_baton import store
 from pathlib import Path
@@ -50,7 +53,10 @@ def test_a_fourteen_ask_submission_is_under_the_bar_with_no_spawn_beyond_the_fan
     monkeypatch.setattr(subprocess, "Popen", counting_popen)
     monkeypatch.setattr(os, "system", lambda *a, **k: spawns.append(a))
 
-    asks = [{"ask": f"job {i}", "source": "pm", "label": f"j{i}", "writes": [f"d{i}"]} for i in range(ASKS)]
+    handed: list = []
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((run_id, params)) or True)
+
+    asks = [{"ask": f"job {i}", "source": "pm", "label": f"j{i}", "writes": [f"part-{i:02d}"]} for i in range(ASKS)]
     payload = {
         "tool_name": "Workflow",
         "tool_input": {"name": warp_fire.SUBMIT_WORKFLOW_NAME, "args": {"asks": asks}},
@@ -63,8 +69,9 @@ def test_a_fourteen_ask_submission_is_under_the_bar_with_no_spawn_beyond_the_fan
     env = mod.evaluate(payload)
     elapsed_ms = (time.process_time() - start) * 1000
 
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert str(hso["updatedInput"]["scriptPath"]).endswith(".launcher.workflow.mjs")
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    real._assert_notice(env)
+    assert len({run_id for run_id, _ in handed}) == ASKS == len(handed), handed
+    reuse.assert_complete_hand_offs(root, handed, SID, [f"part-{i:02d}" for i in range(ASKS)])
     assert not spawns, f"evaluate spawned {len(spawns)} process(es)"
     assert elapsed_ms < BUDGET_MS, f"over the {BUDGET_MS}ms bar: {elapsed_ms:.1f}ms for {ASKS} asks"

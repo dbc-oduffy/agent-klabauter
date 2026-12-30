@@ -161,7 +161,7 @@ def test_record_dir_is_resolved_once_while_state_dir_keeps_identity(tmp_path, mo
     d = _warp_run(tmp_path, "ask-1")
     calls = []
     real = ask_contract._record_dir
-    monkeypatch.setattr(ask_contract, "_record_dir", lambda r, i: calls.append(i) or real(r, i))
+    monkeypatch.setattr(ask_contract, "_record_dir", lambda r, i, **k: calls.append(i) or real(r, i, **k))
     first = rc.record_dir(tmp_path, "ask-1")
     assert first == d.resolve() and rc.record_dir(tmp_path, "ask-1") == first
     assert calls == ["ask-1"]
@@ -194,17 +194,26 @@ def test_record_dir_memoizes_a_present_dir_per_scope_without_restat(tmp_path, mo
     from coordinator_core.ops.dispatch_emit import ask_contract
 
     d = _warp_run(tmp_path, "ask-4")
-    probe = os.path.join(os.fspath(tmp_path), ask_contract.RECORD_DIR_ROOT, "ask-4")
-    stats = []
+    probe, resolved = os.path.join(os.fspath(tmp_path), ask_contract.RECORD_DIR_ROOT, "ask-4"), d.resolve()
+    stats, link_checks = [], []
     real_stat = os.stat
-    monkeypatch.setattr(os, "stat", lambda p, *a, **k: stats.append(os.fspath(p)) or real_stat(p, *a, **k))
+
+    def stat(p, *a, follow_symlinks=True, **k):
+        if os.fspath(p) in (probe, os.fspath(resolved)):
+            (stats if follow_symlinks else link_checks).append(p)
+        return real_stat(p, *a, follow_symlinks=follow_symlinks, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
     with call_io_scope():
         for _ in range(5):
-            assert rc.record_dir(tmp_path, "ask-4") == d.resolve()
-    assert stats.count(probe) == 1
+            assert rc.record_dir(tmp_path, "ask-4") == resolved
+    assert len(stats) == 1
+    first_resolve = len(link_checks)
+    assert first_resolve <= 1  # the containment check of the one resolve; pathlib may take os.lstat for it
     with call_io_scope():
         rc.record_dir(tmp_path, "ask-4")
-    assert stats.count(probe) == 2  # a new scope re-checks
+    assert len(stats) == 2  # a new scope re-checks the identity
+    assert len(link_checks) == first_resolve  # and resolves nothing again
 
 
 def test_record_dir_still_refuses_an_unsafe_run_id(tmp_path):

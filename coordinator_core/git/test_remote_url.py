@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import remote_url
 from pathlib import Path
 
@@ -14,7 +15,7 @@ _GIT_TIMEOUT = 10
 
 
 def _run_git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git"] + args,
         cwd=str(cwd),
         check=True,
@@ -99,8 +100,9 @@ def test_get_remote_url_matches_git_remote_get_url_directly(tmp_path: Path) -> N
     repo = _init_repo(tmp_path)
     _run_git(["remote", "add", "origin", "git@example.invalid:o/r.git"], repo)
 
-    direct = subprocess.run(
+    direct = git_setup.real_git(
         ["git", "remote", "get-url", "origin"],
+        reason="git's own get-url answer is the oracle",
         cwd=str(repo),
         capture_output=True,
         text=True,
@@ -125,8 +127,9 @@ def test_get_remote_url_respects_insteadof_rewrite(tmp_path: Path) -> None:
         repo,
     )
 
-    direct = subprocess.run(
+    direct = git_setup.real_git(
         ["git", "remote", "get-url", "origin"],
+        reason="git's own get-url answer is the oracle",
         cwd=str(repo),
         capture_output=True,
         text=True,

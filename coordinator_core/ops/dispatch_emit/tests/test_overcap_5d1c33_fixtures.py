@@ -8,11 +8,13 @@ both fixtures exceeds (they now deliver inside the runner cap unsplit), driven t
 from __future__ import annotations
 
 import json
+import os
+from unittest import mock
 
 import pytest
 
 from coordinator_core.benchmarks import ask_script_bytes_probe as probe
-from coordinator_core.ops.dispatch_emit import ask_compose_split
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_compose_split
 from coordinator_core.ops.dispatch_emit.tests import _overcap_5d1c33_fixtures as fx
 from coordinator_core.warm.caller_context import resolve_caller_context
 
@@ -21,14 +23,21 @@ _PLUGIN_ROOT = resolve_caller_context().plugin_root
 pytestmark = pytest.mark.skipif(not _PLUGIN_ROOT, reason="plugin root does not resolve; plan-blitz is unreachable")
 
 
-@pytest.fixture(scope="module")
-def outcomes() -> dict[str, fx.Outcome]:
-    return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT, cap=fx.SPLIT_CAP) for f in fx.FIXTURES}
+def _own_settings_home(tmp_path_factory):
+    """The module's fixtures compose before a test's own settings home is set."""
+    return mock.patch.dict(os.environ, COORDINATOR_SETTINGS_HOME=str(tmp_path_factory.mktemp("settings-home")))
 
 
 @pytest.fixture(scope="module")
-def uncapped() -> fx.Outcome:
-    return fx.compose_fixture(fx.FIXTURES[0], _PLUGIN_ROOT, cap=10**9)
+def outcomes(tmp_path_factory) -> dict[str, fx.Outcome]:
+    with _own_settings_home(tmp_path_factory), mock.patch.object(ask_compose, "SPLIT_PROVEN", True):
+        return {f.name: fx.compose_fixture(f, _PLUGIN_ROOT, cap=fx.SPLIT_CAP) for f in fx.FIXTURES}
+
+
+@pytest.fixture(scope="module")
+def uncapped(tmp_path_factory) -> fx.Outcome:
+    with _own_settings_home(tmp_path_factory):
+        return fx.compose_fixture(fx.FIXTURES[0], _PLUGIN_ROOT, cap=10**9)
 
 
 @pytest.mark.parametrize("fixture", fx.FIXTURES, ids=lambda f: f.name)
@@ -60,6 +69,14 @@ def test_a_delivered_compose_drops_nothing_and_a_missing_input_is_named(uncapped
         assert fx.dropped(uncapped) == [f"staged:{victim}"]
     finally:
         uncapped.sink[victim] = uncapped.reference[victim]
+
+
+def test_a_body_cut_at_a_sentence_end_counts_only_with_both_parts() -> None:
+    body = "Record the landed work first. Then run: revise {run_id: "
+    code, staged = "x = 'Then run: revise {run_id: ' + id", ["Record the landed work first. "]
+    assert fx._cut_at_a_sentence(body, code, staged)
+    assert not fx._cut_at_a_sentence(body, "x = id", staged)
+    assert not fx._cut_at_a_sentence(body, code, ["Record the landed work "])
 
 
 def test_the_probe_prints_one_json_row_per_fixture(monkeypatch, capsys, outcomes):

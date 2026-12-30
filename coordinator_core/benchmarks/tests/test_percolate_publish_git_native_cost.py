@@ -1,51 +1,21 @@
-"""The git-native publish interface is unbuilt, and the cost falsifier is live at base."""
+"""The publish-cost falsifier is live at base."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
+import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "coordinator" / "lib"))
-
-from coordinator_core.benchmarks import percolate_publish_git_native_cost as bench  # noqa: E402
-from percolate import git_tree_publish as gtp  # noqa: E402
+from coordinator_core.benchmarks import percolate_publish_git_native_cost as bench
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process]
 
 
-def _spec(tmp_path: Path) -> gtp.PublishTreeSpec:
-    return gtp.PublishTreeSpec(
-        mirror_git_dir=tmp_path / "mirror" / ".git",
-        source_repo=tmp_path / "src",
-        pinned_sha="a" * 40,
-        row_prefix="coordinator_core",
-        ignore=None,  # type: ignore[arg-type]
-        transform_signature="sig",
-        base_commit=None,
-    )
-
-
-def test_the_builder_is_unbuilt_until_c1(tmp_path: Path) -> None:
-    with pytest.raises(NotImplementedError):
-        gtp.build_publish_commit(_spec(tmp_path), transform=lambda _path, data: data)
-
-
-def test_the_interface_records_are_frozen_and_carry_exactly_the_agreed_fields(tmp_path: Path) -> None:
-    assert [f.name for f in dataclasses.fields(gtp.PublishTreeSpec)] == [
-        "mirror_git_dir", "source_repo", "pinned_sha", "row_prefix", "ignore", "transform_signature", "base_commit",
-    ]
-    assert [f.name for f in dataclasses.fields(gtp.PublishCommit)] == ["commit_sha", "tree_sha", "changed", "removed"]
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        _spec(tmp_path).pinned_sha = "b" * 40  # type: ignore[misc]
-
-
 def test_the_source_change_touches_exactly_the_requested_files(tmp_path: Path) -> None:
-    fixture = bench.build_fixture(tmp_path / "fx", 40)
+    fixture = bench.build_fixture(tmp_path / "fx", 60)
     before = fixture["sha"]
     after = bench.change_source(fixture["src"], 3, fixture["plugins"])
     diff = subprocess.run(
@@ -53,6 +23,22 @@ def test_the_source_change_touches_exactly_the_requested_files(tmp_path: Path) -
         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.split()
     assert len(diff) == 3 and all(name.endswith(".py") for name in diff)
+
+
+def test_an_in_process_caller_hands_the_round_child_a_benchmark_origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COORDINATOR_INVOCATION_ORIGIN", raising=False)
+    seen: list[str | None] = []
+
+    def fail_round(_cmd, _cwd, log_dir: Path, label: str) -> dict:
+        seen.append(os.environ.get("COORDINATOR_INVOCATION_ORIGIN"))
+        (log_dir / f"{label}.err").write_text("", encoding="utf-8")
+        return {"rc": 1}
+
+    monkeypatch.setattr(bench, "_tree_cpu_s", fail_round)
+    with pytest.raises(RuntimeError):
+        bench._measured_round(tmp_path, "cold", "a" * 40, 1, 0.0)
+    assert seen == ["benchmark"]
+    assert "COORDINATOR_INVOCATION_ORIGIN" not in os.environ
 
 
 def test_the_falsifier_is_live_at_base_and_its_gate_caches_warm(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

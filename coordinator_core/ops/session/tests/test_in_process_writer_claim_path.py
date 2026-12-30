@@ -8,8 +8,9 @@ import pytest
 import yaml
 
 from coordinator_core.subagent_sandbox.provision_report import _provision
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.session import safe_commit_offer
-from coordinator_core.session import core
+from coordinator_core.session import claim_index, core
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [
@@ -21,17 +22,17 @@ SIDECAR_ELIGIBLE_TYPE = "coordinator:executor"
 
 
 def _make_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -44,7 +45,7 @@ def policy_path(tmp_path: Path) -> Path:
     return path
 
 
-def test_provisioned_subagent_sidecar_is_committable_by_its_own_session(
+def test_provisioned_subagent_sidecar_is_claimed_by_its_own_session_and_never_offered(
     tmp_path: Path, policy_path: Path
 ) -> None:
     repo_root = tmp_path / "repo"
@@ -65,11 +66,10 @@ def test_provisioned_subagent_sidecar_is_committable_by_its_own_session(
 
     offer = safe_commit_offer.compute_offer(session_id, cwd=str(repo))
 
-    assert sidecar_rel in offer["safe_paths"], (
-        "the session whose spawn wrote this sidecar cannot commit it: "
-        f"safe_paths={offer['safe_paths']!r} orphans={offer['orphans']!r} "
-        f"excluded={offer['excluded']!r}"
+    assert sidecar_rel in claim_index.commit_set(session_id, cwd=str(repo)).paths, (
+        f"the session whose spawn wrote this sidecar does not hold it: excluded={offer['excluded']!r}"
     )
+    assert sidecar_rel not in offer["safe_paths"], "a machine-local sidecar is never tracked"
 
 
 def test_provision_does_not_materialize_a_phantom_session_dir(

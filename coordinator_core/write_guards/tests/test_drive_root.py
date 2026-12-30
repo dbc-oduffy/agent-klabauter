@@ -7,6 +7,7 @@ import os
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_sink_shapes as sinks
+from coordinator_core.machine_profile import _NUDGE_MAX
 from coordinator_core.write_guards import _drive_root as dr
 from pathlib import Path
 
@@ -23,6 +24,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
     return root, home
 
 
@@ -101,22 +105,6 @@ def test_override_active_is_caller_keyed(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not dr.override_active({"env": {dr.OVERRIDE_KEY: "0"}})
 
 
-@pytest.mark.parametrize(
-    "payload,expected",
-    [
-        ({}, False),
-        ({"agent_id": ""}, False),
-        ({"agent_id": None}, False),
-        ({"agent_id": "sub-1"}, True),
-        (None, False),
-        ("agent_id", False),
-        (["agent_id"], False),
-    ],
-)
-def test_is_subagent_payload(payload, expected) -> None:
-    assert dr.is_subagent_payload(payload) is expected
-
-
 def test_configured_drive_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     assert dr.configured_drive_roots({}) == ()
     joined = os.pathsep.join(["a", "", "b"])
@@ -127,8 +115,15 @@ def test_deny_reason_names_scratch_and_leaks_nothing() -> None:
     text = dr.deny_reason("fresh")
     assert "<repo>/scratch/" in text
     assert "fresh" in text
+    for key in ("paths.scratch_root", "paths.build_root", "paths.durable_root", "paths.tools_root"):
+        assert key in text
     assert "COORDINATOR_" not in text
     assert not any(tok.startswith((os.sep, "/")) and len(tok) > 1 for tok in text.split())
+
+
+def test_a_tools_folder_is_sent_to_the_tools_root() -> None:
+    text = dr.deny_reason("ml-tools")
+    assert "`paths.tools_root`, in <tool>/" in text and "scratch" not in text
 
 
 def _pin(monkeypatch, value) -> None:
@@ -151,35 +146,78 @@ def test_unset_or_unreadable_pin_exempts_nothing(world, monkeypatch: pytest.Monk
     assert dr.new_top_level_entry(str(root / "_general-work" / "f"), None) == "_general-work"
 
 
-def test_general_work_and_gem_cwd_are_exempt_other_cwd_is_not(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.group_em import gem_home
+def test_general_work_cwd_is_exempt_other_cwd_is_not(world, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.session import general_work_scope as gws
 
-    root, home = world
-    gw, gem = root / "gw-home", root / "gem-home"
+    root, _ = world
+    gw = root / "gw-home"
     gw.mkdir()
-    gem.mkdir()
     monkeypatch.setattr(gws, "general_work_root", lambda: str(gw))
-    monkeypatch.setattr(gem_home, "gem_root", lambda: str(gem))
     target = str(root / "fresh" / "f.txt")
     assert dr.new_top_level_entry(target, str(gw)) is None
-    assert dr.new_top_level_entry(target, str(gem / "sub")) is None
+    assert dr.new_top_level_entry(target, str(gw / "sub")) is None
     assert dr.new_top_level_entry(target, str(root / "existing")) == "fresh"
     assert dr.new_top_level_entry(target, None) == "fresh"
 
 
-def test_unreadable_exemption_sources_exempt_nothing(world, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_group_em_cwd_is_not_exempt(world, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.group_em import gem_home
     from coordinator_core.session import general_work_scope as gws
 
     root, _ = world
+    gem = root / "gem-home"
+    gem.mkdir()
+    monkeypatch.setattr(gws, "general_work_root", lambda: None)
+    monkeypatch.setattr(gem_home, "gem_root", lambda: str(gem))
+    target = str(root / "fresh" / "f.txt")
+    assert dr.new_top_level_entry(target, str(gem)) == "fresh"
+    assert dr.new_top_level_entry(target, str(gem / "sub")) == "fresh"
+    assert dr._cwd_is_exempt_session(str(gem))
 
-    def boom():
+
+def test_unreadable_exemption_sources_exempt_nothing(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import general_work_scope as gws
+
+    root, _ = world
+
+    def boom(*_args):
         raise RuntimeError("registry down")
 
     monkeypatch.setattr(gws, "general_work_root", lambda: None)
-    monkeypatch.setattr(gem_home, "gem_root", boom)
+    monkeypatch.setattr(gws, "in_general_work_session", boom)
     assert dr.new_top_level_entry(str(root / "fresh" / "f"), str(root / "existing")) == "fresh"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["paths.scratch_root", "paths.build_root", "stores.lake.path", "external_workspaces.ws.path"],
+)
+def test_documented_home_and_what_holds_it_is_not_new(world, tmp_path: Path, key: str) -> None:
+    root, _ = world
+    declared = (root / "outer" / "home-dir").as_posix()
+    (tmp_path / "registry" / "registry.toml").write_text(f'"{key}" = "{declared}"\n', encoding="utf-8")
+    assert dr.new_top_level_entry(str(root / "outer" / "home-dir" / "f"), None) is None
+    assert dr.new_top_level_entry(str(root / "outer"), None) is None
+    assert dr.new_top_level_entry(str(root / "outer-sibling" / "f"), None) == "outer-sibling"
+
+
+def test_home_declared_as_the_root_itself_exempts_no_entry(world, tmp_path: Path) -> None:
+    root, _ = world
+    (tmp_path / "registry" / "registry.toml").write_text(
+        f'"external_workspaces.ws.path" = "{root.as_posix()}"\n', encoding="utf-8"
+    )
+    assert dr.new_top_level_entry(str(root / "fresh" / "f"), None) == "fresh"
+
+
+def test_other_keys_and_keyref_values(world, tmp_path: Path) -> None:
+    root, _ = world
+    (tmp_path / "registry" / "registry.toml").write_text(
+        '"repos.thing" = "%s"\n"paths.base" = "%s"\n"paths.durable_root" = "${paths.base}/kept"\n'
+        % ((root / "repo-dir").as_posix(), (root / "based").as_posix()),
+        encoding="utf-8",
+    )
+    assert dr.new_top_level_entry(str(root / "repo-dir" / "f"), None) == "repo-dir"
+    assert dr.new_top_level_entry(str(root / "based" / "kept" / "f"), None) is None
 
 
 def test_scope_equals_enforcement(world) -> None:
@@ -199,3 +237,37 @@ def test_scope_equals_enforcement(world) -> None:
     ]
     assert all(dr.new_top_level_entry(t, None) for t in in_scope)
     assert not any(dr.new_top_level_entry(t, None) for t in out_of_scope)
+
+
+@pytest.mark.parametrize(
+    "words,key",
+    [
+        (("scratch", "tmp", "temp", "staging"), "paths.scratch_root"),
+        (("build", "builds", "cook", "cooked", "bake", "dist"), "paths.build_root"),
+        (("durable", "archive", "store", "data", "dataset"), "paths.durable_root"),
+        (("tool", "tools", "weights"), "paths.tools_root"),
+    ],
+)
+def test_each_word_group_names_its_key(words, key) -> None:
+    for word in words:
+        for part in (word, word.upper(), "x-%s_y" % word, "a.%s b" % word):
+            assert dr.documented_key_for(part) == key, part
+
+
+def test_word_must_be_whole() -> None:
+    assert dr.documented_key_for("rebuilder") is None
+
+
+@pytest.mark.parametrize("name", ["build", "data", "scratch", "tools", "stuff"])
+def test_deny_reason_fits_the_nudge_cut(name) -> None:
+    reason = " ".join(dr.deny_reason(name).split())
+    assert len(reason) <= _NUDGE_MAX and " Instead: " in reason
+
+
+def test_deny_reason_names_the_matching_key() -> None:
+    assert "`paths.build_root`" in dr.deny_reason("builds")
+    assert "`paths.scratch_root`" in dr.deny_reason("x-staging")
+    kept = dr.deny_reason("durable")
+    assert "`paths.durable_root`" in kept and "scratch/" not in kept
+    unknown = dr.deny_reason("fresh")
+    assert "<repo>/scratch/" in unknown and "paths.<category>_root" in unknown

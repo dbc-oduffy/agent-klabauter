@@ -171,8 +171,7 @@ def test_keep_paths_resolve_engine_mirrors_and_publish_clone(monkeypatch, tmp_pa
     paths = owner_mark.keep_paths()
     assert paths[owner_mark.KEEP_PUBLISH_ENGINE] == [tmp_path / "_fleet" / "agent-klabauter-publish-engine"]
     assert paths[owner_mark.KEEP_PUBLISH_CLONE] == [clone]
-    assert len(paths[owner_mark.KEEP_CLEAN_MIRROR]) == 1
-    assert paths[owner_mark.KEEP_CLEAN_MIRROR][0].parent.name == "clean-mirror"
+    assert paths[owner_mark.KEEP_CLEAN_MIRROR] == []
 
 
 def test_is_kept_member_inside_ancestor_and_unrelated(tmp_path):

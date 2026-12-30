@@ -398,8 +398,10 @@ def _latest_published_run_commit(worktree_root: Path, base: str, run_id: str) ->
     commit without the run's trailer never qualifies, so an unrelated commit cannot move the base."""
     if not run_id:
         return None
+    from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
     pattern = f"^(Checkpoint-)?Run-Id:[[:space:]]*{re.escape(run_id)}[[:space:]]*$"
-    proc = run_git(
+    proc = _tc.run_git(
         ["-C", str(worktree_root), "log", "-1", "--format=%H", "-E", f"--grep={pattern}", f"{base}..HEAD"]
     )
     sha = proc.stdout.strip() if proc.ok else ""
@@ -881,6 +883,37 @@ def _retest_covers_targeted_set(li, params: dict, fresh: Optional[dict]) -> bool
     return bool(ran) and (required - dropped) <= ran
 
 
+def _names_every_failure(status: object, count: object, ids: list) -> bool:
+    """False for a red verdict that names no test, or fewer than its own failure count."""
+    failed = count if isinstance(count, int) else 0
+    return len(set(ids)) >= failed and (bool(ids) or status not in ("fail", "error"))
+
+
+def _retest_settles_disagreement(li, params: dict, fresh: Optional[dict]) -> bool:
+    """True when ``fresh`` is a green retest covering the recorded targeted set, with nothing dropped, whose log shows
+    a pass for every test either verdict names failing. A red one landed as foreign or unmeasured, a named test that was
+    skipped, deselected or not selected, and a red verdict that leaves a failure unnamed settle nothing."""
+    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+    from coordinator_core.ops.dispatch_emit import retest_targeted
+
+    if fresh is None or fresh.get("status") != "pass" or fresh.get("dropped") or fresh.get("failed_tests"):
+        return False
+    if fresh.get(retest_targeted.PYTEST_STATUS_KEY, "pass") != "pass":
+        return False
+    aggregate = ltt.targeted_test_verdict(params) or {}
+    if not retest_targeted._recorded_targeted_set(params, aggregate) or not _retest_covers_targeted_set(li, params, fresh):
+        return False
+    reverify = ltt.reverify_record(params) or {}
+    listed = ltt._aggregate_failing(aggregate)
+    if not _names_every_failure(aggregate.get("status"), aggregate.get("tests_failed"), listed):
+        return False
+    if not _names_every_failure(ltt.reverify_verdict(reverify), reverify.get("tests_failed"), reverify.get("failing") or []):
+        return False
+    named = {*listed, *ltt.reverify_live_failing(reverify)}
+    passed = fresh.get("passed_tests")
+    return bool(named) and isinstance(passed, list) and all(n in passed for n in named)
+
+
 def _claim_provenance(findings: list) -> tuple[list, list]:
     """``(refusing, provenance)``: the claim findings (peer hunks, out-of-ask, unresolved importer)
     leave the refusal list and are recorded; a reason ``is_refusal`` names stays. No process spawn."""
@@ -1087,7 +1120,11 @@ def _landing_integrity_gate(
             red = []
     findings += red
     disagreement = landing_targeted_tests.verdict_disagreement(params, fresh=fresh_any)
-    if disagreement is not None:
+    if disagreement is not None and _retest_settles_disagreement(li, params, fresh_record):
+        extra["verdict_check"] = "settled-by-retest"
+        if fresh_record.get("skips"):
+            extra["retest_skips"] = fresh_record["skips"]
+    elif disagreement is not None:
         findings.append(disagreement)
         extra["verdict_check"] = "disagree"
     findings, provenance = _claim_provenance(findings)
@@ -1096,11 +1133,14 @@ def _landing_integrity_gate(
     if hp_settled:
         # A non-live peer's hunk never refuses: the commit carries a blob of only this run's hunks.
         extra["supplied_blobs"] = {p: s["blob"] for p, s in hp_settled.items()}
+        from coordinator_core.ops.dispatch_emit.release_halted_path import release_call
+
+        calls = {p: release_call(worktree_root, s["owner"], p) for p, s in hp_settled.items()}
         extra.setdefault("provenance", []).extend(
             {
                 "path": p, "reason": "foreign-hunk-settled",
                 "detail": f"lines {s['lines']} belong to run {s['owner']} (not live): left dirty in the worktree, "
-                "not committed",
+                "not committed" + (f"; release with {calls[p]}" if calls[p] else ""),
             }
             for p, s in hp_settled.items()
         )
@@ -1497,8 +1537,10 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
         return {}
     from coordinator_core import dispatch_abandon
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import DELIVERY_NOTE_DIR, RECORD_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.halt_record_pathspec import run_record_pathspec
     from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+    from coordinator_core.ops.dispatch_emit.shipped_claims import SHIPPED_CLAIM_REFUSED
     from coordinator_core.warm.entry_seam import OpUnavailableError
 
     try:
@@ -1506,6 +1548,9 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
             return {}
         owed = run_record_set(worktree_root, run_id)
         paths = [*owed.untracked, *owed.dirty_tracked]
+        if reply.get("refused") == SHIPPED_CLAIM_REFUSED:
+            # trap: the note is what was refused; committing it would publish the unbacked claim.
+            paths = [p for p in paths if p != f"{DELIVERY_NOTE_DIR}/{run_id}.md"]
         if not paths:
             return {}
         supplied: dict = {}
@@ -1520,6 +1565,7 @@ def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, re
             "paths": paths,
             "message": f"warp run {run_id}: record of refused terminal ({reply.get('refused')})",
             "carry_stopped_runs": False,
+            hrc.ALLOW_SET_PARAM: run_record_pathspec(run_id, f"{RECORD_DIR_ROOT}/{run_id}", named=paths),
         }
         if supplied:
             commit_params["supplied_blobs"] = supplied

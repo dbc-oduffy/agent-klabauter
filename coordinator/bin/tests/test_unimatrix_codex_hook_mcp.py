@@ -31,9 +31,9 @@ def mcp(tmp_path, monkeypatch):
     return module
 
 
-def call(mcp, event_name="PreToolUse"):
+def call(mcp, event_name="PreToolUse", **event):
     message = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-               "params": {"name": "hook", "arguments": {"event": {"hook_event_name": event_name, "session_id": "s"}}}}
+               "params": {"name": "hook", "arguments": {"event": {"hook_event_name": event_name, "session_id": "s", **event}}}}
     reply = mcp.respond(message, None)
     result = reply["result"]
     assert result["isError"] is False
@@ -133,6 +133,20 @@ def test_guard_deny_passes_through_unchanged_and_logs_nothing(mcp):
     mcp._MODULES["_unimatrix_host_guard"] = ns
     assert call(mcp) == DENY
     assert rows(mcp) == []
+
+
+def test_a_body_with_no_answer_refuses_an_irreversible_command_only(mcp, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("kaput")
+
+    release = threading.Event()
+    for body in (boom, lambda *a: None, lambda *a: release.wait(5) or {}, boom):  # the last call meets the stuck third
+        monkeypatch.setattr(mcp, "answer", body)
+        mcp._DEGRADED_UNTIL.clear()
+        out = call(mcp, tool_name="Bash", tool_input={"command": "git stash drop"})
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", out
+        assert "degraded" in call(mcp, tool_name="Bash", tool_input={"command": "git status"})["systemMessage"]
+    release.set()
 
 
 def test_cause_log_stays_bounded_after_many_appends(mcp):
@@ -354,7 +368,7 @@ def test_shell_drains_without_resolving_or_calling_engine(hook, monkeypatch):
 
 @pytest.mark.complete
 @pytest.mark.parametrize("tool", [
-    "close_agent", "multi_agent_v1close_agent",
+    "close_agent", "multi_agent_v1close_agent", "apply_patch",
     "mcp__project-rag__project_symbol", "mcp__project_rag__project_file",
 ])
 def test_engine_consumers_still_run_after_claim(hook, monkeypatch, tmp_path, tool):
@@ -466,6 +480,7 @@ def test_throttle_table_is_capped_and_evicts_the_oldest_thread(titled, monkeypat
     assert list(titled.bridge._REFRESH_SENT) == [(SESSION, "thread-c"), (SESSION, "thread-a")]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the engine is silent; the answer must not wait for it")
 def test_answer_never_waits_on_a_silent_engine_and_one_request_stays_outstanding(mcp, titled, monkeypatch):
     import subprocess
     release, calls = threading.Event(), []
@@ -523,3 +538,21 @@ def test_a_raising_refresh_never_changes_the_answer(mcp, titled, monkeypatch, ta
     assert titled.post() == {}
     titled.settle()
     assert [r["event"] for r in rows(mcp)] == (["PostToolUse"] if target == "_round_trip" else [])
+
+
+def test_pretool_degraded_deny_survives_mcp_advisory(mcp):
+    ns = SimpleNamespace(_record_degrade=lambda *a, **k: None, guard=lambda *a, **k: (DENY, "degraded"))
+    mcp._MODULES["_unimatrix_host_guard"] = ns
+    assert call(mcp) == DENY
+    assert len(rows(mcp)) == 1
+
+
+def test_body_exception_and_held_worker_use_the_same_pretool_fallback(mcp, monkeypatch):
+    event = {"hook_event_name": "PreToolUse", "tool_name": "exec_command", "tool_input": {"cmd": "git stash drop"}}
+    monkeypatch.setattr(mcp, "answer", lambda *a: (_ for _ in ()).throw(RuntimeError()))
+    for stuck in (False, True):
+        if stuck:
+            mcp._STUCK[:] = [SimpleNamespace(is_alive=lambda: True)]
+        out = mcp.answer_bounded(event, None, str(BIN.parents[1]))
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert len(rows(mcp)) == 2

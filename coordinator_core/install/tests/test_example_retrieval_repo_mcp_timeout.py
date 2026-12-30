@@ -78,3 +78,17 @@ def test_user_claude_json_path_prefers_claude_config_dir(tmp_path: Path, monkeyp
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     monkeypatch.setattr(mod, "home_dir", lambda: tmp_path / "home")
     assert mod.user_claude_json_path() == tmp_path / "home" / ".claude.json"
+
+
+def test_every_split_server_entry_is_fenced_beside_the_old_one(tmp_path: Path) -> None:
+    servers = {"project-rag": {"timeout": 30000}, "this-repo": {"url": "u"}, "reference-library": {"timeout": 60000}}
+    assert mod.unfenced(servers) == {"this-repo": None, "reference-library": 60000}
+    assert mod.verdict(servers) == {"status": "missing", "timeout": None}
+    assert mod.verdict({"this-repo": {"timeout": 15000}}) == {"status": "ok", "timeout": 15000}
+    cfg = tmp_path / ".claude.json"
+    cfg.write_text(json.dumps({"mcpServers": {**servers, "other": {}}}), encoding="utf-8")
+    assert mod.apply(cfg) == {"applied": True}
+    after = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+    assert after == {"project-rag": {"timeout": 30000}, "this-repo": {"url": "u", "timeout": 30000},
+                     "reference-library": {"timeout": 30000}, "other": {}}
+    assert mod.apply(cfg) == {"applied": False}

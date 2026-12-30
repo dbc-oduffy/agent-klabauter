@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # `_init_committed_git_repo` (below) spawns real `git` subprocesses, needed
 # only for `TestArgvParityGateMainWiring`'s DR-445 throwaway-clone
@@ -54,7 +55,7 @@ def _init_committed_git_repo(root: Path) -> None:
     when gates read `repo_root` directly) never had to satisfy."""
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(root),
             check=True,
@@ -71,7 +72,7 @@ def _init_committed_git_repo(root: Path) -> None:
     # The publish round-source preflight and slot probe need a reachable
     # origin with a tip; use a sibling bare repo as that remote.
     bare = root.parent / (root.name + "-origin.git")
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(bare)],
         check=True, capture_output=True, creationflags=_NO_WINDOW,
     )
@@ -126,6 +127,7 @@ def _make_repo(tmp_path: Path, name: str = "repo") -> Path:
 
 
 def _write_clean_tree(root: Path) -> None:
+    _write(root, "src/readme.txt", "published source\n")
     _write(root, "coordinator/bin/known-cli.py", _KNOWN_CLI_SOURCE)
     _write(
         root,
@@ -139,6 +141,7 @@ def build_directive(sid, subject):
 
 
 def _write_unaccepted_tree(root: Path) -> None:
+    _write(root, "src/readme.txt", "published source\n")
     _write(root, "coordinator/bin/known-cli.py", _KNOWN_CLI_SOURCE)
     _write(
         root,

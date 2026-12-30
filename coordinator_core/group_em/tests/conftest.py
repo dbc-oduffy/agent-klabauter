@@ -11,7 +11,7 @@ def _low_disk_probe_is_silent(request, monkeypatch):
         return
     from coordinator_core.group_em import watch
 
-    monkeypatch.setattr(watch, "_low_disk_tick", lambda now_epoch, emit: None)
+    monkeypatch.setattr(watch, "_low_disk_tick", lambda now_epoch, emit, caller_session_id: None)
 
 
 @pytest.fixture(autouse=True)

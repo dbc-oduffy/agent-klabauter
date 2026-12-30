@@ -1,76 +1,28 @@
-"""coordinator_core.testing.orphan_reaper — session-scoped basetemp orphan reap (R1).
+"""Ends the processes a pytest session started and that outlive it, and names the test that started each.
 
-WHY THIS EXISTS. A fast/full-tier run can leave a detached child (a sleeper,
-a stray daemon a test forgot to join) parented to init once the test process
-that spawned it exits — the 4-day orphan named in
-`docs/plans/2026-09-07-fix-the-validate-gate-recursive-tier-invocation.md`.
-This module makes that reap structural for the repo-root regime instead of
-relying on an operator noticing a stale `ps` line days later.
-
-MECHANISM
-    `pytest_sessionfinish` runs once, in the controller process only (never a
-    worker — an xdist worker's own `pytest_sessionfinish` would otherwise
-    race the controller's reap with no idempotence key). It reads the
-    session's basetemp directly off `config._tmp_path_factory._basetemp`
-    (private, but the only route that does not itself create a directory —
-    `TempPathFactory.getbasetemp()` creates one on a miss). A `None` basetemp
-    means no test used `tmp_path`/`tmp_path_factory` this session; the hook
-    returns immediately and never calls `getbasetemp()`.
-
-    Scan is two-stage to keep `psutil.process_iter()` cheap: stage one keeps
-    only same-user processes newer than this pytest process's own
-    `create_time()` (a reliable "started during this session" proxy — this
-    process necessarily started before anything it could have spawned);
-    only THOSE survivors pay for `cwd()`/`cmdline()`. A process is an orphan
-    when its cwd, or any cmdline token, has `basetemp`'s own path components
-    as a strict prefix (`Path.parts` comparison — a component-boundary
-    match, so `.../pytest-2` never matches `.../pytest-20`). This process and
-    every ancestor of it are excluded unconditionally, so a reap can never
-    turn on the shell or CI runner that launched pytest itself.
-
-    Reap is terminate-then-kill: `terminate()` every orphan, `wait_procs`
-    up to 1s, `kill()` whatever is still alive. One loud stderr line per
-    reaped process (pid + argv), plus one summary line carrying the scan's
-    own `time.process_time()` delta — the visibility this hook exists to
-    provide, since it changes nothing else observable.
-
-NEGATIVE SPEC
-    - Never calls `config._tmp_path_factory.getbasetemp()` — that call
-      creates a directory as a side effect, and a session that used no
-      temp path must not gain one just by finishing.
-    - Never changes `exitstatus`. A teardown reap must not become a new gate
-      failure mode; a broken scan here is swallowed, not raised, past this
-      hook.
-    - Does not run in an xdist worker (`config.workerinput` presence gates
-      it) — the controller is the only registrant, so there is exactly one
-      call per session and no idempotence key is needed.
-    - Does not reap outside `basetemp`, does not replace the wall-clock kill
-      ceiling `with-suite-mutex --max-runtime` already owns, does not
-      register as a fixture (nothing here is scoped per-test), and is not a
-      general process-management utility — one hook, pure helpers under it.
-
-Registration: the repo-root `conftest.py` defines `pytest_sessionfinish`,
-which delegates to this module's hook. That is the only registration site — see its own NEGATIVE SPEC
-amendment for why `coordinator_core/conftest.py` is deliberately not a
-second one.
-
-Spec backlink: docs/plans/2026-09-07-fix-the-validate-gate-recursive-tier-invocation.md (R1)
+A process is the session's when its environment carries the session's mark (a detached child keeps the mark, whoever
+started it), or when its folder or a word of its command line lies under the session's basetemp. Only processes of the
+same user that are younger than the session are looked at, and never this process, its ancestors or its xdist workers.
+Ending is terminate, then kill; `process_starts` calls this once per session, in the controller, and fails the
+session for each process ended here.
 """
 from __future__ import annotations
 
 import os
 import sys
-import time
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
 try:
     import psutil
 except ImportError:  # pragma: no cover - psutil is a declared dependency
     psutil = None
 
+# How long a process that outlives the session may take to go by itself.
+GRACE_S = 1.0
+
 __all__ = [
-    "pytest_sessionfinish",
+    "end_leftovers",
     "is_worker",
     "get_basetemp",
     "is_under_basetemp",
@@ -227,6 +179,57 @@ def find_orphans(
     return orphans
 
 
+def _environment(proc: "psutil.Process") -> dict:
+    try:
+        return proc.environ()
+    except (psutil.Error, OSError):
+        return {}
+
+
+def _is_worker_of(proc: "psutil.Process", own_pid: int) -> bool:
+    try:
+        return proc.ppid() == own_pid and any("sys.stdin.readline()" in token for token in proc.cmdline())
+    except (psutil.Error, OSError):
+        return True  # it is gone, or not ours to look at
+
+
+#: Pids that `end_leftovers` has shown to be the session's own and is ending. The suite's kill guard knows a process by its
+#: parents, and one that was left behind has lost them.
+ending: Set[int] = set()
+
+
+def end_leftovers(session, mark: Tuple[str, str] = ("", "")) -> List[str]:
+    """End what the session left running; one line for each process ended, with its test.
+
+    `mark` is a variable of the session's environment and its value. A process on its way out gets a second to go.
+    A scan that fails ends nothing: a partial list of ancestors could name the shell that launched pytest.
+    """
+    config = session.config
+    if is_worker(config) or psutil is None:
+        return []
+    basetemp = get_basetemp(config)
+    try:
+        own = psutil.Process()
+        ours = {p.pid: p for p in find_orphans(basetemp, own.pid, own.create_time(), None)} if basetemp else {}
+        if mark[1]:
+            exclude = collect_ancestor_pids(own.pid) | {own.pid, *ours}
+            for proc in _newer_processes(own.create_time(), exclude):
+                if _environment(proc).get(mark[0]) == mark[1] and not _is_worker_of(proc, own.pid):
+                    ours[proc.pid] = proc
+        _gone, alive = psutil.wait_procs(list(ours.values()), timeout=GRACE_S)
+        tests = {proc.pid: _environment(proc).get("PYTEST_CURRENT_TEST", "a test") for proc in alive}
+        ending.update(tests)
+        ended = reap_processes(alive)
+    except (psutil.Error, OSError):
+        return []
+    finally:
+        ending.clear()
+    lines = [f"{tests[pid]} left a process running: pid={pid} {' '.join(argv)[:200]}" for pid, argv in ended]
+    for line in lines:
+        print(f"[orphan-reaper] {line}", file=sys.stderr)
+    return lines
+
+
 def reap_processes(procs: Sequence["psutil.Process"]) -> List[Tuple[int, List[str]]]:
     """Terminate-then-kill `procs`; return only those confirmed gone.
 
@@ -256,37 +259,3 @@ def reap_processes(procs: Sequence["psutil.Process"]) -> List[Tuple[int, List[st
         killed, _survivors = psutil.wait_procs(alive, timeout=1)
         gone = list(gone) + list(killed)
     return [(proc.pid, argvs[proc.pid]) for proc in gone]
-
-
-def pytest_sessionfinish(session, exitstatus) -> None:  # noqa: ARG001 - exitstatus never touched
-    try:
-        config = session.config
-        if is_worker(config):
-            return
-        if psutil is None:
-            return
-        basetemp = get_basetemp(config)
-        if basetemp is None:
-            return
-
-        own_pid = os.getpid()
-        own_proc = psutil.Process(own_pid)
-        session_start_time = own_proc.create_time()
-        try:
-            own_username = own_proc.username()
-        except Exception:
-            own_username = None
-
-        scan_start = time.process_time()
-        orphans = find_orphans(basetemp, own_pid, session_start_time, own_username)
-        reaped = reap_processes(orphans)
-        scan_ms = (time.process_time() - scan_start) * 1000.0
-
-        for pid, argv in reaped:
-            print(f"[orphan-reaper] reaped pid={pid} argv={argv!r}", file=sys.stderr)
-        print(
-            f"[orphan-reaper] scan_process_ms={scan_ms:.2f} reaped={len(reaped)}",
-            file=sys.stderr,
-        )
-    except Exception:
-        return

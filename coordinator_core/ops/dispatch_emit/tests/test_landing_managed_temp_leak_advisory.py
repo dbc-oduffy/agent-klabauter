@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import land_run, landing_integrity as li, landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import ledger_test_freshness
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_green_leg_lands_product_paths import (  # noqa: F401
     PRODUCT,
@@ -157,8 +158,8 @@ def _land(repo, leg, **tests):  # noqa: F811
     """dispatch.land_run at default parameters; the leg record is written after the run's edits, as a real leg is."""
     _leg_target(repo)
     _claim_product(repo)
-    _write(repo, "a.py", "A = 1\n")
-    _write(repo, "b.py", "B = 1\n")
+    journaled_write(repo, RUN, "a.py", "A = 1\n")
+    journaled_write(repo, RUN, "b.py", "B = 1\n")
     _write_leg(repo, RUN, {**leg, "measured_at": datetime.now(timezone.utc).isoformat()} if isinstance(leg, dict) else leg)
     verdict = {"items": [{"id": i, "status": "met", "evidence": "verified"} for i in ("R1", "R2", "R3")]}
     params = {

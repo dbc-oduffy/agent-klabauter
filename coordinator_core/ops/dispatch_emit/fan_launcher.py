@@ -232,7 +232,12 @@ function _isOwnRecompose(child, e) {
 
 function _emitRefusal(child, e, chained) {
   const why = _emitRefusalReason(child, e, chained);
-  return why === null ? null : why + '; re-emit with dispatch.reemit {"params_file": <the refused emit params file>} and start the returned script';
+  if (why === null || chained) return why;
+  const sizing = child.sizing_rel;
+  const refire = typeof sizing === 'string' && sizing !== ''
+    ? __REFIRE_HEAD__ + JSON.stringify(sizing) + __REFIRE_TAIL__
+    : 'the original engine-ask';
+  return why + '; correct the refusal and resubmit ' + refire;
 }
 
 function _emitRefusalReason(child, e, chained) {

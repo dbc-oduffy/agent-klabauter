@@ -14,7 +14,8 @@ Spec backlink: pln-sat-01-sovereign-tracker-subst-a66742
 Ordering contract: ``read_events`` FILTERS to ``applied_at``-populated
 events (cockpit-ratified §4.3 — an event that has not cleared reconcile
 does not participate in projection at all) and sorts the remainder on the
-three-key tuple ``(applied_at, observed_at, id)``. ``machine``, ``sequence``,
+three-key tuple ``(applied_at, observed_at, id)``, timestamps compared as
+instants and never as text (``event_order_key``). ``machine``, ``sequence``,
 and ``logical_clock`` are deliberately absent from the sort key: ``id`` is
 Cockpit's globally-unique primary key, so nothing below it in the tuple is
 reachable, and ``logical_clock`` is written for a future cockpit merge
@@ -74,7 +75,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from coordinator_core.locked_write import MutateAbort, locked_rmw
@@ -598,6 +601,52 @@ def append_events(events: list[dict], *, repo_root: Path) -> list[dict]:
     return assigned["events"]
 
 
+_RFC3339_RE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.([0-9]+))?([Zz]|[+-][0-9]{2}:[0-9]{2})?"
+)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def instant_sort_key(value: object) -> tuple:
+    """Order key for one stored timestamp: ``(1, epoch_seconds, fraction_digits)``.
+
+    A value with no offset reads as UTC. An unusable value never raises: it
+    keys as ``(0, text)``, before every real instant, so in a
+    last-write-wins fold it cannot override a well-timed event.
+    """
+    match = _RFC3339_RE.fullmatch(value) if isinstance(value, str) else None
+    if match is not None:
+        date, clock, fraction, offset = match.groups()
+        offset = "+00:00" if offset in (None, "Z", "z") else offset
+        try:
+            since_epoch = datetime.fromisoformat(f"{date}T{clock}{offset}") - _EPOCH
+        except ValueError:
+            pass
+        else:
+            # trap: datetime keeps microseconds only, so the fraction is
+            # compared apart, as digits with trailing zeros dropped.
+            return (
+                1,
+                since_epoch.days * 86400 + since_epoch.seconds,
+                (fraction or "").rstrip("0"),
+            )
+    return (0, "" if value is None else str(value))
+
+
+def event_order_key(event: dict) -> tuple:
+    """The ratified ``(applied_at, observed_at, id)`` key, timestamps as instants.
+
+    The one spelling of the order: a fold that re-sorts takes its key from
+    here, so it cannot disagree with ``read_events``.
+    """
+    return (
+        instant_sort_key(event.get("applied_at")),
+        instant_sort_key(event.get("observed_at")),
+        str(event.get("id") or ""),
+    )
+
+
 def read_events(*, repo_root: Path) -> list[dict]:
     """Read every shard, filter to ``applied_at``-populated events, sort.
 
@@ -610,10 +659,8 @@ def read_events(*, repo_root: Path) -> list[dict]:
     Load-bearing for ``fold_observed_set``'s markers: the ``applied_at is
     None`` exclusion below is what keeps an ``observed_set_fold`` marker
     (always written with ``"applied_at": None`` — see that function) out
-    of the sort. Removing or narrowing this exclusion without also
-    updating the sort key would let a marker reach ``events.sort`` and
-    compare ``None`` against a string in the ``(applied_at, observed_at,
-    id)`` tuple, raising ``TypeError``.
+    of the result. The sort would not raise on one; it would surface it as
+    the earliest event.
     """
     shard_dir = repo_root / EVENTS_DIR_RELPATH
     events: list[dict] = []
@@ -644,13 +691,12 @@ def read_events(*, repo_root: Path) -> list[dict]:
                 # Load-bearing for fold_observed_set's markers, which are
                 # always written with "applied_at": None — see that
                 # function's marker construction. If this exclusion is
-                # ever removed/narrowed, a marker would reach the sort
-                # below and compare None against a string, raising
-                # TypeError.
+                # ever removed/narrowed, a marker sorts first and reaches
+                # every fold as an applied event.
                 if record.get("applied_at") is not None:
                     events.append(record)
 
-    events.sort(key=lambda e: (e.get("applied_at"), e.get("observed_at"), e.get("id")))
+    events.sort(key=event_order_key)
     return events
 
 
@@ -1080,8 +1126,8 @@ def fold_observed_set(*, repo_root: Path) -> dict | None:
         "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_now_ms() / 1000)),
         # Load-bearing: read_events' "applied_at is not None" filter relies
         # on this staying None to keep markers out of the projection. If
-        # that filter is ever removed/narrowed, this marker would reach
-        # events.sort and compare None against a string, raising TypeError.
+        # that filter is ever removed/narrowed, this marker would sort first
+        # and reach every fold as an applied event.
         "applied_at": None,
         "observed_set": observed_set,
     }

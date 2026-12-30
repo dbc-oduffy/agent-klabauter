@@ -92,7 +92,7 @@ def test_a_permission_error_on_trim_replace_fails_the_line_after_bounded_retries
     replies = run_batch(relay, monkeypatch, capsys, [b'{"message":{"m":"1"}}\n'] * 4, lambda p, l: None)
     assert [r["ok"] for r in replies[:2]] == [True, True]
     assert replies[-1]["ok"] is False and "PermissionError" in replies[-1]["error"]
-    assert len(calls) % 4 == 0 and calls
+    assert len(calls) % relay._core_module("journal").REPLACE_ATTEMPTS == 0 and calls
 
 
 def test_a_transient_permission_error_on_replace_is_retried(relay, monkeypatch):

@@ -1016,7 +1016,7 @@ def resolve_plugin_root() -> Optional[str]:
          never the one-level-up repo root; see
          ``coordinator_core.install.check_install_singularity._to_plugin_root``
          for the same shape documented from the installer side).
-      2. ``claude_config_dir()/plugins/coordinator-claude``, probed in both
+      2. ``claude_config_dir()/plugins/agent-coordinator``, probed in both
          of its known on-disk shapes -- a DoE dev-clone (content nested
          under a ``coordinator/`` subdir) and a marketplace/OSS-mirror clone
          (content directly at that root) -- mirroring
@@ -1024,7 +1024,7 @@ def resolve_plugin_root() -> Optional[str]:
          two-shape probe for a different artifact.
       3. ``claude_config_dir()/plugins/installed_plugins.json`` -- the harness's install
          registry; any ``coordinator@*`` entry's ``installPath``, both shapes. A cloud or
-         marketplace install lands outside ``plugins/coordinator-claude`` entirely.
+         marketplace install lands outside ``plugins/agent-coordinator`` entirely.
       4. ``read_content_root()`` + ``coordinator`` -- the configured content
          root (registry key or pointer file), an in-process read with no spawn. Required because
          on a dev-clone box the live plugin root is a checkout OUTSIDE
@@ -1036,7 +1036,7 @@ def resolve_plugin_root() -> Optional[str]:
     for mere directory existence. That distinction is the whole correctness of
     this function and it is not a style preference: an earlier revision
     returned the first candidate that ``is_dir()``, which on this fleet's
-    dev-clone install returned ``~/.claude/plugins/coordinator-claude/
+    dev-clone install returned ``~/.claude/plugins/agent-coordinator/
     coordinator`` -- a real directory containing only ``bin`` -- and thereby
     composed EMPTY contract blocks in every repo including coordinator-content-repo itself,
     which had worked before. A stand-in probe is exactly the failure

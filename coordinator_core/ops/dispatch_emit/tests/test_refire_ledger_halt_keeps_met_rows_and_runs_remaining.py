@@ -18,7 +18,7 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import RESUME_LEDGER_HALT_BL
 from coordinator_core.ops.dispatch_emit.tests import test_refire_after_ledger_halt_executes_unmet_rows_incident as inc
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, repo  # noqa: F401
 
-pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 REGISTER = {
     "sources": [{"doc": "ask", "ref": "ask"}],

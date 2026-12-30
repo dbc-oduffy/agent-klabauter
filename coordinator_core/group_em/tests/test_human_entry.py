@@ -313,8 +313,9 @@ def test_codex_claim_pends_inside_the_window_rejects_after_and_verifies_on_authe
     path = _codex_write(codex_home)
     _home_claim(repo)
     assert _status(repo) == "pending"
-    assert nomination.read_authoritative(str(repo)) is None
+    assert nomination.read_authoritative(str(repo))["session_id"] == SID
     assert _status(repo, time.time() + 120) == "rejected"
+    assert nomination.read_authoritative(str(repo), now=time.time() + 120) is None
 
     path.write_text(_codex_meta() + "\n", encoding="utf-8")
     assert _status(repo, time.time() + 125) == "verified"

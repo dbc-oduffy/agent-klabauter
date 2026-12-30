@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops import reverify_base_measure as rbm
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,8 +20,8 @@ ABSENT = "tests/test_c.py::test_added_later"
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                         capture_output=True, text=True, check=True)
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
 
 

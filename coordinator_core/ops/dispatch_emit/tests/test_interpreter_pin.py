@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import stat
 import sys
 from pathlib import Path
@@ -156,6 +157,33 @@ def test_dist_probe_script_and_in_process_marker_evaluation(monkeypatch):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["-c", json.dumps([["pytest", "python_version >= '3.9'"], ["absent-pkg-zzz", "python_version < '2.0'"]])],
+        [
+            "-c",
+            json.dumps({k: ti._host_marker_env()[k] for k in _HOST_VARS}),
+            json.dumps([["pytest", "python_version >= '3.9'"], ["absent-pkg-zzz", "python_version < '2.0'"]]),
+        ],
     )
     exec(compile(ti._DIST_PROBE_SCRIPT, "<dist_probe>", "exec"), {})
+
+
+_HOST_VARS = ("platform_machine", "platform_release", "platform_system", "platform_version")
+
+
+def test_host_marker_env_equals_the_platform_values() -> None:
+    env = ti._host_marker_env()
+    assert [env[k] for k in _HOST_VARS] == [
+        platform.machine(), platform.release(), platform.system(), platform.version()
+    ]
+
+
+def test_dist_probe_child_evaluates_each_platform_marker_as_the_parent_does(monkeypatch) -> None:
+    real = sys.executable
+    env = {**ti._host_marker_env(), **{k: f"caller-{k}" for k in _HOST_VARS}}
+    monkeypatch.setattr(ti, "_host_marker_env", lambda: env)
+    monkeypatch.setattr(sys, "executable", str(Path(real).with_name("not-this-process")))
+
+    for var in _HOST_VARS:
+        for op, holds in (("==", True), ("!=", False)):
+            marker = f"{var} {op} 'caller-{var}'"
+            assert ti._eval_pep508_marker(marker, env) is holds
+            assert ti._probe_distributions(real, (("absent-pkg-zzz", marker),)) is not holds, marker

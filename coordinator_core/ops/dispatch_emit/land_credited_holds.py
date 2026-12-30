@@ -78,10 +78,9 @@ def credited_paths(root: Path, request: LandCreditedRequest) -> list[str]:
 
 def _em_withheld(root: Path, run_id: str) -> dict[str, str]:
     from coordinator_core.ops.dispatch_emit import run_withhold
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     try:
-        return run_withhold.read([record_dir(root, run_id)])
+        return run_withhold.read(run_withhold.lineage_dirs(root, run_id))
     except (OSError, ValueError):
         return {}
 

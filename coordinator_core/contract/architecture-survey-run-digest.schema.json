@@ -107,11 +107,12 @@
           "additionalProperties": false,
           "required": ["commit", "commits_behind", "state", "dropped_paths", "unindexed"],
           "properties": {
-            "commit": {"type": "string"},
-            "commits_behind": {"type": "integer", "minimum": 0},
-            "state": {"type": "string", "enum": ["current", "behind"]},
-            "dropped_paths": {"type": "integer", "minimum": 0},
-            "unindexed": {"type": "array", "items": {"type": "string"}}
+            "commit": {"type": ["string", "null"]},
+            "commits_behind": {"type": ["integer", "null"], "minimum": 0},
+            "state": {"type": "string", "enum": ["current", "behind", "unmeasured"]},
+            "dropped_paths": {"type": ["integer", "null"], "minimum": 0},
+            "unindexed": {"type": ["array", "null"], "items": {"type": "string"}},
+            "reason": {"type": ["string", "null"]}
           }
         },
         "needs": {

@@ -51,9 +51,11 @@ import hashlib
 import os
 import re
 import shutil
+import threading
+import time
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from coordinator_core.git import call_io_scope
 from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
@@ -108,6 +110,132 @@ def _read_config_core_autocrlf(config_path: Path) -> Optional[str]:
             if key.strip().lower() == "autocrlf":
                 value = raw_value.strip().strip('"').lower()
     return value
+
+
+def autocrlf_setting(root: Path) -> Optional[str]:
+    """``"true"``, ``"input"`` or ``"off"`` (false or unset) as git resolves ``core.autocrlf`` for ``root``; None when git
+    cannot say. The config files are read here; git answers, once per process and state, when an include, a worktree config or a
+    ``GIT_CONFIG_*`` override could decide instead."""
+    names = ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+    key = "\0".join((str(root), str(Path.home()), *(os.environ.get(name, "") for name in names)))
+    return call_io_scope.memo("autocrlf-setting", key, lambda: _autocrlf_setting_uncached(root))
+
+
+def _box_config_paths() -> Tuple[Path, ...]:
+    """The system and user config files git reads here, lowest precedence first."""
+    if os.environ.get("GIT_CONFIG_NOSYSTEM"):
+        system: Tuple[Path, ...] = ()
+    elif override := os.environ.get("GIT_CONFIG_SYSTEM"):
+        system = (Path(override),)
+    else:
+        system = _system_gitconfig_paths()
+    if override := os.environ.get("GIT_CONFIG_GLOBAL"):
+        return (*system, Path(override))
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return (*system, xdg / "git" / "config", Path.home() / ".gitconfig")
+
+
+def _autocrlf_setting_uncached(root: Path) -> Optional[str]:
+    if os.environ.get("GIT_CONFIG_COUNT", "0") != "0" or os.environ.get("GIT_CONFIG_PARAMETERS"):
+        return _autocrlf_from_git(root)
+    value = "false"
+    for path in (*_box_config_paths(), resolve_git_common_dir(root) / "config"):
+        text = _read_text_scoped(path)
+        if text is None:
+            continue
+        if re.search(r"(?im)^\s*(\[\s*include(if)?\b|worktreeconfig\b|autocrlf\s*$)", text):
+            return _autocrlf_from_git(root)
+        found = _read_config_core_autocrlf(path)
+        value = value if found is None else found
+    if value in ("true", "yes", "on", "1"):
+        return "true"
+    if value in ("false", "no", "off", "0", ""):
+        return "off"
+    return "input" if value == "input" else _autocrlf_from_git(root)
+
+
+#: `(root, git environment)` -> `({file: bytes or None}, answer)`; one lock, so parallel callers ask git once.
+_GIT_AUTOCRLF: "Dict[Tuple[str, ...], Tuple[Dict[Path, Optional[bytes]], Optional[str]]]" = {}
+_GIT_AUTOCRLF_LOCK = threading.Lock()
+_GIT_AUTOCRLF_ROOTS = 64
+_RECENT_WRITE_NS = 50_000_000
+
+
+def _autocrlf_from_git(root: Path) -> Optional[str]:
+    """git's own answer, asked once per repo and process. It holds while every file that can decide it keeps its
+    content: the config files git read, each include target, and HEAD (`includeIf onbranch`)."""
+    env = (f"{name}={value}" for name, value in sorted(os.environ.items()) if name.startswith("GIT_") or name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"))
+    key = (str(root), *env)
+    with _GIT_AUTOCRLF_LOCK:
+        held = _GIT_AUTOCRLF.get(key)
+        if held is not None and all(_bytes_or_none(path) == data for path, data in held[0].items()):
+            return held[1]
+        _GIT_AUTOCRLF.pop(key, None)
+        gitdir = resolve_git_dir(root)
+        before = {path: _bytes_or_none(path) for path in (gitdir / "HEAD", gitdir / "config.worktree", resolve_git_common_dir(root) / "config")}
+        started = time.time_ns()
+        answer, files = _ask_git_autocrlf(root)
+        watched = {path: _bytes_or_none(path) for path in {*before, *files}}
+        # trap: a file written while git read it would pin the old answer to the new content.
+        settled = all(watched[path] == data for path, data in before.items()) and all(
+            _mtime_ns(path) < started - _RECENT_WRITE_NS for path in files if path not in before
+        )
+        if files and settled:
+            if len(_GIT_AUTOCRLF) >= _GIT_AUTOCRLF_ROOTS:
+                _GIT_AUTOCRLF.pop(next(iter(_GIT_AUTOCRLF)))
+            _GIT_AUTOCRLF[key] = (watched, answer)
+        return answer
+
+
+def _bytes_or_none(path: Path) -> Optional[bytes]:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _mtime_ns(path: Path) -> int:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _ask_git_autocrlf(root: Path) -> Tuple[Optional[str], Set[Path]]:
+    """`(setting, files)` from one `git config --list`: the files git read plus every include target, read or not."""
+    from coordinator_core.git.run import run_git
+
+    asked = run_git(["config", "--list", "--show-origin", "-z"], cwd=str(root), binary=True)
+    if asked.returncode != 0:
+        return None, set()
+    files = set(_box_config_paths())
+    setting = "off"
+    fields = asked.stdout_bytes.decode("utf-8", "surrogateescape").split("\0")
+    for origin, entry in zip(fields[::2], fields[1::2]):
+        source = root / origin[len("file:"):] if origin.startswith("file:") else None
+        if source is not None:
+            files.add(source)
+        name, given, value = entry.partition("\n")
+        if name == "core.autocrlf":
+            setting = _autocrlf_word(value) if given else "true"
+        elif value and name.startswith(("include.", "includeif.")) and name.endswith(".path"):
+            target = Path(os.path.expanduser(value))
+            files.add(target if source is None else source.parent / target)
+    return setting, files
+
+
+def _autocrlf_word(value: str) -> Optional[str]:
+    word = value.strip().lower()
+    if word == "input":
+        return "input"
+    if word in ("true", "yes", "on"):
+        return "true"
+    if word in ("false", "no", "off", ""):
+        return "off"
+    try:
+        return "true" if int(word, 0) else "off"
+    except ValueError:
+        return None
 
 
 def _system_gitconfig_paths() -> Tuple[Path, ...]:
@@ -377,7 +505,8 @@ def content_matches_index_sha(root: Path, normalized: str, index_sha: str) -> Op
         content = (root / normalized).read_bytes()
     except OSError:
         return None
-    normalized_bytes = _autocrlf_checkin_normalize(content)
-    header = b"blob " + str(len(normalized_bytes)).encode("ascii") + b"\x00"
-    sha = hashlib.sha1(header + normalized_bytes).hexdigest()
-    return sha == index_sha
+    # git leaves a file alone when the index already holds it with CRLF, so raw bytes that match are clean.
+    return index_sha in {
+        hashlib.sha1(b"blob %d\x00" % len(form) + form).hexdigest()
+        for form in {content, _autocrlf_checkin_normalize(content)}
+    }

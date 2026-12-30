@@ -21,6 +21,7 @@ from typing import Callable, Optional
 from coordinator_core.benchmarks import declare_benchmark_origin, process_load
 from coordinator_core.benchmarks import process_load_workload as workload
 from coordinator_core.testing import node_starts
+from coordinator_core.testing.nested_session_guard import guarded_child_env
 
 __all__ = ["DEFAULT_FILES", "measure", "main"]
 
@@ -70,7 +71,7 @@ def _merge(reports: list, processes: Optional[int]) -> dict:
 
 def _run_once(mode: Optional[str], argv: list, directory: Path, run: Callable) -> tuple:
     """`(merged, None)` for one pytest run in `mode`, or `(None, reason)`."""
-    env = dict(os.environ)
+    env = guarded_child_env(os.environ, _REPO_ROOT)
     for name in (node_starts.MODE_VAR, node_starts._DEPTH_VAR):
         env.pop(name, None)
     if mode:

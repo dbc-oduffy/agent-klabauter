@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import compose_size_probe as probe
-from coordinator_core.ops.dispatch_emit import emit, op
+from coordinator_core.ops.dispatch_emit import emit, interpreter_pin, op
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ada_46908f"
@@ -17,8 +17,11 @@ OWNER = "ask-20261203T210713-8b6792"
 
 
 @pytest.fixture(scope="module")
-def measured() -> dict:
-    return probe.measure_ada_launcher_child(str(FIXTURE))
+def measured(tmp_path_factory) -> dict:
+    with pytest.MonkeyPatch.context() as mp:
+        # trap: a module's fixture runs before each test gets a home of its own.
+        mp.setattr(interpreter_pin, "_capability_cache_path", lambda: tmp_path_factory.getbasetemp() / "capable.json")
+        return probe.measure_ada_launcher_child(str(FIXTURE))
 
 
 def test_fixture_carry_has_no_headless_runner() -> None:

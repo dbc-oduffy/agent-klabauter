@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import halted_record_message
 from coordinator_core.ops.dispatch_emit.emit import SeamLeg, _checkpoint_commit_js, resume_landed_state
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import repo  # noqa: F401
@@ -34,7 +35,7 @@ def test_checkpoint_js_declares_and_pushes_commit_sha(seam):
 
 
 def _git(repo, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

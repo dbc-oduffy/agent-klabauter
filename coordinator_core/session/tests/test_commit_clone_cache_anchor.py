@@ -1,27 +1,15 @@
-"""Publish memos survive the per-sha commit clone: `durable_cache_dir` resolves to the source repo."""
+"""Publish memos of a leftover commit clone: `durable_cache_dir` resolves to the source repo."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-from pathlib import Path
 
 from coordinator_core.session import machinery_paths as mp
 
-_COMMIT_CLONE = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "lib" / "commit_clone.py"
 
-
-def _commit_clone():
-    spec = importlib.util.spec_from_file_location("_commit_clone_under_test", _COMMIT_CLONE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_marker_names_match_the_clone_writer():
-    cc = _commit_clone()
-    assert mp.COMMIT_CLONE_MARKERS == (cc._MARKER, cc._LEGACY_MARKER)
+def test_the_leftover_marker_names_are_still_recognised():
+    assert mp.COMMIT_CLONE_MARKERS == ("commit-clone-v2.json", "commit-clone.json")
 
 
 def test_a_plain_repo_keeps_its_own_cache_dir(tmp_path):

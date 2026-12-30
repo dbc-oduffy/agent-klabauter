@@ -1636,10 +1636,13 @@ def register_claude_current(payload: dict, directory: Path | None = None) -> dic
     host = _claude_host()
     if host is None:
         raise ValueError("no observed Claude ancestor")
-    from coordinator_core.session.agent_role import classify
+    from coordinator_core.session.agent_role import classify, headless_claude_entrypoint
+    role = classify({**payload, "hook_event_name": "SessionStart"}, os.environ, native_main=True)
+    if role == "em" and headless_claude_entrypoint(os.environ):
+        role = "worker"
     record = {"schema_version": 1, "session_id": sid, "provider": "claude", "pid": host.pid,
               "start_epoch": int(host.create_time()), "cwd": str(Path(cwd).resolve()),
-              "role": classify({**payload, "hook_event_name": "SessionStart"}, os.environ, native_main=True),
+              "role": role,
               "observed_at": time.time()}
     destination = claude_registry_dir(directory)
     destination.mkdir(parents=True, exist_ok=True)

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_hold_release as hr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ B = "ops/b.py"
 
 
 def _git(root: Path, *args: str, stdin: str = "") -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, input=stdin,
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()

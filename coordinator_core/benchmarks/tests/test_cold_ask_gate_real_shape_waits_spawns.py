@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.benchmarks import cold_ask_gate_real_shape_waits as bench
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -22,7 +23,7 @@ def _tmp_git_repo(tmp_path):
     (repo / "coordinator.local.md").write_text("---\nproject: fixture\n---\n\nnotes\n" * 20, encoding="utf-8", newline="\n")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "seed")):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.example", *args],
             check=True, capture_output=True, creationflags=flags,
         )

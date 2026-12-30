@@ -158,7 +158,7 @@ def test_declared_tail_records_marker_without_block(tmp_path):
 
 
 def test_missing_tail_blocks_twice_then_heuristic(tmp_path, monkeypatch):
-    monkeypatch.setenv("COORDINATOR_COCKPIT", "1")
+    monkeypatch.setenv("COORDINATOR_OPTICON", "1")
     _r, _g, _sid, d, payload = _seed(tmp_path, NO_TAIL)
     first = _run(payload)
     second = _run({**payload, "stop_hook_active": True})
@@ -173,7 +173,7 @@ def test_missing_tail_blocks_twice_then_heuristic(tmp_path, monkeypatch):
 
 
 def test_signal_unset_with_role_marker_never_blocks(tmp_path, monkeypatch):
-    monkeypatch.delenv("COORDINATOR_COCKPIT", raising=False)
+    monkeypatch.delenv("COORDINATOR_OPTICON", raising=False)
     _r, _g, _sid, d, payload = _seed(tmp_path, NO_TAIL)
     assert not _blocked(_run(payload))
     assert _record(d)["source"] == "heuristic"
@@ -181,7 +181,7 @@ def test_signal_unset_with_role_marker_never_blocks(tmp_path, monkeypatch):
 
 
 def test_signal_unset_announced_work_never_blocks(tmp_path, monkeypatch):
-    monkeypatch.delenv("COORDINATOR_COCKPIT", raising=False)
+    monkeypatch.delenv("COORDINATOR_OPTICON", raising=False)
     text = "Next I'll run the census fix and land the wave."
     assert ti.announces_unexecuted_work(text)
     for role in (True, False):
@@ -190,14 +190,14 @@ def test_signal_unset_announced_work_never_blocks(tmp_path, monkeypatch):
 
 
 def test_signal_unset_declared_tail_still_honoured(tmp_path, monkeypatch):
-    monkeypatch.delenv("COORDINATOR_COCKPIT", raising=False)
+    monkeypatch.delenv("COORDINATOR_OPTICON", raising=False)
     _r, _g, _sid, d, payload = _seed(tmp_path, f"Done.\n{TAIL}")
     assert not _blocked(_run(payload))
     assert _record(d)["source"] == "marker"
 
 
 def test_marker_after_one_block_resets_counter(tmp_path, monkeypatch):
-    monkeypatch.setenv("COORDINATOR_COCKPIT", "1")
+    monkeypatch.setenv("COORDINATOR_OPTICON", "1")
     _r, _g, _sid, d, payload = _seed(tmp_path, NO_TAIL)
     assert _blocked(_run(payload))
     assert ti.read_blocks(str(d)) == 1
@@ -264,7 +264,7 @@ def test_flat_payload_shape_is_read(tmp_path):
 
 @pytest.mark.parametrize("value,expected", [("1", True), ("TRUE", True), (" true ", True), ("0", False), ("", False)])
 def test_under_cockpit_values(value, expected):
-    assert under_cockpit({"COORDINATOR_COCKPIT": value}) is expected
+    assert under_cockpit({"COORDINATOR_OPTICON": value}) is expected
 
 
 # --- go-ask tail advisory (Group EM live) ---------------------------------
@@ -343,7 +343,7 @@ def _stop_valid(envelope: dict) -> bool:
 def _announce_at_level(tmp_path, monkeypatch, level: str) -> dict:
     from coordinator_core import machine_profile
 
-    monkeypatch.setenv("COORDINATOR_COCKPIT", "1")
+    monkeypatch.setenv("COORDINATOR_OPTICON", "1")
     monkeypatch.setattr(machine_profile, "guard_level", lambda *_a, **_k: level)
     _r, _g, _sid, _d, payload = _seed(tmp_path, ANNOUNCE, role=False)
     return _run(payload)

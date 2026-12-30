@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import pre_halt_ancestry as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.pre_halt_ancestry import (
     MAX_CITED,
     cited_at_or_before,
@@ -16,7 +17,7 @@ from coordinator_core.ops.dispatch_emit.pre_halt_ancestry import (
 
 
 def _g(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

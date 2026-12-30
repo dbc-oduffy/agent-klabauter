@@ -334,6 +334,7 @@ class DestShaCache:
             tmp.write_text(
                 json.dumps({"v": _SHA_CACHE_VERSION, "entries": {k: list(v) for k, v in self._entries.items()}}),
                 encoding="utf-8",
+                newline="\n",
             )
             os.replace(tmp, self._path)
             self._dirty = False

@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,9 +165,11 @@ runpy.run_path(script, run_name="__main__")
             assert reply["ok"] and reply["written"], reply
             frame = await asyncio.wait_for(queues["receiver"].get(), 3)
             assert challenge in frame["message"]["content"]
-            returned = router._contract().build_frame(addresses["receiver"], "receiver", f"echo {challenge}")
-            await asyncio.to_thread(router.deliver, frame["from"].removeprefix("uds:"),
-                                    (json.dumps(returned) + "\n").encode(), sessions)
+            # The sender's face is released once delivered, so the reply goes to the name the frame carries.
+            named = re.search(r'from="([^"]+)"', frame["message"]["content"]).group(1)
+            answer = await asyncio.to_thread(router.request_line, ctl, {
+                "op": "send", "as": "receiver", "to": named, "text": f"echo {challenge}"})
+            assert answer["ok"] and answer["written"], answer
             echo = await asyncio.wait_for(queues["origin"].get(), 3)
             assert f"echo {challenge}" in echo["message"]["content"]
             assert not _real_children(hub)

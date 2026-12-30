@@ -232,7 +232,7 @@ def classify_guard_registration() -> List[GuardCallVariance]:
     EXCLUDING comment text (everything from a line's first `#` onward is
     stripped before that check) -- explanatory prose in the window
     routinely names these identifiers when describing a called function's
-    own internals (e.g. `check_advisory`'s `payload.get(...)`) without the
+    own internals (such as a call to `payload.get(...)`) without the
     registration line itself reading them, and counting that prose would
     misclassify the entry.
     Every registration observed at this module's writing closes within

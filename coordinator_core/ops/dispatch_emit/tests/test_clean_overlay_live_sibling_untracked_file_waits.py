@@ -1,4 +1,4 @@
-"""A clean-export test failing on an untracked file a live sibling run holds parks co_tenant_wait behind it."""
+"""Verify runs in the working tree, so an untracked file a live sibling run holds is read, never parked on."""
 from __future__ import annotations
 
 import json
@@ -6,10 +6,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
+from coordinator_core.ops.dispatch_emit import co_tenant_owner
 from coordinator_core.ops.dispatch_emit import live_run_index, run_token, stage_wait
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -30,7 +33,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )
@@ -73,34 +76,36 @@ def _live_owner(root, path=UNTRACKED):
     live_run_index.stage(root, OWNER, [path], time.time())
 
 
-def test_untracked_file_held_by_a_live_sibling_parks_the_run_behind_it(tmp_path):
+def test_untracked_file_held_by_a_live_sibling_is_read_and_parks_nothing(tmp_path):
     root = _repo(tmp_path)
     _live_owner(root)
 
     verdict = _verify(root)
 
-    assert verdict.cause == "co-tenant-wait"
-    assert UNTRACKED in verdict.detail
-    assert stage_wait.read(root, WAITER)["blockers"] == [OWNER]
+    assert verdict.verdict == "green", verdict
+    assert verdict.cause != "co-tenant-wait"
+    assert stage_wait.read(root, WAITER) is None
 
 
 def test_the_park_is_released_when_the_owner_token_is_consumed(tmp_path):
     root = _repo(tmp_path)
     _live_owner(root)
-    assert _verify(root).cause == "co-tenant-wait"
+    exc = SimpleNamespace(importer="tests/test_tiers.py", peer=UNTRACKED, symbol="tiers", module="pkg.tiers", missing="module")
+    assert co_tenant_owner.resolve(root, WAITER, exc)["parked"] == "co-tenant-wait"
+    assert stage_wait.read(root, WAITER)["blockers"] == [OWNER]
 
     run_token.consume(root, OWNER)
 
     assert OWNER not in (stage_wait.read(root, WAITER) or {}).get("blockers", [])
 
 
-def test_untracked_file_no_live_run_holds_keeps_the_failing_verdict(tmp_path):
+def test_untracked_file_no_live_run_holds_is_read_and_parks_nothing(tmp_path):
     root = _repo(tmp_path)
     run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
 
     verdict = _verify(root)
 
-    assert verdict.verdict == "red" and verdict.cause != "co-tenant-wait"
+    assert verdict.verdict == "green", verdict
     assert stage_wait.read(root, WAITER) is None
 
 
@@ -111,5 +116,5 @@ def test_a_missing_file_absent_from_the_live_tree_is_not_attributed(tmp_path):
 
     verdict = _verify(root)
 
-    assert verdict.cause != "co-tenant-wait"
+    assert verdict.verdict == "red" and verdict.cause != "co-tenant-wait"
     assert stage_wait.read(root, WAITER) is None

@@ -42,7 +42,7 @@ SEND_STATES = (
 #: The host-neutral global doctrine file every host's rendered path is sourced from; never part of DOCTRINE_SOURCES.
 DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"
 DOCTRINE_SOURCES = ("global-doctrine/rules/rules.md",)
-SOURCE_NAMES = (DOCTRINE_SOURCE.rpartition("/")[2], "CLAUDE.md")
+SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
 
 
 def main(argv) -> int:
@@ -728,7 +728,7 @@ def _marker(dest):
 
 
 _MARKER_TEXT = "managed by unimatrix-install\n"
-_MARKER_BYTES = (_MARKER_TEXT.encode(), _MARKER_TEXT.replace("\n", "\r\n").encode())
+_MARKER_BYTES = (b"managed by unimatrix-install\n", b"managed by unimatrix-install\r\n")
 _TOKEN_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b")
 _REL_REF_RE = re.compile(r"(?<![\w./~-])((?:\.\./)+[\w.-][\w./-]*)")
 _FRONTMATTER_RE = re.compile(r"\A\ufeff?---\r?\n(.*?)\r?\n---", re.S)
@@ -874,11 +874,21 @@ def _plugin_root_of(skills_root) -> str:
     return Path(os.path.abspath(Path(skills_root).parent)).as_posix()
 
 
+def _resident_entries(skills_root, entries, host) -> list:
+    if host not in ("muse", "agy"):
+        return entries
+    gen = _plugin_gen()
+    wanted = gen.resident_core_names(skills_root)
+    gen.validate_core_sources(skills_root, wanted, (name for name, _src, _files in entries))
+    return [entry for entry in entries if entry[0] in wanted]
+
+
 def host_skill_names(skills_root, host) -> "list[str] | None":
-    """Skill names `host` is seeded with: codex the CORE_SKILLS_LIST names (None when the list is absent, meaning every skill); any other host every user-invocable skill and command."""
+    """Resident skill and command names for a host; Muse and Agy require the installed core list."""
     if host == CODEX_HOST:
         return _core_skill_names(skills_root)
-    return [name for name, _src, _files in _host_entries(skills_root, _plugin_root_of(skills_root))[0]]
+    entries, _known = _host_entries(skills_root, _plugin_root_of(skills_root))
+    return [name for name, _src, _files in _resident_entries(skills_root, entries, host)]
 
 
 def _files_current(dest, files) -> bool:
@@ -1051,6 +1061,7 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
     else:
         entries, known = _host_entries(skills_root, plugin_root)
         known = known | {name for name, _s, _f in entries}
+        entries = _resident_entries(skills_root, entries, host)
         label = host
     if not entries and not dest_root.is_dir():
         return []

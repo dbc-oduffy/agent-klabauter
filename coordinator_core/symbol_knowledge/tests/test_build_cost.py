@@ -55,18 +55,6 @@ def test_contract_entry_points_delegate_to_body_modules(monkeypatch: pytest.Monk
     assert contract.workstate_index(tmp_path) == {"root": str(tmp_path)}
 
 
-def test_freshness_without_body_module_is_not_applicable_naming_gaps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import sys
-
-    monkeypatch.setitem(sys.modules, "coordinator_core.symbol_knowledge.freshness", None)
-    result = contract.freshness(tmp_path, "HEAD")
-    assert result["status"] == "not_applicable"
-    assert result["files_reextracted"] == 0 and result["queued"] == []
-    assert "7e8139" in result["blocked_on"] and len(result["gaps"]) == 2
-    result["gaps"].clear()
-    assert len(contract.freshness(tmp_path, "HEAD")["gaps"]) == 2
-
-
 def test_op_shells_pass_params_through_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.code_intel_freshness import code_intel_freshness
     from coordinator_core.ops.code_intel_workstate_index import code_intel_workstate_index

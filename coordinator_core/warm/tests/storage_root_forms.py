@@ -9,6 +9,7 @@ The rules the table pins:
   adds nothing. It is a list or a plain string. It holds below every other root too, and wins over `rebuildable`.
 - `paths.durable_root`, `build_root`, `scratch_root`, `repos.*` and `stores.*.path` are refused the same way, except
   below a scratch root. The durable root keeps its first-level folders. Set nowhere, it is `<home>/durable`.
+- `paths.tools_root` is held like the durable root. Set nowhere, it adds nothing, and it does not stand in for that one.
 - First level: a folder that holds something, or cannot be listed, is refused with its contents. An empty one, a file,
   a store marked rebuildable that holds no other root, and everything deeper are judged as before.
 - `stores.<name>.rebuildable = true` takes that store out. All files are read before anything is judged; of two values
@@ -256,6 +257,18 @@ CASES: List[Tuple[str, Dict[str, str], List[Row]]] = [
         ("rm -rf {w}/disk/three", FREE),
         ("rm -rf {w}/disk/one", REFUSED),
         ("rm -rf {w}/disk/code", REFUSED),
+    ]),
+    ("the tools root is held like the durable root and does not replace it", {
+        "registry.local.toml": "[paths]\ntools_root = '{w}/disk/people'\n",
+    }, [
+        ("rm -rf {w}/disk/people", REFUSED),
+        ("rm -rf {w}/disk/people/*", REFUSED),
+        ("rm -rf {w}/disk/people/pictures", REFUSED),
+        ("rm -rf {w}/disk/people/pictures/2026", FREE),
+        ("rm -rf {w}/disk/people/empty", FREE),
+        ("rm -rf {w}/disk", REFUSED),
+        ("rm -rf {w}/home/durable", REFUSED),
+        ("rm -rf {w}/disk/durable", FREE),
     ]),
     ("a heading in double brackets names nothing", {
         "registry.local.toml": "[stores.held]\npath = '{w}/disk/two'\n[[repos]]\napp = '{w}/disk/free'\npath = '{w}/disk/three'\n",

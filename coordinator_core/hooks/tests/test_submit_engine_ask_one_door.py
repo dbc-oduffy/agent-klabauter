@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -69,9 +70,16 @@ def _payload(root: Path, args) -> dict:
 
 
 def _fire(root: Path, args) -> str:
-    """The script the hook's answer runs; a raw ask answers with a deferred emit, so its `dispatch.emit` runs here."""
-    hso = mod.evaluate(_payload(root, args))["hookSpecificOutput"]
+    """The script the hook's answer runs; a raw ask or a sizing defers its emit, so its `dispatch.emit` runs here."""
+    handed: list = []
+    with patch.object(mod, "_EMIT_HAND_OFF", lambda _root, params, run_id: handed.append((params, run_id)) or True):
+        hso = mod.evaluate(_payload(root, args))["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", hso
+    if handed and "sizing" in args:
+        params, run_id = handed[0]
+        emitted = mod._default_emit({**params, "preminted_run_id": run_id}, root)
+        assert emitted.get("path"), emitted
+        return Path(emitted["path"]).read_text(encoding="utf-8")
     script = Path(hso["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
     literal = re.search(r"^const PARAMS_FILE = (.*);$", script, re.M)
     if literal is None:

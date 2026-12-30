@@ -40,6 +40,7 @@ def us(monkeypatch):
     release.set()
 
 
+@pytest.mark.deliberate_wall_clock(reason="one box never answers; it may cost one wait")
 def test_a_dead_box_costs_one_bounded_wait_and_the_live_box_is_still_named(us):
     started = time.monotonic()
     for _row in range(20):

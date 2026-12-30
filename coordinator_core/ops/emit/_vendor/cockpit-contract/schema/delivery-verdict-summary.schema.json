@@ -5,6 +5,14 @@
     "path": {
       "type": "string"
     },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "delivery-verdict",
+        "criterion-rejudge",
+        "tests-reverify"
+      ]
+    },
     "observed_at": {
       "type": "string",
       "format": "date-time",
@@ -50,62 +58,153 @@
         }
       ]
     },
-    "delivery": {
-      "type": "object",
-      "properties": {
-        "verdict": {
+    "supersedes": {
+      "anyOf": [
+        {
           "type": "string"
         },
-        "unbacked": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
-          }
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "verdict",
-        "unbacked"
-      ],
-      "additionalProperties": false
+      ]
+    },
+    "delivery": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unbacked": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            }
+          },
+          "required": [
+            "verdict",
+            "unbacked"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "criterion": {
-      "type": "object",
-      "properties": {
-        "status": {
-          "type": "string"
-        },
-        "observation": {
-          "anyOf": [
-            {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
               "type": "string"
             },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sidecar": {
-          "anyOf": [
-            {
-              "type": "string"
+            "observation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
-            {
-              "type": "null"
+            "sidecar": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
-          ]
+          },
+          "required": [
+            "status",
+            "observation",
+            "sidecar"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "status",
-        "observation",
-        "sidecar"
-      ],
-      "additionalProperties": false
+      ]
+    },
+    "tests": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "failed": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "skipped": {
+              "type": "boolean"
+            },
+            "sidecar": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "status",
+            "run",
+            "failed",
+            "skipped",
+            "sidecar"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "foreign_claims": {
       "type": "array",
@@ -116,15 +215,18 @@
   },
   "required": [
     "path",
+    "kind",
     "observed_at",
     "plan_id",
     "head_sha",
     "recorded_at",
     "session_id",
+    "supersedes",
     "delivery",
     "criterion",
+    "tests",
     "foreign_claims"
   ],
   "additionalProperties": false,
-  "version": "4.17.0"
+  "version": "4.18.0"
 }

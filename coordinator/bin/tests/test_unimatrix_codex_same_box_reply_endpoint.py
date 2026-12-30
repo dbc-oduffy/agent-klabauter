@@ -259,13 +259,17 @@ def test_an_active_tui_held_codex_flushes_held_messages_at_its_next_echo(tmp_pat
         peer["on_echoed"]()
         return "reply"
 
+    async def refuse_steer(peer, text):
+        return None
+
     async def spin(n=40):
         for _ in range(n):
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.005)
 
     async def go():
         r = _router(tmp_path, monkeypatch, tui=True)
         r.adapters["codex"] = adapter
+        r.adapters["codex_steer"] = refuse_steer
         first = asyncio.create_task(r._dispatch({"op": "send", "to": NAME, "text": "one", "as": "g-em"}))
         await spin()
         held = await r._dispatch({"op": "send", "to": NAME, "text": "two", "as": "g-em"})

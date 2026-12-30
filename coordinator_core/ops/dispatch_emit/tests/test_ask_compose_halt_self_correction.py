@@ -87,7 +87,7 @@ const log = () => {};
 const _USAGE_LIMIT_RE = /quota/i;
 const _haltOnUsageLimit = (e) => { throw e; };
 const _usageHalted = (e) => { if (!_USAGE_LIMIT_RE.test(String((e && e.message) ?? e))) return false; _haltOnUsageLimit(e); return true; };
-let _halted = null;
+let _halted = null; let _emFollowups = [];
 const _runId = 'r1';
 const _sizingRel = %(sizing)s, _planRel = 'p.md';
 const _gate = { arm: %(arm)s };

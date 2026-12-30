@@ -338,13 +338,15 @@ def _probe_loop(n: int, interval: float, client) -> dict:
 
 def _host() -> dict:
     """Host facts without a spawn: platform.platform() shells out on macOS."""
+    from coordinator_core import host_facts
+
     if sys.platform == "win32":
         v = sys.getwindowsversion()
         release = f"{v.major}.{v.minor}.{v.build}"
     else:
         release = os.uname().release
     return {"os": sys.platform, "release": release, "python": platform.python_version(),
-            "cpu_count": os.cpu_count(), "node": platform.node()}
+            "cpu_count": os.cpu_count(), "node": host_facts.node()}
 
 
 def _session_counts(rows: list[dict]) -> tuple[int, int]:
@@ -415,4 +417,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

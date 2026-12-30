@@ -23,6 +23,7 @@ import psutil
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_intent
 from coordinator_core.warm import dispatch_ack, dispatch_fence, server
 from coordinator_core.win_portability import no_console_creationflags
@@ -106,7 +107,7 @@ def _worker_main() -> None:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

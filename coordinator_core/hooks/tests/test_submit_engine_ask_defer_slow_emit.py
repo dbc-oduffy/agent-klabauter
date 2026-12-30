@@ -103,8 +103,12 @@ def _land(root: Path) -> None:
 
 
 
-def test_start_args_predicate_stays_no_sleep_while_the_emit_is_live(repo):
+def test_start_args_predicate_stays_no_sleep_while_the_emit_is_live(repo, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(minted_run, "_wait_for_script", lambda script: pytest.fail("a predicate call slept"))
     _mint_token_only(repo)
     with minted_run.emit_scope(repo, RUN_ID):
-        out = minted_run.start_args(repo, RUN_ID, wait=False, mint=False)
-    assert out["ok"] is False and out.get("status") != minted_run.STATUS_EMIT_PENDING
+        fresh = minted_run.start_args(repo, RUN_ID, wait=False, mint=False)
+        monkeypatch.setattr(minted_run, "EMIT_MINT_GRACE_SECS", 0)
+        aged = minted_run.start_args(repo, RUN_ID, wait=False, mint=False)
+    assert fresh["ok"] is False and fresh.get("status") == minted_run.STATUS_EMIT_PENDING
+    assert aged["ok"] is False and aged.get("status") != minted_run.STATUS_EMIT_PENDING

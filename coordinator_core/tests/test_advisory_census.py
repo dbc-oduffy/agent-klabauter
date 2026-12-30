@@ -79,11 +79,11 @@ def test_replay_is_deterministic(live_replay):
 
 def test_replay_of_a_repeated_payload_dedupes_on_the_bash_path(tmp_path):
     corpus = tmp_path / "c.jsonl"
-    line = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}})
+    line = json.dumps({"tool_name": "Bash", "tool_input": {"command": "grep -rn foo coordinator_core"}})
     corpus.write_text(line + "\n" + line + "\n", encoding="utf-8")
     report = census.replay(corpus)
     assert report["fires"] == 1
-    assert report["sites"] == {"bash:git-no-optional-locks": {"bytes": 129, "fires": 1}}
+    assert report["sites"] == {"bash:grep-via-bash-rewrite": {"bytes": 96, "fires": 1}}
 
 
 def test_replay_of_a_silent_payload_reports_zero(tmp_path):
@@ -123,7 +123,7 @@ def test_path_scrub_makes_bytes_independent_of_the_sandbox_path(tmp_path):
 
 
 def test_static_view_names_known_sites_and_chain_guards():
-    assert "hooks.preuse_sendmessage_dispatch:_handler" in census.static_sites()
+    assert "hooks.preuse_sendmessage_dispatch:_chain" in census.static_sites()
     guards = census.chain_guards()
     assert "bash:git-no-optional-locks" in guards
     assert any(k.startswith("write:") for k in guards)

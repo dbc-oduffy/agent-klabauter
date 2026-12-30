@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.pipeline_compose import PipelineEmitRefused, _check_rerun_labels, rerun_label_shape_ok
 from coordinator_core.ops.research_close import _halt_next_action
 
@@ -62,7 +63,7 @@ def test_close_after_the_fix_keeps_the_existing_synthesis(tmp_path, monkeypatch)
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True,
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     scratch = tmp_path / "scratch"
     scratch.mkdir()

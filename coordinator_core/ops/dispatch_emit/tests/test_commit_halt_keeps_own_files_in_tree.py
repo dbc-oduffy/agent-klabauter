@@ -1,7 +1,8 @@
-"""A commit halt records the run's bytes in the halted record and leaves them in the working tree: through
-`land_run_halt.land` and through `halted_record_commit.commit_halted_record` at default arguments, one own
-`.py` and one own `.md` hold the run's bytes after the halt, the record blob exists, `evicted.json` names the
-blob as `head`, and a refire's `restore_own_delta` has nothing to write."""
+"""A commit halt leaves the run's bytes in the working tree and never commits them in the record commit:
+through `land_run_halt.land` one own `.py` and one own `.md` hold the run's bytes after the halt, the record
+blob exists, `evicted.json` names the blob and the still-committed HEAD blob, and a refire's
+`restore_own_delta` has nothing to write; through `halted_record_commit.commit_halted_record` the bytes stay
+in the tree untouched, HEAD keeps the seed blobs, and the halt names both paths as withheld."""
 
 from __future__ import annotations
 
@@ -13,10 +14,12 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_evict, halted_record_commit, land_run_halt
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -29,7 +32,7 @@ RUN_BYTES = {OWN_PY: b"VALUE = 1\n", OWN_MD: b"head note\nrun line\n"}
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -76,16 +79,27 @@ def _stage_run(root: Path) -> dict:
     return {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: LEDGER, "incomplete_chunks": ["C2"]}
 
 
+SEED_BYTES = {OWN_PY: b"VALUE = 0\n", OWN_MD: b"head note\n"}
+
+
+def _assert_record_commit_holds_no_product(root: Path) -> None:
+    changed = set(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split())
+    assert changed and all(p.startswith(f"{REC}/") or p.startswith("state/") for p in changed), changed
+    for rel, seed in SEED_BYTES.items():
+        assert _git(root, "rev-parse", f"HEAD:{rel}").strip() == blob_sha(seed), f"{rel} landed in the record commit"
+
+
 def _assert_kept_in_tree(root: Path) -> None:
     for rel, data in RUN_BYTES.items():
         assert (root / rel).read_bytes() == data, f"{rel} was reset away from the run's bytes"
+    _assert_record_commit_holds_no_product(root)
     index = json.loads((root / REC / halt_tree_evict.EVICTED_FILE).read_text(encoding="utf-8"))
     assert {OWN_PY, OWN_MD} <= set(index)
     for rel, data in RUN_BYTES.items():
         entry = index[rel]
         assert entry["blob"] == blob_sha(data)
         assert (root / REC / halt_tree_evict.BLOBS_DIR / entry["blob"]).read_bytes() == data
-        assert entry["head"] == entry["blob"], f"{rel}: evicted.json head is not the kept blob"
+        assert entry["head"] == blob_sha(SEED_BYTES[rel]), f"{rel}: evicted.json head is not the committed blob"
     restored = halt_tree_evict.restore_own_delta(root, root / REC, RUN)
     assert not [p for p, r in restored.items() if r.get("status") == "restored"], restored
     for rel, data in RUN_BYTES.items():
@@ -97,7 +111,7 @@ def test_land_run_halt_keeps_the_runs_own_py_and_md_in_the_tree(repo):
 
     out = land_run_halt.land(repo, repo, params)
 
-    assert out["committed"] is True, out
+    records_only_halt(out, OWN_MD, OWN_PY)
     _assert_kept_in_tree(repo)
 
 
@@ -106,5 +120,8 @@ def test_halted_record_commit_keeps_the_runs_own_py_and_md_in_the_tree(repo):
 
     out = halted_record_commit.commit_halted_record(repo, repo, params)
 
-    assert out["committed"] is True, out
-    _assert_kept_in_tree(repo)
+    records_only_halt(out, OWN_MD, OWN_PY)
+    for rel, data in RUN_BYTES.items():
+        assert (repo / rel).read_bytes() == data, f"{rel} was reset away from the run's bytes"
+    _assert_record_commit_holds_no_product(repo)
+    assert {OWN_PY, OWN_MD} <= set(out["withheld"]), out["withheld"]

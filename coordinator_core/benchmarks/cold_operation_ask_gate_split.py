@@ -145,10 +145,9 @@ def measure(dirs: int = DEFAULT_DIRS, runs: int = DEFAULT_RUNS) -> dict:
     """Build the fixture and bill the cold child per leg; returns the report dict."""
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.benchmarks.ask_gate_cold_route_second_call import RUN_ID, build_fixture
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch = make_managed_temp_dir(prefix="cold-ask-gate-split-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="cold-ask-gate-split-")
     try:
         root = scratch / "repo"
         root.mkdir()

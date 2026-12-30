@@ -128,8 +128,9 @@ def test_basetemp_sweep_keeps_a_basetemp_holding_a_live_pymp_dir(root, forkserve
     basetemp = root / f"pytest-of-{getpass.getuser()}" / "pytest-1"
     basetemp.mkdir(parents=True)
     fs = forkserver_factory(basetemp)
-    os.utime(basetemp, (NOW - 7 * 3600, NOW - 7 * 3600))
-    report = sw.sweep_once(temp_root=str(root), now=NOW, pid_alive=lambda pid: False, sleep=lambda s: None)
+    for path in (basetemp / "pymp-abc", basetemp):
+        _age(path, 7 * 3600, base=NOW)
+    report = sw.sweep_once(temp_root=str(root), now=NOW, keep_newest=0, pid_alive=lambda pid: False, sleep=lambda s: None)
     assert fs.dir.is_dir()
     assert report["removed"] == [] and report["kept_live_pymp"] == ["pytest-1"]
 
@@ -144,8 +145,9 @@ def test_basetemp_sweep_still_removes_a_dead_pymp_basetemp(root, forkserver_fact
     basetemp = root / f"pytest-of-{getpass.getuser()}" / "pytest-1"
     basetemp.mkdir(parents=True)
     forkserver_factory(basetemp).stop()
-    os.utime(basetemp, (NOW - 7 * 3600, NOW - 7 * 3600))
-    report = sw.sweep_once(temp_root=str(root), now=NOW, pid_alive=lambda pid: False, sleep=lambda s: None)
+    for path in (basetemp / "pymp-abc", basetemp):
+        _age(path, 7 * 3600, base=NOW)
+    report = sw.sweep_once(temp_root=str(root), now=NOW, keep_newest=0, pid_alive=lambda pid: False, sleep=lambda s: None)
     assert report["removed"] == ["pytest-1"] and not basetemp.exists()
 
 

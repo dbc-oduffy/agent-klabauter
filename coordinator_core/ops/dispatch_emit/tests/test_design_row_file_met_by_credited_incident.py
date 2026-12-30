@@ -42,7 +42,7 @@ def _verdict(r2_met_by):
     return {"items": [
         {"id": "R1", "status": "met", "wired": True, "met_by": [_WORK]},
         {"id": "R2", "status": "met", "wired": True, "anchor": _ANCHOR, "met_by": r2_met_by},
-    ]}
+    ], "late_rows": []}
 
 
 def _r2(out):
@@ -57,7 +57,7 @@ def test_a_design_row_met_by_its_review_file_stays_met_when_the_revise_note_name
         notes=[f"R1 met_by {_WORK}; R2 met_by {_WORK} and {_REVIEW_SHA}"],
         r2_evidence=f"the review in {_WORK}",
     )
-    out = _run(_script(monkeypatch), verify=_verdict([_REVIEW]), resume=resume)
+    out = _run(_script(monkeypatch, resume), verify=_verdict([_REVIEW]), resume=resume)
     assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
     assert "commit" in _labels(out)
 
@@ -68,14 +68,14 @@ def test_a_file_met_by_credited_only_by_the_row_evidence_stays_met(monkeypatch: 
         r1_evidence=f"landed in {_WORK}",
         r2_evidence=f"the review in {_WORK}",
     )
-    out = _run(_script(monkeypatch), verify=_verdict([_REVIEW]), resume=resume)
+    out = _run(_script(monkeypatch, resume), verify=_verdict([_REVIEW]), resume=resume)
     assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
     assert "commit" in _labels(out)
 
 
 def test_a_file_met_by_with_no_sha_in_note_or_evidence_is_still_demoted(monkeypatch: pytest.MonkeyPatch) -> None:
     resume = _resume(notes=["R1 and R2 are ruled met by the landed work"], r2_evidence="no sha here")
-    out = _run(_script(monkeypatch), verify=_verdict([_REVIEW]), resume=resume)
+    out = _run(_script(monkeypatch, resume), verify=_verdict([_REVIEW]), resume=resume)
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
     assert _r2(out)["status"] == "not_met"
     assert _r2(out)["remaining"] == [_NO_SHA]
@@ -84,7 +84,7 @@ def test_a_file_met_by_with_no_sha_in_note_or_evidence_is_still_demoted(monkeypa
 
 def test_a_design_row_with_no_met_by_is_still_demoted_for_the_missing_file(monkeypatch: pytest.MonkeyPatch) -> None:
     resume = _resume(notes=[f"R2 met_by {_WORK}"], r2_evidence=f"the review in {_WORK}")
-    out = _run(_script(monkeypatch), verify=_verdict("none"), resume=resume)
+    out = _run(_script(monkeypatch, resume), verify=_verdict("none"), resume=resume)
     assert _r2(out)["status"] == "not_met"
     assert _r2(out)["remaining"] == ["met_by: the senior-front-end review or ratification file of the design board"]
     assert "commit" not in _labels(out)

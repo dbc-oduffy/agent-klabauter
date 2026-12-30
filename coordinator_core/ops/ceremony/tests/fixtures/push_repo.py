@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

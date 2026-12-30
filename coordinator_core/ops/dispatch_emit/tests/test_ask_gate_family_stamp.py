@@ -114,11 +114,13 @@ def _emit(repo: Path, **extra) -> str:
     return script.read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_emit_family_rides_the_composed_gate_legs(emit_repo) -> None:
     script = _emit(emit_repo, family="codex")
     assert 'writes: _writes, family: "codex"' in script
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_emit_without_family_composes_no_family_slot(emit_repo) -> None:
     script = _emit(emit_repo)
     assert 'family: "' not in script and '"family":"' not in script
@@ -130,6 +132,7 @@ def test_emit_unknown_family_is_refused_naming_it_and_composes_nothing(emit_repo
     assert not list((emit_repo / RUN_DIR_ROOT).glob("*.workflow.mjs"))
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_family_rides_the_scout_gate_template_and_is_absent_without_one() -> None:
     famed, _ = _compose(family="codex", accept_pending=True)
     assert 'family: "codex"' in famed and '"family":"codex"' in famed
@@ -140,6 +143,7 @@ def test_family_rides_the_scout_gate_template_and_is_absent_without_one() -> Non
 _RB = "export const meta = { phases: [{ title: 'Roadmap' }] };\nreturn { ok: true };\n"
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_roadmap_arm_with_a_family_composes_in_the_body_that_carries_it(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "roadmap")
     script, _ = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", family="codex", roadmap_blitz_text=_RB)

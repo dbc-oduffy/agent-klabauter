@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.draft_plan_aging import (
     _has_active_baton,
     _has_real_work_or_completion_match,
@@ -54,9 +55,9 @@ def _write_plan(path: Path, created: str, status: str = "draft", scope_lines: "l
 
 
 def _init_git_repo(d: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@t.example"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@t.example"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
 
 
 def _commit(d: Path, message: str, days_ago: "int | None" = None) -> None:
@@ -65,8 +66,8 @@ def _commit(d: Path, message: str, days_ago: "int | None" = None) -> None:
         git_date = (date.today() - timedelta(days=days_ago)).isoformat() + "T12:00:00"
         env["GIT_AUTHOR_DATE"] = git_date
         env["GIT_COMMITTER_DATE"] = git_date
-    subprocess.run(["git", "add", "-A"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=d, check=True, timeout=30, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=d, check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", message], cwd=d, check=True, timeout=30, env=env, **no_console_passthrough_kwargs())
 
 
 # ---------------------------------------------------------------------------

@@ -802,6 +802,36 @@ def _is_unexpanded_variable_target(raw_target: str, assigned: frozenset = frozen
     return bool(m) and m.group(1) not in assigned
 
 
+def check_memory_write(
+    cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Preserve the Bash memory-store cap for resolved non-repository targets."""
+    if not cmd or not cmd.strip() or not session_id:
+        return None
+    if dialect_from_tool_name(payload.get("tool_name") if isinstance(payload, dict) else None) is Dialect.POWERSHELL:
+        return None
+    env = os.environ
+    if not bump_applies(session_id, cwd=cwd, env=env):
+        return None
+    candidates = list(_iter_write_sink_candidates(cmd, cwd))
+    if not candidates or not session_anchor_has_git_repo(session_id, cwd=cwd, env=env):
+        return None
+    anchor = resolve_launch_anchor(session_id, cwd=cwd, env=env)
+    if not anchor or resolve_gitdir(anchor) is None:
+        return None
+    assigned = _names_assigned_in(cmd)
+    for target, _, raw_target in candidates:
+        if _is_unexpanded_variable_target(raw_target, assigned):
+            continue
+        probe = _nearest_existing_ancestor(target)
+        if probe is None or resolve_gitdir(probe) is not None or not is_agent_memory_store_path(probe):
+            continue
+        reason = bash_write_verdict(target)
+        if reason:
+            return _levelled_deny("guard-memory-store-cap", reason, apply_guard_level, risk=reason)
+    return None
+
+
 def check_bump_outside_repo_write(
     cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
@@ -930,14 +960,6 @@ def check_bump_outside_repo_write(
             continue
 
         if is_agent_memory_store_path(probe_dir):
-            cap_reason = bash_write_verdict(target_dir)
-            if cap_reason:
-                return _levelled_deny(
-                    "guard-memory-store-cap",
-                    cap_reason,
-                    apply_guard_level,
-                    risk="A Bash write creates a memory file past the store's file-count cap.",
-                )
             continue
 
         if _target_is_always_allowed(probe_dir, anchor_git_root_str, effective_sid, env=env):

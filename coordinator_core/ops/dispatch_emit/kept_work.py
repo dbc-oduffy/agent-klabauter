@@ -57,19 +57,9 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 def checkin_form(root: Path, rel: str, data: bytes) -> Optional[bytes]:
     """The bytes ``git add`` would hash for ``data`` at ``rel`` (``git.commit._checkin_bytes``), or
     None when that conversion is refused (``FilterUnsupported``)."""
-    from coordinator_core.git import checkin_attrs
-    from coordinator_core.git.commit import FilterUnsupported, _checkin_bytes
-    from coordinator_core.git.content_hash import _repo_autocrlf_true
+    from coordinator_core.git.commit import checkin_form as form
 
-    try:
-        return _checkin_bytes(Path(root), rel, data)
-    except FilterUnsupported:
-        # No attribute, no clean filter and core.autocrlf off: git stores CR bytes verbatim, so the raw bytes
-        # are the form. A filtered path (Git LFS) stores a pointer, never its raw bytes.
-        if checkin_attrs.clean_filter_may_apply(Path(root), rel) is None and \
-                checkin_attrs.checkin_disposition(Path(root), rel) == checkin_attrs.UNSET and not _repo_autocrlf_true(Path(root)):
-            return data
-        return None
+    return form(root, rel, data)
 
 
 def matches_committed(root: Path, rel: str, raw_sha: object, committed_sha: object) -> bool:

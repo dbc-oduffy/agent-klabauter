@@ -53,7 +53,7 @@ def test_a_late_chain_refuses_what_the_door_refuses(stalled, tmp_path, command):
 def test_a_late_chain_refuses_a_root_delete(monkeypatch, stalled, tmp_path, command, where):
     """Klabauter 4.4.2 answered an empty allow here, with nothing in any log."""
     if where == "before-them":
-        monkeypatch.setattr(ed, "_chain", lambda _event: time.sleep(3.0))
+        monkeypatch.setattr(ed, "_chain", lambda _event, *_mail: time.sleep(3.0))
     assert "BLOCKED: recursive delete of" in (_refused(_ask(command, tmp_path)) or "")
 
 

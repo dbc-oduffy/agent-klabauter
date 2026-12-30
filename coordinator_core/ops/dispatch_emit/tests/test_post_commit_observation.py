@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import owed_leg_queue, post_commit_observation as pco
+from coordinator_core.testing import git_setup
 
 RUN = "run-one"
 ROW = "C4"
@@ -17,7 +18,7 @@ def _g(repo: Path, *args: str) -> str:
     env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     import os
 
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env={**os.environ, **env},
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

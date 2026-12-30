@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.commit_gates import GateOutcome
 
 pytestmark = [
@@ -48,7 +49,7 @@ pytestmark = [
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -91,6 +92,20 @@ def test_ordinary_commit_passes_both_gates(tmp_path: Path):
 
     assert result["committed"] is True, result
     assert _head(repo) != before
+
+
+def test_gate_check_rows_report_wall_and_process_time(tmp_path: Path):
+    repo = _init_repo(tmp_path)
+    rel = _edit(repo)
+    before = _head(repo)
+
+    result = _call(repo, {"paths": [rel], "message": "check\n", "gate_check": True})
+
+    assert _head(repo) == before
+    assert result["gates"]
+    for row in result["gates"]:
+        assert set(row) == {"gate", "passed", "process_ms", "wall_ms", "spawns"}
+        assert row["wall_ms"] >= 0
 
 
 @pytest.mark.parametrize(

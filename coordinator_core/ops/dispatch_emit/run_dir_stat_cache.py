@@ -164,7 +164,7 @@ def _identity_cached(key, ask_contract) -> Path:
         if hit is not None and hit[0] == ident:
             _RECORD_DIRS.move_to_end(key)
             return hit[1]
-    value = ask_contract._record_dir(Path(root), run_id)
+    value = ask_contract._record_dir(Path(root), run_id, state_present=True)
     with _LOCK:
         _RECORD_DIRS[key] = (ident, value)
         _RECORD_DIRS.move_to_end(key)

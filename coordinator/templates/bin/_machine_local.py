@@ -54,10 +54,10 @@ Negative-spec: reader is read-only for GET path; bare SET writes only registry.l
               <name>.local.toml; a co-writer's tables stay byte-identical). The registry path and the concern
               path are disjoint: bare set still refuses concern-namespace keys.
 
-All consumers — including the ergonomic wrapper ``claude_machine_local.py`` —
-shell out to the ``machine-local`` CLI. Direct in-process import is the
-dual-identity anti-pattern (coordinator/docs/wiki/skills-corpus/dual-identity-module-hazard.md and
-coordinator/docs/wiki/hook-best-practices/machine-local-registry.md §8(a)); shell-out is the only contract.
+Consumers shell out to the ``machine-local`` CLI, except ``claude_machine_local.py``: it loads this file once
+under a private name outside sys.modules and asks `resolve_one`, so a read starts no process. A plain import is
+the dual-identity anti-pattern (coordinator/docs/wiki/skills-corpus/dual-identity-module-hazard.md and
+coordinator/docs/wiki/hook-best-practices/machine-local-registry.md §8(a)).
 """
 
 from __future__ import annotations
@@ -544,6 +544,7 @@ def _git_common_dir(cand: str) -> str | None:
             capture_output=True,
             text=True,
             timeout=_remaining(_GIT_SPAWN_CAP_S),
+            env={**os.environ, _DEPTH_ENV: "1"},  # trap: an in-process reader has not set it for its children
             **_NO_CONSOLE,
         )
     except subprocess.TimeoutExpired:
@@ -1936,16 +1937,17 @@ def _absolute_path_refusal(reg_dir: str, key: str, value: str) -> str | None:
     """Reason a write of `value` to `key` must be refused (None when it may proceed): the
     value spells a bare drive root, or an absolute path under a `repos.*` root, where a
     `${repos.<slug>}/tail` key reference names the same place without spelling the root.
-    `repos.*` root keys and external-workspace roots are where a root is spelled, so exempt."""
-    if key.startswith("repos.") or key.startswith(_EXTERNAL_NS + "."):
+    `repos.*` and `engine.working_repos.*` root keys and external-workspace roots are where a
+    root is spelled, so exempt."""
+    if key.startswith(("repos.", "engine.working_repos.", _EXTERNAL_NS + ".")):
         return None
     v = value.strip()
     if not v or v.startswith("${") or not _looks_absolute(v):
         return None
     if _DRIVE_ROOT_RE.match(v) or v in ("/", "\\"):
         return (
-            f"refusing `set {key}`: '{value}' is a bare drive root. Name a key's root "
-            f"instead (`machine-local set {key} '${{repos.<slug>}}/<relative tail>'`)."
+            f"refusing to write '{key}': '{value}' is a bare drive root. Name a key's root "
+            f"instead: '${{repos.<slug>}}/<relative tail>'."
         )
     disp, cmp_ = _spelled_path(v)
     best: tuple[str, str] | None = None
@@ -1967,9 +1969,9 @@ def _absolute_path_refusal(reg_dir: str, key: str, value: str) -> str | None:
     tail = disp[len(best[1]):].lstrip("/")
     ref = "${" + best[0] + "}" + (f"/{tail}" if tail else "")
     return (
-        f"refusing `set {key}`: '{value}' spells an absolute path under the root of "
-        f"'{best[0]}', so it breaks when that repo moves. Use the key reference: "
-        f"`machine-local set {key} '{ref}'`."
+        f"refusing to write '{key}': '{value}' spells an absolute path under the root of "
+        f"'{best[0]}', so it breaks when that repo moves. Give the key reference "
+        f"instead: '{ref}'."
     )
 
 
@@ -2044,7 +2046,7 @@ def _build_header_pats(prefix_parts: list[str]) -> tuple[re.Pattern[str], re.Pat
 def _locate_existing_definition(content: str, key: str) -> dict | None:
 
     flat_pat = re.compile(
-        r'^(\s*"' + re.escape(key) + r'"\s*=\s*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
+        r'^([ \t]*"' + re.escape(key) + r'"\s*=\s*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
         re.MULTILINE,
     )
     fm = flat_pat.search(content)
@@ -2057,7 +2059,7 @@ def _locate_existing_definition(content: str, key: str) -> dict | None:
         preamble_end = nm_preamble.start() if nm_preamble else len(content)
         preamble = content[:preamble_end]
         bare_pat = re.compile(
-            r'^(\s*' + re.escape(key) + r'\s*=\s*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
+            r'^([ \t]*' + re.escape(key) + r'\s*=\s*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
             re.MULTILINE,
         )
         bm = bare_pat.search(preamble)
@@ -2112,6 +2114,21 @@ def _locate_existing_definition(content: str, key: str) -> dict | None:
         }
 
     return None
+
+
+def _has_scalar_parent(content: str, key: str) -> bool:
+    """True when a proper dotted prefix of ``key`` holds a non-table value in ``content``."""
+    try:
+        node = tomllib.loads(content)
+    except tomllib.TOMLDecodeError:
+        return False
+    for part in key.split(".")[:-1]:
+        if part not in node:
+            return False
+        node = node[part]
+        if not isinstance(node, dict):
+            return True
+    return False
 
 
 def _all_definition_sites(content: str, key: str) -> list[dict]:
@@ -2381,7 +2398,9 @@ def _restore_line_endings(old_bytes: bytes, new_content: str) -> bytes:
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
             for k in range(j2 - j1):
-                endings[j1 + k] = old_parts[i1 + k][1] or dominant
+                # trap: a lone CR in a broken old file is not valid TOML; never carry it over.
+                old_ending = old_parts[i1 + k][1]
+                endings[j1 + k] = old_ending if old_ending in ("\r\n", "\n") else dominant
     out: list[str] = []
     for (body, ending), restored in zip(new_parts, endings):
         out.append(body + (restored if ending else ""))
@@ -3008,8 +3027,8 @@ def _toml_foreign(parsed: dict, name: str, segs: list) -> dict:
 def _concern_text_edit(text: str, parsed: dict, name: str, bare: str, value, prov_row) -> str | None:
     """Set (`value` a str) or remove (`value` None) one key in an existing concern file IN PLACE.
 
-    Concern files are co-written: example-retrieval-repo-cli owns the top-level scalars, [env],
-    [provenance] and [bin] of example_retrieval_repo.local.toml, and its serve reads only data["env"].
+    Concern files are co-written: project-rag-cli owns the top-level scalars, [env],
+    [provenance] and [bin] of project_rag.local.toml, and its serve reads only data["env"].
     So only the key's own line and its `[provenance.<bare>]` section change; every other byte
     stays. None when no in-place edit both resolves as intended and leaves every other key
     equal -- the caller refuses rather than reserializing the file.
@@ -3197,12 +3216,14 @@ def _cmd_set_concern(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         print(f"[dry-run] would set {key!r} = {value!r} in {target_path}")
+        _print_scratch_data_key_note(reg_dir, key, value)
         return 0
 
     if _write_registry_file(target_path, new_content, is_new) != 0:
         return 1
 
     print(f"machine-local: set {key!r} = {value!r} in {target_path}")
+    _print_scratch_data_key_note(reg_dir, key, value)
     return 0
 
 
@@ -3297,6 +3318,14 @@ def cmd_set(args: argparse.Namespace) -> int:
         )
         return 1
 
+    # A table leaf would redefine a scalar parent; only the quoted flat root key is legal there.
+    if (
+        update_result is not None
+        and update_result["kind"] == "table-header-only"
+        and _has_scalar_parent(content, key)
+    ):
+        update_result = None
+
     if update_result is None:
         try:
             pre_parsed = tomllib.loads(content)
@@ -3316,11 +3345,18 @@ def cmd_set(args: argparse.Namespace) -> int:
         section_pat = re.compile(r"^\[", re.MULTILINE)
         m = section_pat.search(content)
         new_line = f'"{key}" = {value_literal}  # set {date_tag}\n'
+        insert_at = m.start() if m else len(content)
         if m:
-            insert_at = m.start()
-            new_content = content[:insert_at].rstrip("\n") + "\n" + new_line + "\n" + content[insert_at:]
-        else:
-            new_content = content.rstrip("\n") + "\n" + new_line
+            # Comment lines directly above the first header stay with that section.
+            lead = re.search(r"(?:^[ \t]*#[^\n]*\n)+\Z", content[:insert_at], re.MULTILINE)
+            if lead:
+                insert_at = lead.start()
+        head = content[:insert_at].rstrip("\n")
+        # `unset` drops the comment line directly above a key, so never abut one.
+        gap = "\n\n" if head.rsplit("\n", 1)[-1].lstrip().startswith("#") else "\n"
+        new_content = head + gap + new_line
+        if m:
+            new_content += "\n" + content[insert_at:]
         action = "added"
     else:
         kind = update_result["kind"]
@@ -3373,13 +3409,159 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     if dry_run:
         print(f"[dry-run] would have {action} {key!r} = {value!r} in {target_path}")
+        _print_shared_parent_note(reg_dir, key, value)
+        _print_scratch_data_key_note(reg_dir, key, value)
         return 0
 
     if _write_registry_file(target_path, new_content, is_new) != 0:
         return 1
 
     print(f"machine-local: {action} {key!r} = {value!r} in {target_path}")
+    _print_shared_parent_note(reg_dir, key, value)
+    _print_scratch_data_key_note(reg_dir, key, value)
     return 0
+
+
+_SHARED_PARENT_LEAVES = {
+    "paths.scratch_root": "scratch",
+    "paths.build_root": "builds",
+    "paths.durable_root": "durable",
+    "paths.tools_root": "tools",
+}
+
+
+def _volume_id(path: str) -> "object | None":
+    """The drive (Windows) or `st_dev` of the nearest existing ancestor; None when it cannot be told."""
+    if os.name == "nt":
+        return os.path.splitdrive(path)[0].casefold() or None
+    while True:
+        try:
+            return os.stat(path).st_dev
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(path)
+            if parent == path:
+                return None
+            path = parent
+        except OSError:
+            return None
+
+
+def _root_path(key: str, value: str, layers: list[dict]) -> "str | None":
+    """`value` with `${key}` and `~` expanded, when that is an absolute path; else None."""
+    rc, expanded = _expand_ref(key, value, layers, ())
+    if rc != EXIT_OK or not expanded:
+        return None
+    expanded = os.path.expanduser(expanded)
+    return os.path.normpath(expanded) if os.path.isabs(expanded) else None
+
+
+def _shared_parent_note(reg_dir: str, key: str, value: str) -> "str | None":
+    """The stderr line proposing one parent for the documented roots on `value`'s volume, or None."""
+    if key not in _SHARED_PARENT_LEAVES:
+        return None
+    layers = _build_resolution_layers(reg_dir)
+    given = _root_path(key, value, layers)
+    volume = None if given is None else _volume_id(given)
+    if volume is None:
+        return None
+
+    def same_dir(a: str, b: str) -> bool:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+    def command(root_key: str, parent: str) -> str:
+        path = os.path.join(parent, _SHARED_PARENT_LEAVES[root_key])
+        return f'machine-local set {root_key} "{path}"'
+
+    near: dict[str, str] = {}
+    unset: list[str] = []
+    for other in _SHARED_PARENT_LEAVES:
+        if other == key:
+            continue
+        stored = _resolve_key(other, layers)
+        if not stored:
+            unset.append(other)
+            continue
+        path = _root_path(other, stored, layers)
+        if path is not None and _volume_id(path) == volume:
+            near[other] = path
+
+    parent = os.path.dirname(given)
+    if near:
+        proposed = os.path.dirname(next(iter(near.values())))
+        if same_dir(parent, proposed):
+            return None
+        path = os.path.join(proposed, _SHARED_PARENT_LEAVES[key])
+        return (
+            f"machine-local: warning: {key} sits outside {proposed}, the parent of another documented root. "
+            f"Proposed: {path} -- apply with `{command(key, proposed)}`."
+        )
+    if not unset or os.path.dirname(parent) == parent:
+        return None
+    proposals = "; ".join(f"`{command(other, parent)}`" for other in unset)
+    return f"machine-local: keep the documented roots under one parent, {parent}: {proposals}"
+
+
+def _print_shared_parent_note(reg_dir: str, key: str, value: str) -> None:
+    try:
+        note = _shared_parent_note(reg_dir, key, value)
+        if note:
+            print(note, file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- advice never fails a set that succeeded
+        pass
+
+
+_NOT_DATA_PREFIXES = (
+    "repos.", "engine.working_repos.", _EXTERNAL_NS + ".", "plugin.mirrors.", "publish.", "repo_bundle."
+)
+_NOT_DATA_WORDS = frozenset("scratch staging build builds tmp temp cache log logs out output run runs".split())
+_SCRATCH_TAILS = ("scratch", os.path.join("state", "scratch"))
+
+
+def _is_data_key(key: str) -> bool:
+    """True when `key` names data. Must agree with `coordinator_core.scratch_inputs.is_data_key`."""
+    if key.startswith(_STORES_NS + ".") and key.endswith(".path"):
+        return True
+    if key.startswith(_NOT_DATA_PREFIXES) or "provenance" in key.split("."):
+        return False
+    return not _NOT_DATA_WORDS & set(re.split(r"[._]", key))
+
+
+def _scratch_data_key_note(reg_dir: str, key: str, value: str) -> "str | None":
+    """The stderr line for a data key whose value lies in a scratch folder, or None."""
+    if not _is_data_key(key):
+        return None
+    layers = _build_resolution_layers(reg_dir)
+
+    def lies_in_scratch() -> bool:
+        given = _root_path(key, value, layers)
+        if given is None:
+            return value.replace("\\", "/").startswith(("scratch/", "state/scratch/"))
+        target = _canon_path(given)
+        roots = [("paths.scratch_root", ("",))]
+        roots += [(other, _SCRATCH_TAILS) for other in _all_keys(layers) if other.startswith("repos.")]
+        for root_key, tails in roots:
+            stored = _resolve_key(root_key, layers)
+            root = _root_path(root_key, stored, layers) if stored else None
+            if root and any(_path_inside(target, _canon_path(os.path.join(root, tail))) for tail in tails):
+                return True
+        return False
+
+    if not lies_in_scratch():
+        return None
+    return (
+        f"machine-local: warning: {key} is set to a path in scratch, which is cleaned automatically. "
+        "Keep the data under paths.durable_root, or paths.build_root if it can be rebuilt; a credential belongs in "
+        "its settings home (A-NEEDED-FILE-IN-SCRATCH-IS-ALREADY-LOST)."
+    )
+
+
+def _print_scratch_data_key_note(reg_dir: str, key: str, value: str) -> None:
+    try:
+        note = _scratch_data_key_note(reg_dir, key, value)
+        if note:
+            print(note, file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- advice never fails a set that succeeded
+        pass
 
 
 def _excise_site(content: str, line_start: int, match_end: int) -> str:
@@ -4079,7 +4261,7 @@ def _test_pause_after_failed_check() -> None:
     go_file = os.environ.get(_LOCK_PAUSE_ENV)
     if not go_file:
         return
-    with open(go_file + ".paused", "w", encoding="utf-8") as marker:
+    with open(go_file + ".paused", "w", encoding="utf-8", newline="\n") as marker:
         marker.write(str(os.getpid()))
     stop = time.monotonic() + 30
     while not os.path.exists(go_file) and time.monotonic() < stop:

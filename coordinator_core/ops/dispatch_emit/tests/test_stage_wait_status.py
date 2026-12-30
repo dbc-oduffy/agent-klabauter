@@ -50,8 +50,11 @@ def _marker(repo, status, run_id="waiter"):
 
 def _listing(repo):
     home = run_token._record_home(repo)
-    return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in home.rglob("*")
-                  if p.is_file() and p.name != "coordinator-warp-run-pointers.json")  # a lookup cache a read may write
+    # The run-pointers file is an index any token listing rebuilds, not state the op records.
+    return sorted(
+        (p.name, p.stat().st_mtime_ns, p.stat().st_size)
+        for p in home.rglob("*") if p.is_file() and not p.name.startswith("coordinator-warp-run-pointers")
+    )
 
 
 def test_a_run_parked_on_a_live_blocker_is_waiting(repo, states) -> None:
@@ -138,15 +141,23 @@ def _run_stage(repo, stage, run_id="waiter", **fields):
     (directory / "run-stage.json").write_text(json.dumps({"stage": stage, **fields}), encoding="utf-8")
 
 
+def _minted(repo):
+    """A minted, unfired `waiter` holding a written script for its sizing: a submit of that sizing re-sends it."""
+    for rel in ("state/sizings/waiter.yaml", "scratch/warp/x.mjs"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x: 1\n", encoding="utf-8")
+    run_token.mint(repo, "waiter", "scratch/warp/x.mjs", sizing_rel="state/sizings/waiter.yaml")
+    _run_stage(repo, "minted")
+
+
 def test_a_woken_minted_run_with_a_token_but_no_fire_is_not_resumed_and_names_the_start_call(repo, states) -> None:
     states["peer"] = ("cleared", None)
     _started(repo)
-    run_token.mint(repo, "waiter", "scratch/warp/x.mjs")
-    _run_stage(repo, "minted")
+    _minted(repo)
     reply = _status(repo, now=1100.0)
     assert reply["status"] != "resumed"
     assert reply["note"] == "wake spooled, not started"
-    assert "dispatch.minted_run" in reply["start_call"] and '"action":"start"' in reply["start_call"]
+    assert '"sizing": "state/sizings/waiter.yaml"' in reply["start_call"] and "start_refusal" not in reply
     assert reply["resumed_by"] is None and reply["action"] is None
 
 
@@ -449,3 +460,118 @@ def test_a_legacy_parked_marker_reads_resumed_after_the_holder_release_and_stays
     assert reply["status"] == "waiting" and reply["blockers"] == []
     _marker(repo, "running", CBF9A7)
     assert _status(repo, CBF9A7)["status"] == "resumed"
+
+
+def _live_overlap(repo, rid, writes):
+    from coordinator_core.ops.dispatch_emit import ask_contract, live_run_writes
+
+    run_token.mint(repo, rid, "x.mjs", marker=True, session_id="s-peer", sizing_rel="state/sizings/peer.yaml")
+    ask_contract.record_dir(repo, rid).mkdir(parents=True, exist_ok=True)
+    ask_contract.write_run_stage(repo, rid, "staged")
+    manifest = {"rows": [{"writes": writes}]}
+    staged = repo / ask_contract.RUN_DIR_ROOT / rid
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    live_run_writes.index_stage(repo, rid, manifest)
+
+
+HOLDER = "warp-h-20261222T162222-ee61a2"
+
+
+def test_a_woken_run_behind_a_live_overlap_names_the_holder_and_offers_no_start(repo, monkeypatch) -> None:
+    from coordinator_core import warp_live
+
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda session, minted: False)
+    blocker_check._VERDICTS.clear()
+    _live_overlap(repo, HOLDER, ["a.py"])
+    stage_wait.park(repo, "waiter", ["peer"], ["a.py"], now=1000.0)
+    record = stage_wait.read(repo, "waiter")
+    record.update(started=True, typed_blockers=[], blockers=[], recovery_blockers=[{"kind": "run_end", "ref": "peer"}])
+    stage_wait._write(stage_wait._path(repo, "waiter"), record)
+    _minted(repo)
+    monkeypatch.setattr(
+        blocker_check, "evaluate",
+        lambda root, blocker: blocker_check.Verdict("cleared" if blocker["ref"] == "peer" else "live", {}),
+    )
+
+    reply = _status(repo, now=1100.0)
+
+    assert reply["status"] == "waiting"
+    assert reply["blockers"] == [{"kind": "run_end", "ref": HOLDER, "state": "live", "paths": ["a.py"]}]
+    assert "start_call" not in reply and reply["note"] == "held by a live run, not startable"
+    assert HOLDER in reply["park_reason"] and "a.py" in reply["park_reason"]
+
+    run_token.discard(repo, HOLDER, wake=False)
+    free = _status(repo, now=1100.0)
+
+    assert free["blockers"] == [] and "start_call" in free
+    assert "no live run overlaps" in free["park_reason"] and "peer" in free["park_reason"]
+
+
+def test_a_live_blocker_is_named_in_the_park_reason_with_the_record_reason(repo, states) -> None:
+    stage_wait.park(repo, "waiter", ["peer"], [], reason="co-tenant-wait", now=1000.0)
+    reply = _status(repo, now=1001.0)
+    assert reply["note"] == "held by a live run, not startable"
+    assert "peer (live)" in reply["park_reason"] and "co-tenant-wait" in reply["park_reason"]
+
+
+def test_an_unwoken_wait_with_no_live_blocker_says_the_sweep_starts_it(repo, states) -> None:
+    states["peer"] = ("cleared", None)
+    stage_wait.park(repo, "waiter", ["peer"], [], now=1000.0)
+    reply = _status(repo, now=1001.0)
+    assert "peer is cleared" in reply["park_reason"] and "next sweep" in reply["park_reason"]
+
+
+def test_a_wait_with_no_recorded_blocker_says_so(repo, states) -> None:
+    stage_wait.park(repo, "waiter", ["peer"], [], now=1000.0)
+    record = stage_wait.read(repo, "waiter")
+    record.update(typed_blockers=[], blockers=[])
+    stage_wait._write(stage_wait._path(repo, "waiter"), record)
+    assert "no blocker is recorded" in _status(repo, now=1001.0)["park_reason"]
+
+
+def test_a_failed_overlap_read_is_not_reported_as_no_overlap(repo, states, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    def boom(*args, **kwargs):
+        raise OSError("unreadable")
+
+    states["peer"] = ("cleared", None)
+    monkeypatch.setattr(co_tenant_owner, "_live_footprints", boom)
+    stage_wait.park(repo, "waiter", ["peer"], ["a.py"], now=1000.0)
+
+    reason = _status(repo, now=1001.0)["park_reason"]
+
+    assert "no live blocker" in reason and "next sweep" in reason and "could not be read" in reason
+    record = stage_wait.read(repo, "waiter")
+    record.update(typed_blockers=[], blockers=[])
+    stage_wait._write(stage_wait._path(repo, "waiter"), record)
+    assert "could not be read" in _status(repo, now=1001.0)["park_reason"]
+
+
+def test_a_failed_overlap_read_offers_no_start(repo, states, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    def boom(*args, **kwargs):
+        raise OSError("unreadable")
+
+    states["peer"] = ("cleared", None)
+    stage_wait.park(repo, "waiter", ["peer"], ["a.py"], now=1000.0)
+    record = stage_wait.read(repo, "waiter")
+    record.update(started=True, typed_blockers=[], blockers=[], recovery_blockers=[{"kind": "run_end", "ref": "peer"}])
+    stage_wait._write(stage_wait._path(repo, "waiter"), record)
+    _minted(repo)
+    assert "start_call" in _status(repo, now=1100.0)
+    monkeypatch.setattr(co_tenant_owner, "_live_footprints", boom)
+
+    reply = _status(repo, now=1100.0)
+
+    assert reply["status"] == "waiting" and "start_call" not in reply
+    assert reply["note"] == "overlap with live runs unread, not startable yet"
+    assert "could not be read" in reply["park_reason"] and "no live run overlaps" not in reply["park_reason"]
+
+
+def test_a_resumed_run_carries_no_park_reason(repo, states) -> None:
+    _started(repo)
+    _marker(repo, "running")
+    assert "park_reason" not in _status(repo, now=1100.0)

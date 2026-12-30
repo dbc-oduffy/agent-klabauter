@@ -98,7 +98,8 @@ def _stamped_root(base: Path, name: str, stamp: str) -> Path:
     wf.mkdir(parents=True)
     (root / "coordinator_core" / "warm").mkdir()
     (root / ".git").mkdir()
-    (root / "coordinator_core" / "_engine_stamp").write_text(stamp, encoding="utf-8")
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (root / "coordinator_core" / name).write_text(stamp, encoding="utf-8")
     shutil.copy(real_headless.__file__, wf / "headless.py")
     return root
 

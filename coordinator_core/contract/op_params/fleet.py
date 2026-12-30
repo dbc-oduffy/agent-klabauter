@@ -44,6 +44,7 @@ _KEYS = {
     "groupem.box_key_pin_from_peer": "box_id key_b64 peer",
     "groupem.box_place": "box_id brief requirement run",
     "groupem.box_register": "box_id capability key_b64 root transport",
+    "groupem.box_retire": "box_id reason",
     "groupem.box_send": "box_id from_box from_session local sig text to_session ts",
     "groupem.capacity_admit": "box_id declared expected_rate job_type os owner_sid pid pid_started_at priority rate_unit requester_sid requirement run window_s",
     "groupem.capacity_release": "box_id caller_sid event owner_sid pids requester_sid run session session_id sid",

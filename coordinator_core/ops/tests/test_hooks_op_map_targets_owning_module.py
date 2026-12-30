@@ -22,8 +22,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _HOOKS_DIR = Path(hooks_pkg.__file__).parent
 _LITERAL = re.compile(r"""register_op\(\s*["'](hooks\.[A-Za-z0-9_]+)["']""")
-_CONST = re.compile(r"""^OP_NAME\s*=\s*["'](hooks\.[A-Za-z0-9_]+)["']""", re.MULTILINE)
-_CONST_USE = re.compile(r"register_op\(\s*OP_NAME\b")
+_CONST = re.compile(r"""^(\w*OP\w*)\s*=\s*["'](hooks\.[A-Za-z0-9_]+)["']""", re.MULTILINE)
 
 
 def _scan_owning_modules() -> dict[str, str]:
@@ -31,8 +30,7 @@ def _scan_owning_modules() -> dict[str, str]:
     for path in sorted(_HOOKS_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8")
         keys = set(_LITERAL.findall(text))
-        if _CONST_USE.search(text):
-            keys.update(_CONST.findall(text))
+        keys.update(op for name, op in _CONST.findall(text) if re.search(rf"register_op\(\s*{name}\b", text))
         for key in keys:
             assert key not in owners, f"{key} registered by both {owners[key]} and {path.stem}"
             owners[key] = f"coordinator_core.hooks.{path.stem}"

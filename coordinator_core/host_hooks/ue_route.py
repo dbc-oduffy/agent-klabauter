@@ -16,7 +16,15 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-REQUIRED_TOOLS = frozenset({"project_rag_instructions", "engine_domain_status", "project_engine_member_signature", "check_cpp_structure_live"})
+from coordinator_core.rag_servers import RAG_SERVER, REFERENCE_LIBRARY, SPLIT_SERVERS
+
+#: The tools each server that can carry the route must list; the first one registered is probed.
+REQUIRED_TOOLS = {
+    REFERENCE_LIBRARY: frozenset({"status", "symbol"}),
+    RAG_SERVER: frozenset({
+        "project_rag_instructions", "engine_domain_status", "project_engine_member_signature", "check_cpp_structure_live"}),
+}
+_STATUS_TOOL = {REFERENCE_LIBRARY: "status", RAG_SERVER: "engine_domain_status"}
 
 
 # A call with less than this left cannot finish; skipping it keeps the hook inside its budget.
@@ -58,17 +66,21 @@ def _object(response):
 def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.monotonic, opener=urllib.request.urlopen) -> dict:
     deadline = clock() + budget
     stage = "configuration"
-    route = {"server": "project-rag", "configured": False, "transport": "http"}
+    route = {"server": RAG_SERVER, "configured": False, "transport": "http"}
     names = set()
     budget_exhausted = False
 
     def evidence():
+        required = REQUIRED_TOOLS[route["server"]]
         return {"stage": stage, "route": dict(route),
-                "tools": sorted(REQUIRED_TOOLS & names), "missing_tools": sorted(REQUIRED_TOOLS - names),
+                "tools": sorted(required & names), "missing_tools": sorted(required - names),
                 "evidence_scope": "readiness_hint_only", "ue_api_retrieval_verified": False, "lsp_verified": False}
     try:
         path = Path(config_path) if config_path else Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
-        server = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]["project-rag"]
+        servers = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
+        route["server"] = next((name for name in REQUIRED_TOOLS if name in servers),
+                               RAG_SERVER if servers.keys().isdisjoint(SPLIT_SERVERS) else REFERENCE_LIBRARY)
+        server = servers[route["server"]]
         route["configured"] = True
         if server.get("enabled", True) is not True:
             raise _ProbeFailure("route_disabled")
@@ -115,9 +127,10 @@ def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.mon
         listed = rpc("tools/list", {}, 2)
         names = {tool["name"] for tool in listed.get("result", {}).get("tools", [])
                  if isinstance(tool, dict) and isinstance(tool.get("name"), str)}
-        if not REQUIRED_TOOLS <= names:
+        if not REQUIRED_TOOLS[route["server"]] <= names:
             raise _ProbeFailure("required_tools_missing")
-        status = _object(rpc("tools/call", {"name": "engine_domain_status", "arguments": {}}, 3, label="engine_domain_status"))
+        status_tool = _STATUS_TOOL[route["server"]]
+        status = _object(rpc("tools/call", {"name": status_tool, "arguments": {}}, 3, label=status_tool))
         source = str(status.get("source_root_path", ""))
         if status.get("engine_queryable") is not True or "project-rag-ue-addon" not in source:
             raise _ProbeFailure("addon_serving_unverified")

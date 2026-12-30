@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_auto_close, halted_run_landed
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -25,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(repo), check=True,
         capture_output=True, input=data, **no_console_creationflags(),
     )

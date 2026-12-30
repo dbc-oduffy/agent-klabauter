@@ -193,8 +193,7 @@ def test_default_run_flags_unsigned_line_dead_alias_and_ip_pinned_alias_and_buil
     monkeypatch.setattr(mem, "FakeSigner", refuse)
     monkeypatch.setattr(mem, "AgentSigner", refuse)
     box.ak.write_text("# comment\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeep other-line\n" + box.relay_line(box.relay[1]) + "\n")
-    (box.home / "bin" / "_machine_local.py").write_text(
-        "import sys\nprint('deadbox,ipbox' if sys.argv[-1] == 'unimatrix.far_boxes' else '')\nsys.exit(0 if sys.argv[-1] == 'unimatrix.far_boxes' else 1)\n")
+    _write_reader(box, {"unimatrix.far_boxes": "deadbox,ipbox"})
     box.net.alias_host = {"deadbox": "deadbox.lan", "ipbox": "192.168.1.9"}
     box.net.dead_dns = {"deadbox.lan"}
     rc, out = box.main()
@@ -210,10 +209,7 @@ def test_default_run_flags_unsigned_line_dead_alias_and_ip_pinned_alias_and_buil
 
 
 def test_reserved_ip_pin_is_accepted_and_an_undeclared_one_is_still_flagged(box):
-    (box.home / "bin" / "_machine_local.py").write_text(
-        "import sys\nk = sys.argv[-1]\n"
-        "print({'unimatrix.far_boxes': 'resbox,ipbox', 'unimatrix.reserved_ips': '10.0.0.116, 10.0.0.174'}.get(k, ''))\n"
-        "sys.exit(0 if k in ('unimatrix.far_boxes', 'unimatrix.reserved_ips') else 1)\n")
+    _write_reader(box, {"unimatrix.far_boxes": "resbox,ipbox", "unimatrix.reserved_ips": "10.0.0.116, 10.0.0.174"})
     box.net.alias_host = {"resbox": "10.0.0.116", "ipbox": "192.168.1.9"}
     out = box.main()[1]
     assert "resbox: far_boxes alias is pinned to IP" not in out
@@ -578,8 +574,7 @@ def test_signed_member_autolink_skips_is_named_as_having_no_path(box, monkeypatc
 
 
 def test_far_boxes_alias_is_not_checked_when_a_snapshot_is_stored_and_still_is_when_none(box):
-    far = "import sys\nprint('ghost' if sys.argv[-1] == 'unimatrix.far_boxes' else '')\nsys.exit(0 if sys.argv[-1] == 'unimatrix.far_boxes' else 1)\n"
-    (box.home / "bin" / "_machine_local.py").write_text(far)
+    _write_reader(box, {"unimatrix.far_boxes": "ghost"})
     box.net.alias_host = {}
     box.ak.write_text("")
     rc, out = box.main()
@@ -944,9 +939,17 @@ def test_no_pin_is_a_problem_naming_the_pin_command_and_a_held_pin_still_prints_
     assert "info: pin SHA256:" in out and not any("no signer pin" in p for p in _problems(out))
 
 
+def _write_reader(box, vals):
+    """A stub `_machine_local.py` over `vals`: `resolve_one` for in-process reads, `get` as a script for spawned ones."""
+    (box.home / "bin" / "_machine_local.py").write_text(
+        "import sys\nVALS = %r\nEXIT_OK, EXIT_NOT_FOUND = 0, 1\n\n\ndef _dead_repo_path(key, val):\n    return False\n\n\n"
+        "def resolve_one(key, layers=None):\n    return (0, VALS[key]) if key in VALS else (1, None)\n\n\n"
+        "if __name__ == '__main__':\n    k = sys.argv[-1]\n    print(VALS.get(k, ''))\n    sys.exit(0 if k in VALS else 1)\n"
+        % (vals,))
+
+
 def _far_boxes(box, *aliases):
-    reg = "import sys\nk = sys.argv[-1]\nprint(' '.join(%r) if k == 'unimatrix.far_boxes' else '')\nsys.exit(0 if k == 'unimatrix.far_boxes' else 1)\n"
-    (box.home / "bin" / "_machine_local.py").write_text(reg % (list(aliases),))
+    _write_reader(box, {"unimatrix.far_boxes": " ".join(aliases)})
 
 
 def _ctx(box):
@@ -1059,3 +1062,27 @@ def test_doctor_reports_stale_live_router_without_restarting_it(box):
         finally:
             transport.unlock_file(handle)
     assert "router lease is held" not in box.main()[1]
+
+
+def test_the_far_log_reader_holds_a_route_to_the_key_of_the_box_and_the_direct_dial_as_before():
+    cmds = []
+
+    def run(cmd, **kw) -> subprocess.CompletedProcess:
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
+    reader = load("unimatrix-doctor").default_far_sshd_log(run, routes=["box-a-tunnel"])
+    assert reader("kim@box-a.local", "box-a.local") is None
+    route, direct = cmds
+    held = {"HostKeyAlias=box-a", "StrictHostKeyChecking=accept-new"}
+    assert route[-2] == "box-a-tunnel" and held <= set(route)
+    assert direct[-2] == "kim@box-a.local" and not held & set(direct)
+
+
+@pytest.mark.parametrize("held,native,problems", [(True, True, 1), (True, False, 0), (False, True, 0)])
+def test_a_native_server_that_routes_the_box_is_a_problem_with_its_remedy(tmp_path, held, native, problems):
+    (tmp_path / "router").mkdir()
+    (tmp_path / "router" / "router.pid.json").write_text('{"pid": 7001}', encoding="utf-8")
+    autolink = type("Autolink", (), {"router_lock_held": staticmethod(lambda _: held), "native_server_routes": staticmethod(lambda *_: native)})
+    said = load("unimatrix-doctor").native_routing_problems(autolink, None, tmp_path)
+    assert len(said) == problems and all("pid 7001" in line and "unimatrix-autolink.py restart" in line for line in said)

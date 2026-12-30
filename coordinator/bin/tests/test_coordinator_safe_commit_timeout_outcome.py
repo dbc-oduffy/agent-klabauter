@@ -5,11 +5,11 @@ import importlib.machinery
 import importlib.util
 import pathlib
 import re
-import subprocess
 import sys
 import types
 
 import pytest
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 pytestmark = pytest.mark.complete
 
@@ -37,7 +37,7 @@ def _load_cli_module():
 
 def _drive(monkeypatch, tmp_path, capsys, commit_error, poll_answer):
     """Run do_pathspec to a commit_v2 timeout; returns (exit code or None, stderr, calls)."""
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    init_repo_from_template(tmp_path)
     (tmp_path / "touched.py").write_text("x = 1\n", encoding="utf-8")
     mod = _load_cli_module()
     args = mod.parse_args(["fix it", "--", "touched.py"])

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.dispatch_emit import checkpoint_stamp, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit_checkpoints
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -19,7 +20,7 @@ _PLAN = "docs/plans/p.md"
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

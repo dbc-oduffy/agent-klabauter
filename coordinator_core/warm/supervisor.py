@@ -662,8 +662,8 @@ def _elect_supervisor_slot(engine_root: Path) -> Any:
     because every test of this election is `skipif(sys.platform != "win32")`.
     """
     if sys.platform == "win32":
-        sid = election.current_user_sid()
-        name = supervisor_pipe_name(engine_root, user_sid=sid)
+        sid = election.require_engine_owner(engine_root)
+        name = supervisor_pipe_name(engine_root)
         return election.elect(name, user_sid=sid)
 
     return election.elect_exclusive_lock(supervisor_lock_path(engine_root))
@@ -805,11 +805,39 @@ def ensure_listener(engine_root: Optional[Path] = None, *, now: Optional[float] 
 
         if _listener_autostart_disabled():
             return None
-        if should_spawn(root, now=now):
+        if not _not_engine_owner(root) and should_spawn(root, now=now):
             spawn_detached(str(root), ENTRY_SCRIPT)
         return None
     except Exception:  # noqa: BLE001 -- fail-open parity (P12): never fail the caller
         return None
+
+
+def _in_disposable_folder(root: Path) -> bool:
+    """True for a baseline-cache entry and for a root below a temp folder or a repo's scratch folder."""
+    import tempfile
+
+    from coordinator_core.bash_guards._write_bump_applicability import _posix_tmp_literal
+    from coordinator_core.install.engine_root_for_install import is_scratch_engine_root
+    from coordinator_core.testing import baseline_cache
+
+    if root.parent.name == baseline_cache.CACHE_DIRNAME and baseline_cache._SHA_RE.fullmatch(root.name):
+        return True
+    temps = {Path(temp).resolve() for temp in (tempfile.gettempdir(), _posix_tmp_literal()) if temp}
+    return any(temp in root.parents for temp in temps) or is_scratch_engine_root(root)
+
+
+def _not_engine_owner(root: Path) -> bool:
+    """True only when Windows shows this user is not the engine owner. An unreadable SID answers False:
+    the election makes the binding check."""
+    if sys.platform != "win32":
+        return False
+    try:
+        election.require_engine_owner(root)
+    except election.NotEngineOwner:
+        return True
+    except Exception:  # noqa: BLE001 -- spawn as before
+        return False
+    return False
 
 
 def _listener_autostart_disabled() -> bool:
@@ -873,9 +901,10 @@ class _ServerContext:
     join were not both true, and a sibling repo's published retraction rests
     on telling them apart.
 
-    NO IDLE WATCHDOG -- still true, and load-bearing. This module never
-    imports `warm.idle` and `main` runs `serve_forever()` until killed:
-    nothing in this process demotes the listener for idleness. (A `/hook`
+    NO IDLE WATCHDOG FOR THE BOX'S OWN ENGINE -- load-bearing. A listener
+    of any other root ends itself after `_ORPHAN_NO_CLIENT_SECS` without a
+    client (`_orphaned_with_no_clients`); for the engine the settings home
+    names, nothing in this process demotes the listener for idleness. (A `/hook`
     POST DOES reach `idle.mark_invocation`, since `_serve_line` takes it as
     a default argument and `serve_kwargs` below does not override it -- but
     the marks are inert here, because no watchdog reads them. `GET /health`
@@ -937,8 +966,8 @@ class _ServerContext:
         )
         self._boot_ppid = os.getppid()
         self._boot_root_inode = self._root_inode()
-        self._is_cache_entry = self._root_is_cache_entry()
         self.last_admit_monotonic = time.monotonic()
+        self._copy_checked = self.last_admit_monotonic
 
     def _root_inode(self) -> Optional[int]:
         if self.engine_root is None:
@@ -948,18 +977,20 @@ class _ServerContext:
         except OSError:
             return None
 
-    def _root_is_cache_entry(self) -> bool:
-        """True when the root is a baseline-cache entry; computed once at boot."""
+    def _root_is_a_copy(self) -> bool:
+        """True when the root is not the engine this box runs: the published engine its settings home names now is another one.
+
+        trap: a test copy brings a settings home that names no engine; there only a root in a temp folder, in a
+        repo's scratch folder or in the baseline cache is a copy, and any other root stays."""
         if self.engine_root is None:
             return False
         try:
-            from coordinator_core.testing import baseline_cache
+            from coordinator_core.engine_root import published_engine_mirror_path
 
-            root = Path(self.engine_root)
-            return root.parent.name == baseline_cache.CACHE_DIRNAME and bool(
-                baseline_cache._SHA_RE.fullmatch(root.name)
-            )
-        except Exception:  # noqa: BLE001 -- an unreadable predicate must not stop boot
+            root = Path(self.engine_root).resolve()
+            published = published_engine_mirror_path()
+            return not os.path.samefile(published, root) if published else _in_disposable_folder(root)
+        except Exception:  # noqa: BLE001 -- no answer is not a verdict: the listener stays
             return False
 
     def _root_is_gone(self) -> bool:
@@ -980,9 +1011,11 @@ class _ServerContext:
         return False
 
     def _orphaned_with_no_clients(self) -> bool:
-        if not self._is_cache_entry or self.in_flight() != 0:
+        now = time.monotonic()
+        if self.in_flight() != 0 or now - max(self.last_admit_monotonic, self._copy_checked) < _ORPHAN_NO_CLIENT_SECS:
             return False
-        return time.monotonic() - self.last_admit_monotonic >= _ORPHAN_NO_CLIENT_SECS
+        self._copy_checked = now
+        return self._root_is_a_copy() and self.in_flight() == 0
 
     def _compute_engine_token(self) -> Optional[str]:
         """This transport's own trust proof, SELF-STAMPED rather than read off a
@@ -1389,7 +1422,7 @@ def _make_handler(ctx: "_ServerContext"):
                     self.wfile.write(raw_response)
                     return
                 response = hook_http.interpret_result(
-                    event_name, raw_response, session_id=event.get("session_id")
+                    event_name, raw_response, session_id=event.get("session_id"), op_name=op_name, event=event
                 )
 
                 body = json.dumps(response, ensure_ascii=False).encode("utf-8")
@@ -1508,6 +1541,9 @@ def main() -> int:
     5. Serve forever until `lifecycle.begin_shutdown` (bound to `_stop`)
        ends the process.
     """
+    from coordinator_core.warm import starter_watch
+
+    starter_watch.end_with_starter()
     root = _default_engine_clone()
 
     divergence = engine_root_divergence_message(root)
@@ -1532,6 +1568,10 @@ def main() -> int:
 
     try:
         handle = _elect_supervisor_slot(root)
+    except election.NotEngineOwner as exc:
+        print(f"[warm-http-supervisor] {exc}; not starting", file=sys.stderr)
+        _record_refusal(root, exc.reason, str(exc))
+        return 0
     except election.ElectionLost as exc:
         print(
             f"[warm-http-supervisor] election lost for {exc.endpoint!r}; another "

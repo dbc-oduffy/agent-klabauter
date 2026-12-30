@@ -27,7 +27,9 @@ NAMED_FIELDS = (
     "log_truncated", "failed_ids",
 )
 OUTCOMES = ("pass", "fail", "timeout", "interrupted")
-_FAILED_RE = re.compile(r"^FAILED (\S+)", re.MULTILINE)
+#: A pytest short-summary node id. A parameter id may hold spaces, so it ends at the first `]` before ` - ` or the line end.
+NODE_ID_PATTERN = r"[^\s\[]+\[.*?\](?= - |[ \t\r]*$)|\S+"
+_FAILED_RE = re.compile(rf"^FAILED ({NODE_ID_PATTERN})", re.MULTILINE)
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _SUMMARY_TAIL_RE = re.compile(r"\bin \d+(?:\.\d+)?s\b")
 _COUNT_RE = re.compile(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)")

@@ -7,9 +7,7 @@ removal` closes the Bash leg for `.coordinator-dev-repo` (the coordinator-conten
 repo-root dev-vs-OSS discriminant consumed by `claude_md_budget.
 DEV_REPO_SENTINEL` and `resolve_coordinator_clone.py`, written at install
 by `coordinator_core.install.maximalist`). This module is the companion
-Write/Edit/MultiEdit/NotebookEdit leg -- mechanism and template lifted
-directly from `block_worktree_sentinel_write.py`, the closest sibling
-(a single-sentinel guard with no approval-lookup ordering concern).
+Write/Edit/MultiEdit/NotebookEdit leg.
 
 LOWER VALUE THAN THE BASH LEG, DELIBERATELY NAMED. Truncating or editing
 the sentinel's CONTENT (what this guard actually blocks) does not remove

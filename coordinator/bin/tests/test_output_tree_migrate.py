@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "output-tree-migrate.py"
 _NC = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -29,7 +30,7 @@ def mig():
 
 def _git(repo: Path, *args: str, date: str | None = None) -> str:
     env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date) if date else None
-    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+    res = git_setup.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
                          check=True, creationflags=_NC, env=env)
     return res.stdout
 

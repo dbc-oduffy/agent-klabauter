@@ -278,16 +278,14 @@ def _waiter_refires(root: Path) -> list[dict]:
     return [a for a in _spooled(root) if a[RESUME_RUN_ID_ARG] == WAITER]
 
 
-def test_cleared_run_end_resumes_by_refire_stamped_engine_with_no_session(repo) -> None:
+def test_cleared_run_end_wakes_by_refire_with_no_session(repo) -> None:
     _park(repo)
 
     stranded_wait.sweep(repo, now=1000.0)
 
     record = stage_wait.read(repo, WAITER)
-    assert (record["started"], record["resumed_by"], record["session"], record["action"], record["sha"]) == (
-        True, "engine", None, "refire", None,
-    )
-    assert isinstance(record["resumed_at"], float)
+    assert (record["started"], record["session"], record["action"], record["sha"]) == (True, None, "refire", None)
+    assert isinstance(record["woken_at"], float) and "resumed_by" not in record
     assert len(_waiter_refires(repo)) == 1
 
 
@@ -343,7 +341,8 @@ def test_refused_close_landed_is_attention_never_resumed_and_deleting_the_hold_r
 
     assert [a["action"] for a in acts] == ["pm-resolved"]
     record = stage_wait.read(repo, WAITER)
-    assert (record["started"], record["resumed_by"], record["action"]) == (True, "pm", "refire")
+    assert (record["started"], record["pm_resolved"], record["action"]) == (True, True, "refire")
+    assert "resumed_by" not in record
     assert "proceeded_without" not in record
     assert len(_waiter_refires(repo)) == 1
 
@@ -460,7 +459,7 @@ def test_no_live_session_stamps_the_notice_pending_and_retries_next_sweep(repo, 
 
 
 def test_a_legacy_count_alone_does_not_notice_the_waiter_em(repo, em) -> None:
-    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="usage_limit")
     _park(repo)
     run_token._stamp_resume(repo, WAITER, {"owner_refires": {OWNER: 4}})
 
@@ -499,7 +498,7 @@ def test_the_held_blocker_clearing_ends_the_hold_as_cleared_not_proceeded(repo, 
 
 
 def _undriven_halt(repo, em, undriven_s: float, monkeypatch) -> None:
-    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="usage_limit")
     _park(repo)
     real = blocker_check._run_end
 
@@ -540,8 +539,8 @@ def test_a_deleted_hold_marker_resumes_without_the_blocker_recorded_as_pm(repo, 
 
     assert [a["action"] for a in acts] == ["pm-resolved"]
     record = stage_wait.read(repo, WAITER)
-    assert (record["started"], record["resumed_by"], record["proceeded_without"], record["blockers"]) == (
-        True, "pm", [OWNER], [],
+    assert (record["started"], record["pm_resolved"], record["proceeded_without"], record["blockers"]) == (
+        True, True, [OWNER], [],
     )
     assert len(_waiter_refires(repo)) == 1
     assert stranded_wait.sweep(repo, now=1002.0) == []
@@ -703,7 +702,7 @@ def test_the_idle_tick_reports_true_when_a_tick_acted(repo, ticks, monkeypatch) 
 def _landed_owner(repo: Path, monkeypatch: pytest.MonkeyPatch, landed: bool) -> None:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
-    _marker(repo, OWNER, status="halted", halted="commit", sizing_rel=OWNER_SIZING)
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="usage_limit")
     monkeypatch.setattr(unlanded_ask, "landed_work", lambda root, run_id, plan_rel: landed)
 
 
@@ -807,3 +806,54 @@ def test_a_deferred_landed_verdict_holds_the_surfacing_to_the_next_sweep(repo, e
     assert stranded_wait.sweep(repo, now=1000.0) == []
     assert em["sent"] == []
     assert stage_wait.read(repo, WAITER).get("status") is None
+
+
+def _head_opens(monkeypatch, head: Path) -> list:
+    opened: list = []
+    real = Path.open
+
+    def spy(self, *args, **kwargs):
+        if self == head:
+            opened.append(str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy)
+    return opened
+
+
+def _age(path: Path) -> None:
+    old = time.time() - 60
+    os.utime(path, (old, old))
+
+
+def test_an_eligible_branch_checkout_opens_no_head_while_its_inputs_are_unchanged(repo, monkeypatch) -> None:
+    write_checkout_head(repo)
+    head = (repo / ".git" / "HEAD").resolve()
+    _age(head)
+    registered = frozenset({repo.resolve()})
+    stranded_wait._ELIGIBLE.clear()
+    opened = _head_opens(monkeypatch, head)
+
+    assert stranded_wait._eligible(repo, registered) is True
+    first = len(opened)
+    assert first >= 1
+    assert stranded_wait._eligible(repo, registered) is True
+    assert stranded_wait._eligible(repo, registered) is True
+    assert len(opened) == first
+
+
+def test_a_head_rewrite_or_deregistration_is_re_judged_not_remembered(repo, monkeypatch) -> None:
+    write_checkout_head(repo)
+    head = (repo / ".git" / "HEAD").resolve()
+    _age(head)
+    registered = frozenset({repo.resolve()})
+    stranded_wait._ELIGIBLE.clear()
+    assert stranded_wait._eligible(repo, registered) is True
+    assert stranded_wait._eligible(repo, registered) is True
+
+    assert stranded_wait._eligible(repo, frozenset()) is False
+
+    head.write_text("2" * 40, encoding="ascii")
+    _age(head)
+    assert stranded_wait._eligible(repo, registered) is False
+    assert stranded_wait._eligible(repo, registered) is False

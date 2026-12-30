@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.plan_assemble.predicates import PredicateContext
+from coordinator_core.testing import git_setup
 from coordinator_core.plan_assemble.predicates import citation_staleness as cs
 
 import pytest
@@ -55,7 +56,7 @@ def test_scope_paths_present_path_is_not_stale(tmp_path):
 
 
 def test_scope_paths_missing_path_with_no_history_is_stale(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
     result = cs.scope_paths_staleness(
         _context(
             tmp_path,
@@ -72,24 +73,24 @@ def test_scope_paths_missing_path_with_no_history_is_stale(tmp_path):
 
 
 def test_scope_paths_missing_path_with_prior_history_is_stale(tmp_path):
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"],
         cwd=tmp_path, check=True, creationflags=_NO_WINDOW,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=tmp_path, check=True, creationflags=_NO_WINDOW,
     )
     target = tmp_path / "gone.py"
     target.write_text("x = 1\n")
-    subprocess.run(["git", "add", "gone.py"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "add", "gone.py"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "commit", "-q", "-m", "add gone.py"],
         cwd=tmp_path, check=True, creationflags=_NO_WINDOW,
     )
     subprocess.run(["git", "rm", "-q", "gone.py"], cwd=tmp_path, check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "remove gone.py"],
         cwd=tmp_path, check=True, creationflags=_NO_WINDOW,
     )

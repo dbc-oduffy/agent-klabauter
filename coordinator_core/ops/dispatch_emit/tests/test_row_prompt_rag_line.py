@@ -13,7 +13,7 @@ from .conftest import REVIEW_KW
 from pathlib import Path
 import pytest
 
-_MARK = "Code lookup: example-retrieval-repo first."
+_MARK = "Code lookup: project-rag first."
 
 
 def _plan_file(tmp_path):
@@ -42,8 +42,8 @@ def _plugin_root(tmp_path, monkeypatch) -> None:
     """A hermetic plugin root with the rag-preamble snippet carrying the line and an empty review-signals contract; `CLAUDE_PLUGIN_ROOT` points at it."""
     plugin = tmp_path / "plugin"
     (plugin / "snippets").mkdir(parents=True)
-    (plugin / "snippets" / "example-retrieval-repo-preamble.md").write_text(
-        "**Code lookup: example-retrieval-repo first.**\n\n"
+    (plugin / "snippets" / "project-rag-preamble.md").write_text(
+        "**Code lookup: project-rag first.**\n\n"
         '1. First action: `ToolSearch("select:mcp__project-rag__project_staleness_check")`\n'
         "2. Then something else.\n",
         encoding="utf-8",

@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+from coordinator_core.testing import git_setup
 
 
 PRODUCER = "pkg/producer.py"
@@ -92,7 +93,7 @@ def lineage_repo(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")
@@ -139,3 +140,23 @@ def test_a_lineage_member_record_is_own_and_a_stranger_record_stays_foreign(line
 
     assert [e["owner"] for e in res["excluded"]] == [STRANGER]
     assert STRANGER in ohc._peer_dirs(root, WARP_RUN, LINEAGE_FILE)
+
+
+@pytest.mark.spawns_process
+def test_a_resumed_dead_run_does_not_own_lines_a_peer_rewrote_meanwhile(lineage_repo):
+    import json
+
+    root, git = lineage_repo
+    dead = _keep(git, root, ASK_RUN, _lineage_body(x30="x_30 = 'MINE'", x40="x_40 = 'MINE'"))
+    tree = _lineage_body(x30="x_30 = 'MINE'", x40="x_40 = 'PEER'")
+    _keep(git, root, STRANGER, tree)
+
+    def split(run, status):
+        (dead / "halted.json").write_text(json.dumps({"status": status, "halted": "abandoned"}), encoding="utf-8")
+        return ohc.candidate(root, run, LINEAGE_FILE, _lineage_body(), tree, declared=False)
+
+    assert split(STRANGER, "halted")["excluded"] == []
+    res = split(ASK_RUN, "resumed")
+
+    assert [(e["owner"], e["lines"]) for e in res["excluded"]] == [(STRANGER, "40")]
+    assert res["bytes"] == _lineage_body(x30="x_30 = 'MINE'")

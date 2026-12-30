@@ -78,6 +78,7 @@ import pytest
 from coordinator_core.benchmarks.tests.test_archival_commit_process_budget import (
     GIT_SPAWN_COUNT_TOTAL_RATCHET,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.git.argv_batch import _DIVERGENCE_CHECK_ARGV_BUDGET_CHARS
 from coordinator_core.housekeeping import archive_index as archive_index_mod
 from coordinator_core.housekeeping import cycle
@@ -107,7 +108,7 @@ CAP = 50
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,

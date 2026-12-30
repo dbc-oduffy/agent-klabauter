@@ -25,6 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -305,7 +306,12 @@ def _measured_round(workdir: Path, name: str, sha: str, plugins: int, reference_
         sys.executable, str(Path(__file__).resolve()), "--child-round", name,
         "--workdir", str(workdir), "--sha", sha, "--plugins", str(plugins),
     ]
-    tree = _tree_cpu_s(cmd, None, workdir, f"round-{name}")
+    from coordinator_core.telemetry import op_latency
+
+    # An in-process main() caller has declared nothing, and the round child does not declare itself.
+    origin = os.environ.get(op_latency.ORIGIN_ENV, op_latency.BENCHMARK)
+    with mock.patch.dict(os.environ, {op_latency.ORIGIN_ENV: origin}):
+        tree = _tree_cpu_s(cmd, None, workdir, f"round-{name}")
     record_path = workdir / f"round-{name}.json"
     if tree["rc"] != 0 or not record_path.is_file():
         err = (workdir / f"round-{name}.err").read_text(encoding="utf-8", errors="replace")[-2000:]
@@ -370,7 +376,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--sha", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--plugins", type=int, default=_PLUGINS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    os.environ.setdefault("COORDINATOR_INVOCATION_ORIGIN", "benchmark")
     if args.child_round:
         return run_round_child(args.workdir, args.child_round, args.sha, args.plugins)
     own_dir = args.workdir is None
@@ -396,4 +401,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    if "--child-round" not in sys.argv:  # a self-spawned child inherits the declaration
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

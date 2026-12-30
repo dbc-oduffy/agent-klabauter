@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shlex
 import threading
 from pathlib import Path
@@ -63,6 +64,25 @@ def test_over_line(tmp_path, monkeypatch):
     assert line.startswith("── ⚠ Scratch is")
     assert "fleet.scratch_hygiene" in line and "rerun" in line
     assert "scratch-hold/" in line
+
+
+@pytest.mark.parametrize("kind", ["paused", "records-off"])
+def test_a_held_repo_names_the_hold_and_its_end_instead_of_the_remedy(tmp_path, monkeypatch, kind):
+    launched: list = []
+    monkeypatch.setattr(po, "_launch_scratch_hygiene", lambda root, params: launched.append(root) or True)
+    local = tmp_path / ".coordinator-local"
+    local.mkdir()
+    if kind == "paused":
+        stamp = local / "scratch-hygiene-trigger.stamp"
+        stamp.write_text("", encoding="utf-8")
+        os.utime(stamp, (4102444800, 4102444800))
+    else:
+        (local / "records-off.json").write_text("{}", encoding="utf-8")
+    (line,) = _banner(tmp_path, ScratchRead(True, 3, SCRATCH_WARN_BYTES + 1), monkeypatch)
+    assert line.startswith("── ⚠ Scratch is")
+    assert ("2100-01-01 00:00Z" if kind == "paused" else "records-off.json") in line
+    assert "fleet.scratch_hygiene" not in line and "rerun" not in line
+    assert launched == []
 
 
 def test_over_count_line(tmp_path, monkeypatch):

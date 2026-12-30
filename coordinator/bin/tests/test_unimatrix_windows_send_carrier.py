@@ -90,6 +90,7 @@ def test_warm_windows_pipe_preserves_receipts_and_exits_idle(sender, monkeypatch
     assert log.read_text().splitlines().count("send-mux-v1") == 2
 
 
+@pytest.mark.deliberate_wall_clock(reason="the write is never confirmed; its limit must end the wait")
 @pytest.mark.parametrize("mode", ["lost", "stall-reply", "stall-write"])
 def test_unconfirmed_windows_pipe_write_never_replays(sender, mode):
     mux, channel, options, log = sender
@@ -111,6 +112,7 @@ def test_failed_negotiation_delivers_once_over_plain_send(sender, mode):
     assert log.read_text().splitlines() == ["capabilities", COMMAND]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the negotiation stands still; its limit must end the wait")
 def test_stalled_negotiation_delivers_once_and_backs_the_carrier_off(sender, monkeypatch, capfd):
     mux, channel, options, log = sender
     monkeypatch.setattr(mux, "NEGOTIATION_BUDGET_SECONDS", 0.5)

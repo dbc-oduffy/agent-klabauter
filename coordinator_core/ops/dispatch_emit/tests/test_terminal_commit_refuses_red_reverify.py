@@ -32,12 +32,14 @@ def _land(repo) -> str:
 
 
 def _reverify(after, before="fail", failing=(NODE,)):
-    return {"status_before": before, "status_after": after, "failing": list(failing), "reverted": []}
+    return {"status_before": before, "status_after": after, "failing": list(failing) if after == "fail" else [], "reverted": []}
 
 
 def _review(reverify):
+    after = reverify["status_after"] if reverify else "pass"
+    failing = reverify["failing"] if after == "fail" else []
     return {**reviewed(),
-            "tests": {"status": "pass"}, landing_targeted_tests.REVERIFY_KEY: reverify}
+            "tests": {"status": after, "failing": failing}, landing_targeted_tests.REVERIFY_KEY: reverify}
 
 
 def test_red_reverify_on_a_landed_importer_is_refused_naming_the_test_file(repo):

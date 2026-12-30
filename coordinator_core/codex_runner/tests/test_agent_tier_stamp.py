@@ -106,7 +106,7 @@ def spawn_claude(monkeypatch):
                 envelope.update(type="system", model=startup_model)
             stdout.write(json.dumps(envelope).encode())
             stdout.flush()
-            child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+            child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             child.wait()
             return child
         monkeypatch.setattr(workflow, "_run_admitted", spawn)

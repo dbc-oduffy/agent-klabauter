@@ -7,7 +7,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -74,7 +73,9 @@ def _measure(fn, runs: int) -> tuple:
 
 
 def _seed_executor(repo: Path) -> None:
-    hub = repo / ".coordinator-local" / "coordinator-sessions"
+    from coordinator_core.session_hub_path import hub_for_common
+
+    hub = hub_for_common(repo / ".git")
     (hub / ".agents" / AGENT).mkdir(parents=True)
     (hub / ".agents" / AGENT / "em-session-id.txt").write_text(EM_SESSION + "\n", encoding="utf-8")
     (hub / EM_SESSION).mkdir(parents=True, exist_ok=True)
@@ -108,7 +109,6 @@ def _line_counts(root: Path) -> dict:
         "coordinator_core/commenting/added.py",
         "coordinator_core/commenting/allow.py",
         "coordinator_core/commenting/authorship.py",
-        "coordinator_core/write_guards/nudge_executor_added_comment.py",
     ]
     out = {}
     for rel in rels:
@@ -124,7 +124,9 @@ def run(expect: str, engine_root: Path) -> dict:
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 
     declare_benchmark_origin()
-    work = Path(tempfile.mkdtemp(prefix="comment-lint-budget-")).resolve()
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="comment-lint-budget-").resolve()
     try:
         with fixture_settings_home(work):
             return _run_in(expect, engine_root, work / "repo")

@@ -13,6 +13,9 @@ from pathlib import Path, PureWindowsPath
 from typing import Mapping
 
 _PLUGIN_KEY = "coordinator@"
+#: The marketplace the plugin had before its rename. A copy or record of it is named by the doctor and never used.
+RETIRED_MARKET = "coordinator-claude"
+RETIRED_PLUGIN_KEY = _PLUGIN_KEY + RETIRED_MARKET
 
 
 def _clean(root: object) -> str:
@@ -28,6 +31,36 @@ def _is_cache_root(root: str) -> bool:
     """True when the path has `plugins/cache` as adjacent components; separator style does not matter."""
     parts = [p.lower() for p in _parts(root)]
     return any(a == "plugins" and b == "cache" for a, b in zip(parts, parts[1:]))
+
+
+def is_retired_market_path(root: str) -> bool:
+    """True when the path lies in the plugin cache of the retired marketplace."""
+    parts = [p.lower() for p in _parts(root)]
+    return any(run == ("plugins", "cache", RETIRED_MARKET) for run in zip(parts, parts[1:], parts[2:]))
+
+
+def retired_plugin_leftovers(claude_home: Path) -> "tuple[list[str], list[str]]":
+    """`(registered, files)`: where Claude Code still lists the retired plugin, and where a copy of it still lies.
+    Names them only; nothing here removes or uses one."""
+
+    def section(path: Path, name: str) -> dict:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        found = data.get(name) if isinstance(data, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    plugins = claude_home / "plugins"
+    registered = []
+    if section(claude_home / "settings.json", "enabledPlugins").get(RETIRED_PLUGIN_KEY):
+        registered.append(f"{claude_home / 'settings.json'} (enabledPlugins)")
+    if section(plugins / "installed_plugins.json", "plugins").get(RETIRED_PLUGIN_KEY):
+        registered.append(str(plugins / "installed_plugins.json"))
+    flat = plugins / RETIRED_MARKET
+    copies = [plugins / "cache" / RETIRED_MARKET / "coordinator", plugins / "marketplaces" / RETIRED_MARKET]
+    copies += [p for p in (flat / "coordinator", flat) if (p / ".claude-plugin").is_dir()][:1]
+    return registered, [str(p) for p in copies if p.is_dir()]
 
 
 def _norm(path: str) -> str:
@@ -52,7 +85,7 @@ def _claude_dir(claude_dir: Path | str | None, environ: Mapping[str, str]) -> Pa
 
 
 def _registry_entries(claude: Path) -> list[dict]:
-    """Every entry recorded under every market key that starts with the coordinator plugin key."""
+    """Every entry recorded under a market key that starts with the coordinator plugin key; the retired market never counts."""
     try:
         obj = json.loads((claude / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -63,7 +96,7 @@ def _registry_entries(claude: Path) -> list[dict]:
     plugins = plugins if isinstance(plugins, dict) else obj
     found: list[dict] = []
     for key, entries in plugins.items():
-        if isinstance(key, str) and key.startswith(_PLUGIN_KEY) and isinstance(entries, list):
+        if isinstance(key, str) and key.startswith(_PLUGIN_KEY) and key != RETIRED_PLUGIN_KEY and isinstance(entries, list):
             found += [e for e in entries if isinstance(e, dict)]
     return found
 
@@ -122,6 +155,8 @@ def judge_plugin_root(
             return False, "empty-root"
         if not _is_cache_root(text):
             return True, "non-cache-root"
+        if is_retired_market_path(text):
+            return False, f"retired-marketplace: {RETIRED_MARKET} is not used any more"
         env = os.environ if environ is None else environ
         repo = _clean(repo_root) if repo_root is not None else ""
         entries = [e for e in _registry_entries(_claude_dir(claude_dir, env)) if _entry_applicable(e, repo)]

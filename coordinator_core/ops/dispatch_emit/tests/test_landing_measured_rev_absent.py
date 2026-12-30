@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ def repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t")):
-        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+        git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root
 

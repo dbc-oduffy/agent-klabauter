@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import kept_work, stranded_sibling
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -25,7 +26,7 @@ NO_ID = "with no failing id"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

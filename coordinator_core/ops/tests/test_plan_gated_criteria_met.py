@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_gated_criteria_met as mod
 from coordinator_core.ops.ceremony import git_native
 
@@ -32,7 +33,7 @@ body
 
 
 def _git(root, *a):
-    subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

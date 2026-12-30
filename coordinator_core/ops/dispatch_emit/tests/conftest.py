@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pytest
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import assert_no_product_landed  # noqa: F401 -- re-exported to the tests
 
 
 #: The suite-wide autouse isolation for this directory (_no_ambient_plugin_root,
@@ -171,18 +172,81 @@ def _stage_finds_its_run_script(request: pytest.FixtureRequest):
 
 
 _SHARED_DECL = re.compile(
-    r"^ *const (?:_PF\w+|_RX\d+|_agentHead\d*|_agentRead|_testOwed|_testUnproven|_locatePlan|_owedHandback|_targetedTests|_docPaths|_testRan) = .*;$",
+    r"^ *const (?:_PF\w+|_SCH|_agentHead\d*|_agentRead|_testOwed|_testUnproven|_locatePlan|_owedHandback|_targetedTests|_docPaths|_testRan) = .*;$",
     re.M,
 )
 
 
-def shared_decls(script: str) -> str:
+# A minified script joins its regex-literal decls onto one line, so these match mid-line, up to the next decl or line end.
+_SHARED_RX_DECL = re.compile(r"const _RX\d+ ?= ?/.*?/[a-z]*;(?=const |\n|$)", re.M)
+
+
+def idiom_decls(script: str) -> str:
+    """The `_Z*` call aliases the composer declares (`ask_compose._IDIOM_DECLS`), as the script declares them."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    found = []
+    for name, value in ask_compose._IDIOM_DECLS:
+        m = re.search(rf"const {name}=" + re.escape(value).replace("PREFIX", r"[\w$]+") + ";", script)
+        if m:
+            found.append(m.group(0))
+    return "\n".join(found)
+
+
+def shared_decls(script: str, stubbed: tuple = ()) -> str:
     """The composer's shared top-level helpers (regex literals, prompt openings, repeated expressions) as the script declares them.
 
     A harness that runs a carved fragment of the script prepends this, as it prepends its own stubs of the
-    run-time bindings the fragment reads.
+    run-time bindings the fragment reads. `stubbed` names the consts the harness declares itself.
     """
-    return "\n".join(m.group(0).strip() for m in _SHARED_DECL.finditer(script))
+    found = [m for m in (*_SHARED_DECL.finditer(script), *_SHARED_RX_DECL.finditer(script))
+             if m.group(0).split()[1] not in stubbed]
+    return "\n".join([idiom_decls(script), *(m.group(0).strip() for m in sorted(found, key=lambda m: m.start()))])
+
+
+def needed_decls(script: str, fragment: str, harness: str = "") -> str:
+    """The script's own declarations of the `_`-prefixed names a carved `fragment` reads and `harness` does not declare, transitively.
+
+    A harness that runs a carved fragment prepends this, so a helper the composer newly shares or hoists does not leave the fragment unbound.
+    """
+    found: dict[str, tuple[int, str]] = {}
+    for m in re.finditer(r"^( {0,2})(?:const|let|async function|function) _\w+\b.*$", script, re.M):
+        indent, text = m.group(1), m.group(0)
+        if text.rstrip().endswith(("{", "(", "[", "=>")):
+            ends = r"^.*;$" if text.rstrip().endswith("=>") else rf"^{indent}[}}\])`](?:.*(?:;|\}}))?$"
+            close = re.compile(ends, re.M).search(script, m.end() + 1)
+            if close is None:
+                continue
+            text = script[m.start() : close.end()]
+        elif not text.rstrip().endswith((";", "}")):
+            continue
+        pieces: list[str] = []
+        for piece in re.split(r"(?<=;) (?=(?:const|let) _\w+ = )", text) if "\n" not in text else [text]:
+            if pieces and "=> {" in pieces[-1] and pieces[-1].count("{") > pieces[-1].count("}"):
+                pieces[-1] += " " + piece  # a `const` inside an arrow body is not a split point
+            else:
+                pieces.append(piece)
+        for offset, part in enumerate(pieces):
+            declares = re.search(r"(?:const|let|async function|function) (_\w+)", part)
+            if re.match(r"\s*(?:(?:async )?function |let _\w+ = (?:null|false|true|\[\]|\{\});|const _\w+ = (?:(?:async )?(?:\([^()]*(?:\([^()]*\))?[^()]*\)|\w+) =>|[`'\"/\d])|const _\w+ = [^\n]*=>|const _(?:PFC?|SJ)\d+ = |const _SCH\w* = )", part) and not re.match(r"\s*const _\w+ = await ", part):
+                found.setdefault(declares.group(1), (m.start() + offset, part.strip()))
+
+    def declared(name: str) -> bool:
+        return re.search(rf"\bfunction\s+{name}\b|\b(?:const|let|var)\s+(?:[^;\n()]*,\s*)?{name}\s*(?:=(?![=>])|;)", harness + "\n" + fragment) is not None
+
+    taken: dict[str, tuple[int, str]] = {}
+    queue = [fragment]
+    while queue:
+        for name in set(re.findall(r"(?:(?<=\.\.\.)|(?<![\w.$]))_\w+", queue.pop())):
+            if name in found and name not in taken and not declared(name):
+                taken[name] = found[name]
+                queue.append(found[name][1])
+    return "\n".join(text for _, text in sorted(taken.values()))
+
+
+def literal_pool_decls(script: str) -> str:
+    """The composer's shared `_BBn` body blocks, `_SCHn`/`_SJn` schemas and `_RXn` regexes; separate from `shared_decls`, whose callers may already carry them."""
+    return "\n".join(re.findall(r"^const (?:_BB\d+|_SCH\w*|_SJ\d+|_RX\d+) = .*;$", script, re.M))
 
 
 def unshare_regex_literals(script: str) -> str:
@@ -219,10 +283,69 @@ def compose_ask_script(*args, **kwargs) -> str:
     return unshare_blitz_call(ask_compose.compose_ask_script(*args, **kwargs))
 
 
+def records_commit_sha(reply: dict) -> str:
+    """Sha of the records-only commit under a halt reply that reports itself not landed; asserts that whole reply shape."""
+    assert reply["committed"] is False and reply["sha"] is None, reply
+    assert reply["holds"] == "records" and reply["landed"] is False and reply["missing_code_writes"], reply
+    halt = reply["halt_commit"]
+    assert halt["committed"] is True and isinstance(halt["sha"], str), reply
+    return halt["sha"]
+
+
 def execute_section(script: str) -> str:
     """The emitted script up to its review wave, for assertions about the
     execute phase that the review wave's own agents would otherwise satisfy."""
     return script.split("phase('Review prep')", 1)[0]
+
+
+def unshare_array_literals(script: str) -> str:
+    """Inline each shared `_PFn` array literal back into its use sites; its declaration line is dropped."""
+    for m in re.finditer(r"^ *const (_PFC?\d+) = (\[.*\]);\n", script, re.M):
+        script = re.sub(rf"\b{m.group(1)}\b", lambda _: m.group(2), script.replace(m.group(0), ""))
+    return script
+
+
+def unshare_consts(script: str, text: str) -> str:
+    """`text`, a slice of `script`, with each shared `_PFn` / `_Wn` constant it reads replaced by that constant's declared value."""
+    decls = dict(re.findall(r"^ *const (_(?:PFC?|W)\d+) ?= ?(.*);$", script, re.M))
+    for _ in range(3):
+        text = re.sub(r"(?<![\w$])_(?:PFC?|W)\d+(?![\w$])", lambda m: decls.get(m.group(0), m.group(0)), text)
+    return text
+
+
+def ledger_halt_start(script: str) -> int:
+    """Offset of the `halted: 'ledger-check'` that the verify ledger's blocking rows raise; earlier halts of that name are other faults."""
+    gate = script.index("_ledgerBlocking(_ledger).length)) { _halted = {")
+    return script.index("halted: 'ledger-check'", gate)
+
+
+def patch_readable_compose(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`readable_compose` as a plain call, for a composed script cached outside a test."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments, script_minify, script_rename
+
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
+    monkeypatch.setattr(ask_compose, "_alias_code_idioms", lambda script: script)
+    monkeypatch.setattr(ask_compose, "_join_code_lines", lambda script: script)
+
+
+@pytest.fixture
+def readable_compose(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose with the final hoist, rename and minify passes off, so a test reads or carves the composer's formatted text."""
+    patch_readable_compose(monkeypatch)
+
+
+@pytest.fixture
+def readable_bodies(readable_compose, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`readable_compose` with prompt and halt text also kept in place rather than shared into `_BBn` blocks or `_PFn` fragments."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    # Unshared text is larger than the runner accepts; size is pinned by the composer's own cap tests.
+    monkeypatch.setattr(ask_compose._emit, "runner_byte_cap", lambda: None)
+    monkeypatch.setattr(ask_compose, "_share_body_blocks", lambda script: script)
+    monkeypatch.setattr(ask_compose._prompt_fragments, "hoist_repeated_fragments", lambda script, anchor: script)
 
 
 @pytest.fixture
@@ -257,3 +380,41 @@ def verifier_roster(monkeypatch: pytest.MonkeyPatch) -> None:
         return fragment, schemas
 
     monkeypatch.setattr(emission_receipt, "_load_review_inputs", _with_verifier)
+
+
+#: Node prelude: a host `engineOp` that answers the run's gate once with `cfg.replies.gate`, then unbinds,
+#: so every later leg still dispatches its agent. The script takes its gate verdict only from a host op.
+HOST_GATE_ONCE_JS = r"""
+let _gateServed = false;
+Object.defineProperty(globalThis, 'engineOp', { configurable: true, get: () => _gateServed ? undefined : async (op, params) => {
+  if (op !== 'dispatch.ask_gate') throw new Error('this harness serves only the gate op, not ' + op);
+  _gateServed = true;
+  return { run_id: params.run_id, ...cfg.replies.gate };
+} });
+"""
+
+
+@pytest.fixture
+def unsplit_landing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixture repos land as a dev repo does: one commit, product and process paths together."""
+    from coordinator_core.ops.ceremony import commit_gates, commit_v2
+
+    for module in (commit_gates, commit_v2):
+        monkeypatch.setattr(module, "split_process_paths", lambda _root, paths: (list(paths), []))
+
+
+@pytest.fixture
+def no_ambient_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop the harness session ids, so a fixture repo is not judged against the running session."""
+    for name in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def records_only_halt(out: dict, *missing: str) -> str:
+    """Assert ``out`` is the not-landed reply of a records-only halt commit that still owes ``missing``
+    (exactly those declared code writes), and return that commit's sha."""
+    assert out["committed"] is False and out["sha"] is None, out
+    assert out["holds"] == "records" and out["committed_product"] is False, out
+    assert out["halt_commit"]["committed"] is True, out
+    assert out["missing_code_writes"] == sorted(missing), out
+    return out["halt_commit"]["sha"]

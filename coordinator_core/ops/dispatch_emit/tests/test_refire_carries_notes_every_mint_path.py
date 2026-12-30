@@ -143,7 +143,7 @@ def test_a_halted_ask_run_behind_a_newer_unmarked_warp_dir_still_carries_its_not
     reply = _fire(repo)
     assert reply["run_id"] not in (ASK, newer)
     _assert_carried(repo, reply["run_id"])
-    assert _status(repo, ASK) == "halted"
+    assert _status(repo, ASK) == "resumed"
     assert halted_run.halted_ask_run_for(repo, REL) is None
 
 

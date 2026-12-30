@@ -1,8 +1,11 @@
 """Tests for unimatrix-registry-audit.py: record classification, positive-witness gone verdicts, router discovery."""
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 BIN_DIR = Path(__file__).resolve().parents[1]
 if str(BIN_DIR) not in sys.path:
@@ -116,6 +119,37 @@ def test_cpu_text_seconds_formats():
     assert audit._cpu_text_seconds("89:35.52") == 89 * 60 + 35.52
     assert audit._cpu_text_seconds("1-02:03:04") == 86400 + 2 * 3600 + 3 * 60 + 4
     assert audit._cpu_text_seconds("garbage") is None
+
+
+def _fake_ps(monkeypatch, listing):
+    started = []
+
+    def _run(argv, **kwargs):
+        started.append(argv)
+        return subprocess.CompletedProcess(argv, 1, listing, "")
+
+    monkeypatch.setattr(audit.sys, "platform", "linux")
+    monkeypatch.setattr(audit.subprocess, "run", _run)
+    return started
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_sample_cpu_starts_two_processes_whatever_the_pid_count(monkeypatch, count):
+    pids = list(range(100, 100 + count))
+    started = _fake_ps(monkeypatch, "".join(f"  {p} 0:01.00\n" for p in pids))
+    assert audit.sample_cpu(pids, 0.01) == {p: 0.0 for p in pids}
+    assert len(started) == 2
+
+
+def test_cpu_seconds_many_reads_a_dead_pid_as_none(monkeypatch):
+    _fake_ps(monkeypatch, "  100 1:02.50\n")
+    assert audit.cpu_seconds_many([100, 200]) == {100: 62.5, 200: None}
+
+
+def test_cpu_seconds_many_starts_nothing_for_no_pids(monkeypatch):
+    started = _fake_ps(monkeypatch, "")
+    assert audit.cpu_seconds_many([]) == {}
+    assert started == []
 
 
 def test_main_prints_the_acceptance_keys(tmp_path, capsys, monkeypatch):

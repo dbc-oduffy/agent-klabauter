@@ -148,6 +148,9 @@ def checkin_disposition(root: Path, normalized: str) -> str:
                 or tok.startswith("text=")
                 or tok.startswith("eol=")
             ]
+            # git's builtin `binary` macro unsets `text`; beside an explicit pin the line keeps the pin's verdict.
+            if not directives and "binary" in attr_tokens:
+                directives = ["binary"]
             if not directives:
                 continue
             if code.startswith("[attr]"):
@@ -155,7 +158,7 @@ def checkin_disposition(root: Path, normalized: str) -> str:
             if not _attributes_pattern_matches(tokens[0], rel_to_attrs_dir):
                 continue
             for tok in directives:
-                if tok == "-text":
+                if tok in ("-text", "binary"):
                     verdict = BINARY
                 elif tok == "text" or tok.startswith("eol="):
                     verdict = TEXT

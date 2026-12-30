@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_chain_sc
 from coordinator_core.ops.dispatch_emit.tests.pipeline_graph import agent_graph
 from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose_brief_and_halt import _segment, _stage
 
-_MARK = "Code lookup: example-retrieval-repo first."
+_MARK = "Code lookup: project-rag first."
 _PROMPT_HEAD = "(RELAY + REVISIONS + '\\n\\n' + "
 
 
@@ -51,7 +52,7 @@ def test_a_preamble_carrying_the_plugin_token_or_the_line_gets_no_second_line(tm
     from coordinator_core.ops.dispatch_emit import emit
 
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
-    for carried in ("intro\nEXAMPLE-RETRIEVAL-REPO-FIRST: example-retrieval-repo is running here", f"intro\n{_MARK} select it"):
+    for carried in ("intro\nPROJECT-RAG-FIRST: example-retrieval-repo is running here", f"intro\n{_MARK} select it"):
         assert emit._with_example_retrieval_repo_line(carried, tmp_path) == carried
     assert _MARK in emit._with_example_retrieval_repo_line("intro", tmp_path)
 
@@ -83,7 +84,7 @@ def _bound(reply: str) -> str:
         + _RAG_BOUND_JS
         + f"\nprocess.stdout.write(JSON.stringify(_ragBound({json.dumps(reply)})));"
     )
-    return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout)
+    return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout)
 
 
 @pytest.mark.parametrize("reply", ["BLOCKED: the corpus is down", "e.g. nothing found. end.Next steps follow."])
@@ -101,6 +102,6 @@ def test_plugin_token_preamble_gets_the_repo_key_sentence_once(tmp_path, monkeyp
 
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
     monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: "repos.x")
-    out = emit._with_example_retrieval_repo_line("intro\nEXAMPLE-RETRIEVAL-REPO-FIRST: running", tmp_path)
+    out = emit._with_example_retrieval_repo_line("intro\nPROJECT-RAG-FIRST: running", tmp_path)
     assert out.count('repo="repos.x"') == 1 and _MARK not in out
     assert emit._with_example_retrieval_repo_line(out, tmp_path) == out

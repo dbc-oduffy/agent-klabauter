@@ -6,6 +6,7 @@ POSIX cases drive `run_with_bar` in a subprocess on a real pty and fold its outp
 import importlib.util
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -63,6 +64,13 @@ os.write = write
 code = pb.run_with_bar""")
 
 
+@pytest.fixture(autouse=True)
+def _own_home(monkeypatch, tmp_path_factory):
+    """trap: `_session` reports the cursor at row 1, so a notice the driver prints about this box's settings home before
+    the relay starts would be written over by the child."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
 def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=None, env_extra=None, driver=DRIVER):
     """Run `child` under run_with_bar on a ROWSxCOLS pty acting as the terminal; snapshot the screen `settle`
     seconds after the child prints READY. Returns (lines, seen, screen)."""
@@ -74,13 +82,15 @@ def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = dict(os.environ, LINES=str(ROWS), COLUMNS=str(COLS), **(env_extra or {}))
+    # trap: unbuffered, a child writes one line in pieces, and the bar is painted between them.
+    env.pop("PYTHONUNBUFFERED", None)
     proc = subprocess.Popen([sys.executable, "-c", driver, str(BIN / "_unimatrix" / "pty_bar.py"), child],
                             stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     screen = proof.Screen(ROWS, COLS)
     seen, snap, ready_at, resized, end = b"", None, None, False, time.monotonic() + limit
     try:
-        while time.monotonic() < end and b"STARTED" not in seen:
+        while time.monotonic() < end and not re.search(rb"STARTED [^\n]*\n", seen):
             if select.select([master], [], [], 0.05)[0]:
                 try:
                     data = os.read(master, 65536)
@@ -229,7 +239,7 @@ def test_the_helper_imports_without_the_posix_terminal_modules():
 
 def test_paint_row_does_nothing_below_one_row_or_column(tmp_path):
     out = tmp_path / "out"
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         pb.paint_row(fd, "x", 0, 10)
         pb.paint_row(fd, "x", 10, 0)
@@ -242,7 +252,7 @@ def test_paint_row_does_nothing_below_one_row_or_column(tmp_path):
 
 def test_paint_row_fits_wide_text_and_blanks_controls_to_the_width(tmp_path):
     out = tmp_path / "out"
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         pb.paint_row(fd, "漢字漢字\x1b[2J", 3, 6)
     finally:
@@ -258,7 +268,7 @@ UUID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
 
 def _painted(line: str, rows: int, cols: int, tmp_path) -> str:
     out = tmp_path / "out"
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     try:
         pb.paint_row(fd, line, rows, cols)
     finally:

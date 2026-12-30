@@ -25,6 +25,7 @@ import pytest
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 from coordinator_core.tests.git_seed import seeded_repo
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Import guards — fire @register_op side effects before any handler is invoked
 # in-process by archive_stamp.
@@ -108,7 +109,7 @@ def _git(
         and "Session-Id:" not in args_list[2]
     ):
         args_list[2] = f"{args_list[2]}\n\nSession-Id: {session_id}"
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args_list],
         capture_output=True,
         text=True,
@@ -945,7 +946,7 @@ def _git_dated(
         "GIT_AUTHOR_DATE": committer_date_iso,
         "GIT_COMMITTER_DATE": committer_date_iso,
     }
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "commit", "-m", msg_full],
         capture_output=True,
         text=True,

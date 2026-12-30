@@ -44,6 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from coordinator_core import pickup_assemble as pa  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -57,7 +58,7 @@ def _same_path(mine: Path | None, real_toplevel: str) -> bool:
 
 
 def _real_git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
@@ -98,25 +99,6 @@ def test_branch_age_matches_spawn(agent_klabauter_root):
     assert mine == expected
 
 
-def test_log_oneline_path_filter_is_a_safe_superset_of_spawn(agent_klabauter_root):
-    path = "CLAUDE.md"
-    mine = pa._git_log_oneline(agent_klabauter_root, ["--", path])
-    real = _real_git(["log", "--format=%H", "--", path], agent_klabauter_root)
-    assert real.returncode == 0
-    real_shas = {line.strip() for line in real.stdout.splitlines() if line.strip()}
-    mine_shas = {sha for sha, _subject in mine}
-    assert real_shas <= mine_shas
-
-
-def test_since_date_is_a_safe_superset_of_spawn(agent_klabauter_root):
-    mine = pa._git_log_oneline(agent_klabauter_root, ["--since=2026-07-20"])
-    real = _real_git(["log", "--since=2026-07-20 00:00:00", "--format=%H"], agent_klabauter_root)
-    assert real.returncode == 0
-    real_shas = {line.strip() for line in real.stdout.splitlines() if line.strip()}
-    mine_shas = {sha for sha, _subject in mine}
-    assert real_shas <= mine_shas
-
-
 def test_cat_file_exists_matches_spawn(agent_klabauter_root):
     head_sha = pa._resolve_revision(pa._discover_git_dirs(agent_klabauter_root)[1], "HEAD")
     real = _real_git(["cat-file", "-e", head_sha], agent_klabauter_root)
@@ -142,9 +124,9 @@ def test_branch_contains_matches_spawn(agent_klabauter_root):
 
 
 def test_show_at_revision_matches_spawn(agent_klabauter_root):
-    real = _real_git(["show", "HEAD:CLAUDE.md"], agent_klabauter_root)
+    real = _real_git(["show", "HEAD:pyproject.toml"], agent_klabauter_root)
     assert real.returncode == 0
-    mine = pa._read_file_at_revision(agent_klabauter_root, "HEAD", "CLAUDE.md")
+    mine = pa._read_file_at_revision(agent_klabauter_root, "HEAD", "pyproject.toml")
     assert mine == real.stdout
 
 
@@ -187,24 +169,24 @@ def _merge_treesame_to_first_parent_fixture(root: Path) -> tuple[str, str, str]:
         ["config", "user.name", "Fixture"],
         ["config", "commit.gpgsign", "false"],
     ):
-        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
     (root / "file.txt").write_text("no needle here\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "C0"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), "commit", "-q", "-m", "C0"], check=True, capture_output=True, **no_console_creationflags())
 
     (root / "file.txt").write_text("NEEDLE here\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "C1 introduces NEEDLE"], check=True, capture_output=True, **no_console_creationflags()
     )
     c1_sha = _real_git(["rev-parse", "HEAD"], root).stdout.strip()
 
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "checkout", "-q", "-b", "branch", "HEAD~1"], check=True, capture_output=True, **no_console_creationflags()
     )
     (root / "file.txt").write_text("no needle here\nbranch change\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(root), "add", "file.txt"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "B1 branch change, no NEEDLE"],
         check=True,
         capture_output=True,
@@ -212,7 +194,7 @@ def _merge_treesame_to_first_parent_fixture(root: Path) -> tuple[str, str, str]:
     )
     branch_sha = _real_git(["rev-parse", "HEAD"], root).stdout.strip()
 
-    subprocess.run(["git", "-C", str(root), "checkout", "-q", "main"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), "checkout", "-q", "main"], check=True, capture_output=True, **no_console_creationflags())
     subprocess.run(
         ["git", "-C", str(root), "merge", "-q", "--no-ff", "-m", "M merge, keep main", "-X", "ours", "branch"],
         check=True,
@@ -253,18 +235,18 @@ def _init_fixture_repo(root: Path) -> None:
         ["config", "user.email", "fixture@example.com"],
         ["config", "user.name", "Fixture"],
     ):
-        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
     (root / "a.txt").write_text("one\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "first"],
         check=True,
         capture_output=True,
     **no_console_creationflags(),
     )
     (root / "a.txt").write_text("two\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "second"],
         check=True,
         capture_output=True,
@@ -278,7 +260,7 @@ def test_detached_head_fixture():
         root.mkdir()
         _init_fixture_repo(root)
         first_sha = _real_git(["rev-parse", "HEAD~1"], root).stdout.strip()
-        subprocess.run(["git", "-C", str(root), "checkout", "-q", first_sha], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), "checkout", "-q", first_sha], check=True, capture_output=True, **no_console_creationflags())
 
         real_branch = _real_git(["rev-parse", "--abbrev-ref", "HEAD"], root).stdout.strip()
         mine_branch = pa._current_branch(root)
@@ -380,7 +362,7 @@ def test_linked_worktree_fixture():
         root = Path(tmp) / "fixture"
         root.mkdir()
         _init_fixture_repo(root)
-        subprocess.run(["git", "-C", str(root), "branch", "wt-branch"], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), "branch", "wt-branch"], check=True, capture_output=True, **no_console_creationflags())
         worktree_dir = Path(tmp) / "fixture-wt"
         subprocess.run(
             ["git", "-C", str(root), "worktree", "add", "-q", str(worktree_dir), "wt-branch"],
@@ -397,8 +379,3 @@ def test_linked_worktree_fixture():
         mine_branch = pa._current_branch(worktree_dir)
         assert real_branch == "wt-branch"
         assert mine_branch == "wt-branch"
-
-        real_log = _real_git(["log", "--oneline", "--", "a.txt"], worktree_dir)
-        real_count = len([l for l in real_log.stdout.splitlines() if l.strip()])
-        mine_log = pa._git_log_oneline(worktree_dir, ["--", "a.txt"])
-        assert len(mine_log) == real_count

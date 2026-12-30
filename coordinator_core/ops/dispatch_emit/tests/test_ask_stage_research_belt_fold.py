@@ -9,7 +9,8 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_stage, research_belts, ue_mandatory_belt
 from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError
-from coordinator_core.ops.dispatch_emit.pipeline_run import halted_rel
+from coordinator_core.ops.dispatch_emit import halted_run
+from coordinator_core.ops.dispatch_emit.ask_stage import record_dir
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_research_belts import _plugin
 from coordinator_core.ops.dispatch_emit.tests.test_research_belt_gate_op import _basis, _found
 
@@ -58,11 +59,12 @@ def test_missing_provider_basis_halts_the_stage_with_output_missing(repo, tmp_pa
     _declare(monkeypatch, tmp_path)
     _put_output(repo, found=True, basis=False)
     reply = _stage_call(repo)
-    assert reply["halted"] == reply["kind"] == "research_belt"
-    assert reply["cause"] == "output_missing" and reply["plugin"] == PROVIDER and reply["slot"] == "pre-planning"
-    assert reply["run_id"] == RUN and reply["sizing"] == SIZING
+    belt = reply["research_belt"]
+    assert belt["verdict"] == "research_belt" and reply["error"] == belt["message"]
+    assert belt["cause"] == "output_missing" and belt["plugin"] == PROVIDER
     assert STAGED not in json.dumps(reply)
-    assert (repo / halted_rel(RUN)).is_file()
+    marker = halted_run.read_strict(record_dir(repo, RUN))
+    assert marker and marker["status"] == halted_run.STATUS_HALTED
 
 
 def test_absent_found_material_is_the_gates_skipped_row_not_a_halt(repo, tmp_path, monkeypatch):
@@ -84,11 +86,13 @@ def test_no_provider_and_no_mandatory_slot_goes_straight_to_staging_and_writes_n
     reply = _stage_call(repo)
     assert reply == {"error": STAGED}
     assert not (repo / "state/warp" / RUN / "corpus-basis.md").exists()
-    assert not (repo / halted_rel(RUN)).exists()
+    assert not (record_dir(repo, RUN) / halted_run.HALTED_FILE).exists()
 
 
 def test_a_mandatory_slot_with_no_provider_halts_declaration_missing(repo, monkeypatch):
     monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [])
     monkeypatch.setattr(ue_mandatory_belt, "mandatory_slots", lambda *_a, **_k: {research_belts.SLOT_PRE_PLANNING})
     reply = _stage_call(repo)
-    assert reply["kind"] == "research_belt" and reply["cause"] == "declaration_missing"
+    belt = reply["research_belt"]
+    assert belt["verdict"] == "research_belt" and belt["cause"] == "declaration_missing"
+    assert belt["slot"] == research_belts.SLOT_PRE_PLANNING

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.ceremony import close_background as cb
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit_checkpoints
 from coordinator_core.ops.dispatch_emit.plan_row_coding import outside_landings
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ _C2 = "src/c2.py"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

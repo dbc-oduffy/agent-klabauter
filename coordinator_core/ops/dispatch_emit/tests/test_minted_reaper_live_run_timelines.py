@@ -108,11 +108,16 @@ def test_054f4c_nested_scratch_write_spares_a_planning_run(repo):
     assert _halted_kind(ask) is None
 
 
-def test_054f4c_quiet_planning_run_is_still_halted(repo):
+def test_054f4c_quiet_planning_run_is_bounded_only_by_the_wall_timeout(repo):
     ask = _make_run(repo, ASK, stage="minted", age=60 * MIN, plan_age=50 * MIN, run_json={"sizing_rel": SIZING}, held=True)
     _scratch_write(repo, ASK, "blitz/wave-0-x/out.json", age=40 * MIN)
+    assert _live(repo, ASK)
+    assert _halted_kind(ask) is None
+    stage = json.loads((ask / "run-stage.json").read_text(encoding="utf-8"))
+    stage["started_at"] = _stamp(wrd.RUN_WALL_TIMEOUT_SECONDS + MIN)
+    (ask / "run-stage.json").write_text(json.dumps(stage), encoding="utf-8")
     assert not _live(repo, ASK)
-    assert _halted_kind(ask) == wrd.ABANDONED_AT_MINTED
+    assert _halted_kind(ask) is not None
 
 
 def test_nested_write_deeper_than_the_walk_bound_is_not_seen(repo):

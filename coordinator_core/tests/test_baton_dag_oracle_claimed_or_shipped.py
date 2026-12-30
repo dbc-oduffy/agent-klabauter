@@ -75,17 +75,9 @@ def test_abandoned_parent_is_terminal_for_oracle_and_production_alike(tmp_path: 
     """Differential assertion proper: on the same on-disk record, the oracle's
     read-side verdict and production's SSOT-derived terminal predicates agree
     that an `abandoned` parent is terminal.
-
-    `ops.fleet._common` and `write_guards.block_consumed_handoff_edit` are the
-    production sites that answer this same read-side question (both alias
-    HANDOFF_TERMINAL_DEPLOYMENT); the oracle is checked through its own
-    from-scratch path (`claimed_or_shipped_at_path` -> `_frontmatter`), not by
-    delegating to either of them."""
+    """
     from coordinator_core.ops.fleet._common import (
         _TERMINAL_DEPLOYMENT_STATES as _PRODUCTION_TERMINAL,
-    )
-    from coordinator_core.write_guards.block_consumed_handoff_edit import (
-        _TERMINAL_DEPLOYMENT_STATES as _GUARD_TERMINAL,
     )
 
     handoff = tmp_path / "hnd.md"
@@ -96,7 +88,6 @@ def test_abandoned_parent_is_terminal_for_oracle_and_production_alike(tmp_path: 
 
     assert claimed_or_shipped_at_path(str(handoff)) is True
     assert "abandoned" in _PRODUCTION_TERMINAL
-    assert "abandoned" in _GUARD_TERMINAL
 
 
 def test_deployment_state_in_flight_alone_is_false() -> None:

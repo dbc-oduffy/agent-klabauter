@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -85,9 +86,9 @@ def profile(asks: int = 14, mode: str = "base") -> dict:
     from coordinator_core.hooks import submit_engine_ask as mod
     from coordinator_core.ops import baton_pm_turns as PT
     from coordinator_core.session_baton import store
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="fan-profile-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="fan-profile-")
     mp = pytest.MonkeyPatch()
     try:
         managed = scratch / "managed"

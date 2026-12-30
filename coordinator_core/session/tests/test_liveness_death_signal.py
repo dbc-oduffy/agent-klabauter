@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 from pathlib import Path
 
@@ -444,6 +445,7 @@ def test_live_disposable_codex_app_server_fixture_fences_attached_and_retires_di
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as server_proc:
         try:
             async def run_flow():

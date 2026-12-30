@@ -42,6 +42,17 @@ def _snapshot(root):
     return {p.name: p.read_bytes() for p in sorted(atlas.iterdir())}
 
 
+def test_block_records_line_counts_only_when_given() -> None:
+    structure = {**_structure(), "systems": []}
+    plain = render._block_text(structure)
+    assert "a/one.py -> a\n" in plain and "Recorded:" not in plain and "unmapped:" not in plain
+    counted = render._block_text(
+        structure, line_counts={"a/one.py": 4, "z/two.py": 5, "u.py": 6}, unmapped=["u.py"]
+    )
+    assert "Recorded: 2 mapped files, 1 unmapped, 15 lines." in counted
+    assert "```\na/one.py -> a 4\nz/two.py -> b 5\nunmapped: u.py 6\n```" in counted
+
+
 def test_fixture_is_schema_valid() -> None:
     assert validate_structure(_structure()) == []
 
@@ -132,12 +143,32 @@ def test_file_index_renders_from_rows_alone_when_system_map_and_systems_are_abse
     s = _structure()
     s["needs"]["system-map"] = _need(covered=False, reason="gap")
     s["systems"] = []
-    s["index"]["commit"] = "unstated"
+    s["index"] = _unmeasured_index("rag-unavailable")
     d = render.render_structure(tmp_path, s, today=TODAY)
     text = (tmp_path / "docs" / "architecture" / "file-index.md").read_text(encoding="utf-8")
     assert "| a | 1 |" in text and "| b | 1 |" in text and "a/one.py -> a" in text
-    assert "Lines" not in text and "commits behind" not in text and "tracked-file listing" in text
+    assert "Lines" not in text and "commits behind" not in text
     assert "file-index.md" in d.evidence
+
+
+def _unmeasured_index(reason: str) -> dict:
+    return {"commit": None, "commits_behind": None, "state": "unmeasured",
+            "dropped_paths": None, "unindexed": None, "reason": reason}
+
+
+def test_unmeasured_index_names_reason_and_writes_null_commit(tmp_path: Path) -> None:
+    s = _structure()
+    s["index"] = _unmeasured_index("door-pending: waited 20s")
+    assert validate_structure(s) == []
+    render.render_structure(tmp_path, s, today=TODAY)
+    atlas = tmp_path / "docs" / "architecture"
+    for name in ("connectivity-matrix.md", "file-index.md"):
+        text = (atlas / name).read_text(encoding="utf-8")
+        assert "Structure from an unmeasured index: door-pending: waited 20s." in text
+        assert "current" not in text and "None" not in text
+    assert "| System | Files | Lines (symbol spans) |" in (atlas / "file-index.md").read_text(encoding="utf-8")
+    fp = json.loads((atlas / "structure-fingerprint.json").read_text(encoding="utf-8"))
+    assert fp["index_commit"] is None
 
 
 def test_file_index_untouched_when_system_map_and_file_index_both_uncovered(tmp_path: Path) -> None:

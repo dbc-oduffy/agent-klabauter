@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm import dispatch_ack, server
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _WAIT_SECS = 60.0
@@ -41,7 +42,7 @@ def _slow_boot(*args) -> None:
 def _only_the_first_boots_fast(*args) -> None:
     _end_with_parent()
     try:
-        os.close(os.open(os.environ[_FIRST], os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.close(os.open(os.environ[_FIRST], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
     except FileExistsError:
         time.sleep(_BOOT_SECS)
     _bind(args)
@@ -100,13 +101,14 @@ def here(monkeypatch):
     return frames
 
 
+@pytest.mark.deliberate_wall_clock(reason="no worker has started; the verdict must come inside the hook's budget")
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_a_real_guard_denies_while_every_worker_is_still_starting(ctx, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(server, "_worker_process_init", _slow_boot)
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
     server._import_hook_chain()  # as the server does at boot
     began = time.monotonic()
 

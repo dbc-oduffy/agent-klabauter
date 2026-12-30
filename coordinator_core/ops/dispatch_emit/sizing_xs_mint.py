@@ -117,7 +117,7 @@ def _route_plan_bodies(paths: list[str]) -> tuple[list[str], list[tuple[str, str
     Trap: an executor never writes a plan body, so on a mixed set the sidecar is the only meaning
     the declaration can have. A plans-only set and any `docs/problems/*.md` body stay as declared."""
     from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path
-    from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
+    from coordinator_core.ops.dispatch_emit.spine_read import _PLAN_BODY_RE
 
     def norm(p: str) -> str:
         return posixpath.normpath(p.replace("\\", "/"))
@@ -143,7 +143,7 @@ def _route_plan_bodies(paths: list[str]) -> tuple[list[str], list[tuple[str, str
 
 
 def _is_plan_or_problem_body(path: str) -> bool:
-    from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
+    from coordinator_core.ops.dispatch_emit.spine_read import _PLAN_BODY_RE
 
     return bool(_PLAN_BODY_RE.search(posixpath.normpath(path.replace("\\", "/")).lower()))
 
@@ -202,6 +202,82 @@ def _named_only_as_target(path: str, texts: Sequence[str]) -> bool:
     return bool(naming) and all(_DETECT_CUE.search(t) and not _EDIT_VERB.search(t) for t in naming)
 
 
+def _is_python_test(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _xs_test_path(paths: Sequence[str], repo_root: Path | None, excluded) -> tuple[str | None, bool]:
+    """`(test file, is_new)`: a Python test already in `paths`, else the path beside the first Python
+    source there; `(None, False)` when there is no such source. New means absent from the tree, also
+    for a listed path: a re-fire lists the test file its first run never created."""
+
+    def absent(rel: str) -> bool:
+        return repo_root is not None and not (Path(repo_root) / rel).is_file()
+
+    for path in paths:
+        if _is_python_test(path):
+            return path, absent(path)
+    for path in paths:
+        source = PurePosixPath(path)
+        if source.suffix != ".py" or source.name == "conftest.py":
+            continue
+        stem = source.parent.name if source.stem == "__init__" else source.stem
+        parent = source.parent
+        if repo_root is not None and parent.name != "tests" and (Path(repo_root) / parent / "tests").is_dir():
+            parent = parent / "tests"
+        candidate = (parent / f"test_{re.sub(r'[^A-Za-z0-9_]', '_', stem)}.py").as_posix()
+        if not is_excluded(candidate, excluded) and not gated_paths([candidate]):
+            return candidate, repo_root is None or absent(candidate)
+    return None, False
+
+
+def _failing_test_clause(run_id: str, test_path: str | None, is_new: bool) -> str:
+    """The X1 body text ordering test, record, fix. `run_id` is the run's record dir name."""
+    how = f"`python3 -m pytest {test_path or '<your test file>'}`"
+    xs_test = (
+        f'{{"run_id":"{run_id}","kind":"xs_test","authored_by":"<your agent name>",'
+        f'"how":"{how}","expected_when_true":"<what passes once fixed>"}}'
+    )
+    xs_none = (
+        f'{{"run_id":"{run_id}","kind":"xs_none","authored_by":"<your agent name>",'
+        '"reason":"<why no failing test is possible>"}'
+    )
+    named = f"Test file: {test_path}\n" if test_path else ""
+    return (
+        "Order: write the failing test, record it while the fix is absent, then make the fix.\n"
+        + named
+        + f"Record it with: coordinator-invoke dispatch.record_falsifier '{xs_test}'\n"
+        "An import the fix adds goes inside the test body, so the test fails instead of failing to collect.\n"
+        "When no failing test is possible (such as a text-only edit), record that instead and carry on; "
+        f"this does not halt the run: coordinator-invoke dispatch.record_falsifier '{xs_none}'\n"
+        "A missing test path is never a reason for xs_none. A refusal because a record already exists "
+        "means keep that record and carry on.\n"
+        + (
+            f"After xs_none, still create {test_path} with a passing test that loads the edited module: "
+            "the close test leg selects it and reports a missing file as indeterminate.\n"
+            if is_new
+            else ""
+        )
+    )
+
+
+def _merge_clause(run_id: str) -> str:
+    """The X1 body text of a pure merge. invariant: an XS run with no falsifier record closes as
+    indeterminate, so the merge records why it has none."""
+    xs_none = (
+        f'{{"run_id":"{run_id}","kind":"xs_none","authored_by":"<your agent name>",'
+        '"reason":"the run only merges existing commits"}'
+    )
+    return (
+        "This run only merges existing commits: a merge without conflicts needs no new test. Record that: "
+        f"coordinator-invoke dispatch.record_falsifier '{xs_none}'\n"
+        "A conflict resolved by hand changes content. Then, instead of that record and before you resolve it, "
+        "record a failing test for the resolved behaviour (kind xs_test, a pytest command in how, "
+        "expected_when_true), or give as the xs_none reason why none is possible for that conflict.\n"
+    )
+
+
 class MemoReceiverUnresolvedError(ValueError):
     """An XS write is a memo-outbox draft and no receiver resolves from the sizing, the draft or
     the exit criterion."""
@@ -254,6 +330,7 @@ def mint_xs_spine(
     gated: Sequence[Mapping] = (),
     repo_root: Path | None = None,
     conflicts: list[dict[str, str]] | None = None,
+    pure_merge: bool = False,
 ) -> tuple[str, Path]:
     """Return `(spine_text, out_dir / "<sizing-stem>.spine.md")`; raises the inventory_mint
     footprint errors for a glob or directory-shaped `writes` entry, `ValueError` for empty writes.
@@ -263,7 +340,9 @@ def mint_xs_spine(
 
     Each `gated` entry (`title`, `owner_repo`, optional `requires`/`id`) is minted as a pathless
     row carrying an uncleared `external_gate`, so a declared external deliverable surfaces as
-    withheld instead of vanishing."""
+    withheld instead of vanishing.
+
+    `pure_merge` marks an ask that only merges existing commits: no test path, no test-first order."""
     sizing_rel = str(sizing_rel).replace("\\", "/")
     stem = PurePosixPath(sizing_rel).stem
     paths = [str(w).replace("\\", "/") for w in writes]
@@ -332,6 +411,13 @@ def mint_xs_spine(
 
     rows: list[dict] = []
     if paths:
+        if pure_merge:
+            proof = _merge_clause(Path(out_dir).name)
+        else:
+            test_path, is_new = _xs_test_path(paths, repo_root, excluded)
+            if test_path and test_path not in paths:
+                paths = [*paths, test_path]
+            proof = _failing_test_clause(Path(out_dir).name, test_path, is_new)
         rows.append(
             {
                 "id": XS_ROW_ID,
@@ -343,6 +429,7 @@ def mint_xs_spine(
                     f"Intent:\n{intent}\n"
                     f"Verification (run acceptance criterion): {statement}\n"
                     + post_commit
+                    + proof
                     + "".join(
                         f"{body} is routed to {sidecar}: record plan evidence with coordinator-invoke "
                         "plan.tasks.mutate evidence-append; an executor row never edits a plan body.\n"

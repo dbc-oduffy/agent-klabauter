@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.landing_audit.foreign_hunks import audit, landings, run_manifest_writes
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -15,7 +16,7 @@ RUN_B = "ask-20261029T020202-bbbbbb"
 
 
 def _git(repo, *a) -> None:
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
+    git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
                    capture_output=True, **no_console_creationflags())
 
 

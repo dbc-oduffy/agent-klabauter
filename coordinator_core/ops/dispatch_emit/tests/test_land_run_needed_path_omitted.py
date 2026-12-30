@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as pr
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo as product_repo  # noqa: F401
 from coordinator_core.session import touch_record
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -38,8 +39,9 @@ def _seed(root: Path) -> None:
 def _run(root: Path, callee_text: str, monkeypatch, *, holder: str | None, declare: tuple = (CALLER,)) -> dict:
     """The run declares ``declare`` (``CALLER`` only by default) and edits both files; ``CALLEE`` is in the review-prep whole diff."""
     _seed(root)
-    prod._author(root, CALLER, U_NEW)
-    prod._author(root, CALLEE, callee_text)
+    for rel, text in ((CALLER, U_NEW), (CALLEE, callee_text)):
+        journaled_write(root, prod.RUN, rel, text)
+        prod._author(root, rel, text)
     prod._declare(root, *declare)
     prod._record_dir(root)
     digest = touch_record.compute_content_hash(root / CALLEE)
@@ -74,7 +76,7 @@ def test_duplicate_run_holding_the_callee_refuses_and_leaves_head(product_repo, 
     assert entry["holder"], out
     assert entry["holders"] == [{"kind": "session", "session_id": "dup-run-session"}], out
     assert "session dup-run-session" in out["error"], out
-    assert prod._git(["log", "-1", "--format=%s"], product_repo).strip() == "seed pk"
+    assert prod._git(["log", "-1", "--format=%s", head_before_record_commits(product_repo)], product_repo).strip() == "seed pk"
 
 
 def test_callee_whose_unrelated_name_changed_lands_without_it(product_repo, monkeypatch):
@@ -155,6 +157,11 @@ def test_refusal_names_each_halted_holder_with_its_release_call(product_repo, mo
     _seed(root)
     prod._write(root, CALLER, U_NEW)
     prod._write(root, CALLEE, M_SIGNATURE)
+    # A release call is printed only for a run whose marker reads `halted`.
+    prod._write(
+        root, f"state/warp/{HALTED_A}/halted.json",
+        '{"status": "halted", "run_artifacts": {"withheld": {"%s": "halt-record-only"}}}' % CALLEE,
+    )
     entry = halted_withheld_index.RunEntry((CALLEE,), None, {}, (), 0)
     monkeypatch.setattr(halted_withheld_index, "entries", lambda r, unreadable=None: {HALTED_A: entry, HALTED_B: entry})
     monkeypatch.setattr(

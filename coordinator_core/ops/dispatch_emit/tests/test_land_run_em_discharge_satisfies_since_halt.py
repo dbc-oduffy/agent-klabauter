@@ -10,6 +10,7 @@ import json
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_EM_DISCHARGED_FIELD,
     UNCHANGED_SINCE_HALT_REASON,
@@ -48,7 +49,7 @@ def declared(tmp_path: Path):
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*a):
-        return subprocess.run(["git", *a], cwd=str(tmp_path), check=True, capture_output=True, text=True,
+        return git_setup.run(["git", *a], cwd=str(tmp_path), check=True, capture_output=True, text=True,
                               **no_console_creationflags()).stdout.strip()
 
     git("init", "-q")

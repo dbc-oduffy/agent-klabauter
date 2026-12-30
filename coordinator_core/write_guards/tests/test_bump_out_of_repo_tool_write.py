@@ -22,6 +22,7 @@ remaining gap; that comparison is out of this chunk's reach today.
 from __future__ import annotations
 
 from coordinator_core.tests.git_seed import seeded_repo
+from coordinator_core.testing import git_setup
 import os
 import subprocess
 import tempfile
@@ -62,7 +63,7 @@ def _temp_scratch(path: str) -> bool:
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path, name: str) -> Path:
@@ -1553,7 +1554,7 @@ def test_ac4_registered_repo_destination_still_bumps(tmp_path, monkeypatch):
 
 
 def test_target_is_lessons_outbox_write_helper_path_shape(tmp_path):
-    content_root = str(tmp_path / "DoE-claude")
+    content_root = str(tmp_path / "coordinator-content-repo")
     from coordinator_core.bash_guards._out_of_repo_allowlist import is_lessons_outbox_write
 
     assert is_lessons_outbox_write(

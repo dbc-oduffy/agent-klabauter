@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import owed_leg_queue
 from coordinator_core.win_portability import no_console_creationflags
@@ -25,7 +26,7 @@ RECHECK = "coordinator-invoke dispatch.verify_installed '{}'"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -76,7 +77,8 @@ def _gate(root: Path, verdict: dict, plan_text: str):
 
 def _verdict(r1: str, r2: str) -> dict:
     return {"items": [
-        {"id": "R1", "status": r1, "evidence": "a.py written"},
+        {"id": "R1", "status": r1, "evidence": "a.py written",
+         **({"remaining": ["a.py half written"]} if r1 == "not_met" else {})},
         {"id": "R2", "status": r2, "remaining": ["live proof after reinstall"]},
     ]}
 

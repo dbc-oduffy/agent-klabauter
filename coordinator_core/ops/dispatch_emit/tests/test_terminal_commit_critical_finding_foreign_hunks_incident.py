@@ -115,9 +115,10 @@ def test_a_ledger_conflict_naming_an_own_only_path_still_lands_it_whole(tmp_path
 def test_the_composed_script_hands_the_ledger_conflicts_to_the_terminal_commit() -> None:
     script = _compose()
     assert (
-        "_nextAction.params.ledger_verdict = { "
-        "conflicts: Array.isArray(_ledger.conflicts) ? _ledger.conflicts : [], items:"
+        "_nextAction.params.ledger_verdict={conflicts:_ZL(_ledger.conflicts),"
+        "em_followups:_emFollowups,items:"
     ) in script
+    assert "_ZL=(x)=>Array.isArray(x)?x:[]" in script
 
 
 def test_the_ledger_conflict_strings_are_read_defensively() -> None:

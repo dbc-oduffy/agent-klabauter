@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet import archive_plans as m
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -48,7 +49,7 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     # popup-intentional-last-resort — test-only real-git spawn; see module
     # docstring for why a mock cannot stand in for the tracked/untracked
     # distinction this fix depends on.
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

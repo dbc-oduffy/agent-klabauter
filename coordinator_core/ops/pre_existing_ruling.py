@@ -48,13 +48,31 @@ def _names_whole(text: str, nodeid: str) -> bool:
     return False
 
 
+#: What may follow a vitest or jest title in a note. A title holds spaces, dashes and brackets, so whatever could belong
+#: to a longer title does not end it: the red then stays and asks for a new ruling.
+_TITLE_END = re.compile(
+    r"""[`)\]"']*(?:$|\n|[.,;:!?](?=\s|$))|[`)\]"']|\s+(?:is|are|was|were)\s+(?:pre[-_]existing(?![-\w])|(?:red|failing)(?=$|[\n.,;:]))""",
+    re.IGNORECASE,
+)
+
+
+def _names(text: str, nodeid: str) -> bool:
+    """True when `text` names the test `nodeid`; a vitest or jest one counts in both shapes, `file::title` and `file > title`."""
+    from coordinator_core.ops.js_test_runner import runner_id_of
+
+    shown = runner_id_of(nodeid)
+    if shown == nodeid:
+        return _names_whole(text, nodeid)
+    return any(_TITLE_END.match(text, m.end()) for name in (nodeid, shown) for m in re.finditer(re.escape(name), text))
+
+
 def ruled_pre_existing(repo_root: "Path | str", run_key: str, failing: Iterable[str]) -> dict[str, str]:
     """Map each id in `failing` the EM ruled pre-existing to its reason.
 
     Sources: `PRE_EXISTING_FILE` rows `{nodeid, reason, at}` of the run (which wins), its `resumed_from` chain
     (at most `CARRIED_HOP_CAP` hops, cycle-safe) and the earlier same-sizing runs of
     `run_lineage.lineage_kin` (newest first), and live (unretracted) carried revise notes
-    matching pre-existing|pre_existing that contain the id as a whole token. Ids outside `failing`
+    matching pre-existing|pre_existing that contain the id (or its `file > title` form) as a whole token. Ids outside `failing`
     are never returned. Missing or malformed files yield nothing; raises LedgerRefused on an unsafe run_key.
     """
     root = Path(repo_root)
@@ -87,6 +105,6 @@ def ruled_pre_existing(repo_root: "Path | str", run_key: str, failing: Iterable[
             if not _RULING_WORD.search(text) or _NEGATED.search(text):
                 continue
             for f in pending:
-                if f not in out and _names_whole(text, f):
+                if f not in out and _names(text, f):
                     out[f] = text
     return out

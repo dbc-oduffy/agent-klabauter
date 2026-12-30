@@ -386,7 +386,7 @@ def test_the_op_door_returns_the_whole_refusal(tmp_path: Path, monkeypatch: pyte
 
     root = _repo(tmp_path)
     exc = _foreign_refusal(root)
-    monkeypatch.setattr(mod, "_default_emit", _Emit(raises=exc))
+    monkeypatch.setattr(mod, "_mint_run", _Emit(raises=exc))
     monkeypatch.setattr(machine_profile, "apply_guard_level", lambda _name, env, **_kw: env)
     out = mod._handler({"payload": _payload(root, {"sizing": "state/sizings/a.yaml"})})
     assert str(exc) in _hso(out)["permissionDecisionReason"]
@@ -413,9 +413,9 @@ def test_a_refusal_longer_than_any_cap_keeps_its_tail_through_every_door(tmp_pat
     out = mod.evaluate(_payload(root, {"sizing": "state/sizings/a.yaml"}), emit=_Emit(raises=exc))
     assert tail in _hso(out)["permissionDecisionReason"]
     assert tail in hook_http._decision_to_response("PreToolUse", out)["hookSpecificOutput"]["permissionDecisionReason"]
-    monkeypatch.setattr(mod, "_default_emit", _Emit(raises=exc))
+    monkeypatch.setattr(mod, "_mint_run", _Emit(raises=exc))
     monkeypatch.setattr(machine_profile, "apply_guard_level", lambda _name, env, **_kw: env)
-    handled = mod._handler({"payload": _payload(root, {"sizing": "state/sizings/a.yaml"})})
+    handled =mod._handler({"payload": _payload(root, {"sizing": "state/sizings/a.yaml"})})
     assert tail in _hso(handled)["permissionDecisionReason"]
 
 
@@ -1950,10 +1950,19 @@ def _halted_with_stored_script(root: Path, *, prompts_present: set[str]) -> None
     ))
 
 
+def _stub_deferred_emit(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Stands in for the mint and the detached hand-off of a refire that composes; returns the run ids handed off."""
+    handed: list = []
+    monkeypatch.setattr(mod, "_mint_run", lambda params, root: {"ok": True, "run_id": _STORED_RUN})
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append(run_id) or True)
+    return handed
+
+
 @pytest.mark.parametrize(("present", "launches_stored"), [({"gate.md", "halt-commit.md"}, True), ({"gate.md"}, False)])
 def test_a_refire_launches_the_stored_script_only_when_every_prompt_it_names_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, present, launches_stored) -> None:
     root = _repo(tmp_path)
     _halted_with_stored_script(root, prompts_present=present)
+    handed = _stub_deferred_emit(monkeypatch)
     spawned: list = []
     monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
     env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
@@ -1961,6 +1970,7 @@ def test_a_refire_launches_the_stored_script_only_when_every_prompt_it_names_exi
     stored = root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
     assert (launched == stored) is launches_stored
     assert spawned == ([] if launches_stored else [_STORED_RUN])
+    assert handed == ([] if launches_stored else [_STORED_RUN])
 
 
 @pytest.mark.parametrize("failure", ["oserror", "stalled"])
@@ -1976,12 +1986,14 @@ def test_a_refire_recomposes_when_the_prompt_check_fails_or_stalls(tmp_path: Pat
     else:
         real = mod._bounded_call
         monkeypatch.setattr(mod, "_bounded_call", lambda key, fn, *a, **k: STALLED if key[0] == "script-prompts" else real(key, fn, *a, **k))
+    handed = _stub_deferred_emit(monkeypatch)
     spawned: list = []
     monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
     env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
     launched = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
     assert launched != root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
     assert spawned == [_STORED_RUN]
+    assert handed == [_STORED_RUN]
 
 
 def test_a_refire_recomposes_a_stored_script_over_the_runner_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1991,11 +2003,13 @@ def test_a_refire_recomposes_a_stored_script_over_the_runner_cap(tmp_path: Path,
     _halted_with_stored_script(root, prompts_present={"gate.md", "halt-commit.md"})
     stored = root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", stored.stat().st_size - 1)
+    handed = _stub_deferred_emit(monkeypatch)
     spawned: list = []
     monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
     env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
     assert Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]) != stored
     assert spawned == [_STORED_RUN]
+    assert handed == [_STORED_RUN]
 
 
 def _direct_start_root(tmp_path: Path, monkeypatch, body: str):

@@ -176,7 +176,7 @@ def merge_or_refuse(
 
 
 def _abandoned(root: Path, owner: str) -> bool:
-    """True when `owner` is a run its EM abandoned (`halted: abandoned`): it holds no hunk custody.
+    """True when `owner` stands halted as `abandoned`: it holds no hunk custody until it is resumed.
 
     trap: an abandoned run's live hunks refused every later writer to the same lines (example-game-repo aa8c8c vs 82b4ab,
     2026-12-14), so the abandonment never released the file.
@@ -189,7 +189,7 @@ def _abandoned(root: Path, owner: str) -> bool:
         halted = json.loads((record_dir(root, owner) / "halted.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(halted, dict) and halted.get("halted") == "abandoned"
+    return isinstance(halted, dict) and halted.get("status") == "halted" and halted.get("halted") == "abandoned"
 
 
 def _merge(

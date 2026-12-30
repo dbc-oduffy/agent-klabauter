@@ -45,9 +45,17 @@ def test_matches_committed_false_for_absent_blob_and_drifted_worktree(tmp_path: 
     assert not kept_work.matches_committed(root, rel, "2" * 40, committed)
 
 
-def test_matches_committed_false_for_attribute_pinned_path(tmp_path: Path) -> None:
+def test_matches_committed_true_for_eol_pinned_path(tmp_path: Path) -> None:
     root, rel, committed, raw = crlf_repo(tmp_path)
     (root / ".gitattributes").write_text(f"{rel} text eol=crlf\n", encoding="utf-8")
+    assert kept_work.matches_committed(root, rel, raw, committed)
+
+
+def test_matches_committed_false_for_clean_filtered_path(tmp_path: Path) -> None:
+    root, rel, committed, raw = crlf_repo(tmp_path)
+    (root / ".gitattributes").write_text(f"{rel} filter=pointer\n", encoding="utf-8")
+    git(root, "config", "filter.pointer.clean", "cat")
+    assert kept_work.checkin_form(root, rel, b"a\r\nb\r\n") is None
     assert not kept_work.matches_committed(root, rel, raw, committed)
 
 

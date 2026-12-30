@@ -77,7 +77,7 @@ def test_allows_scoped(cmd) -> None:
 
 
 def test_root_scan_deny_recommends_example_retrieval_repo() -> None:
-    assert "project_semantic_search" in _reason(_run("grep -r foo /"))
+    assert "code-index semantic search" in _reason(_run("grep -r foo /"))
 
 
 def test_powershell_tool_is_matched() -> None:
@@ -131,7 +131,7 @@ def test_repo_root_walk_of_scratch_denies(tmp_path: Path, cmd) -> None:
     (root / "data").mkdir()
     out = _run_cwd(cmd, root)
     assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
-    assert "project_semantic_search" in _reason(out) and "scratch" in _reason(out)
+    assert "project-rag semantic search" in _reason(out) and "scratch" in _reason(out)
 
 
 @pytest.mark.parametrize(

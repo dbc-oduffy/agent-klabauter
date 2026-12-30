@@ -5,6 +5,7 @@ Also the review_reverify peer-withheld keep, the halted-record review-edit hold,
 
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo as product_repo  # noqa: F401  (fixture)
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import repo  # noqa: F401  (fixture)
 from coordinator_core.ops.tests.test_review_reverify import BASE, PREFIX, SESSION, world  # noqa: F401  (fixture)
@@ -36,11 +37,11 @@ def _crlf_repo(tmp_path):
 
     for cmd in (("init", "-q"), ("config", "user.email", "t@e.com"), ("config", "user.name", "t"),
                 ("config", "commit.gpgsign", "false"), ("config", "core.autocrlf", "true")):
-        subprocess.run(["git", *cmd], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *cmd], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     (tmp_path / _PRE_REL).parent.mkdir()
     (tmp_path / _PRE_REL).write_bytes(_PRE_SEED.encode())
     for cmd in (("add", _PRE_REL), ("commit", "-q", "-m", "seed")):
-        subprocess.run(["git", *cmd], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *cmd], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     # The worktree carries a pre-existing CRLF hunk, as autocrlf checkouts do; the baseline is its raw hash.
     (tmp_path / _PRE_REL).write_bytes(_PRE_FIX.replace("\n", "\r\n").encode())
     common = resolve_git_common_dir(tmp_path)

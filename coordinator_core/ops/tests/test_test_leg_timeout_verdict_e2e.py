@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.testing import git_setup
 
 REPO = Path(__file__).resolve().parents[3]
 TARGET = "tests/test_slow.py"
@@ -28,9 +29,9 @@ def leg_verdict(tmp_path_factory) -> dict:
     (root / TARGET).write_text(_STUB, encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
-    subprocess.run([*git, "add", "-A"], check=True, creationflags=flags)
-    subprocess.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "-A"], check=True, creationflags=flags)
+    git_setup.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
     out = root / "leg.json"
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     subprocess.run(
@@ -69,9 +70,9 @@ def hung_verdict(tmp_path_factory) -> dict:
     (root / TARGET).write_text(_STUB, encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
-    subprocess.run([*git, "add", "-A"], check=True, creationflags=flags)
-    subprocess.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "-A"], check=True, creationflags=flags)
+    git_setup.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
     out = root / "leg.json"
     runner = ("import sys\nimport coordinator_core.ops.test_leg_run as t\nt.PER_TEST_TIMEOUT_S = 3\n"
               "sys.exit(t.main(sys.argv[1:]))\n")

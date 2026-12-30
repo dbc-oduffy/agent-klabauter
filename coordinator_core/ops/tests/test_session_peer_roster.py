@@ -208,3 +208,17 @@ def test_registered_schema_accepts_only_repo_root() -> None:
 def test_empty_registry_yields_empty_rows_no_raise() -> None:
     result = _session_peer_roster({"repo_root": "/repo/agent-klabauter"})
     assert result == {"rows": []} or result["rows"] == []
+
+
+def test_op_reads_no_process_argv_and_does_not_scan_the_external_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import host_session_registry as er
+    from coordinator_core.session import peer_roster
+
+    monkeypatch.setattr(hr, "snapshot", lambda: {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")})
+    monkeypatch.setattr(hr, "self_record", lambda: None)
+    argv, scans = [], []
+    monkeypatch.setattr(peer_roster, "_cmdline_of", lambda pid: argv.append(pid))
+    monkeypatch.setattr(er, "snapshot", lambda *a, **k: scans.append(1) or {})
+    result = _session_peer_roster({"repo_root": "/repo/agent-klabauter"})
+    assert [r["session_id"] for r in result["rows"]] == ["sid-a"]
+    assert argv == [] and scans == []

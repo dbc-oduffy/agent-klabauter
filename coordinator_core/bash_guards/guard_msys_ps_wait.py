@@ -26,7 +26,6 @@ MATCHERS = ("Bash",)
 PRIORITY = 67
 
 TRIPWIRE = "DENY-PS-WAIT-ON-WIN32"
-DOCTRINE = "A-PS-WAIT-IN-GIT-BASH-FIRES-EARLY"
 _PROCTAB = {"ps", "pgrep", "pidof"}
 _LOOP_OPEN = {"while", "until"}
 _BLOCK_OPEN = _LOOP_OPEN | {"for", "select"}
@@ -41,6 +40,10 @@ _INTEREST = re.compile(r"(?<![\w-])(?:ps|pgrep|pidof|sh|bash|zsh|dash)(?![\w-])"
 _SUBST = re.compile(r"(?:\$\(|`)\s*(?:\S*[\\/])?(?:ps|pgrep|pidof)(?:\.exe)?(?![\w-])")
 _REDIR = re.compile(r"^(?:\d*>>?&?|&>>?|\d*<<?<?-?)$")
 _REDIR_ATTACHED = re.compile(r"^(?:\d*[<>]|&>)")
+
+
+class _Literal(str):
+    """A token whose first `<`, `>` or `&` was quoted or escaped: an argument, never a redirect."""
 
 
 def _strip_heredocs(text: str) -> str:
@@ -64,14 +67,21 @@ def _segments(text: str) -> list[list[str]]:
     tokens: list[str] = []
     cur: list[str] = []
     in_tok = False
+    literal = False
     quote = ""
     i, n = 0, len(text)
 
     def end_tok() -> None:
-        nonlocal in_tok, cur
+        nonlocal in_tok, cur, literal
         if in_tok:
-            tokens.append("".join(cur))
-        cur, in_tok = [], False
+            tokens.append(_Literal("".join(cur)) if literal else "".join(cur))
+        cur, in_tok, literal = [], False, False
+
+    def add_literal(char: str) -> None:
+        nonlocal literal
+        if char in "<>&" and not any(x in "<>&" for x in cur):
+            literal = True
+        cur.append(char)
 
     def end_seg() -> None:
         nonlocal tokens
@@ -87,14 +97,14 @@ def _segments(text: str) -> list[list[str]]:
                 quote = ""
             elif c == "\\" and quote == '"' and i + 1 < n and text[i + 1] in '"\\$`':
                 i += 1
-                cur.append(text[i])
+                add_literal(text[i])
             else:
-                cur.append(c)
+                add_literal(c)
         elif c in "'\"":
             quote, in_tok = c, True
         elif c == "\\" and i + 1 < n and text[i + 1] in _ESCAPED:
             i += 1
-            cur.append(text[i])
+            add_literal(text[i])
             in_tok = True
         elif c in " \t\r":
             end_tok()
@@ -108,12 +118,14 @@ def _segments(text: str) -> list[list[str]]:
             if text[i + 1:i + 2] == "&":
                 i += 1
                 end_seg()
-            elif cur and cur[-1] in "<>" or (not in_tok and i + 1 < n and text[i + 1] == ">"):
+            elif cur and cur[-1] in "<>" and not literal or (not in_tok and i + 1 < n and text[i + 1] == ">"):
                 cur.append(c)
                 in_tok = True
             else:
                 end_seg()
         else:
+            if c in "<>" and literal:
+                end_tok()
             cur.append(c)
             in_tok = True
         i += 1
@@ -150,6 +162,8 @@ def _drop_redirects(args: list[str]) -> list[str]:
     for t in args:
         if skip:
             skip = False
+        elif isinstance(t, _Literal):
+            out.append(t)
         elif _REDIR.match(t):
             skip = True
         elif not _REDIR_ATTACHED.match(t):
@@ -238,15 +252,9 @@ def _check_text(command: str, cwd: str | None, depth: int = 0, in_loop: bool = F
 def _deny_reason(command: str) -> str:
     snippet = " ".join(command.split())[:140]
     return (
-        f"[guard] {TRIPWIRE}: an until/while wait gated on ps/pgrep/pidof is denied under Git Bash "
-        "on Windows. MSYS ps/pgrep see only MSYS processes; a windowless native Windows runner is "
-        f"invisible to them, so the wait passes at once and the next stage runs early. Command: {snippet}\n"
-        "Use instead: one runner with ordered stages (no wait needed); or one waiting process: "
-        "`\"$HOME/.agent-coordinator-settings/bin/coordinator-invoke\" --wait --pid <Windows pid> --for <seconds>` "
-        "(of a Git Bash job: `/proc/$!/winpid`), also `--file <path> [--contains <text> | --lines <n>]` and "
-        "`--gone <path>`; several conditions end it with the first that holds. "
-        "A one-shot ps/pgrep outside a loop still runs. "
-        f"Doctrine: {DOCTRINE}. Tripwire: {TRIPWIRE}."
+        f"[guard] {TRIPWIRE}: an until/while wait gated on ps/pgrep/pidof is denied. Command: {snippet}\n"
+        "Use instead: `\"$HOME/.agent-coordinator-settings/bin/coordinator-invoke\" --wait --pid <Windows pid> --for <seconds>` "
+        "(of a Git Bash job: `/proc/$!/winpid`); also `--file <path> [--contains <text> | --lines <n>]`, `--gone <path>`."
     )
 
 
@@ -282,7 +290,7 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
     try:
         if sys.platform != "win32":
             return None
-        if payload.get("tool_name") != "Bash":
+        if payload.get("tool_name") not in MATCHERS:
             return None
         tool_input = payload.get("tool_input") or {}
         command = tool_input.get("command") if isinstance(tool_input, dict) else None

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import deny_registry
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards.dispatch import evaluate_payload_json
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -61,7 +62,7 @@ _COLD_STRICTER_EM = frozenset({"git clean -fdx"})
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=n",
+    git_setup.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=n",
                     "-c", "commit.gpgsign=false", *args],
                    check=True, capture_output=True, creationflags=_NO_WINDOW)
 

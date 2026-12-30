@@ -64,7 +64,8 @@ READ_ONLY_GETTEMPDIR = frozenset(
         ("coordinator_core/testing/fs_containment.py", "_coordinator_temp"),
         # Path classifiers: compare a path against the temp root, write nothing.
         ("coordinator_core/install/substrate.py", "_refuse_machine_mutation"),
-        ("coordinator_core/ops/queue_append.py", "_is_swept_tmp_root"),
+        ("coordinator_core/ops/queue_append.py", "_temp_root_candidates"),
+        ("coordinator/bin/coordinator-queue-append.py", "_lesson_temp_roots"),
         ("coordinator/bin/coordinator-lesson-add.py", "_is_swept_tmp_root"),
         ("coordinator/bin/lib/cli_shared.py", "_is_swept_tmp_root"),
         ("coordinator/bin/coordinator-doc-new.py", "_safe_output_roots"),
@@ -90,7 +91,7 @@ READ_ONLY_GETTEMPDIR = frozenset(
         # Reads the Temp root to detect a nested redirect and set the watch roots; creates nothing.
         ("coordinator_core/testing/fs_containment.py", "pytest_configure"),
         # Path classifiers: compare a path against the temp root, write nothing.
-        ("coordinator_core/bash_guards/guard_post_executor_verification.py", "_is_probe_script"),
+
         ("coordinator_core/hooks/_em_write_budget.py", "_is_scratch_or_tmp"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "_in_session_scratchpad"),
         ("coordinator_core/ops/dispatch_emit/cross_repo_write_refusal.py", "in_session_scratchpad"),
@@ -103,7 +104,7 @@ READ_ONLY_GETTEMPDIR = frozenset(
         # Names the harness `claude` dir under Temp to scan; creates nothing.
         ("coordinator_core/ops/claude_home_census.py", "claude_temp_root"),
         # Reads: free-space probe, throwaway-path classifier, scratchpad glob, scratch-target classifier.
-        ("coordinator_core/group_em/watch.py", "_low_disk_tick"),
+        ("coordinator_core/group_em/low_disk.py", "_check"),
         ("coordinator_core/ops/check_registry_codename_leak.py", "_is_throwaway_path"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "_context_path"),
         ("coordinator_core/ops/new_project_scaffold.py", "_is_scratch_target"),
@@ -117,8 +118,6 @@ SELF_CLEANING_CREATORS = frozenset(
     {
         # _cleanup() rmtree's own_temp on every return of main().
         ("setup/dist/oss-only-skills/coordinator-update/lib/compute-update-delta.py", "main"),
-        # Torn down in its finally (reap + rmtree_or_raise); the short Temp path keeps the repo under Windows MAX_PATH.
-        ("coordinator_core/benchmarks/isolated_clone.py", "record_fixture_repo"),
         # Operator measurement scripts: each mkdtemp is rmtree'd in the finally of its own function.
         ("scripts/measure_preuse_bash_legs.py", "run_arm"),
         ("scripts/measure_preuse_bash_legs.py", "main"),
@@ -154,44 +153,47 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         ("coordinator_core/ops/cartography_symbols.py", "write_symbols_artifact"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "load_em_brief"),
         ("coordinator_core/ops/dispatch_emit/run_scratch_reap.py", "_tombstone"),
-        ("coordinator_core/ops/distill_disposal_manifest.py", "write_disposal_manifest"),
-        ("coordinator_core/ops/distill_scope.py", "_write_run_file"),
+        ("coordinator_core/ops/dispatch_emit/run_scratch_reap.py", "_tombstone_external"),
+        ("coordinator_core/ops/dispatch_emit/stage_preview_op.py", "_build_mirror"),
+        ("coordinator_core/ops/dispatch_emit/stage_preview_op.py", "preview"),
+        ("coordinator_core/hooks/submit_engine_ask.py", "_record_emit_params"),
+        ("coordinator_core/hooks/submit_engine_ask.py", "_hand_off_emit"),
+        ("coordinator_core/hooks/submit_engine_ask.py", "write_spill"),
         ("coordinator_core/ops/research_reground.py", "_reground_sync"),
         ("coordinator_core/ops/scratch_delete.py", "delete_declared"),
         ("coordinator_core/ops/worker_cleanup.py", "remove_scratch"),
         ("coordinator_core/publish/dry_refire_gate.py", "_stage"),
         ("coordinator_core/rea_ingest/ghidra_runner.py", "ingest"),
-        ("coordinator_core/write_guards/validate_frontmatter_schema_deny.py", "_capture_guard_forensics"),
         # Engine writers rooted at gettempdir()-derived paths that the READ_ONLY_GETTEMPDIR
         # reasons already name: a one-file sentinel dir and the isolated codex child home.
         ("coordinator_core/lifecycle.py", "global_sentinel_dir"),
         ("coordinator_core/codex_runner/codex_spawn_env.py", "_home_writable"),
-        ("coordinator_core/codex_runner/codex_spawn_env.py", "_isolate_codex_home"),
-        ("coordinator_core/codex_runner/codex_spawn_env.py", "shape_codex_child"),
+        ("coordinator_core/codex_runner/codex_spawn_env.py", "shape_codex_child_launch"),
+        # `bt` / `tmp` inside a holder that `run_scratch.claim` made under the managed root.
+        ("coordinator_core/ops/dispatch_emit/clean_overlay_verify.py", "_ensure_run_dirs"),
+        ("coordinator_core/ops/dispatch_emit/clean_overlay_verify.py", "_real_tree_verdict"),
         # Operator measurement scripts: fixture trees under scratch/tmp, torn down by the script.
         ("coordinator_core/benchmarks/agent_stop_reap.py", "run"),
         ("coordinator_core/benchmarks/ask_script_bytes_probe.py", "_install_sha_modules"),
-        ("coordinator_core/benchmarks/backfill_run_records_batch.py", "main"),
         ("coordinator_core/benchmarks/backlog_first_pass_tokens.py", "invoke_triage_pass"),
         ("coordinator_core/benchmarks/cold_ask_gate_real_shape_waits.py", "throwaway_run"),
-        ("coordinator_core/benchmarks/distill_disposal_large_corpus.py", "run"),
+        ("coordinator_core/benchmarks/cruft_growth_probe.py", "run_child"),
         ("coordinator_core/benchmarks/distill_run_cost.py", "run_scope"),
         ("coordinator_core/benchmarks/emit_worker_e2e.py", "measure"),
+        ("coordinator_core/benchmarks/falsifier_close_timing.py", "measure_close_variant"),
+        ("coordinator_core/benchmarks/halted_stage_kept_paths_budget.py", "measure"),
         ("coordinator_core/benchmarks/hook_run_direct_exec_census.py", "run"),
-        ("coordinator_core/benchmarks/isolated_clone.py", "mkdtemp_for_clone"),
-        ("coordinator_core/benchmarks/land_blobs_parity.py", "main"),
         ("coordinator_core/benchmarks/land_legs_pre_integrity_profile.py", "main"),
-        ("coordinator_core/benchmarks/land_run_dirty_scan_bytes.py", "main"),
-        ("coordinator_core/benchmarks/land_run_halt_path_profile.py", "main"),
         ("coordinator_core/benchmarks/land_run_leg_budget_profile.py", "seed_real_record"),
         ("coordinator_core/benchmarks/land_swap_hook_window.py", "run_old_pair_spike"),
         ("coordinator_core/benchmarks/land_swap_hook_window.py", "run_production_swap"),
         ("coordinator_core/benchmarks/land_swap_hook_window.py", "run_publish_round"),
         ("coordinator_core/benchmarks/preuse_dispatch_phase_cost.py", "_build_fixture"),
         ("coordinator_core/benchmarks/publish_cross_process_reuse_probe.py", "run_child"),
-        ("coordinator_core/benchmarks/publish_under_live_engine.py", "main"),
-        ("coordinator_core/benchmarks/update_docs_ops_budget.py", "main"),
-        ("coordinator_core/benchmarks/warm_write_stall_probe.py", "measure"),
+        ("coordinator_core/benchmarks/research_closed_replay.py", "_research_run"),
+        ("coordinator_core/benchmarks/sizingless_research_resume_replay.py", "_as_multi"),
+        ("coordinator_core/benchmarks/sizingless_research_resume_replay.py", "rerun_refused"),
+        ("coordinator_core/benchmarks/submit_engine_ask_process_budget.py", "seed_sizing_refire"),
         ("coordinator_core/benchmarks/warp_rundir_scan_budget.py", "build_fixture"),
     }
 )
@@ -309,35 +311,25 @@ def _assignments(body: Iterable[ast.stmt]) -> dict:
     return env
 
 
-def _resolves_outside_scratch_root(expr: ast.expr, env: dict, seen: frozenset = frozenset()) -> bool:
+def _resolves_outside_scratch_root(expr: ast.expr, env: dict) -> bool:
     """True when `expr` derives from a scratch/tmp literal or gettempdir() and no sanctioned resolver."""
     tainted = False
-    for n in ast.walk(expr):
-        if isinstance(n, ast.Call):
-            name = _call_name(n)
-            if name in SANCTIONED_ROOT_CALLS:
-                return False
-            if name == "gettempdir":
-                tainted = True
-        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and _literal_is_scratch(n.value):
-            tainted = True
-        elif isinstance(n, ast.Name) and n.id in env and n.id not in seen:
-            for v in env[n.id]:
-                if _sanctioned_in(v, env, seen | {n.id}):
+    seen: set[str] = set()
+    pending = [expr]
+    while pending:
+        for n in ast.walk(pending.pop()):
+            if isinstance(n, ast.Call):
+                name = _call_name(n)
+                if name in SANCTIONED_ROOT_CALLS:
                     return False
-                if _resolves_outside_scratch_root(v, env, seen | {n.id}):
+                if name == "gettempdir":
                     tainted = True
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and _literal_is_scratch(n.value):
+                tainted = True
+            elif isinstance(n, ast.Name) and n.id in env and n.id not in seen:
+                seen.add(n.id)
+                pending.extend(env[n.id])
     return tainted
-
-
-def _sanctioned_in(expr: ast.expr, env: dict, seen: frozenset) -> bool:
-    for n in ast.walk(expr):
-        if isinstance(n, ast.Call) and _call_name(n) in SANCTIONED_ROOT_CALLS:
-            return True
-        if isinstance(n, ast.Name) and n.id in env and n.id not in seen:
-            if any(_sanctioned_in(v, env, seen | {n.id}) for v in env[n.id]):
-                return True
-    return False
 
 
 class _Visitor(ast.NodeVisitor):

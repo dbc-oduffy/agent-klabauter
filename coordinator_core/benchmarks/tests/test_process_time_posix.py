@@ -177,6 +177,11 @@ def git_binary():
     _require_darwin()
     git_path = shutil.which("git")
     assert git_path, "no git binary resolvable on PATH -- fixture cannot pin a binary that isn't there"
+    # external-constraint: Apple's /usr/bin/git is only a launcher and sometimes starts one extra helper.
+    if git_path == "/usr/bin/git":
+        git_path = subprocess.run(
+            ["/usr/bin/xcrun", "--find", "git"], stdout=subprocess.PIPE, text=True, check=True
+        ).stdout.strip()
     return git_path
 
 

@@ -101,6 +101,18 @@ def member_box_id(token: str, home=None, run=None) -> Optional[str]:
     return member["box"] if member else None
 
 
+def listed_ids(home=None, run=None) -> set:
+    """Folded box ids the verified member list names, member name and signed id alike; empty when it cannot be verified."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        members = _membership().verified_members(home_path, run=run or subprocess.run)
+    except Exception:  # noqa: BLE001 - an unverifiable membership ranks no row
+        return set()
+    fold = box_registry.fold_box_id
+    ids = {fold(m[key]) for m in members or () for key in ("box", "box_id") if m.get(key)}
+    return ids | {alias for alias, name in _MEMBER_ID_ALIASES.items() if name in ids}
+
+
 def member_name_for_issuer(members, box_id: object) -> Optional[str]:
     """The verified member's box name that ``box_id`` names: by name fold, then by signed ``box_id``.
     None for an unlisted id."""

@@ -6,13 +6,14 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks import bash_guard_commit_path_spawns as bench
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture
@@ -32,7 +33,7 @@ def test_hooks_count_real_popen_and_restore_the_originals(repo) -> None:
     original = subprocess.Popen.__init__
     rec = bench._Recorder()
     with bench._hooks(rec):
-        subprocess.run(["git", "-C", str(repo), "status"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(repo), "status"], capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert len(rec.git) == 1
     assert subprocess.Popen.__init__ is original
 

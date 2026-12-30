@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import platform
 
 from coordinator_core.benchmarks.record import (
     SCHEMA_VERSION,
@@ -227,6 +228,10 @@ def test_compose_machine_id_is_stable_across_calls():
     assert compose_machine_id() == compose_machine_id()
     assert isinstance(compose_machine_id(), str)
     assert compose_machine_id() == compose_machine_id().lower()
+
+
+def test_compose_machine_id_equals_the_platform_spelling() -> None:
+    assert compose_machine_id() == f"{platform.system()}-{platform.node()}".lower()
 
 
 def test_compute_ambient_delta_computes_per_field_delta():

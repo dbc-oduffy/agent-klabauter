@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import plan_tasks_mutate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_gate, halted_run, kept_work, reply_sidecar, resume_snapshot, run_accept_partial, run_credit
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.requirements_ledger import ENGINE_WIDEN_MARKER
@@ -27,7 +28,7 @@ ORIGINAL = ("C1", "C2", "C3", "C4", "C5", "E1")
 @pytest.fixture
 def repo(_bare_repo, monkeypatch):
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t.test"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=_bare_repo, capture_output=True, check=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=_bare_repo, capture_output=True, check=True, **no_console_creationflags())
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
     return _bare_repo
 

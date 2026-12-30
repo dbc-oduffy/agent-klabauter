@@ -81,9 +81,10 @@ def _declare(
 
 
 def _assert_product_path_uncommitted(root, out, worktree=BOTH) -> None:
-    assert out.get("committed") is True, out
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    assert out["missing_code_writes"] == [SHARED], out
     assert out["withheld"][SHARED] == HALT_PRODUCT_REASON, out
-    assert SHARED not in _landed(root, out, "--name-only"), out
+    assert SHARED not in _landed(root, {**out, "sha": out["halt_commit"]["sha"]}, "--name-only"), out
     assert _git(["show", f"HEAD:{SHARED}"], root) == _text({}), out
     assert (root / SHARED).read_text(encoding="utf-8") == worktree
 

@@ -20,6 +20,7 @@ import pytest
 
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops.memo import surface_advisory as _surface_advisory_module
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.memo.surface_advisory import (
     declared_surface,
@@ -37,7 +38,7 @@ _ENV_EXTRA = {
 def _git(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
     import os
     env = {**os.environ, **_ENV_EXTRA}
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         check=check, capture_output=True, text=True, env=env,
         **no_console_creationflags(),

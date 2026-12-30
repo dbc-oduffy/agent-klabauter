@@ -1,6 +1,8 @@
 """host_install_codex.apply: managed block, foreign-entry respect, byte stability, check mode."""
 from __future__ import annotations
 
+import tomllib
+
 import pytest
 
 from coordinator_core.install import host_install_codex as hic
@@ -15,6 +17,10 @@ def _env(tmp_path, **extra):
 
 def _cfg(tmp_path):
     return tmp_path / ".codex" / "config.toml"
+
+
+BASE = "http://127.0.0.1:8767/mcp"
+BOTH = f'[mcp_servers.this-repo]\nurl = "{BASE}/this-repo"\n[mcp_servers.reference-library]\nurl = "{BASE}/reference-library"\n'
 
 
 @pytest.fixture(autouse=True)
@@ -34,8 +40,8 @@ def test_fresh_home_writes_block_only(tmp_path: Path) -> None:
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_WRITTEN
     text = _cfg(tmp_path).read_text()
-    assert text == hic.render_block("http://127.0.0.1:8767/mcp")
-    assert text.count("[mcp_servers.project-rag]") == 1
+    assert text == f"{hic.BLOCK_BEGIN}\n{BOTH}{hic.BLOCK_END}\n"
+    assert set(tomllib.loads(text)["mcp_servers"]) == {"this-repo", "reference-library"}
     assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
     assert not hasattr(r, "fragment")
@@ -70,10 +76,36 @@ def test_mcp_only_apply_preserves_ambient_luna_and_profile(tmp_path: Path) -> No
     assert cfg.read_text().startswith(original)
 
 
-def test_foreign_equivalent_http_entry_is_present_and_untouched(tmp_path: Path) -> None:
+def test_block_of_the_single_server_is_rewritten_in_place(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    original = '[mcp_servers.project-rag]\nurl = "http://127.0.0.1:8767/mcp"\n'
+    cfg.write_text(
+        'model = "x"\n\n# >>> coordinator-managed mcp_servers.project-rag >>>\n'
+        f'[mcp_servers.project-rag]\nurl = "{BASE}"\n'
+        '# <<< coordinator-managed mcp_servers.project-rag <<<\n\n[other]\nk = 1\n'
+    )
+    assert hic.apply(tmp_path, _env(tmp_path)).mcp == hic.MCP_WRITTEN
+    assert cfg.read_text() == f'model = "x"\n\n{hic.render_block(BASE)}\n[other]\nk = 1\n'
+    assert set(tomllib.loads(cfg.read_text())["mcp_servers"]) == {"this-repo", "reference-library"}
+    assert hic.apply(tmp_path, _env(tmp_path)).mcp == hic.MCP_CURRENT
+
+
+@pytest.mark.parametrize("body", [f'url = "{BASE}"\n', 'url = "http://elsewhere/mcp"\n', 'command = "project-rag"\nargs = ["serve"]\n'])
+def test_foreign_example_retrieval_repo_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path, body: str) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    original = f"[mcp_servers.project-rag]\n{body}"
+    cfg.write_text(original)
+    r = hic.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == hic.MCP_WRITTEN
+    assert len(r.notes) == 1 and "example-retrieval-repo entry left in place" in r.notes[0]
+    assert cfg.read_text() == f"{original}\n{hic.render_block(BASE)}"
+
+
+def test_foreign_equivalent_http_entries_are_present_and_untouched(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    original = BOTH
     cfg.write_bytes(original.encode())
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_PRESENT
@@ -83,9 +115,11 @@ def test_foreign_equivalent_http_entry_is_present_and_untouched(tmp_path: Path) 
 @pytest.mark.parametrize(
     "original",
     [
-        '[mcp_servers.project-rag]\nurl = "http://127.0.0.1:9999/mcp"\n',
-        '[mcp_servers.project-rag]\ncommand = "project-rag"\nargs = ["serve"]\n',
-        '[mcp_servers]\nexample_retrieval_repo = { url = "http://elsewhere/mcp" }\n',
+        BOTH.replace("8767", "9999"),
+        BOTH.replace("8767", "9999", 1),
+        BOTH.split("[mcp_servers.reference-library]")[0],
+        '[mcp_servers.this-repo]\ncommand = "project-rag"\nargs = ["serve"]\n',
+        '[mcp_servers]\nreference-library = { url = "http://elsewhere/mcp" }\n',
     ],
 )
 def test_foreign_differing_entry_is_drift_never_overwritten(tmp_path: Path, original) -> None:
@@ -158,7 +192,7 @@ def test_crlf_foreign_config_preserved(tmp_path: Path) -> None:
 def test_begin_marker_without_end_is_malformed_and_untouched(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    body = f'{hic.BLOCK_BEGIN}\n[mcp_servers.{hic.MCP_SERVER_NAME}]\n'.encode()
+    body = f'{hic.BLOCK_BEGIN}\n[mcp_servers.this-repo]\n'.encode()
     cfg.write_bytes(body)
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_MALFORMED
@@ -166,32 +200,35 @@ def test_begin_marker_without_end_is_malformed_and_untouched(tmp_path: Path) -> 
 
 
 _DEAD = (
-    'model = "x"\n\n[mcp_servers."project-rag"]\n'
+    'model = "x"\n\n[mcp_servers."NAME"]\n'
     'command = "/nonexistent/old-home/project-rag-mcp"\nargs = []\ntool_timeout_sec = 120\n\n[other]\nk = 1\n'
 )
 
 
-def test_dead_launcher_entry_is_replaced_with_backup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["project-rag", "this-repo", "reference-library"])
+def test_dead_launcher_entry_is_replaced_with_backup(tmp_path: Path, name: str) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    cfg.write_bytes(_DEAD.encode())
+    dead = _DEAD.replace("NAME", name)
+    cfg.write_bytes(dead.encode())
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_REPLACED and r.notes
     text = cfg.read_text()
     assert "nonexistent" not in text and hic.render_block("http://127.0.0.1:8767/mcp") in text
     assert 'model = "x"' in text and "[other]" in text
     backups = list(cfg.parent.glob("config.toml.bak-*"))
-    assert len(backups) == 1 and backups[0].read_bytes() == _DEAD.encode()
+    assert len(backups) == 1 and backups[0].read_bytes() == dead.encode()
     assert hic.apply(tmp_path, _env(tmp_path)).mcp == hic.MCP_CURRENT
 
 
 def test_dead_launcher_entry_check_mode_writes_nothing(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    cfg.write_bytes(_DEAD.encode())
+    dead = _DEAD.replace("NAME", "project-rag")
+    cfg.write_bytes(dead.encode())
     r = hic.apply(tmp_path, _env(tmp_path), check=True)
     assert r.mcp == hic.MCP_WOULD_REPLACE and r.notes
-    assert cfg.read_bytes() == _DEAD.encode()
+    assert cfg.read_bytes() == dead.encode()
     assert not list(cfg.parent.glob("config.toml.bak-*"))
 
 
@@ -200,7 +237,7 @@ def test_live_launcher_entry_is_drift_untouched(tmp_path: Path) -> None:
     cfg.parent.mkdir(parents=True)
     launcher = tmp_path / "launcher"
     launcher.write_text("#!/bin/sh\n")
-    original = f'[mcp_servers."project-rag"]\ncommand = "{launcher}"\nargs = []\n'
+    original = f'[mcp_servers."this-repo"]\ncommand = "{launcher}"\nargs = ["--server", "this-repo"]\n'
     cfg.write_bytes(original.encode())
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_DRIFT and r.notes

@@ -11,6 +11,7 @@ from coordinator_core.baton_assemble import (
     _mint_last_resort_slug,
     _resolve_session_sizing_slug,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 import pytest
@@ -27,7 +28,7 @@ pytestmark = [
 
 
 def _run_git(args: list[str], cwd: Path, env: dict) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,

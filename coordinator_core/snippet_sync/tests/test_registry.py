@@ -178,7 +178,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
 ):
     """Regression for the agent-klabauter-consolidation drop: a example-game-workbench-repo
     sibling-plugin file-exists conditional must resolve against the live-install
-    plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/example-game-workbench-repo/...)
+    plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/claude-unreal-holodeck/...)
     in BOTH production contexts — plugin_root == the live-install itself, and
     plugin_root == the DoE SOURCE tree (the real --plugin-dir resolution path).
     Prior to the fix, only the live-install plugin_root happened to resolve
@@ -202,7 +202,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )
@@ -214,7 +214,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
     out_live = reg.resolve_consumers(data, "foo", live_install_plugin_root)
     assert out_live == [str(live_install_target)]
 
-    source_tree_plugin_root = tmp_path / "some-other-checkout" / "DoE-claude" / "coordinator"
+    source_tree_plugin_root = tmp_path / "some-other-checkout" / "coordinator-content-repo" / "coordinator"
     out_source = reg.resolve_consumers(data, "foo", source_tree_plugin_root)
     assert out_source == [str(live_install_target)]
 
@@ -243,7 +243,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_home_fallback_when_no_clau
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )
@@ -270,13 +270,13 @@ def test_list_for_sibling_plugin_file_exists_matches_in_both_contexts(tmp_path, 
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )
     data = reg.load_registry(registry_path)
 
-    source_tree_plugin_root = tmp_path / "some-other-checkout" / "DoE-claude" / "coordinator"
+    source_tree_plugin_root = tmp_path / "some-other-checkout" / "coordinator-content-repo" / "coordinator"
     assert reg.list_for(data, str(live_install_target), source_tree_plugin_root) == ["foo"]
     live_install_plugin_root = fake_home / ".claude" / "plugins" / "coordinator-claude" / "coordinator"
     assert reg.list_for(data, str(live_install_target), live_install_plugin_root) == ["foo"]

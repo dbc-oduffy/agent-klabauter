@@ -31,12 +31,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _blob(root, rel: str) -> bytes:
     return subprocess.run(["git", "cat-file", "blob", f"HEAD:{rel}"], cwd=str(root), capture_output=True,
-                          check=True).stdout
+                          check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
 
 
 def _fsck_clean(root) -> None:
     assert subprocess.run(["git", "fsck", "--no-dangling", "--no-progress"], cwd=str(root),
-                          capture_output=True).returncode == 0
+                          capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
     assert _git(["status", "--porcelain", "--untracked-files=no"], root) == ""
 
 
@@ -162,7 +162,7 @@ def test_a_path_in_no_reviewed_slice_lands_with_unreviewed_provenance(repo) -> N
 def test_an_own_kept_blob_for_a_reverted_path_lands_and_converges_the_worktree(repo) -> None:
     run_id = "ask-20261114T000001-cccccc"
     blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=str(repo), input=b"k = 2\n",
-                          capture_output=True, check=True).stdout.decode().strip()
+                          capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode().strip()
     (repo / "k.py").write_bytes(b"k = 1\n")
     _git(["add", "k.py"], repo)
     _git(["commit", "-q", "-m", "k"], repo)

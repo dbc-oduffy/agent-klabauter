@@ -531,6 +531,9 @@ def test_live_scope_cold_warm_and_per_edit_equal_uncached(tmp_path: Path) -> Non
     cache = tmp_path / "live-cache"
     roots = gate._gate_scope_paths()
     oracle = _uncached(roots)
+    # trap: the parsed trees of the whole scope take about 3 GB, and the next scan parses it again; kept side by side,
+    # they and the trees of the copy took 8 GB and ended the box.
+    gate._RECORD_CACHE.clear()
     cold, cold_stats = scan_incremental(roots, cache)
     assert cold == oracle and not cold_stats.tree_hit
     warm, warm_stats = scan_incremental(roots, cache)
@@ -547,6 +550,7 @@ def test_live_scope_cold_warm_and_per_edit_equal_uncached(tmp_path: Path) -> Non
     copy_cache = tmp_path / "copy-cache"
     copy_roots = tuple(copy_roots)
     copy_oracle = _uncached(copy_roots)
+    gate._RECORD_CACHE.clear()
     assert scan_incremental(copy_roots, copy_cache)[0] == copy_oracle
 
     def def_file(callee: str) -> pathlib.Path | None:

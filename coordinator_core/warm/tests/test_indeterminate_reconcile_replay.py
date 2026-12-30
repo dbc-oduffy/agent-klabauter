@@ -202,7 +202,7 @@ def test_wait_secs_above_the_pool_deadline_is_clamped(monkeypatch, _fresh_store)
 
     (reply,) = _serve(_poll_frame(key, wait_secs=3600), _no_dispatch)
 
-    assert waited == [0.3]
+    assert waited == [pytest.approx(0.3 - min(server._WITHDRAW_MARGIN_SECS, 0.3 * 0.25))]
     assert json.loads(reply["result"]["stdout"])["state"] == dispatch_ack.STATE_EXECUTING
 
 

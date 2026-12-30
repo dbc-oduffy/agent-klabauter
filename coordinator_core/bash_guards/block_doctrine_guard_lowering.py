@@ -143,9 +143,9 @@ def check(payload: Dict[str, Any]) -> Optional[Any]:
     )
 
     reason = (
-        "an agent cannot change the doctrine-surface guard level; the operator runs "
-        "doctrine-guard-break-glass from their own terminal. Reading the level "
-        "(`machine-local get coordinator.guard_level.guard-doctrine-surface-edits`) is allowed."
+        "an agent cannot change the doctrine-surface guard level; the operator does, from their own "
+        "terminal.\nUse instead: `machine-local get coordinator.guard_level.guard-doctrine-surface-edits` "
+        "to read it."
     )
     return AlternativeRecord(
         verdict_kind="deny",

@@ -60,6 +60,7 @@ door = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(door)
 
 from coordinator_core import engine_root  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import auto_push  # noqa: E402
 from coordinator_core.warm import skew  # noqa: E402
 
@@ -70,7 +71,7 @@ from coordinator_core.warm import skew  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,

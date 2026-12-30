@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.warm import server, telemetry
 
 _HOOK = "hooks.preuse_write_dispatch"
+_OTHER_HOOK = "hooks.preuse_bash_dispatch"
 _HEAVY = "dispatch.ask_stage"
 _RELEASE = threading.Event()
 
@@ -122,8 +123,9 @@ def test_a_deadline_expired_hook_frees_its_gate_slot_while_its_worker_stays_wedg
         assert len(results) == workers - 1 and all("error" in r for r in results), results
         assert ctx._guard_gate()._free == workers
         assert len(ctx._guard_overdue) == workers - 1
-        out = ctx._pool_dispatch_untimed(_msg(_HOOK, 7))
-        assert out.get("result") == {"ok": _HOOK}, out
+        # The wedged op is at its own cap (`_guard_held_per_op_cap`); the free slot is for every other hook.
+        out = ctx._pool_dispatch_untimed(_msg(_OTHER_HOOK, 7))
+        assert out.get("result") == {"ok": _OTHER_HOOK}, out
     finally:
         _close(ctx)
 

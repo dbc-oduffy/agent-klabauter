@@ -234,3 +234,60 @@ def test_non_sidecar_file_ignored(tmp_path: Path) -> None:
 
     assert result.deletion_manifest == []
     assert result.retained == []
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("text", [None, "{"])
+def test_keep_list_retains_a_listed_runs_sidecar(tmp_path: Path, monkeypatch, text) -> None:
+    from coordinator_core.distill import sidecar_sweep
+
+    monkeypatch.setattr(sidecar_sweep, "active_reference_guard_many", lambda rels, root: dict.fromkeys(rels, False))
+    _keep_list(tmp_path, text)
+    scan = tmp_path / "archive" / "specs"
+    scan.mkdir(parents=True)
+    for run in (_KEPT_RUN, _GONE_RUN):
+        (scan / f"{run}.review.md").write_text("x", encoding="utf-8")
+
+    result = sweep_sidecars(scan, tmp_path)
+
+    rows = [r["path"] for r in result.deletion_manifest]
+    retained = {r["path"]: r["reason"] for r in result.retained}
+    assert retained[f"archive/specs/{_KEPT_RUN}.review.md"] == "kept-run"
+    assert rows == ([f"archive/specs/{_GONE_RUN}.review.md"] if text is None else [])

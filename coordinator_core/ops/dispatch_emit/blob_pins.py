@@ -11,12 +11,10 @@ from pathlib import Path, PurePosixPath
 from typing import Mapping, Optional
 
 from coordinator_core.git import call_io_scope, checkin_attrs
-from coordinator_core.git.commit import IndexFormUndecided, _text_pin_checkin
+from coordinator_core.git.commit import IndexFormUndecided, _text_pin_checkin, autocrlf_checkin_bytes
 from coordinator_core.git.content_hash import (
     _attributes_pattern_matches,
-    _autocrlf_checkin_normalize,
-    _read_config_core_autocrlf,
-    _system_gitconfig_paths,
+    autocrlf_setting,
 )
 from coordinator_core.git.git_dir import resolve_git_common_dir
 
@@ -105,26 +103,6 @@ def parse_blob_pins(items: list[str]) -> dict[str, str]:
     return pins
 
 
-def _autocrlf_setting(root: Path) -> str:
-    if os.environ.get("GIT_CONFIG_NOSYSTEM"):
-        system = ()
-    elif override := os.environ.get("GIT_CONFIG_SYSTEM"):
-        system = (Path(override),)
-    else:
-        system = _system_gitconfig_paths()
-    if override := os.environ.get("GIT_CONFIG_GLOBAL"):
-        global_config = (Path(override),)
-    else:
-        xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        global_config = (xdg / "git" / "config", Path.home() / ".gitconfig")
-    setting = "false"
-    for path in (*system, *global_config, resolve_git_common_dir(root) / "config"):
-        found = _read_config_core_autocrlf(path)
-        if found is not None:
-            setting = found
-    return setting
-
-
 def _checkin_form(root: Path, rel: str, data: bytes) -> bytes:
     if reason := checkin_attrs.clean_filter_may_apply(root, rel):
         raise ValueError(f"filter-driven path ({reason})")
@@ -145,10 +123,10 @@ def _checkin_form(root: Path, rel: str, data: bytes) -> bytes:
         if form is None:
             raise ValueError("unsupported text/eol conversion")
         return form
-    setting = call_io_scope.memo("blob-pin-autocrlf", str(root), lambda: _autocrlf_setting(root))
-    if setting in ("true", "yes", "on", "1"):
-        return _autocrlf_checkin_normalize(data)
-    if setting in ("false", "no", "off", "0", ""):
+    setting = autocrlf_setting(root)
+    if setting == "true":
+        return autocrlf_checkin_bytes(root, rel, data)
+    if setting == "off":
         return data
     raise ValueError(f"unsupported core.autocrlf setting {setting!r}")
 

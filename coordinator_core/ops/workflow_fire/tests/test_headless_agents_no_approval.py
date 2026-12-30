@@ -1,6 +1,7 @@
 """A headless worker on Windows is told to issue coordinator-invoke as one simple command, with a grant no wider than it."""
 from __future__ import annotations
 
+import subprocess
 import json
 import sys
 from pathlib import Path
@@ -32,7 +33,7 @@ def _run_claude(tmp_path, monkeypatch, os_name):
 def _spawn(argv, prompt, script, kw):
     import subprocess
     proc = subprocess.Popen([sys.executable, str(script), *argv[1:]], stdin=subprocess.PIPE,
-                            stdout=kw["stdout"], stderr=kw["stderr"])
+                            stdout=kw["stdout"], stderr=kw["stderr"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.communicate(prompt.encode())
     return proc
 

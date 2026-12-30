@@ -138,14 +138,18 @@ def run_benchmark(
     base: Optional[Path] = None, run_dirs: int = DEFAULT_RUN_DIRS, withheld_every: int = DEFAULT_WITHHELD_EVERY,
     migrate: bool = False,
 ) -> dict:
-    """The one-line report for a fresh clone of `run_dirs` run dirs built under `base` (a managed temp dir, removed
+    """The one-line report for a fresh clone of `run_dirs` run dirs built under `base` (a throwaway folder, removed
     afterwards, when None)."""
     from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
     from coordinator_core.ops.dispatch_emit.write_baseline import exclude_halted_withheld
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     owned = base is None
-    root = make_managed_temp_dir(prefix="fresh-clone-halted-index-") if owned else Path(base)
+    root = (
+        mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="fresh-clone-halted-index-")
+        if owned
+        else Path(base)
+    )
     try:
         withheld_ids = build_fixture(root, run_dirs, withheld_every)
         captured = captured_for(run_dirs, withheld_every)

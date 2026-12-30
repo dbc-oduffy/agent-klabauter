@@ -18,9 +18,11 @@ _REAL_WIN = sys.platform == "win32"
 if TYPE_CHECKING:
     from subprocess import CompletedProcess
 
+# `bin/` as well: a script finds `lib` through its own folder, which only a start puts on the path.
 _LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
-if str(_LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(_LIB_DIR))
+for _folder in (_LIB_DIR.parent, _LIB_DIR):
+    if str(_folder) not in sys.path:
+        sys.path.insert(0, str(_folder))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -43,6 +45,46 @@ def stamped_engine_env(monkeypatch: pytest.MonkeyPatch) -> str:
         )
     monkeypatch.setenv(_ENGINE_ROOT_VAR, root)
     return root
+
+
+@pytest.fixture
+def klabauter_mirror_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A registry holding only the engine mirror, so the real publish rows resolve on any box."""
+    mirror = (tmp_path / "klabauter-mirror").as_posix()
+    spec = importlib.util.spec_from_file_location("_hook_roots", Path(__file__).parents[1] / "_unimatrix" / "hook_roots.py")
+    hook_roots = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook_roots)
+    key = hook_roots.ENGINE_KEY.rpartition(".")[2]
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    (registry / "registry.toml").write_text("concerns = []\n", encoding="utf-8")
+    (registry / "registry.local.toml").write_text(
+        f'[repos]\n{key} = "{mirror}"\n[publish.mirrors.{key}]\npath = "{mirror}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    # trap: the resolver keeps its first registry dump for the life of the process.
+    for name, module in list(sys.modules.items()):
+        if name.endswith("percolate.resolve_target") and hasattr(module, "_dump_cache"):
+            monkeypatch.setattr(module, "_dump_cache", {})
+    return registry
+
+
+@pytest.fixture
+def ssh_reaches_no_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ssh -G` answers as on a box with no ssh config; every other `ssh` ends as for a name that no DNS knows."""
+    run = subprocess.run
+
+    def answer(argv, *args, **kwargs):
+        if argv[0] != "ssh":
+            return run(argv, *args, **kwargs)
+        if argv[1] != "-G":
+            return subprocess.CompletedProcess(argv, 255, b"", b"ssh: Could not resolve hostname\r\n")
+        user, at, host = argv[-1].rpartition("@")
+        out = f"host {host}\nuser {user if at else 'me'}\nhostname {host}\nport 22\n"
+        return subprocess.CompletedProcess(argv, 0, out.encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", answer)
 
 
 def pytest_configure(config) -> None:
@@ -312,6 +354,9 @@ def _stub_fold_bar_verdict(request: pytest.FixtureRequest, monkeypatch: pytest.M
         raise
 
     monkeypatch.setattr(fold_bar, "verdict", lambda sha, repo_root: fold_bar.FoldBarResult(True, sha))
+
+    if getattr(request.module, "REAL_SHIPPED_SHA", False):  # a real source repo: the shipped sha resolves
+        return
 
     # Fixture source dirs carry no commit; the shipped-sha rev-parse in _resolve_shipped_sha would
     # refuse before the stubbed verdict runs. Only that one call shape falls back to a fixed sha

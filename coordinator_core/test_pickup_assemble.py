@@ -29,6 +29,7 @@ import coordinator_core.pickup_assemble.apply as apply_mod
 import coordinator_core.pickup_brief as pb
 import coordinator_core.review_assemble.exec_auth_stamp as exec_auth_stamp
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Real-git spawn is load-bearing: pickup_assemble's branch classifiers (handoff/
 # memo/spinoff/archived-baton) and its archive-fallback multi-hit rule read
@@ -61,7 +62,7 @@ def _isolated_git_env(anchor: Path, extra: dict[str, str] | None = None) -> dict
 
 
 def _git(repo: Path, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -1270,30 +1271,6 @@ class TestLivenessJudgmentPoint:
 # and _artifact_since_date (preflight.closure_signals) were removed wholesale;
 # see coordinator_core/pickup_brief.py module docstring's deleted-field list.
 # Not re-pointed: these names do not exist under any spelling in pickup_brief.
-
-class TestParseSinceDateEpochAndTimezone:
-    """`_parse_since_date` must never feed a date-only string through a
-    naive (local-time) `.timestamp()`: on Windows the CRT raises `OSError`
-    for a local-time date on or near 1970-01-01 — exactly the epoch
-    fallback `_artifact_since_date` returns for a dateless handoff
-    basename, which every other fixture in `TestArtifactSinceDate` exercises
-    without ever calling `_parse_since_date` on it directly. Before the
-    fix, `_run_git`'s broad `except OSError` swallowed that crash as a
-    generic read-model-miss, so `compute_closure_signals` silently returned
-    no candidates instead of raising or logging anything — the failure
-    mode this class pins against regressing."""
-
-    def test_epoch_date_does_not_raise_and_is_zero(self):
-        assert pa._parse_since_date("1970-01-01") == 0
-
-    def test_one_day_after_epoch(self):
-        assert pa._parse_since_date("1970-01-02") == 86400
-
-    def test_utc_interpretation_is_offset_independent(self):
-        """A naive `.timestamp()` call would shift this by the host's local
-        UTC offset; the UTC-aware form must not, on any host timezone."""
-        assert pa._parse_since_date("1980-01-01") == 315532800
-
 
 # ---------------------------------------------------------------------------
 # Function 3 — compute_deliverable_evidence
@@ -3333,7 +3310,7 @@ class TestMemoAddresseeBusinessFailureAndOverride:
         _init_repo(repo)
         _seed_memo(repo, "m1.md", to="other-em")
         other_root = tmp_path / "other-repo"
-        other_root.mkdir()
+        _init_repo(other_root)
         settings_home = tmp_path / "settings-home"
         _write_registry_toml(settings_home, {"repo": repo, "other": other_root})
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))

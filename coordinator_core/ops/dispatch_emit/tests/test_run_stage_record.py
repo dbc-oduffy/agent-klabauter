@@ -1,5 +1,6 @@
 """Pins run-stage.json: the minted/staged/halted/landed stamps and their key set."""
 
+import subprocess
 import json
 
 import pytest
@@ -16,10 +17,11 @@ from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered
     _write,
     repo,  # noqa: F401  (fixture)
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 RUN = "run-1"
-KEYS = {"session_id", "started_at", "stage", "last_activity_at"}
+KEYS = {"session_id", "submitter_session_id", "started_at", "stage", "last_activity_at", c.SUBMITTER_FIELD}
 
 
 @pytest.fixture(autouse=True)
@@ -86,11 +88,13 @@ def test_a_remint_clears_the_plan_phase_stamp(tmp_path: Path) -> None:
 def test_reach_refused_terminal_commit_restores_the_prior_stage(repo) -> None:  # noqa: F811
     from coordinator_core.ops.dispatch_emit import reach_claims, terminal_commit
 
+    (repo / "a.py").unlink()  # written below, with its record
     _write(repo, "lib_apart.py", "def apart_fn():\n    return 2\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "libs")
-    _write(repo, "a.py", "def a_tool():\n    return 1\n")
-    _write(repo, f"{c.DELIVERY_NOTE_DIR}/{LAND_RUN}.md", "# Delivery\n\n`a_tool` reaches `apart_fn`.\n")
+    _write(repo, f"{c.RECORD_DIR_ROOT}/{LAND_RUN}/run.json", "{}\n")  # a real run's record dir exists from emit on
+    journaled_write(repo, LAND_RUN, "a.py", "def a_tool():\n    return 1\n")
+    journaled_write(repo, LAND_RUN, f"{c.DELIVERY_NOTE_DIR}/{LAND_RUN}.md", "# Delivery\n\n`a_tool` reaches `apart_fn`.\n")
     c.write_run_stage(repo, LAND_RUN, "staged", steps_planned=2)
 
     out = terminal_commit._handler(
@@ -121,7 +125,7 @@ def test_second_start_keeps_identity_and_run_json_keys(tmp_path: Path, monkeypat
     requirements_ledger.start(tmp_path, RUN)
     second = c.read_run_stage(tmp_path, RUN)
     assert second["session_id"] == "sess-1" and second["started_at"] == first["started_at"]
-    assert run_keys == {"sizing_rel", "all_of_pm_ask"}
+    assert run_keys == {"sizing_rel", "all_of_pm_ask", requirements_ledger.BOX_FIELD}
     assert set(json.loads((requirements_ledger.run_dir(tmp_path, RUN) / "run.json").read_text("utf-8"))) == run_keys
 
 
@@ -170,24 +174,28 @@ def _gate_js_run(reply: str) -> dict | None:
     harness = (
         "(async () => {\n  let _halted = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = null; const log = () => {};\n"
         f"  const engineOp = async (op, p) => {{ if (op !== 'dispatch.stage_rag_gate') throw new Error(op); return {reply}; }};\n"
+        + ask_compose._STAGE_RAG_GATE_DECL_JS
+        + "\n"
         + ask_compose._STAGE_RAG_GATE_JS
         + "\n  console.log(JSON.stringify(_halted));\n})();"
     )
-    proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(proc.stdout)
 
 
-def test_the_composed_build_stage_halts_on_rag_not_used_before_review() -> None:
+def test_the_composed_build_stage_halts_on_a_halted_by_reply_before_review() -> None:
     from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
     script = _compose()
     assert script.count("dispatch.stage_rag_gate") == 1
-    assert script.index("dispatch.stage_rag_gate") < script.index("const _reviewPaths")
-    halted = _gate_js_run("{ verdict: 'rag_not_used', rag_calls: 0, per_worker: [] }")
-    assert halted["halted"] == "rag_not_used" and halted["rag_use"]["rag_calls"] == 0
+    assert script.index("dispatch.stage_rag_gate") < script.index("await _ragGate('build')") < script.index("const _reviewPaths")
+    halted = _gate_js_run(
+        "{ verdict: 'rag_not_used', rag_calls: 0, per_worker: [], halted_by: { halted: 'example_retrieval_repo_not_serving' } }"
+    )
+    assert halted["halted"] == "example_retrieval_repo_not_serving" and halted["rag_use"]["rag_calls"] == 0
     assert "project-rag" in halted["next_action"]
 
 
-@pytest.mark.parametrize("verdict", ["ok", "degraded", "transcript_unreadable", "not_applicable"])
+@pytest.mark.parametrize("verdict", ["ok", "degraded", "rag_not_used", "transcript_unreadable", "not_applicable"])
 def test_the_composed_build_stage_does_not_halt_on_any_other_verdict(verdict: str) -> None:
     assert _gate_js_run("{ verdict: '%s', rag_calls: 2, per_worker: [] }" % verdict) is None

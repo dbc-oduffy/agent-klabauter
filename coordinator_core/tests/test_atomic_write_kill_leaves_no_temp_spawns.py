@@ -21,7 +21,7 @@ def _temps(d: Path) -> list[str]:
 
 
 def _dead_pid() -> int:
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p.wait()
     return p.pid
 
@@ -33,11 +33,14 @@ def test_next_write_sweeps_dead_pid_leftover_only(tmp_path):
     live.write_bytes(b"live")
     sibling = tmp_path / f".atomic-write.out.txt.bak.{_dead_pid()}.abc123"
     sibling.write_bytes(b"other target")
+    malformed = tmp_path / ".atomic-write.nopid"
+    malformed.write_bytes(b"not a temp name")
     atomic_replace._last_sweep.clear()
     atomic_write_bytes(tmp_path / "out.txt", b"new")
     assert not dead.exists()
     assert live.exists()
-    assert sibling.exists()
+    assert not sibling.exists()
+    assert malformed.exists()
     assert (tmp_path / "out.txt").read_bytes() == b"new"
 
 

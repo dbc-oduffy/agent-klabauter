@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ipc import _REGISTRY
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.goal_append import (
     _goal_append,
     _goal_id,
@@ -51,7 +52,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

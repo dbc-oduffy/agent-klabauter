@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,11 +61,14 @@ def root(monkeypatch):
 
 def _seed_sessions(sessions: Path, count: int) -> None:
     """`count` live-looking Claude session records, each carrying the bulk a real registry row has."""
+    # trap: the router reads a just-written record again, so the seeded registry is aged past that window.
+    settled_ns = time.time_ns() - 10 * pr.ROW_SETTLE_NS
     for n in range(count):
         (sessions / f"seed-{n}.json").write_text(json.dumps({
             "name": f"seed-{n}-machine-a", "pid": os.getpid(), "sessionId": f"sid-seed-{n}",
             "messagingSocketPath": f"/s/seed-{n}.sock", "cwd": f"/w/seed-{n}", "repo": f"seed-{n}",
             "notes": "x" * 1500}), encoding="utf-8")
+        os.utime(sessions / f"seed-{n}.json", ns=(settled_ns, settled_ns))
 
 
 def _live_session(sessions: Path, name: str, endpoint: str) -> None:

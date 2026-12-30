@@ -16,19 +16,167 @@ named in that verdict is what closes it; this file guards the other half.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
+from coordinator_core import run_scratch, temp_layout
 from coordinator_core.temp_layout import managed_tempdir
 
 from coordinator_core.benchmarks.isolated_clone import (
     CloneTeardownLeak,
     RootlessCloneDestination,
+    _reap_stale_clones,
     mkdtemp_for_clone,
     rmtree_or_raise,
 )
+
+
+def _scratch_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    scratch = tmp_path / "box-scratch"
+    scratch.mkdir()
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch))
+    return scratch
+
+
+def _scratch_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(run_scratch.SCRATCH_PIN_ENV, raising=False)
+    real = run_scratch.configured
+    monkeypatch.setattr(run_scratch, "configured", lambda key: None if key == "paths.scratch_root" else real(key))
+
+
+def _fake_git(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Stub the git seam: `clone` makes the destination's `.git/config`, every other verb succeeds."""
+    import coordinator_core.git.run as git_run
+
+    seen: list = []
+
+    class _Result:
+        ok = True
+        returncode = 0
+        stderr = ""
+
+    def _run(argv, cwd=None, **_kw):
+        seen.append(list(argv))
+        dest = Path(argv[-1]) if "clone" in argv else (Path(cwd) if "init" in argv else None)
+        if dest is not None:
+            (dest / ".git").mkdir(parents=True)
+            (dest / ".git" / "config").write_text("", encoding="utf-8")
+        return _Result()
+
+    monkeypatch.setattr(git_run, "run_git", _run)
+    return seen
+
+
+def _placed(helper: str, source: Path) -> Path:
+    """Call one helper with ordinary arguments; return the directory it minted."""
+    from coordinator_core.benchmarks import isolated_clone as ic
+
+    if helper == "mkdtemp_for_clone":
+        minted = ic.mkdtemp_for_clone(source, prefix="gate-")
+        rmtree_or_raise(minted, label="t")
+        return minted
+    if helper == "fresh_git_clone":
+        with ic.fresh_git_clone(source, prefix="measure-", label="t") as dest:
+            return dest.parent
+    with ic.record_fixture_repo(source, ["a.txt"], prefix="rfr-test", label="t") as dest:
+        return dest.parent
+
+
+_HELPERS = ("mkdtemp_for_clone", "fresh_git_clone", "record_fixture_repo")
+
+
+def _source_repo(tmp_path: Path) -> Path:
+    source = tmp_path / "src"
+    (source / ".git").mkdir(parents=True)
+    (source / "a.txt").write_text("a\n", encoding="utf-8")
+    return source
+
+
+@pytest.mark.parametrize("helper", _HELPERS)
+def test_helper_places_under_the_configured_scratch_root(helper, tmp_path, monkeypatch) -> None:
+    scratch = _scratch_set(tmp_path, monkeypatch)
+    _fake_git(monkeypatch)
+    minted = _placed(helper, _source_repo(tmp_path))
+    assert minted.parent == scratch / "throwaway.noindex" / "src"
+    assert not minted.exists()
+
+
+@pytest.mark.parametrize("helper", _HELPERS)
+def test_helper_places_under_the_repo_when_scratch_root_is_unset(helper, tmp_path, monkeypatch) -> None:
+    _scratch_unset(monkeypatch)
+    _fake_git(monkeypatch)
+    source = _source_repo(tmp_path)
+    assert _placed(helper, source).parent == source / "scratch" / "throwaway.noindex" / "src"
+
+
+@pytest.mark.parametrize("helper", _HELPERS)
+def test_only_the_hardlinking_helper_leaves_a_scratch_root_on_another_volume(helper, tmp_path, monkeypatch) -> None:
+    scratch = _scratch_set(tmp_path, monkeypatch)
+    _fake_git(monkeypatch)
+    source = _source_repo(tmp_path)
+    monkeypatch.setattr(temp_layout, "_device", lambda path: 2 if path == scratch else 1)
+    root = source / "scratch" if helper == "mkdtemp_for_clone" else scratch
+    assert _placed(helper, source).parent == root / "throwaway.noindex" / "src"
+
+
+@pytest.mark.parametrize("helper", _HELPERS)
+def test_rootless_source_is_refused_without_a_scratch_root(helper, monkeypatch) -> None:
+    _scratch_unset(monkeypatch)
+    _fake_git(monkeypatch)
+    rootless = Path(tempfile.mkdtemp(prefix="rootless-", dir=str(managed_tempdir())))
+    try:
+        with pytest.raises(RootlessCloneDestination):
+            _placed(helper, rootless)
+        assert list(rootless.iterdir()) == []
+    finally:
+        rmtree_or_raise(rootless, label="test_isolated_clone_destination")
+
+
+def test_rootless_source_is_accepted_into_the_configured_throwaway_folder(tmp_path, monkeypatch) -> None:
+    scratch = _scratch_set(tmp_path, monkeypatch)
+    rootless = Path(tempfile.mkdtemp(prefix="rootless-", dir=str(managed_tempdir())))
+    try:
+        minted = mkdtemp_for_clone(rootless, prefix="ok-")
+        assert scratch / "throwaway.noindex" in minted.parents
+        rmtree_or_raise(minted, label="t")
+    finally:
+        rmtree_or_raise(rootless, label="test_isolated_clone_destination")
+
+
+def _aged(folder: Path, name: str) -> Path:
+    entry = folder / name
+    entry.mkdir(parents=True)
+    os.utime(entry, (1000, 1000))
+    return entry
+
+
+def test_aged_folder_survives_while_its_maker_lives(tmp_path, monkeypatch) -> None:
+    entry = _aged(tmp_path, "gate-4242-abcdef")
+    monkeypatch.setattr(run_scratch, "pid_alive", lambda pid: pid == 4242)
+    _reap_stale_clones(tmp_path, keep_unnamed=True)
+    assert entry.exists()
+    monkeypatch.setattr(run_scratch, "pid_alive", lambda pid: False)
+    _reap_stale_clones(tmp_path, keep_unnamed=True)
+    assert not entry.exists()
+
+
+def test_unnamed_entry_is_kept_in_the_throwaway_folder_and_aged_out_of_the_old_one(tmp_path) -> None:
+    entry = _aged(tmp_path, "warm-idle-mirror")
+    _reap_stale_clones(tmp_path, keep_unnamed=True)
+    assert entry.exists()
+    _reap_stale_clones(tmp_path)
+    assert not entry.exists()
+
+
+def test_mint_drains_the_old_folder(tmp_path, monkeypatch) -> None:
+    _scratch_set(tmp_path, monkeypatch)
+    source = _source_repo(tmp_path)
+    old = _aged(source / "scratch" / "benchmark-clones", "warm-door-gate-xyz")
+    rmtree_or_raise(mkdtemp_for_clone(source, prefix="ok-"), label="t")
+    assert not old.exists()
 
 
 def test_clone_silences_git_daemons(tmp_path: Path) -> None:
@@ -73,12 +221,12 @@ def test_fresh_git_clone_is_portable_to_long_paths(tmp_path: Path, monkeypatch) 
         argv = seen[0]
         assert "core.longpaths=true" in argv
         assert "clone" in argv
-        scratch = tmp_path.joinpath("scratch", "benchmark-clones")
-        rel = dest.relative_to(scratch)
+        rel = dest.relative_to(temp_layout.throwaway_dir(tmp_path))
         assert len(str(rel)) <= 20, rel
 
 
-def test_rootless_destination_is_refused() -> None:
+def test_rootless_destination_is_refused(monkeypatch) -> None:
+    _scratch_unset(monkeypatch)
     """A source root with no `.git` above it raises rather than minting.
 
     The platform temp dir is the realistic stand-in for the incident's bare
@@ -93,9 +241,10 @@ def test_rootless_destination_is_refused() -> None:
         rmtree_or_raise(rootless, label="test_isolated_clone_destination")
 
 
-def test_rootless_destination_mints_nothing_before_raising() -> None:
+def test_rootless_destination_mints_nothing_before_raising(monkeypatch) -> None:
     """The refusal precedes creation -- a raise that still left the scratch
     tree behind would reintroduce the accumulation it exists to prevent."""
+    _scratch_unset(monkeypatch)
     rootless = Path(tempfile.mkdtemp(prefix="rootless-", dir=str(managed_tempdir())))
     try:
         with pytest.raises(RootlessCloneDestination):
@@ -116,7 +265,7 @@ def test_in_repo_destination_is_allowed(tmp_path: Path) -> None:
     minted = mkdtemp_for_clone(tmp_path, prefix="ok-")
     try:
         assert minted.exists()
-        assert minted.is_relative_to(tmp_path)
+        assert minted.parent == temp_layout.throwaway_dir(tmp_path, same_volume=True)
     finally:
         rmtree_or_raise(minted, label="test_isolated_clone_destination")
 

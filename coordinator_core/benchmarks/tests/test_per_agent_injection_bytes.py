@@ -8,8 +8,8 @@ from coordinator_core.benchmarks import per_agent_injection_bytes as mod
 
 SESSION = "02a0b3c9-ed5d-437c-a5dd-784ed9bd80ff"
 MCP_BLOCK = "## gemini-notebook-mcp\nGemini Notebook MCP - Access (é)."
-START_HOOK = 'EXAMPLE-RETRIEVAL-REPO-FIRST: example-retrieval-repo is running here.'
-GREP_NAG = "Code lookup: example-retrieval-repo first. use project_symbol."
+START_HOOK = 'PROJECT-RAG-FIRST: example-retrieval-repo is running here.'
+GREP_NAG = "Code lookup: project-rag first. use project_symbol."
 
 
 def _transcript_lines() -> list[str]:
@@ -52,7 +52,7 @@ def test_measure_transcript_counts_servers_bytes_and_nags():
 
 
 def test_measure_agent_adds_the_spawn_prompt_nag(tmp_path):
-    agent = _agent(tmp_path, prompt="intro\nCode lookup: example-retrieval-repo first.\nrest")
+    agent = _agent(tmp_path, prompt="intro\nCode lookup: project-rag first.\nrest")
     row = mod.measure_agent(agent, tmp_path / "transcripts")
     assert row.error is None
     assert row.session_id == SESSION

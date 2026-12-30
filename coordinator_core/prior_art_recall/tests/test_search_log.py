@@ -126,3 +126,14 @@ def test_validator_leaves_input_untouched():
     snap = copy.deepcopy(log)
     validate_sidecar(render(log), PLAN)
     assert log == snap
+
+
+def test_anchor_check_accepts_a_split_server_tool():
+    log = make_log()
+    check = log["code_anchors"]["checks"][0]
+    for tool in ("symbol", "mcp__this-repo__symbol", "mcp__reference_library__search"):
+        check["tool"] = tool
+        assert validate_sidecar(render(log), PLAN) == [], tool
+    for tool in ("mcp__github__search", "mcp__this-repo__grep", "Grep"):
+        check["tool"] = tool
+        assert any("project_* tool" in e for e in validate_sidecar(render(log), PLAN)), tool

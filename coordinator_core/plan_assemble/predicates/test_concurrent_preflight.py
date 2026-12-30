@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.plan_assemble.predicates import PredicateContext, undetermined
+from coordinator_core.testing import git_setup
 from coordinator_core.plan_assemble.predicates.concurrent_preflight import (
     concurrent_preflight,
 )
@@ -21,14 +22,14 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _init_repo(repo_root: Path) -> None:
     repo_root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=repo_root, check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=repo_root, check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=repo_root,
         check=True,
         creationflags=_NO_WINDOW,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=repo_root,
         check=True,
@@ -37,8 +38,8 @@ def _init_repo(repo_root: Path) -> None:
 
 
 def _commit_all(repo_root: Path, message: str) -> None:
-    subprocess.run(["git", "add", "-A"], cwd=repo_root, check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=repo_root, check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=repo_root,
         check=True,

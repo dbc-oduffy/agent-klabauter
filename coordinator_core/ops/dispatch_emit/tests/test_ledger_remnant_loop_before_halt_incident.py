@@ -31,7 +31,7 @@ _DONE = {"status": "DONE", "paths": [_IN_SET], "reason": "completed"}
 
 def test_a_rulable_row_naming_a_write_set_path_runs_the_remnant_leg_and_reverify_then_does_not_halt(monkeypatch):
     out = _run(
-        _script(monkeypatch), items=[_CONCRETE], manifest=_MANIFEST,
+        _script(monkeypatch, _MANIFEST), items=[_CONCRETE], manifest=_MANIFEST,
         replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_MET]}},
     )
     labels = _labels(out)
@@ -44,7 +44,7 @@ def test_a_rulable_row_naming_a_write_set_path_runs_the_remnant_leg_and_reverify
 
 def test_a_gap_the_reverify_still_finds_open_halts_on_ledger_check_after_one_remnant_pass(monkeypatch):
     out = _run(
-        _script(monkeypatch), items=[_CONCRETE], manifest=_MANIFEST,
+        _script(monkeypatch, _MANIFEST), items=[_CONCRETE], manifest=_MANIFEST,
         replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_CONCRETE]}},
     )
     labels = _labels(out)
@@ -54,13 +54,13 @@ def test_a_gap_the_reverify_still_finds_open_halts_on_ledger_check_after_one_rem
 
 def test_a_rulable_row_naming_a_path_outside_the_write_set_halts_with_no_remnant_leg(monkeypatch):
     outside = _unmet(["Change the predicate in elsewhere/other.py to credit names"])
-    out = _run(_script(monkeypatch), items=[outside], manifest=_MANIFEST)
+    out = _run(_script(monkeypatch, _MANIFEST), items=[outside], manifest=_MANIFEST)
     assert REMNANT_LABEL not in _labels(out)
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
 
 
 def test_a_rulable_row_with_no_concrete_path_halts_with_no_remnant_leg(monkeypatch):
-    out = _run(_script(monkeypatch), items=[_unmet(["something no chunk owns"])], manifest=_MANIFEST)
+    out = _run(_script(monkeypatch, _MANIFEST), items=[_unmet(["something no chunk owns"])], manifest=_MANIFEST)
     assert REMNANT_LABEL not in _labels(out)
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
 
@@ -73,7 +73,7 @@ def test_a_rulable_row_with_no_concrete_path_halts_with_no_remnant_leg(monkeypat
 def test_a_path_named_by_a_manifest_row_write_set_runs_the_remnant_leg(monkeypatch, extra):
     manifest = {**_DISK, "rulable_ids": ["R1"], "rows": [*_DISK["rows"], {**_DISK["rows"][0], "id": "C3", **extra}]}
     out = _run(
-        _script(monkeypatch), items=[_CONCRETE], manifest=manifest,
+        _script(monkeypatch, manifest), items=[_CONCRETE], manifest=manifest,
         replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_MET]}},
     )
     labels = _labels(out)
@@ -83,6 +83,6 @@ def test_a_path_named_by_a_manifest_row_write_set_runs_the_remnant_leg(monkeypat
 
 def test_a_path_outside_a_manifest_row_writes_under_prefix_halts(monkeypatch):
     manifest = {**_DISK, "rulable_ids": ["R1"], "rows": [*_DISK["rows"], {**_DISK["rows"][0], "id": "C3", "writes_under": ["docs/"]}]}
-    out = _run(_script(monkeypatch), items=[_CONCRETE], manifest=manifest)
+    out = _run(_script(monkeypatch, manifest), items=[_CONCRETE], manifest=manifest)
     assert REMNANT_LABEL not in _labels(out)
     assert out["result"]["halted_by"]["halted"] == "ledger-check"

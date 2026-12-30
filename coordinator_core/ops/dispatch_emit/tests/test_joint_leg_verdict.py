@@ -66,7 +66,7 @@ def test_a_held_marker_blocks_a_second_claim_whatever_the_key_until_released(roo
 
 def test_a_marker_with_a_dead_pid_is_replaced(root):
     assert jlv.claim_inflight(root, IDS, "k")
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     jlv._inflight_path(root, IDS).write_text(str(proc.pid), encoding="ascii")
     assert jlv.claim_inflight(root, IDS, "k") is True
@@ -172,5 +172,5 @@ def test_help_exits_zero_through_the_module_form_and_the_file_path_form():
     env = {**os.environ, "PYTHONPATH": str(Path(jlv.__file__).resolve().parents[3])}
     for argv in ([sys.executable, "-m", "coordinator_core.ops.dispatch_emit.joint_leg_verdict", "--help"],
                  [sys.executable, str(Path(jlv.__file__).resolve()), "--help"]):
-        done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
+        done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert done.returncode == 0, done.stderr

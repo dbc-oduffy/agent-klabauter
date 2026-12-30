@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _git_tree_facts as facts
 from coordinator_core.git import repo_root
 
@@ -21,8 +22,9 @@ _ENV = {
 
 
 def _git(cwd: Path, *args: str) -> str:
-    out = subprocess.run(
-        ["git", *args], cwd=str(cwd), env=_ENV, capture_output=True, text=True, check=True
+    out = git_setup.run(
+        ["git", *args], cwd=str(cwd), env=_ENV, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return out.stdout.strip()
 
@@ -230,6 +232,7 @@ def test_staged_symlink_type_change_is_none(tmp_path):
     blob = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"], cwd=str(root), env=_ENV,
         input="a.txt", capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
     _git(root, "update-index", "--cacheinfo", f"120000,{blob},a.txt")
     assert facts.staged_name_status(str(root)) is None
@@ -259,7 +262,7 @@ def test_staged_unmerged_index_is_none(tmp_path):
     _git(root, "checkout", "-q", "main")
     (root / "a.txt").write_text("main")
     _git(root, "commit", "-q", "-am", "m")
-    subprocess.run(["git", "merge", "other"], cwd=str(root), env=_ENV, capture_output=True)
+    subprocess.run(["git", "merge", "other"], cwd=str(root), env=_ENV, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert facts.staged_name_status(str(root)) is None
 
 
@@ -278,9 +281,10 @@ def test_staged_missing_head_tree_object_is_none(tmp_path):
 def test_staged_sha256_repo_is_none(tmp_path):
     root = tmp_path / "s256"
     root.mkdir()
-    probe = subprocess.run(
+    probe = git_setup.run(
         ["git", "init", "-q", "--object-format=sha256", "-b", "main"],
         cwd=str(root), env=_ENV, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if probe.returncode != 0:
         pytest.skip("git lacks sha256 support")

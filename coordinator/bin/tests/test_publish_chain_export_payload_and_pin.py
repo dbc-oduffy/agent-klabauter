@@ -53,10 +53,11 @@ publish = _load_publish_module()
 publish._bootstrap_engine()
 
 from coordinator_core.git.git_state import format_publish_trailers, format_source_sha_suffix  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,

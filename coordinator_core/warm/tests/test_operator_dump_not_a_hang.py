@@ -172,6 +172,7 @@ def test_eight_real_stall_records_still_reach_the_restart_decision(tmp_path, mon
     assert exits == [server.os.getpid()]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the thread waits on a long timeout; the stop must end it at once")
 def test_stop_event_ends_the_poll_thread_without_waiting_out_the_timeout(tmp_path, monkeypatch):
     import threading
 

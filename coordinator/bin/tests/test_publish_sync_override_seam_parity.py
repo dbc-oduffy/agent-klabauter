@@ -16,6 +16,7 @@ from percolate.publish_sync_contract import (  # noqa: E402
     accepted_keywords as _accepted_keywords,
     would_refuse as _would_refuse,
 )
+from coordinator_core.testing import git_setup
 
 
 def _load_publish_module():
@@ -120,7 +121,7 @@ def _repo_with_committed_override(tmp_path, monkeypatch):
     setup.mkdir(parents=True)
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+        git_setup.run(["git", "-C", str(root), *args], capture_output=True, check=True)
 
     git("init", "-q", "-b", "main")
     git("config", "user.email", "t@example.com")
@@ -150,7 +151,7 @@ def test_an_override_the_commit_lacks_falls_back_to_the_engine_module(tmp_path, 
     import subprocess
 
     subprocess.run(["git", "-C", str(setup.parent), "rm", "-q", "--cached", "setup/publish_sync.py"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(setup.parent), "commit", "-q", "-m", "drop"], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(setup.parent), "commit", "-q", "-m", "drop"], check=True, capture_output=True)
     (setup / "publish_sync.py").write_text("UNTRACKED = True\n", encoding="utf-8")
     monkeypatch.setattr(publish, "_SETUP_REF_SHAS", {})
     monkeypatch.setattr(publish, "_SETUP_FILE_STATES", {})

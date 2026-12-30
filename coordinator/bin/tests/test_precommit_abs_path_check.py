@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 SCRIPT = Path(__file__).resolve().parents[1] / "coordinator-precommit-abs-path-check"
@@ -16,7 +17,7 @@ PLAN = "docs/plans/x.md"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo,
         check=True,

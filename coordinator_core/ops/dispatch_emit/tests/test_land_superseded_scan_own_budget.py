@@ -79,9 +79,11 @@ def test_a_halt_after_the_scan_does_not_name_the_scan_as_its_spender(halted, mon
     spent: list = []
 
     def slow_landable(*args, **kwargs):
-        if not spent:
-            clock["offset"] += land_deadline.LAND_BUDGET_SECS + 1.0
-            spent.append(True)
+        # Every attempt: a gate-stall retry would otherwise absorb one overrun. The legs after this one are
+        # reserved (charged CPU, not wall), so the halt is raised here.
+        clock["offset"] += land_deadline.LAND_BUDGET_SECS + 1.0
+        spent.append(True)
+        land_deadline.check("land_run.landable")
         return real(*args, **kwargs)
 
     monkeypatch.setattr(run_artifacts, "landable", slow_landable)
@@ -106,6 +108,10 @@ RUN_ID = "run-20261120T000000-bbbbbb"
 class _NoHeld:
     @staticmethod
     def held_records(root):
+        return []
+
+    @staticmethod
+    def held_records_for(root, *, run_ids=None):
         return []
 
 

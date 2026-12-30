@@ -200,17 +200,24 @@ def test_malformed_receipt_ungranted_never_raises(env) -> None:
     assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 20)[0] is False
 
 
-@pytest.mark.skipif(os.name == "nt", reason="chmod 0o500 does not block writes on Windows")
-def test_receipt_write_failure_falls_back_to_nominal(env) -> None:
+def test_receipt_write_failure_falls_back_to_nominal(env, monkeypatch) -> None:
     _issue(env, ttl_minutes=1)
     _as_grantee(env)
     slot_id = json.loads(_files(env)[0].read_text())["slot_id"]
     folder = slot_grant._receipt_path(PEER, slot_id, env["dir"]).parent
     folder.mkdir(parents=True)
-    folder.chmod(0o500)
+    real_open, refused = os.open, []
+
+    def denied(path, *a, **k):  # a mode bit stops neither root nor Windows
+        if os.path.dirname(os.fspath(path)) == os.fspath(folder):
+            refused.append(path)
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(slot_grant.os, "open", denied)
     assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 30)[0] is True
     assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is False
-    folder.chmod(0o700)
+    assert refused and not list(folder.iterdir())
 
 
 def test_pre_change_record_without_slot_id_keeps_nominal_rule(env) -> None:

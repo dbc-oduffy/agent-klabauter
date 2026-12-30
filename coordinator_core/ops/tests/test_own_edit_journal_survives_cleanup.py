@@ -18,12 +18,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.install.runtime_ignore_apply import apply_runtime_ignore
 from coordinator_core.ipc import dispatch_message, get_op_handler
 from coordinator_core.ops import cache_caps, cruft_sweep, prune_claude_temp
 from coordinator_core.ops import repo_byproduct_prune, retention_run, state_run_prune
 from coordinator_core.ops.dispatch_emit import run_clearable
-from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -37,7 +38,7 @@ AGE_SECONDS = 90 * 86400
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -97,7 +98,7 @@ def _repo(tmp_path: Path, *, bad_line: bool = False, blobs: bool = False) -> "tu
         _write(run / "halted.json", marker)
         _write(run / "run-outcome.json", {})
         # warp.consumed_cleanup ends a halted-marker run only on its tracked outcome.
-        _write(root / outcome_rel(run_id), {"state": "landed"})
+        _write(root / outcome_locate(root, run_id), {"state": "landed"})
         if blobs:
             evicted, data = f"src/{run_id}-evicted.py", f"{run_id} evicted\n"
             sha = hashlib.sha1(b"blob %d\0" % len(data) + data.encode()).hexdigest()

@@ -162,20 +162,20 @@ def test_both_routes_compose_the_typed_halt_and_the_head_grading(monkeypatch: py
 
 def test_the_ask_route_keeps_inband_replies_and_passes_them_on_the_success_land(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _ask_script(monkeypatch)
-    assert "_BG_REFUSAL_RE.test(jf)" in script
+    assert "const _ib = j !== jf;" in script
     assert script.count("_consumedReturns[") == 1
     assert "_consumedReturns = Object.assign({}, _stopRet, _consumedReturns);" in script
     assert script.count("consumed_returns: _consumedReturns") >= 2
 
 
 _OPEN = "  let _stoppedRows = [];\n"
-_CLOSE = "stopped_rows: _stoppedRows }; }\n"
+_CLOSE = "stopped_rows: _stoppedRows, "
 
 
 def test_the_typed_halt_joins_the_stopped_rows_replies_to_the_consumed_returns(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _ask_script(monkeypatch)
     start = script.rindex("\n  if (_halted && typeof _halted === 'object'", 0, script.index("const _bgRet = {};")) + 1
-    wrap = script[start : script.index(_CLOSE, start) + len(_CLOSE)]
+    wrap = script[start : script.index("\n", script.index(_CLOSE, start)) + 1]
     typed = {"halted": "bg_isolation_refused", "reason": "r", "stopped_rows": ["C1"]}
     prog = (
         "(async () => {\n"

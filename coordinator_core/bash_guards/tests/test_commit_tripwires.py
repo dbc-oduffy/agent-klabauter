@@ -19,6 +19,7 @@ import importlib
 import importlib.util
 import subprocess
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -43,7 +44,7 @@ pytestmark = [
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=root,
         check=True,
@@ -467,6 +468,23 @@ class TestCheckRegistrationQuadCompleteness:
         root = _init_repo(tmp_path)
         _seed_quad_tree(root, ("fake.complete_op",))
         _stage_op_file(root, "coordinator_core/ops/fake_complete_op.py", "fake.complete_op")
+
+        assert commit_tripwires.check_registration_quad_completeness(root) is None
+
+    def test_a_hook_module_listed_by_the_hooks_package_needs_no_staged_hooks_init(self, tmp_path: Path) -> None:
+        root = _init_repo(tmp_path)
+        _seed_quad_tree(root, ("hooks.fake_hook",))
+        module = "coordinator_core.hooks.fake_hook"
+        for rel, body in (
+            ("coordinator_core/ops/_registry_map.py", 'OP_MODULE_MAP = {"hooks.fake_hook": "%s"}\n' % module),
+            ("coordinator_core/ops/__init__.py", '_EAGER_OP_MODULES = [("coordinator_core.hooks", "hooks")]\n'),
+            ("coordinator_core/hooks/__init__.py", '_EAGER_HOOK_MODULES = ("%s",)\n' % module),
+        ):
+            (Path(root) / rel).parent.mkdir(parents=True, exist_ok=True)
+            (Path(root) / rel).write_text(body, encoding="utf-8")
+            _git(root, "add", rel)
+        _git(root, "commit", "-q", "-m", "a hook")
+        _stage_op_file(root, "coordinator_core/hooks/fake_hook.py", "hooks.fake_hook")
 
         assert commit_tripwires.check_registration_quad_completeness(root) is None
 

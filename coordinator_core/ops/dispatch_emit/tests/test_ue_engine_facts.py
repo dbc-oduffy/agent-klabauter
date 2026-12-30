@@ -22,10 +22,10 @@ def _fake_enabled(root: Path) -> bool:
 def addon(monkeypatch):
     """Install a fake addon: find_spec sees it, detector is root-only *.uproject."""
     pkg = types.ModuleType("project_rag_ue_addon")
-    mod = types.ModuleType("example_retrieval_repo_ue_addon.tooling_opt_in")
+    mod = types.ModuleType("project_rag_ue_addon.tooling_opt_in")
     mod.ue_tooling_enabled = _fake_enabled
     monkeypatch.setitem(sys.modules, "project_rag_ue_addon", pkg)
-    monkeypatch.setitem(sys.modules, "example_retrieval_repo_ue_addon.tooling_opt_in", mod)
+    monkeypatch.setitem(sys.modules, "project_rag_ue_addon.tooling_opt_in", mod)
     monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
     return mod
@@ -49,7 +49,7 @@ def test_clause_text_pins_owner_line_and_enumeration_routing():
     assert "project_engine_list_modules" in enum
     assert "not semantic search" in enum
     assert "project_semantic_search" not in enum
-    assert "project_rag_instructions" in enum
+    assert "code-index server instructions" in enum
     assert uef.CLAUSE == uef.CLAUSE_STALE_LINE + "\n" + enum + "\n" + uef.CLAUSE_DEGRADE_LINE
 
 

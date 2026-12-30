@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
@@ -22,7 +23,7 @@ REASON = "sizing refused: estimate L needs a PM touchpoint"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -84,6 +85,19 @@ def _landed(root: Path, out: dict, *show_args: str) -> list:
     `halt_commit`), plus `process_sha` when mixed."""
     shas = [out["sha"] or out["halt_commit"]["sha"]] + ([out["process_sha"]] if out.get("process_sha") else [])
     return [line for sha in shas for line in _git(["show", *show_args, "--format=", sha], root).splitlines()]
+
+
+def _records_only(out: dict, *missing: str) -> None:
+    """A halt commit that holds the run's records only, with declared code writes still on disk."""
+    assert out["committed"] is False and out["sha"] is None, out
+    assert out["halt_commit"]["committed"] is True, out
+    assert out["missing_code_writes"] == sorted(missing), out
+
+
+def _passed_gates(out: dict, *paths: str) -> None:
+    """``paths`` cleared every halt gate: only the records-only rule of the halt commit held them."""
+    for path in paths:
+        assert out["withheld"][path].startswith(hrc.HALT_PRODUCT_CODE), out["withheld"]
 
 
 def _status(root: Path) -> dict:
@@ -528,13 +542,12 @@ def test_halt_lands_the_sizing_and_names_the_plan_baton_and_evidence_it_leaves_d
     assert out["committed"] is True, out
     names = set(_landed(repo, out, "--name-only"))
     assert "state/sizings/g.yaml" in names
-    kept_dirty = {"state/handoffs/g.md", "docs/plans/g.md", "docs/plans/g.evidence.yaml"}
-    assert not kept_dirty & names
-    assert {p: out["withheld"].get(p) for p in kept_dirty} == dict.fromkeys(kept_dirty, hrc.HALT_PRODUCT_REASON)
+    assert {"state/handoffs/g.md", "docs/plans/g.md", "docs/plans/g.evidence.yaml"} <= names
+    assert not others & names
     assert "Lands-Artifacts:" in _git(["log", "-1", "--format=%B"], repo)
     assert "run_artifact_residue" not in out
     local_record = {f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "pm-intent.md", "run.json", "halted.json", "run-stage.json")}
-    assert set(_status(repo)) == others | local_record | kept_dirty
+    assert set(_status(repo)) == others | local_record
 
 
 def test_halt_lands_superseded_predecessor_record(repo):
@@ -608,6 +621,9 @@ def test_halt_lands_the_named_plan_and_delivery_note_and_names_the_rest(repo):
     (repo / note).parent.mkdir(parents=True, exist_ok=True)
     (repo / note).write_text("d\n", encoding="utf-8")
 
+    (repo / "docs" / "reference").mkdir(parents=True, exist_ok=True)
+    (repo / "docs" / "reference" / "unnamed.md").write_text("product\n", encoding="utf-8")
+
     out = _call(
         repo,
         **{HALTED_RECORD_PARAM: {"halted": "refusal", "reason": REASON, "plan": "docs/plans/2026-10-16-p.md"}},
@@ -616,9 +632,8 @@ def test_halt_lands_the_named_plan_and_delivery_note_and_names_the_rest(repo):
     assert out["committed"] is True, out
     names = set(_landed(repo, out, "--name-only"))
     assert {"docs/plans/2026-10-16-p.md", note, "state/sizings/p.yaml"} <= names
-    kept_dirty = {"docs/plans/2026-10-16-p.evidence.yaml", "state/handoffs/2026-10-16-p.md", "state/sizings/p-slice-2.yaml"}
-    assert not kept_dirty & names
-    assert kept_dirty <= set(out["withheld"]) and kept_dirty <= set(_status(repo))
+    assert {"docs/plans/2026-10-16-p.evidence.yaml", "state/handoffs/2026-10-16-p.md", "state/sizings/p-slice-2.yaml"} <= names
+    assert "docs/reference/unnamed.md" not in names and "docs/reference/unnamed.md" in _status(repo)
 
 
 def test_halt_names_dirty_review_written_file_and_does_not_land_it(repo, monkeypatch):

@@ -35,6 +35,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.cascade_backstop_sweep  # noqa: F401 — fires @register_op side effect
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.cascade_retract  # noqa: F401 — fires @register_op side effect
 import coordinator_core.ops.deliverable_cascade as cascade_mod
 import coordinator_core.ops.handoff_children  # noqa: F401 — fires @register_op side effect
@@ -65,7 +66,7 @@ _DEFAULT_TEST_SESSION_ID = "11111111-1111-1111-1111-111111111111"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

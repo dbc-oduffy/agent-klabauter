@@ -374,7 +374,24 @@ _HOIST_MEMO: dict[tuple, str] = {}
 _HOIST_MEMO_MAX = 4
 
 
-def hoist_repeated_fragments(script: str, *, anchor: str) -> str:
+def _is_object_key(script: str, s: int, e: int) -> bool:
+    """True when the literal ``script[s:e]`` is an object key.
+
+    Trap: a reference in key position is a different key (`{_PF0: 1}` is keyed "_PF0"), and it parses."""
+    return script[e : e + 4].lstrip()[:1] == ":" and _before(script, s)[-1:] in ("{", ",")
+
+
+_AGENT_TYPE_BEFORE = re.compile(r"\bagentType:\s*$")
+
+
+def _stays_whole(script: str, s: int, e: int, keep_agent_types: bool) -> bool:
+    """True when the literal ``script[s:e]`` is an object key, or an ``agentType:`` value under ``keep_agent_types``."""
+    if _is_object_key(script, s, e):
+        return True
+    return keep_agent_types and _AGENT_TYPE_BEFORE.search(script, max(0, s - 16), s) is not None
+
+
+def hoist_repeated_fragments(script: str, *, anchor: str, keep_agent_types: bool = False) -> str:
     """Return ``script`` with repeated chunks hoisted into `const _PFn` lines.
 
     Recurring runs of three or more adjacent constant operands are then hoisted into `const _PFCn` lines.
@@ -382,27 +399,29 @@ def hoist_repeated_fragments(script: str, *, anchor: str) -> str:
 
     The rewrite is a pure function of ``script``, ``anchor`` and the module knobs, so a refire that
     composes the same script again reads the result from a small per-process memo (oldest out).
+    ``keep_agent_types`` leaves each ``agentType: '...'`` literal in place for a caller whose checks read it from the text.
     """
     if not HOIST_ENABLED:
         return script
-    key = (hashlib.sha256(script.encode("utf-8", "surrogatepass")).digest(), anchor, MIN_CHUNK, MIN_JSON)
+    key = (hashlib.sha256(script.encode("utf-8", "surrogatepass")).digest(), anchor, MIN_CHUNK, MIN_JSON, keep_agent_types)
     hit = _HOIST_MEMO.get(key)
     if hit is None:
-        hit = _hoist_repeated_fragments(script, anchor=anchor)
+        hit = _hoist_repeated_fragments(script, anchor=anchor, keep_agent_types=keep_agent_types)
         while len(_HOIST_MEMO) >= _HOIST_MEMO_MAX:
             _HOIST_MEMO.pop(next(iter(_HOIST_MEMO)))
         _HOIST_MEMO[key] = hit
     return hit
 
 
-def _hoist_repeated_fragments(script: str, *, anchor: str) -> str:
+def _hoist_repeated_fragments(script: str, *, anchor: str, keep_agent_types: bool = False) -> str:
     scan = _scan(script)
     script, scan = _escape_with_scan(script, scan)
     spans = scan[0]
     per_literal = []
     for s, e in spans:
         maybe_yield()
-        per_literal.append(_chunks(_single_quoted_content(script, s, e)))
+        whole = _stays_whole(script, s, e, keep_agent_types)
+        per_literal.append(() if whole else _chunks(_single_quoted_content(script, s, e)))
     counts = Counter(c for chunks in per_literal for c in chunks if len(c) >= MIN_CHUNK)
     names: dict[str, str] = {}
     for chunk, cnt in sorted(((c, n) for c, n in counts.items() if n >= 2), key=_COUNT, reverse=True):
@@ -465,7 +484,7 @@ def _hoist_repeated_fragments(script: str, *, anchor: str) -> str:
     script, scan = _hoist_json_values(script, anchor=anchor, first=count, scan=scan)
     if scan is not None:
         _carried(script, scan)
-    return _renumber_high_refs(_hoist_substrings(script, anchor=anchor, scan=scan))
+    return _renumber_high_refs(_hoist_substrings(script, anchor=anchor, scan=scan, keep_agent_types=keep_agent_types))
 
 
 #: A double-quoted string, a lone `"` (unterminated), a char that ends a JSON literal, or a bracket.
@@ -797,7 +816,7 @@ def fold_literals(script: str) -> str:
     while k < len(spans):
         s, e = spans[k]
         j = k
-        while j + 1 < len(spans) and script[spans[j][1] : spans[j + 1][0]] == " + ":
+        while j + 1 < len(spans) and script[spans[j][1] : spans[j + 1][0]] in (" + ", "+"):
             j += 1
         if j > k or script[s] == '"':
             out.append(script[last:s])
@@ -825,7 +844,9 @@ _WORD_START = re.compile(r"(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]|\$\{COORDINATOR_SETT
 _MARKED = re.compile("\x01(\\d+)\x02")
 
 
-def _hoist_substrings(script: str, *, anchor: str, scan: tuple[list, list] | None = None) -> str:
+def _hoist_substrings(
+    script: str, *, anchor: str, scan: tuple[list, list] | None = None, keep_agent_types: bool = False
+) -> str:
     """Hoist stretches of single-quoted literal text that two or more literals share, whatever the sentence boundaries.
 
     The sentence-chunk hoist misses a repeat whose neighbours differ (a shell command embedded in prose, a
@@ -841,6 +862,7 @@ def _hoist_substrings(script: str, *, anchor: str, scan: tuple[list, list] | Non
         (a, b)
         for a, b in (_scan_literals(script) if scan is None else scan[0])
         if a >= first and script[a] == "'" and script[b : b + 4].lstrip()[:1] != ":"
+        and not _stays_whole(script, a, b, keep_agent_types)
     ]
     text = _LIT_SEP.join(_single_quoted_content(script, a, b) for a, b in spans)
     used = {int(n) for n in re.findall(r"\b_PF(\d+)\b", script)}
@@ -854,7 +876,7 @@ def _hoist_substrings(script: str, *, anchor: str, scan: tuple[list, list] | Non
                 banned[k] = 1
         # A window is usable when it starts on an escape boundary and holds no marker or literal separator.
         usable = bytearray(len(text) + 1)
-        usable[: len(text)] = b"" * len(text)
+        usable[: len(text)] = b"\x01" * len(text)
         for m in _MARKERS.finditer(text):
             lo = max(0, m.start() - MIN_SUBSTRING + 1)
             usable[lo : m.start() + 1] = bytes(m.start() + 1 - lo)

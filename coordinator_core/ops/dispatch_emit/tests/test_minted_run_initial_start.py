@@ -60,9 +60,27 @@ def _start(root, *, caller=OWNER, initial_only=True, **params):
 
 
 def _snapshot(root):
-    paths = [root / "state" / "warp" / RUN, root / "scratch" / "warp",
+    rd = root / "state" / "warp" / RUN
+    # A competing reservation can still be publishing its activity stamp.
+    with ask_contract._DEFERRED_GUARD:
+        beat = ask_contract._DEFERRED_HEARTBEATS.get(str(rd))
+    if beat is not None:
+        beat.join(timeout=2)
+        assert not beat.is_alive()
+    paths = [rd, root / "scratch" / "warp",
              run_token._record_path(root, RUN).parent]
     return {str(p): p.read_bytes() for directory in paths for p in directory.rglob("*") if p.is_file()}
+
+
+def _without_activity(snapshot):
+    """`snapshot` less `last_activity_at`, which a reserved fire's heartbeat thread writes at any moment."""
+    kept = dict(snapshot)
+    for path, data in snapshot.items():
+        if Path(path).name == "run-stage.json":
+            stage = json.loads(data)
+            stage.pop("last_activity_at", None)
+            kept[path] = stage
+    return kept
 
 
 def _assert_refusal_preserves_records(root, **params):
@@ -269,7 +287,7 @@ def test_a_failed_mint_keeps_a_competing_change(repo, monkeypatch, stage, change
     monkeypatch.setattr(run_token, "bind_resume_token", change_then_fail)
     out = _start(repo)
     assert not out["ok"] and out["refusal"].startswith(minted_run.REFUSAL_INITIAL_ONLY), out
-    assert published and _snapshot(repo) == published
+    assert published and _without_activity(_snapshot(repo)) == _without_activity(published)
 
 
 def test_a_halt_published_during_the_mint_hands_out_no_token(repo, monkeypatch):
@@ -437,6 +455,7 @@ def test_mandatory_timeout_reports_at_source_and_preserves_stage(repo, caplog, c
             process.join(5)
 
 
+@pytest.mark.deliberate_wall_clock(reason="another process holds the lock; the timeout must end the wait")
 def test_cross_process_lock_timeout_and_dead_holder_release(repo):
     rd, _ = _owned_initial(repo)
     context = multiprocessing.get_context("spawn")

@@ -289,9 +289,9 @@ def test_a_sized_single_segment_replays_as_the_research_route_with_unprefixed_la
     assert next_action["op"] == "dispatch.emit"
     assert next_action["params"]["labels"] == ["readers:2", "readers:4"]
     assert next_action["params"]["from_sizing"] == "state/sizings/s.yaml"
-    # Other side of each decision: unknown or nested segment_dirs keep the prose; unsized and local-only keep the pipeline shape.
+    # Unknown or nested segment_dirs keep the prose. Only an ordinary unsized single uses the pipeline route.
     assert isinstance(_halt_next_action("run-1", halted_by, rerun_emit), str)
     assert isinstance(_halt_next_action("run-1", halted_by, rerun_emit, ["second"]), str)
     assert op_module._cadence_rerun_emit(repo, one, {})["pipeline"] == "batch-read"
-    assert op_module._cadence_rerun_emit(repo, one, {**params, "local_only": True})["pipeline"] == "batch-read"
+    assert op_module._cadence_rerun_emit(repo, one, {**params, "local_only": True}) == {**rerun_emit, "local_only": True}
     assert op_module._cadence_rerun_emit(repo, [(manifest, replace(inputs, subjects=("x",)), None)], params) is None

@@ -1,4 +1,4 @@
-"""test_leg_run at default flags overlays the untracked module a tracked target reaches through a tracked importer, and names a carried half of a cross-file pair as a snapshot gap instead of a failing test."""
+"""A leg green only through an uncommitted file no run recorded is red and names that file: such a file cannot land, so the committed tree would not hold what the test read."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -21,7 +22,7 @@ OTHER = "pkg/other.py"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -60,7 +61,16 @@ def _leg(root, base, out, target):
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_a_tracked_test_reaching_the_runs_untracked_module_through_a_tracked_importer_runs(tmp_path, monkeypatch):
+def _names_the_unrecorded(receipt, rel):
+    """The red receipt names `rel` as held by no recorded run, in the verdict and in the failing test's message."""
+    assert receipt["status_after"] == "fail" and receipt["own_tree"]["overlaid"] == [], receipt
+    assert receipt["peer_edits_verdict"] == "needs-peer-edit", receipt
+    assert [(e["path"], e["holder"]) for e in receipt["peer_edits"]] == [(rel, None)], receipt
+    (detail,) = receipt["failing_detail"]
+    assert f"passes only with uncommitted edits of others: {rel} (held by no recorded run)" in detail["message"], receipt
+
+
+def test_an_unrecorded_untracked_module_behind_a_tracked_importer_is_named_not_credited(tmp_path, monkeypatch):
     root, base = _repo(tmp_path, monkeypatch, {
         MOD: "from pkg.newmod import VALUE\n",
         TEST: "from pkg.mod import VALUE\n\n\ndef test_tracked():\n    assert VALUE == 3\n",
@@ -69,12 +79,11 @@ def test_a_tracked_test_reaching_the_runs_untracked_module_through_a_tracked_imp
 
     receipt = _leg(root, base, tmp_path / "o.json", TEST)
 
-    assert receipt["tests_run"] > 0, receipt
-    assert "zero_run_cause" not in receipt, receipt
-    assert NEWMOD in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["failing"] == [TEST], receipt
+    _names_the_unrecorded(receipt, NEWMOD)
 
 
-def test_a_carried_half_of_a_cross_file_pair_is_named_as_a_snapshot_gap_not_a_failing_test(tmp_path, monkeypatch):
+def test_the_unrecorded_half_of_a_cross_file_pair_is_named(tmp_path, monkeypatch):
     root, base = _repo(tmp_path, monkeypatch, {
         MOD: "VALUE = 1\n",
         OTHER: "OLD = 1\n",
@@ -86,6 +95,5 @@ def test_a_carried_half_of_a_cross_file_pair_is_named_as_a_snapshot_gap_not_a_fa
 
     receipt = _leg(root, base, tmp_path / "o.json", TEST)
 
-    gap = receipt.get("snapshot_gap") or {}
-    assert gap.get("symbol") == "NEW_HELPER" and gap.get("defining_path") == OTHER, receipt
-    assert receipt["failing"] == [], receipt
+    assert receipt["failing"] == [f"{TEST}::test_tracked"], receipt
+    _names_the_unrecorded(receipt, OTHER)

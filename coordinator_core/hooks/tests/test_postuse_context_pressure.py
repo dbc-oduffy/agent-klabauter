@@ -743,8 +743,8 @@ def _subagent_threshold(tmp_path: Path, settings: dict, model: str) -> float:
 
 def test_subagent_threshold_reads_model_settings_auto_and_numeric_windows(tmp_path: Path) -> None:
     auto = {"modelSettings": {"claude-opus-5": {"autoCompactWindow": "auto"}}, "autoCompactWindow": 400_000}
-    assert _subagent_threshold(tmp_path, auto, "claude-opus-5-20261101[1m]") == 987_000
-    assert _subagent_threshold(tmp_path, auto, "claude-sonnet-5") == 387_000
+    assert _subagent_threshold(tmp_path, auto, "claude-opus-5-20261101[1m]") == 967_000
+    assert _subagent_threshold(tmp_path, auto, "claude-sonnet-5") == 367_000
 
 
 def test_subagent_zero_model_window_agrees_with_the_advisory_path(tmp_path: Path) -> None:
@@ -753,10 +753,10 @@ def test_subagent_zero_model_window_agrees_with_the_advisory_path(tmp_path: Path
     env = _settings_env(tmp_path / "adv", settings)
     advisory = pad._effective_auto_compact_window(1_000_000, env, "claude-opus-5")
     assert advisory == 1_000_000
-    assert _subagent_threshold(tmp_path, settings, "claude-opus-5") == advisory - 13_000
+    assert _subagent_threshold(tmp_path, settings, "claude-opus-5") == advisory - 33_000
 
 
-def test_subagent_warning_message_shows_overshoot_above_100(sh_home: Path) -> None:
+def test_subagent_warning_message_says_100_percent_past_the_threshold(sh_home: Path) -> None:
     import json
 
     from coordinator_core.hooks import postuse_subagent_compaction_warning as sub
@@ -767,7 +767,7 @@ def test_subagent_warning_message_shows_overshoot_above_100(sh_home: Path) -> No
     payload = {"agent_id": "agent-overshoot", "agent_transcript_path": str(transcript),
                "env": {"CLAUDE_HOME": str(sh_home / "nohome"), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"}}
     text = sub._evaluate(payload)
-    assert text is not None and "~200%" in text
+    assert text is not None and "~100%, ~174k tokens" in text
 
 
 @pytest.fixture

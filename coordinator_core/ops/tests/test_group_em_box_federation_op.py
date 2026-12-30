@@ -17,7 +17,7 @@ from coordinator_core.ops import _registry_map
 from coordinator_core.ops import group_em_box_federation as op
 from pathlib import Path
 
-_OPS = ("box_register", "box_place", "box_send", "box_roster", "suite_grant_receive", "box_key_pin")
+_OPS = ("box_register", "box_place", "box_send", "box_roster", "suite_grant_receive", "box_key_pin", "box_retire")
 
 
 @pytest.mark.parametrize("name", _OPS)
@@ -167,3 +167,27 @@ def test_suite_grant_receive_refuses_a_non_object_and_an_unpinned_issuer_and_pas
     monkeypatch.setattr(relayed_grant_peer, "receive_relayed_revoke", lambda e, *, peer: {"ok": True, "reason": peer})
     for handler in (op._groupem_suite_grant_receive, op._groupem_suite_grant_revoke_receive):
         assert handler({"envelope": env, "peer": "machine-a"})["reason"] == "machine-a"
+
+
+def test_retire_moves_the_row_and_leaves_the_keys(homes) -> None:
+    a, b = homes
+    box = op._groupem_box_register({"root": str(b), "capability": {"gpu": "x"}})["box"]
+    row = a / "state" / "group-em" / "boxes" / f"{box['box_id']}.json"
+    before = row.read_bytes()
+    key = a / "state" / "group-em" / "peer-keys" / f"{box['box_id']}.json"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("{}", encoding="utf-8")
+    out = op._groupem_box_retire({"box_id": box["box_id"], "reason": "old settings folder"})
+    assert out["retired"] is True and box_registry.read_boxes() == [] and not row.exists()
+    assert Path(out["row"]).read_bytes() == before and key.read_text(encoding="utf-8") == "{}"
+    assert json.loads(Path(out["note"]).read_text(encoding="utf-8"))["reason"] == "old settings folder"
+    Path(out["row"]).rename(row)
+    assert [x["box_id"] for x in box_registry.read_boxes()] == [box["box_id"]]
+
+
+def test_retire_refuses_this_box_an_unknown_row_and_missing_params(homes) -> None:
+    own = box_registry.ensure_identity(homes[0])
+    for params in ({"box_id": own, "reason": "r"}, {"box_id": "nope", "reason": "r"}, {"box_id": "../x", "reason": "r"},
+                   {"box_id": "nope"}, None):
+        assert "error" in op._groupem_box_retire(params)
+    assert not (homes[0] / "state" / "group-em" / "retired-boxes").exists()

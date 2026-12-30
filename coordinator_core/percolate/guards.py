@@ -13,7 +13,8 @@ every check spec's `params` and `override_env` are supplied entirely by the call
 (ultimately store data, a `guardEntry` per § Store schema).
 
 Scope: `run_guards(scope='staged')` runs only `PER_PATH_GUARD_KINDS` and reports every
-`STRUCTURAL_GUARD_KINDS` entry as skipped (`GuardResult.skipped`), never as passed.
+`STRUCTURAL_GUARD_KINDS` entry as skipped (`GuardResult.skipped`), never as passed --
+except `registration-liveness` when the caller supplies the real destination.
 
 Check-spec kinds implemented (one dispatch function per kind, one shared runner):
   - `source-dir-absent`: assert a source-tree directory does NOT exist in the target
@@ -144,14 +145,22 @@ effective-count note; v3-amend ca592759: leak-check per-target hook-set member).
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Collection, Iterator
 
+from coordinator_core.authz.registration_quad_static import (
+    _bound_expr,
+    _ExtractError,
+    _is_register_op,
+    _op_keys,
+    _register_op_name,
+)
 from coordinator_core.percolate.prune_dead_registrations import (
     _OPS_INIT_RELATIVE_PARTS,
     _REGISTRY_MAP_RELATIVE_PARTS,
@@ -165,7 +174,7 @@ from coordinator_core.percolate.prune_dead_registrations import (
 from coordinator_core.hooks import oss_operative_strings as _oss
 from coordinator_core.percolate import guard_cache
 from coordinator_core.percolate.protect import mask_protected_literals, mask_spans
-from coordinator_core.percolate.wire_literals import _server_needles, sites_for_path, spans_for
+from coordinator_core.percolate.wire_literals import _server_needles, kept_sibling_names, sites_for_path, spans_for
 from coordinator_core.percolate.rewrite_basename import RenameManifest
 from coordinator_core.percolate.surface import STRUCTURAL_NEVER_PUBLISHED_PREFIXES, iter_surface_files
 from coordinator_core.wire_paths import rel_id
@@ -461,7 +470,7 @@ def check_no_residual_pattern(
         if not path_scoped and clean_memo.known_clean(data):
             continue
         # Masked-clean verdict: spans_for depends on the path, the server needles, the sibling repo names and the wire sites.
-        wire_salt = repr((rel, _server_needles(), sites_for_path(rel), tuple(_oss.SIBLING_REPO_NAMES))) if rel.endswith('.py') and not path_scoped else ''
+        wire_salt = repr((rel, _server_needles(), sites_for_path(rel), kept_sibling_names())) if rel.endswith('.py') and not path_scoped else ''
         if wire_salt and not path_scoped and clean_memo.known_clean(data, wire_salt):
             continue
         content = guard_cache.read_text(path, data)
@@ -782,7 +791,9 @@ def check_python_syntax_valid(
     SAME resolver C1 uses (`resolve_module_file`, imported -- never reimplemented, per
     that module's own "shared seam" docstring, since a divergent second resolver is
     exactly how this defect class returns). Fails naming every unresolvable row. See
-    `check_registration_liveness` for the absent-`ops/__init__.py` semantics.
+    `_check_dead_registrations` for the absent-`ops/__init__.py` semantics. It also fails
+    naming every op a published module registers that `OP_MODULE_MAP` lacks
+    and every row there whose module is not published (`_unmapped_ops_result`).
 
     `params['include_extensions']` is REQUIRED (like every other `_walk_for_guard` caller)
     so a store entry that supplies neither `include_extensions` nor `shebang_prefixes`
@@ -872,7 +883,239 @@ def check_python_syntax_valid(
     return GuardResult(kind='python-syntax-valid', ok=True)
 
 
-def check_registration_liveness(target_root: str | Path, params: dict) -> GuardResult:
+_REGISTER_OP_SITE = re.compile(rb'^[ \t]*(?:@|\w+[ \t]*=[ \t]*)?(?:\w+\.)*register_op\s*\(', re.MULTILINE)
+_REGISTER_OP_CALL = re.compile(rb'^[ \t]*(?:\w+[ \t]*=[ \t]*)?(?:\w+\.)*register_op\s*\(', re.MULTILINE)
+#: A module-level constant holding a dotted name: a registrar elsewhere may register it as its op.
+_OP_NAME_CONSTANT = re.compile(
+    rb'^[A-Z][A-Z0-9_]*[ \t]*(?::[ \t]*str[ \t]*)?=[ \t]*["\'][a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+["\']', re.MULTILINE,
+)
+#: candidate path -> (digest of every source its keys were read from, keys). Lets the pre_ci run reuse post_rsync's parse.
+_OP_KEYS_MEMO: "dict[str, tuple[dict[str, bytes | None], frozenset[str]]]" = {}
+
+
+def _import_time_registrations(
+    body: "list[ast.stmt]", loops: "dict[str, ast.expr]",
+) -> "Iterator[tuple[ast.Call, dict[str, ast.expr]]]":
+    """`(register_op call, enclosing for-loop bindings)` for every non-decorator call run at import."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, (ast.Expr, ast.Assign)) and isinstance(node.value, ast.Call):
+            call = node.value.func if isinstance(node.value.func, ast.Call) else node.value
+            if _is_register_op(call):
+                yield call, loops
+        inner = loops
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            inner = {**loops, node.target.id: node.iter}
+        for field in ('body', 'orelse', 'finalbody'):
+            yield from _import_time_registrations(getattr(node, field, []), inner)
+        for handler in getattr(node, 'handlers', []):
+            yield from _import_time_registrations(handler.body, inner)
+
+
+def _call_form_names(
+    node: ast.expr,
+    tree: ast.Module,
+    loops: "dict[str, ast.expr]",
+    read_source: "Callable[[str], bytes | None]",
+    cache: "dict[str, ast.Module | None]",
+) -> "set[str] | None":
+    """The op names a call-form `register_op` name expression takes, or None when one does not resolve."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _call_form_names(node.left, tree, loops, read_source, cache)
+        right = _call_form_names(node.right, tree, loops, read_source, cache)
+        return None if left is None or right is None else {a + b for a in left for b in right}
+    if isinstance(node, ast.Name) and node.id in loops:
+        items = loops[node.id]
+        if isinstance(items, ast.Name):
+            items = _bound_expr(tree, items.id)
+        if isinstance(items, ast.Dict):
+            elements = items.keys
+        elif isinstance(items, (ast.Tuple, ast.List, ast.Set)):
+            elements = items.elts
+        else:
+            return None
+        names: set[str] = set()
+        for element in elements:
+            key = None if element is None else _register_op_name(element, tree, read_source, cache)
+            if key is None:
+                return None
+            names.add(key)
+        return names
+    key = _register_op_name(node, tree, read_source, cache)
+    return None if key is None else {key}
+
+
+def _call_form_op_keys(read_source: "Callable[[str], bytes | None]", path: str) -> "set[str]":
+    """Op keys bound by `register_op(name, handler)` and `register_op(name)(handler)` run at import."""
+    tree = ast.parse(read_source(path) or b'')
+    cache: "dict[str, ast.Module | None]" = {}
+    keys: set[str] = set()
+    for call, loops in _import_time_registrations(tree.body, {}):
+        names = _call_form_names(call.args[0], tree, loops, read_source, cache) if call.args else None
+        if names is None:
+            raise _ExtractError(f'register_op name in {path} line {call.lineno} does not resolve to a string constant')
+        keys |= names
+    return keys
+
+
+def _source_digest(data: "bytes | None") -> "bytes | None":
+    return None if data is None else hashlib.sha1(data).digest()
+
+
+def _registered_ops(read_source: "Callable[[str], bytes | None]", path: str) -> "frozenset[str]":
+    """Every op `path` registers; a result is reused only while each source it was read from is byte-identical."""
+    hit = _OP_KEYS_MEMO.get(path)
+    if hit is not None and all(_source_digest(read_source(dep)) == seen for dep, seen in hit[0].items()):
+        return hit[1]
+    reads: "dict[str, bytes | None]" = {}
+
+    def tracked(dep: str) -> "bytes | None":
+        data = read_source(dep)
+        reads[dep] = _source_digest(data)
+        return data
+
+    keys = frozenset(_op_keys(tracked, [path]))
+    if _REGISTER_OP_CALL.search(read_source(path) or b''):
+        keys |= _call_form_op_keys(tracked, path)
+    _OP_KEYS_MEMO[path] = (reads, keys)
+    return keys
+
+
+def _payload_package_dir(root: Path) -> "Path | None":
+    for resolve in (resolve_registry_map, resolve_ops_registry):
+        path, shape = resolve(root)
+        if path is not None:
+            return root if shape == 'is' else root / 'coordinator_core'
+    return None
+
+
+def _is_test_module(rel: str) -> bool:
+    *parents, name = rel.split('/')
+    return 'tests' in parents or name.startswith('test_') or name == 'conftest.py'
+
+
+def _published_op_map(source: bytes) -> "dict[str, str | None]":
+    """op -> the module its row names, None for a value that is not a string literal."""
+    node = find_op_module_map_assign(ast.parse(source))
+    if node is None or not isinstance(node.value, ast.Dict):
+        raise ValueError('OP_MODULE_MAP is not bound to a dict literal')
+    rows: "dict[str, str | None]" = {}
+    for key, value in zip(node.value.keys, node.value.values):
+        if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+            raise ValueError('OP_MODULE_MAP has a key that is not a string literal')
+        module = value.value if isinstance(value, ast.Constant) else None
+        rows[key.value] = module if isinstance(module, str) else None
+    return rows
+
+
+def _unmapped_ops_result(
+    target_root: str | Path, liveness_root: "str | Path | None", removed_rels: "Collection[str]", staged: bool,
+) -> GuardResult:
+    """Invariant: "published" is `target_root` over `liveness_root` (the row's real destination)
+    minus `removed_rels` (row-relative ids this round deletes)."""
+    kind = 'registration-liveness'
+    stage = Path(target_root)
+    dest = None if liveness_root is None else Path(liveness_root)
+    package = (None if dest is None else _payload_package_dir(dest)) or _payload_package_dir(stage)
+    if package is None:
+        return GuardResult(kind=kind, ok=True)
+    prefix = package.relative_to(dest if dest is not None and package.is_relative_to(dest) else stage).as_posix()
+    prefix = '' if prefix == '.' else prefix + '/'
+    stage_package = stage / prefix
+    dest_package = None if dest is None else dest / prefix
+    removed = {r[len(prefix):] for r in removed_rels if r.startswith(prefix)}
+    map_rel = 'ops/_registry_map.py'
+
+    def modules_under(root: Path) -> "Iterator[str]":
+        for path in root.rglob('*.py'):
+            rel = path.relative_to(root).as_posix()
+            if not _is_test_module(rel):
+                yield rel
+
+    def published(rel: str) -> "Path | None":
+        if (stage_package / rel).is_file():
+            return stage_package / rel
+        if dest_package is None or rel in removed or not (dest_package / rel).is_file():
+            return None
+        return dest_package / rel
+
+    contents: "dict[str, bytes | None]" = {}
+
+    def read_source(path: str) -> "bytes | None":
+        if path not in contents:
+            found = published(path.removeprefix('coordinator_core/'))
+            contents[path] = None if found is None else found.read_bytes()
+        return contents[path]
+
+    try:
+        staged_modules = set(modules_under(stage_package))
+        if staged and not (
+            any(rel.endswith('.py') and not _is_test_module(rel) for rel in removed)
+            or staged_modules & {map_rel, 'ops/__init__.py'}
+            or any(
+                b'register_op' in data or _OP_NAME_CONSTANT.search(data)
+                for data in ((stage_package / rel).read_bytes() for rel in staged_modules)
+            )
+        ):
+            return GuardResult(kind=kind, ok=True, message='skipped (staged scope)', skipped=True)
+        map_path = published(map_rel)
+        if map_path is None:
+            if map_rel in removed:
+                raise ValueError(f'{map_rel} is removed by this round')
+            return GuardResult(kind=kind, ok=True)
+        mapped = _published_op_map(map_path.read_bytes())
+        modules = staged_modules
+        if dest_package is not None:
+            modules = staged_modules | {r for r in modules_under(dest_package) if r not in removed}
+        owners: dict[str, str] = {}
+        for path in (f'coordinator_core/{rel}' for rel in sorted(modules)):
+            if _REGISTER_OP_SITE.search(read_source(path) or b''):
+                owners.update(dict.fromkeys(_registered_ops(read_source, path) - mapped.keys(), path))
+        dead: "dict[str, str]" = {}
+        for op, module in mapped.items():
+            if module is None or not module.startswith('coordinator_core.'):
+                continue
+            rel = module.removeprefix('coordinator_core.').replace('.', '/')
+            if published(f'{rel}.py') is None and published(f'{rel}/__init__.py') is None:
+                dead[op] = module
+    except (OSError, ValueError, SyntaxError, _ExtractError) as exc:
+        return GuardResult(
+            kind=kind, ok=False,
+            message=f'cannot check registered ops against OP_MODULE_MAP under {target_root}: {exc}',
+        )
+    if owners:
+        named = ', '.join(f'{op} ({owners[op]})' for op in sorted(owners))
+        return GuardResult(
+            kind=kind, ok=False,
+            message=f'{len(owners)} registered op(s) missing from the published OP_MODULE_MAP: {named}',
+        )
+    if dead:
+        named = ', '.join(f'{op} ({dead[op]})' for op in sorted(dead))
+        return GuardResult(
+            kind=kind, ok=False,
+            message=f'{len(dead)} published OP_MODULE_MAP row(s) name a module that is not published: {named}',
+        )
+    return GuardResult(kind=kind, ok=True)
+
+
+def check_registration_liveness(
+    target_root: str | Path,
+    params: dict,
+    *,
+    liveness_root: "str | Path | None" = None,
+    removed_rels: "Collection[str]" = (),
+    staged: bool = False,
+) -> GuardResult:
+    """Registry liveness. `staged` skips the `_EAGER_OP_MODULES` half, which needs a full tree."""
+    if not staged:
+        result = _check_dead_registrations(target_root, params)
+        if not result.ok:
+            return result
+    return _unmapped_ops_result(target_root, liveness_root, removed_rels, staged)
+
+
+def _check_dead_registrations(target_root: str | Path, params: dict) -> GuardResult:
     """Assert every `_EAGER_OP_MODULES` row in the payload resolves to a real file.
 
     Defence-in-depth over `prune_dead_registrations.prune_dead_registrations` (§ module
@@ -1510,6 +1753,9 @@ def run_guard(
     default_file_surface: dict | None = None,
     written_paths: frozenset[str] | None = None,
     protected_literals: list[str] | tuple[str, ...] | None = None,
+    liveness_root: str | Path | None = None,
+    removed_rels: "Collection[str]" = (),
+    staged: bool = False,
 ) -> GuardResult:
     """Run one `guardEntry` (§ Store schema) check spec and return its `GuardResult`.
 
@@ -1616,6 +1862,10 @@ def run_guard(
         result = check_fn(target_root, params, written_paths=written_paths)
     elif kind == 'no-residual-pattern':
         result = check_fn(target_root, params, protected_literals=protected_literals)
+    elif kind == 'registration-liveness':
+        result = check_fn(
+            target_root, params, liveness_root=liveness_root, removed_rels=removed_rels, staged=staged,
+        )
     else:
         result = check_fn(target_root, params)
     if kind in _SIDE_EFFECTING_KINDS:
@@ -1629,6 +1879,7 @@ def run_guard(
         message=result.message,
         bypassed=result.bypassed,
         severity=severity,
+        skipped=result.skipped,
     )
 
 
@@ -1644,6 +1895,8 @@ def run_guards(
     written_paths: frozenset[str] | None = None,
     protected_literals: list[str] | tuple[str, ...] | None = None,
     scope: str = 'full',
+    liveness_root: str | Path | None = None,
+    removed_rels: "Collection[str]" = (),
 ) -> list[GuardResult]:
     """Run every `guardEntry` in `guard_entries` in order, returning all `GuardResult`s.
 
@@ -1657,6 +1910,8 @@ def run_guards(
 
     `scope='staged'` skips every `STRUCTURAL_GUARD_KINDS` entry, reporting it
     `ok=True, skipped=True` -- never as a pass; `scope='full'` (default) runs everything.
+    Exception: given `liveness_root`, a staged `registration-liveness` entry runs its
+    `OP_MODULE_MAP` half over `target_root` and that destination.
     """
     if scope not in VALID_SCOPES:
         raise GuardCheckError(f'invalid scope: {scope!r} (must be one of {sorted(VALID_SCOPES)})')
@@ -1669,6 +1924,7 @@ def run_guards(
         return [
             GuardResult(kind=entry['kind'], ok=True, message='skipped (staged scope)', skipped=True)
             if scope == 'staged' and entry.get('kind') in STRUCTURAL_GUARD_KINDS
+            and not (entry.get('kind') == 'registration-liveness' and liveness_root is not None)
             else run_guard(
                 target_root,
                 entry,
@@ -1679,6 +1935,9 @@ def run_guards(
                 default_file_surface=default_file_surface,
                 written_paths=written_paths,
                 protected_literals=protected_literals,
+                liveness_root=liveness_root,
+                removed_rels=removed_rels,
+                staged=scope == 'staged',
             )
             for entry in guard_entries
         ]

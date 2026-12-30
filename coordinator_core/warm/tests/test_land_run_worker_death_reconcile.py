@@ -9,6 +9,7 @@ kill point reach it through the environment, which the spawn child inherits.
 
 from __future__ import annotations
 
+import subprocess
 import concurrent.futures
 import multiprocessing
 import os
@@ -176,7 +177,8 @@ def _blob_of(root, text):
     import subprocess
 
     return subprocess.run(
-        ["git", "hash-object", "--stdin"], cwd=str(root), input=text.encode(), capture_output=True, check=True
+        ["git", "hash-object", "--stdin"], cwd=str(root), input=text.encode(), capture_output=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()
 
 

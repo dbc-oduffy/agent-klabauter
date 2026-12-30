@@ -36,6 +36,8 @@ def _install_doubles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stamp: str
     # An ambient override naming another tree makes boot refuse; these tests boot against tmp_path.
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setattr(supervisor, "_declare_execution_route", lambda: None)
+    # As root the boost would raise this test process and leave its base nice in the environment.
+    monkeypatch.setattr(supervisor, "_raise_worker_priority", lambda *a: False)
 
     servers: list = []
     created = threading.Event()

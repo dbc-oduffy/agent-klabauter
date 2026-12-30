@@ -95,7 +95,7 @@ def test_board_paths_from_name_and_stem():
 
 def test_touchpoint_names_record_call_and_refire():
     text = dr.approval_touchpoint("state/sizings/bar.yaml")
-    for needle in ("dispatch.ask_gate", "design_approval", "board_url", "pm_ruling", "ruling_ref", "refire engine-ask", "state/sizings/bar.yaml"):
+    for needle in ("dispatch.ask_gate", "design_approval", "board_url", "pm_ruling", "ruling_ref", "the engine resumes engine-ask", "state/sizings/bar.yaml"):
         assert needle in text
     assert "write" not in text.lower() and " into " not in text
 
@@ -122,7 +122,7 @@ def test_stage_refusal_none_otherwise():
 
 def test_next_action_names_board_review_record_and_refire():
     text = dr.next_action("state/sizings/bar.yaml")
-    for needle in ("Artifact", '"design"', "PM", "dispatch.ask_gate", "design_approval", "refire engine-ask", "state/sizings/bar.yaml"):
+    for needle in ("Artifact", '"design"', "PM", "dispatch.ask_gate", "design_approval", "the engine resumes engine-ask", "state/sizings/bar.yaml"):
         assert needle in text
     assert "\n" not in text
 

@@ -293,6 +293,9 @@ def test_worker_init_calls_the_binder_before_anything_else(monkeypatch) -> None:
     calls: list[str] = []
     monkeypatch.setattr(server, "_bind_null_std_streams", lambda: calls.append("bind"))
     monkeypatch.setattr(server, "_preload_op_registry", lambda: calls.append("preload"))
+    # A worker's priority and environment marker would hold for the whole test process.
+    monkeypatch.setattr(server, "_drop_worker_priority", lambda hook_lane: None)
+    monkeypatch.setattr(server, "_raise_worker_priority", lambda: False)
 
     class _StubThread:
         def __init__(self, *a, **kw) -> None:

@@ -46,6 +46,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Real local git repos are load-bearing: the script under test pins on real
 # 40-char SHAs read via `git rev-parse HEAD` and detects consumer-visible
@@ -82,7 +83,7 @@ def _fake_completed(returncode: int = 0, stdout: bytes = b"", stderr: bytes = b"
 
 def _git_local(clone: Path, *args: str) -> CompletedProcess:
     """Run a real local git command (no network) inside a fake-clone repo."""
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(clone)] + list(args),
         capture_output=True,
         check=False,
@@ -92,15 +93,15 @@ def _git_local(clone: Path, *args: str) -> CompletedProcess:
 
 def _init_fake_clone(path: Path) -> None:
     """Initialise a bare-bones git repo for use as a fake DoE clone."""
-    subprocess.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(path), "config", "user.email", "test@test.local"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(path), "config", "user.name", "Test CI"], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-b", "main", str(path)], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(path), "config", "user.email", "test@test.local"], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(path), "config", "user.name", "Test CI"], check=True, capture_output=True)
 
 
 def _make_commit(clone: Path) -> str:
     """Stage all and commit; return the resulting 40-char HEAD SHA."""
-    subprocess.run(["git", "-C", str(clone), "add", "."], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(clone), "commit", "-m", "test commit"], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(clone), "add", "."], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(clone), "commit", "-m", "test commit"], check=True, capture_output=True)
     r = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], check=True, capture_output=True)
     return r.stdout.decode().strip()
 

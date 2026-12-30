@@ -382,6 +382,7 @@ def test_dispatch_event_resolves_to_the_reserved_lane_from_a_door_frame() -> Non
     assert server._is_claimless(eff)
 
 
+@pytest.mark.deliberate_wall_clock(reason="a landing holds the one slot; the hook must be answered inside its budget")
 def test_dispatch_event_is_served_within_budget_with_pool_size_one_and_land_run_holding_the_slot(
     headroom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

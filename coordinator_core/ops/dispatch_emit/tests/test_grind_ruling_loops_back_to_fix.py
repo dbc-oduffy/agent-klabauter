@@ -275,12 +275,10 @@ const src = fs.readFileSync(scriptPath, 'utf8').replace(/\r\n/g, '\n').replace(/
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const labels = [];
 const fixPrompts = {};
-let ledgerPrompt = '';
 const rowNo = (prompt) => { const m = /row(\d+)/.exec(prompt); return m ? Number(m[1]) : 0; };
 const reply = (opts, prompt) => {
   const label = opts.label || '';
   labels.push(label);
-  if (label.startsWith('ledger-sweep')) ledgerPrompt = prompt;
   const rows = [...new Set([...prompt.matchAll(/"row_id":"(row\d+)"/g)].map((m) => m[1]))];
   if (label === 'triage') {
     return { rows: rows.map((r) => ({ row: r, verdict: 'confirmed-bug', tshirt_size: 'S', has_tradeoff: r === 'row0', tradeoff: r === 'row0' ? 'a corner' : '', ruling_on_tradeoff: 'no-ruling', evidence: 'e', fix_plan: 'p' })), stale: [] };
@@ -303,11 +301,11 @@ const reply = (opts, prompt) => {
 const agent = (prompt, opts = {}) => new Promise((res) => setTimeout(() => res(reply(opts, prompt)), 1));
 const budget = { spent: () => 0, remaining: () => null, total: null };
 const fn = new AsyncFunction('args', 'agent', 'phase', 'log', 'budget', 'parallel', src);
-await fn(
+const out = await fn(
   { run_stamp: '20261017T000000Z', script_path: 'x.mjs', profile_dir: 'pd', repo_root: '/r', run_token: 'tok' },
   agent, () => {}, () => {}, budget, async (xs) => Promise.all(xs),
 );
-const record = JSON.parse(decodeURIComponent(/\nRUNREC-OPEN-\S+\n[^\n]*\n(\S+)\nRUNREC-CLOSE-/.exec(ledgerPrompt)[1]));
+const record = out.run_record;
 const rulingFix = (fixPrompts.row0 || []);
 console.log(JSON.stringify({
   adjudicates: labels.filter((l) => l === 'adjudicate').length,

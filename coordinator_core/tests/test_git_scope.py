@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git_scope import (
     PROBE_NO,
     PROBE_UNKNOWN,
@@ -27,7 +28,7 @@ _ABSENT_SHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"[:40]
 
 
 def _git(*args: str, cwd) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False, **no_console_creationflags()
     )
 

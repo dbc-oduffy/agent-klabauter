@@ -57,7 +57,7 @@ class Inbox:
 
 @pytest.fixture
 def socks():
-    directory = tempfile.mkdtemp(prefix="umx", dir="/tmp" if os.path.isdir("/tmp") else None)
+    directory = tempfile.mkdtemp(prefix="umx", dir=None if os.name == "nt" else "/tmp")
     yield directory
     shutil.rmtree(directory, ignore_errors=True)
 
@@ -151,6 +151,10 @@ def send():
     return _load("unimatrix-send.py", "far_suffixed_send")
 
 
+needs_unix_socket = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="the inbox is a unix socket")
+
+
+@needs_unix_socket
 def test_sender_says_delivered_only_when_the_live_inbox_took_the_nonce(
         relay, send, socks, tmp_path, monkeypatch, capsys):
     inbox = Inbox(socks)
@@ -167,6 +171,7 @@ def test_sender_says_delivered_only_when_the_live_inbox_took_the_nonce(
         inbox.close()
 
 
+@needs_unix_socket
 def test_a_write_to_a_stale_path_is_never_reported_delivered(relay, send, socks, tmp_path, monkeypatch, capsys):
     stale, live = Inbox(socks), os.path.join(socks, "live-elsewhere.sock")
     try:

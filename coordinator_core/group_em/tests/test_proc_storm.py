@@ -344,6 +344,149 @@ def test_imports_neither_subprocess_nor_psutil():
     assert not names & {"subprocess", "psutil"}
 
 
+_SERVICE_PIDS = {"InventorySvc": (20, 1), "Winmgmt": (30, 1), "Stopped": (0, 0)}
+
+
+def _service_box(**extra):
+    procs = {
+        4: {"image": "System", "cpu": 10.0},
+        10: {"image": "MsMpEng.exe", "cpu": 5.0},
+        20: {"image": "svchost.exe", "cpu": 2.0},
+        30: {"image": "svchost.exe", "cpu": 3.0},
+        31: {"image": "WmiPrvSE.exe", "cpu": 1.0},
+        40: {"image": "CSRSS.EXE", "cpu": 0.5},
+        41: {"image": "csrss.exe", "cpu": 0.5},
+    }
+    procs.update(extra.get("procs", {}))
+    return Box(procs)
+
+
+def _services(box, listings=(_SERVICE_PIDS, _SERVICE_PIDS), **over):
+    """Rows of one sample; `listings` are the service lists at the two ends, an exception is raised."""
+    it = iter(listings)
+
+    def service_pids():
+        listing = next(it)
+        if isinstance(listing, Exception):
+            raise listing
+        return listing
+
+    out = proc_storm.sample(1.0, 0.1, 0.4, readers=box.readers(service_pids=service_pids, **over), services=True)
+    assert sorted(box.closed) == sorted(box.opened)
+    return out["services"]
+
+
+def _busy(box, deltas):
+    """A `table` reader that adds each pid's delta to its CPU once the window is half over."""
+    real, done = box.table, set()
+
+    def table():
+        if box.now >= 0.5:
+            for pid, delta in deltas.items():
+                if pid not in done:
+                    box.procs[pid]["cpu"] += delta
+                    done.add(pid)
+        return real()
+
+    return table
+
+
+def test_services_charge_each_row_its_cpu_in_the_window():
+    box = _service_box()
+    rows = _services(box, table=_busy(box, {4: 0.4, 10: 0.1, 20: 0.2, 30: 0.3, 31: 0.05, 40: 0.01, 41: 0.02}))
+    assert rows == {
+        "Defender": {"cpu_s": 0.1}, "InventorySvc": {"cpu_s": 0.2}, "WMI": {"cpu_s": 0.35},
+        "System": {"cpu_s": 0.4}, "csrss": {"cpu_s": 0.03}}
+
+
+def test_an_idle_service_process_is_a_true_zero():
+    assert set(row["cpu_s"] for row in _services(_service_box()).values()) == {0.0}
+
+
+def test_a_wmiprvse_born_and_ended_in_the_window_is_charged_its_final_cpu():
+    box = _service_box(procs={32: {"start": 0.15, "end": 0.35, "image": "wmiprvse.exe", "cpu": 0.1, "final": 0.7}})
+    assert _services(box)["WMI"] == {"cpu_s": 0.7}
+
+
+def test_no_wmiprvse_still_measures_wmi():
+    box = _service_box()
+    del box.procs[31]
+    assert _services(box)["WMI"] == {"cpu_s": 0.0}
+
+
+@pytest.mark.parametrize("listings,reason", [
+    (({"Winmgmt": (30, 2), "InventorySvc": (20, 1)},) * 2, "its process also hosts other services"),
+    ((_SERVICE_PIDS, {"Winmgmt": (30, 2)}), "its process also hosts other services"),
+    (({"Winmgmt": (0, 0)},) * 2, "the service is not running"),
+    (({},) * 2, "the service is not running"),
+    ((_SERVICE_PIDS, {"Winmgmt": (33, 1)}), "its pid changed during the window"),
+    ((_SERVICE_PIDS, {"Winmgmt": (0, 0)}), "its pid changed during the window"),
+    ((OSError("denied"), _SERVICE_PIDS), "the service list could not be read"),
+    ((_SERVICE_PIDS, OSError("denied")), "the service list could not be read"),
+])
+def test_an_unreadable_service_half_leaves_wmi_unmeasured(listings, reason):
+    rows = _services(_service_box(), listings)
+    assert rows["WMI"] == {"unmeasured": reason}
+    assert rows["System"] == {"cpu_s": 0.0} and rows["Defender"] == {"cpu_s": 0.0}
+
+
+def test_a_service_list_failure_keeps_the_rest_of_the_sample():
+    def boom():
+        raise OSError("denied")
+
+    out = proc_storm.sample(
+        1.0, 0.1, 0.4, readers=_service_box().readers(service_pids=boom), services=True)
+    assert out["polls"] >= 1 and out["busy_pct"] > 0
+    assert out["services"]["InventorySvc"] == {"unmeasured": "the service list could not be read"}
+
+
+@pytest.mark.parametrize("pid,name", [
+    (10, "Defender"), (20, "InventorySvc"), (30, "WMI"), (4, "System")])
+def test_a_missing_process_is_unmeasured_not_zero(pid, name):
+    box = _service_box()
+    del box.procs[pid]
+    assert _services(box)[name] == {"unmeasured": "no process with that image was seen"}
+
+
+def test_no_csrss_is_unmeasured():
+    box = _service_box()
+    del box.procs[40], box.procs[41]
+    assert _services(box)["csrss"] == {"unmeasured": "no process with that image was seen"}
+
+
+def test_default_call_has_no_services_and_reads_no_service_list():
+    def boom():
+        raise AssertionError("read")
+
+    assert "services" not in _run(_service_box(), service_pids=boom)
+
+
+def test_parse_table_follows_a_changed_cpu_time_and_keeps_the_row_shape():
+    names: dict = {}
+
+    def parse(user):
+        image = "a.exe".encode("utf-16-le")
+        buf = bytearray(proc_storm._SPI.size + len(image))
+        proc_storm._SPI.pack_into(
+            buf, 0, 0, proc_storm._FILETIME_EPOCH_OFFSET + 5 * _S, user, _S, len(image), len(image),
+            1000 + proc_storm._SPI.size, 7, 3)
+        buf[proc_storm._SPI.size:] = image
+        return proc_storm._parse_table(buf, 1000, names)
+
+    assert parse(_S) == [(7, 3, 5.0, 2.0, "a.exe")]
+    assert parse(_S) == [(7, 3, 5.0, 2.0, "a.exe")]
+    assert parse(3 * _S) == [(7, 3, 5.0, 4.0, "a.exe")]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_live_service_list_names_the_two_services_with_their_hosts():
+    listing = proc_storm._windows_readers()["service_pids"]()
+    by_name = {name.lower(): held for name, held in listing.items()}
+    for name in ("winmgmt", "inventorysvc"):
+        pid, hosted = by_name[name]
+        assert (hosted >= 1) if pid else (hosted == 0)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
 def test_live_half_second_window_returns_the_full_shape():
     seen: list = []

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import dirty_write_set as tool
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -115,7 +116,7 @@ def _route_repo(tmp_path: Path, monkeypatch) -> Path:
         (repo / "docs" / "x" / f"{name}.md").write_text("v1\n", encoding="utf-8")
     for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t"),
                  ("add", "-A"), ("commit", "-q", "-m", "fixture")):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags())
     return repo
 
 

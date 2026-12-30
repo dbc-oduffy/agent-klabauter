@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ceremony_common.run import decide
+from coordinator_core.testing import git_setup
 from coordinator_core.contract.decision_object.judgment import build_disposition, build_judgment_point
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workday_start import rules, run_spec
@@ -82,7 +83,7 @@ def test_every_orient_brief_disposition_is_classed_exactly_once():
 
 
 def _git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True,
+    return git_setup.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True,
                           **no_console_creationflags()).stdout
 
 

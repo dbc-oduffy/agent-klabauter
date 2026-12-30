@@ -43,6 +43,13 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _no_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resolvable session id adds the d1t task-carry directive, which these directive lists do not cover."""
+    for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
 def _write_predecessor(
     root: Path,
     rel: str,

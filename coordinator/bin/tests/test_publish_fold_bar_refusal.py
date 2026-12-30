@@ -81,6 +81,17 @@ def run(monkeypatch):
             raise _PastTheBar
 
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", _stub)
+
+        # trap: an unbootstrapped `main` runs the commit's own copy of the publisher, which has none of these stubs.
+        # So nothing here may rest on a stub: the repository, the table (no rows) and the settings home are all temporary.
+        publish._bootstrap_engine()
+        table = root / "setup"
+        (table / "percolate-hooks").mkdir(parents=True)
+        (table / "publish-targets.portable").write_text("", encoding="utf-8")
+        (table / "percolate-hooks" / "percolate-store.yaml").write_text("", encoding="utf-8")
+        monkeypatch.setattr(publish, "_REPO_ROOT", root)
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(root / "settings"))
+        argv = [*argv, "--percolate-root", str(root)]
         return publish.main(argv)
 
     return _run

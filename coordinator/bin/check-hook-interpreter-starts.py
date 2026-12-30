@@ -15,23 +15,31 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from coordinator_core.hook_registrations import InterpreterCall, Registration
 
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(_ENGINE_ROOT))
-
-from coordinator_core._settings_home import claude_config_dir, settings_home  # noqa: E402
-from coordinator_core.hook_registrations import (  # noqa: E402
-    GUARD_LANE,
-    InterpreterCall,
-    Registration,
-    SourceError,
-    _route_commands,
-    interpreter_call,
-    iter_registrations,
-    route_lane,
-)
 
 _PER_TOOL_CALL = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+
+
+def _bootstrap() -> None:
+    """Put this checkout's engine on sys.path and bind the names the check takes from it."""
+    global GUARD_LANE, SourceError, _route_commands, claude_config_dir, interpreter_call, iter_registrations
+    global route_lane, settings_home
+    if str(_ENGINE_ROOT) not in sys.path:
+        sys.path.insert(0, str(_ENGINE_ROOT))
+    from coordinator_core._settings_home import claude_config_dir, settings_home
+    from coordinator_core.hook_registrations import (
+        GUARD_LANE,
+        SourceError,
+        _route_commands,
+        interpreter_call,
+        iter_registrations,
+        route_lane,
+    )
 
 
 def _default_project_root() -> Path:
@@ -80,6 +88,7 @@ def _print_row(item: Registration) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _bootstrap()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--home", type=Path, help="Claude config directory (default: ~/.claude)")
     parser.add_argument("--project", type=Path, help="project root (default: CLAUDE_PROJECT_DIR, else the cwd's repo)")

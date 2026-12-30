@@ -133,3 +133,11 @@ def test_process_time_is_not_wall_clock():
         "fixture -- this is the exact shape of a wall-clock value smuggled "
         "in behind the process-time key that DR-344 forbids"
     )
+
+
+def test_a_plain_script_can_import_its_sibling(tmp_path):
+    (tmp_path / "sibling_for_the_meter.py").write_text("VALUE = 7\n")
+    script = tmp_path / "entry.py"
+    script.write_text("import sys, sibling_for_the_meter as s\nsys.exit(0 if s.VALUE == 7 else 9)\n")
+    result = batched_process_time_ms([sys.executable, str(script)], k=1)
+    assert result["rc"] == 0

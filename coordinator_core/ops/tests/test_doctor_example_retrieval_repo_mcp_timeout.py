@@ -31,6 +31,12 @@ def test_unfenced_entry_is_broken_naming_path_and_fix():
     assert "setup.py" in message
 
 
+def test_an_unfenced_split_server_is_broken_and_named():
+    _write({"project-rag": {**ENTRY, "timeout": 30000}, "this-repo": ENTRY})
+    layer = doctor._check_example_retrieval_repo_mcp_timeout()
+    assert layer.status == "broken" and layer.findings[0].message.startswith("this-repo entry in ")
+
+
 @pytest.mark.parametrize("bad", [999, 30001, "30000"])
 def test_a_wrong_timeout_is_broken(bad):
     _write({"project-rag": {**ENTRY, "timeout": bad}})

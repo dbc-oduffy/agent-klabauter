@@ -166,3 +166,90 @@ def test_main_unrecognized_argv_token_silently_ignored(_isolated_env):
     rc = main(["--bogus-flag", "--live-path", _LIVE_PATH, "extra", "junk"])
 
     assert rc == 0
+
+
+# ---------------------------------------------------------------------------
+# The retired key: copied once per field, never changed
+# ---------------------------------------------------------------------------
+
+_NEW = "plugin.mirrors.agent-coordinator"
+_OLD = "plugin.mirrors.coordinator-claude"
+
+
+def _box(tmp_path, body: str):
+    clone = tmp_path / "clone"
+    (clone / "coordinator").mkdir(parents=True)
+    reg_path = tmp_path / "registry.local.toml"
+    reg_path.write_text(f"schema = 1\n\"repos.doe\" = '{clone.as_posix()}'\n" + body.format(clone=clone.as_posix()), encoding="utf-8")
+    return reg_path, clone
+
+
+def _flat_of(reg_path):
+    from coordinator_core.machine_resolver import load_flat_registry_file
+
+    return load_flat_registry_file(reg_path)
+
+
+def test_only_the_old_key_is_copied_once_in_key_form(tmp_path):
+    reg_path, clone = _box(
+        tmp_path, f"[{_OLD}]\npropagation_mode = 'source_is_live'\nlive_path = '{{clone}}/coordinator'\nsource_path = '{{clone}}/coordinator'\n"
+    )
+
+    assert register(reg_path, "/elsewhere/coordinator", check_only=False) == 0
+
+    flat = _flat_of(reg_path)
+    assert flat[f"{_NEW}.live_path"] == flat[f"{_NEW}.source_path"] == "${repos.doe}/coordinator"
+    assert flat[f"{_OLD}.live_path"] == f"{clone.as_posix()}/coordinator"
+    before = reg_path.read_text(encoding="utf-8")
+    assert register(reg_path, "/elsewhere/coordinator", check_only=False) == 0
+    assert reg_path.read_text(encoding="utf-8") == before
+
+
+def test_both_keys_keep_the_new_value(tmp_path):
+    reg_path, _clone = _box(
+        tmp_path, f"\"{_NEW}.live_path\" = '/kept'\n\"{_NEW}.propagation_mode\" = 'mine'\n[{_OLD}]\nlive_path = '{{clone}}/coordinator'\n"
+    )
+    before = reg_path.read_text(encoding="utf-8")
+
+    assert register(reg_path, "/elsewhere/coordinator", check_only=False) == 0
+
+    assert reg_path.read_text(encoding="utf-8") == before
+
+
+def test_no_key_writes_the_given_path_in_key_form(tmp_path):
+    reg_path, clone = _box(tmp_path, "")
+
+    assert register(reg_path, str(clone / "coordinator"), check_only=False) == 0
+
+    assert _flat_of(reg_path)[f"{_NEW}.live_path"] == "${repos.doe}/coordinator"
+
+
+def test_an_old_value_in_the_retired_plugin_cache_is_not_copied(tmp_path):
+    old = tmp_path / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "4.6.26"
+    old.mkdir(parents=True)
+    reg_path, clone = _box(tmp_path, f"[{_OLD}]\nlive_path = '{old.as_posix()}'\n")
+
+    assert register(reg_path, str(clone / "coordinator"), check_only=False) == 0
+
+    assert _flat_of(reg_path)[f"{_NEW}.live_path"] == "${repos.doe}/coordinator"
+
+
+def test_a_cleared_section_is_filled_in_place(tmp_path):
+    reg_path, clone = _box(tmp_path, f"[{_NEW}]\nlive_path = ''\n\n[other]\nkey = 'v'\n")
+
+    assert register(reg_path, str(clone / "coordinator"), check_only=False) == 0
+
+    flat = _flat_of(reg_path)
+    assert flat[f"{_NEW}.live_path"] == "${repos.doe}/coordinator" and flat["other.key"] == "v"
+
+
+def test_key_form_with_the_path_rules_of_windows(monkeypatch):
+    import ntpath
+
+    from coordinator_core.ops import register_coordinator_mirror as op
+
+    monkeypatch.setattr(op.os.path, "normcase", ntpath.normcase)
+    roots = {"repos.doe": "C:/Users/o/X/coordinator-content-repo"}
+
+    assert op._key_form("c:\\users\\o\\X\\coordinator-content-repo\\coordinator", roots) == "${repos.doe}/coordinator"
+    assert op._key_form("C:/Users/o/X/coordinator-content-repo-2/coordinator", roots) == "C:/Users/o/X/coordinator-content-repo-2/coordinator"

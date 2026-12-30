@@ -39,7 +39,17 @@ def _doe_content_root() -> Path | None:
     return Path(content) if content and (Path(content) / "pipelines").is_dir() else None
 
 
+def _content_copy(dest: Path) -> Path:
+    """The vendored copy as a content root; the emit gate only needs the script a template names to exist."""
+    shutil.copytree(_DOE_FIXTURE / "pipelines", dest / "pipelines", dirs_exist_ok=True)
+    (dest / "scripts").mkdir(exist_ok=True)
+    (dest / "scripts" / "coverage_crossref.py").touch()
+    return dest
+
+
 def _emit(monkeypatch, tmp_path: Path, content_root: Path, pipeline: str, **params) -> str:
+    if content_root == _DOE_FIXTURE:
+        content_root = _content_copy(tmp_path / "vendored-content")
     monkeypatch.setattr(op_module, "read_content_root", lambda: "doe")
     monkeypatch.setattr(op_module, "content_root_for", lambda _root: content_root)
     out = tmp_path / "emitted.workflow.mjs"
@@ -73,7 +83,7 @@ def test_phase_labels_schema_literal_and_chunk_cap(monkeypatch, tmp_path):
     assert [m for m in re.findall(r"phase\('([^']+)'\)", script)] == [
         "Scope", "Scope", "Scout", "Brief", "Verify", "Rebuttal", "Synthesize", "Coverage"
     ]
-    assert script.count('"required": ["topic", "challenged"]') == 2
+    assert script.count('required: ["topic", "challenged"]') == 2
     assert "inChunks" not in script and script.count("fanOut(items,") == 2
     assert "description: 'Structured research, one subject at a time" in script
 
@@ -88,8 +98,7 @@ def test_sequential_subjects_get_their_own_scratch_dir(monkeypatch, tmp_path):
 
 
 def _copy_with(tmp_path: Path, old: str, new: str) -> Path:
-    content = tmp_path / "content"
-    shutil.copytree(_DOE_FIXTURE / "pipelines", content / "pipelines")
+    content = _content_copy(tmp_path / "content")
     manifest = content / "pipelines" / "deep-research" / "structured.manifest.yaml"
     text = manifest.read_text(encoding="utf-8")
     assert old in text
@@ -280,7 +289,7 @@ def test_roster_stage_has_one_literal_site_per_agent_type(monkeypatch, tmp_path)
     script = _run(monkeypatch, tmp_path, stages, {"lists": {"team": {"kind": "roster"}}}, lists={"team": team})
     types = [g["agentType"] for g in agent_graph(script)]
     assert types.count("coordinator:the Staff Engineer") == 2 and types.count("coordinator:sid") == 2
-    assert '"pat": "coordinator:the Staff Engineer"' in script and "withItem(" in script
+    assert 'pat: "coordinator:the Staff Engineer"' in script and "withItem(" in script
     # The runtime fan-out (slugs from mc's return) drops an off-roster slug by name, logs it, and runs the rest.
     r2 = script.split("phase('r2')")[1]
     assert script.count("dropped slug(s) not on the roster: ") == 1

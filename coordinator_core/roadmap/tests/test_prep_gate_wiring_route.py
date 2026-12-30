@@ -122,6 +122,7 @@ def test_live_invoke_prints_the_advisory_in_the_message(tmp_path: Path) -> None:
         [sys.executable, "-m", "coordinator_core.invoke", "plan.prep_gate",
          json.dumps({"plan": plan.relative_to(tmp_path).as_posix()}), "--repo", str(tmp_path)],
         cwd=repo_root, capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert proc.returncode == 0, proc.stderr
     reply = json.loads(proc.stdout)

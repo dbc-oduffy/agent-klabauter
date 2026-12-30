@@ -22,6 +22,7 @@ from coordinator_core.ops.check_auto_memory_drained import (
     _slugify_repo_root,
     main,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 
@@ -80,7 +81,7 @@ def _run(*extra_args: str) -> tuple[int, str, str]:
 
 
 def _init_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
 
 
 def test_slugify_replaces_path_separators_with_dashes() -> None:

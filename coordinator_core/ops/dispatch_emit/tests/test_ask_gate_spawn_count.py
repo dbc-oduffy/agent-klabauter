@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops.dispatch_emit import landed_trailer_record
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
@@ -27,7 +28,7 @@ def _budget() -> dict:
 
 
 def _git(repo, *args):
-    subprocess.run(["git", *args], cwd=str(repo), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(repo), capture_output=True, check=True, **no_console_creationflags())
 
 
 def _resumable_repo(repo):  # noqa: F811

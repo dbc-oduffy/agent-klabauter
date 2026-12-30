@@ -74,6 +74,19 @@ def test_the_pipeline_alias_still_wins_its_own_shape():
     )
 
 
+@pytest.mark.parametrize("cmd", [
+    "Get-ChildItem | % { Write-Host $_; git status }",
+    "Get-ChildItem | foreach { Write-Host $_\ngit status }",
+    "Get-ChildItem | ForEach-Object { Write-Host $_ | git status }",
+])
+def test_pipeline_counts_the_call_inside_the_block(cmd):
+    assert _primary(cmd, Dialect.POWERSHELL) is Shape.PIPELINE_FOREACH_OBJECT
+
+
+def test_call_after_the_block_is_not_a_per_item_spawn():
+    assert _primary("Get-ChildItem | % { Write-Host $_ }; git status", Dialect.POWERSHELL) is None
+
+
 def test_a_plain_command_classifies_as_no_loop():
     assert _primary("git log -1 HEAD", Dialect.POWERSHELL) is None
 

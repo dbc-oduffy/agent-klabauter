@@ -61,6 +61,10 @@ _GIT_VALUE_OPTIONS = frozenset(
 )
 #: A longer command is not read, so it passes without a verdict: reading takes time the caller no longer has.
 _MAX_COMMAND = 65536
+#: `$x = <command>` runs the command.
+_PS_ASSIGN_RE = re.compile(r"\$[\w:]+(?:[-+*/%]|\?\?)?=(.*)", re.S)
+#: What may stand before a command in a POSIX shell besides what `_verb_and_args` skips.
+_SH_LEADS = frozenset({")", "elif", "until"})
 _HERE_STRING_RE = re.compile(r"""@(['"])[ \t]*\r?\n.*?\n\1@""", re.S)
 
 
@@ -112,6 +116,57 @@ def _substituted(text: str, powershell: bool) -> List[str]:
     return found
 
 
+def _blocks_opened(text: str) -> str:
+    """PowerShell `text` with a `;` for each brace of a script block, so that what stands in it reads as commands.
+    A `{` after `$` or `@` (a name, a hashtable, `HEAD@{1}`) and quoted text stay."""
+    if "{" not in text:
+        return text
+    out: List[str] = []
+    blocks: List[bool] = []
+    quote, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "`" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;{}()"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif c == "{":
+            blocks.append(i == 0 or text[i - 1] not in "$@")
+            c = ";" if blocks[-1] else c
+        elif c == "}" and blocks:
+            c = ";" if blocks.pop() else c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _without_lead(words: List[str], powershell: bool) -> List[str]:
+    """`words` from the command on, without the assignment or keyword before it."""
+    if not powershell:
+        if len(words) > 2 and words[0] == "function":
+            return words[2:]
+        while words and words[0] in _SH_LEADS:
+            words = words[1:]
+        return words
+    while words:
+        joined = words[0] + words[1] if len(words) > 1 and "=" not in words[0] else words[0]
+        assign = _PS_ASSIGN_RE.fullmatch(joined)
+        if assign is None:
+            break
+        words = [w for w in (assign[1], *words[1 if joined == words[0] else 2:]) if w]
+        if words and re.search(r"\s", words[0]):
+            return []  # a quoted string: a value, no command
+    return words
+
+
 def commands(command: Any, powershell: bool = False, depth: int = 0) -> Iterator[Tuple[str, List[str]]]:
     """(lower-cased verb, its arguments) of every command `command` runs. Quoted text is no command, except where
     the shell runs it: a substitution, or the script handed to another shell."""
@@ -125,8 +180,8 @@ def commands(command: Any, powershell: bool = False, depth: int = 0) -> Iterator
     if depth < 4:
         for inner in _substituted(text, powershell):
             yield from commands(inner, powershell, depth + 1)
-    for words in _quoted_segments(text):
-        verb, args = _verb_and_args(words)
+    for words in _quoted_segments(_blocks_opened(text) if powershell else text):
+        verb, args = _verb_and_args(_without_lead(words, powershell))
         nested = _nested_command(verb, args) if depth < 4 else None
         if nested:
             yield from commands(nested, verb in _PS_HOSTS, depth + 1)

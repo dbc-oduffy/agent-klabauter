@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns a real `git ls-files` against a temp repo, like this directory's
@@ -56,7 +57,7 @@ def reap():
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         **no_console_creationflags(),
     )

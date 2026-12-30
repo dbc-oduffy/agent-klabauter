@@ -6,13 +6,14 @@ import pytest
 
 from coordinator_core import workstream_complete as wsc
 from coordinator_core.workstream_complete import apply as wsc_apply
+from coordinator_core.ops.ceremony.wsc_disposition import SINGLE_SESSION
 
 
 def test_session_shape_value_only_matches_disposition_form():
     by_disposition = wsc._session_shape_disposition_from_decisions(
-        {"jp-session-shape": {"disposition": "single-session"}}
+        {"jp-session-shape": {"disposition": SINGLE_SESSION}}
     )
-    by_value = wsc._session_shape_disposition_from_decisions({"jp-session-shape": {"value": "single-session"}})
+    by_value = wsc._session_shape_disposition_from_decisions({"jp-session-shape": {"value": SINGLE_SESSION}})
     assert by_value is not None
     assert by_value == by_disposition
 

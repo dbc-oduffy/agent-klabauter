@@ -12,6 +12,12 @@ You are the scoping stage of a structured deep research run. You turn the sizing
 scope brief every later stage reads. You do judgment work an EM would otherwise do by hand:
 pre-process the spec, score it, and write the brief.
 
+**Research Rules (run first).** The plugin root below was fixed at emit: never resolve or substitute another. `<python>` is `python3`, else `python`.
+
+    <python> "<plugin-root>/pipelines/deep-research/research-rules-gate.py" brief --stage scope --brief {{brief}}
+
+Printed rules are part of this brief; `rules: none` means none. If it does not run or errors, proceed without added rules and name the failure in your return.
+
 ## Your Assignment
 
 **Sizing:** {{brief}} — the research sizing: intent, the research block, and
@@ -28,7 +34,7 @@ Read the sizing first.
 1. Read the sizing at {{brief}}. Take the spec path from the `research.targets` entry with
    `source: structured`. If the sizing names a subject key, use it; otherwise the spec's subjects
    list governs.
-2. Read the spec YAML (format: `coordinator/pipelines/deep-research/spec-format.md`), and for
+2. Read the spec YAML (format: `${CLAUDE_PLUGIN_ROOT}/pipelines/deep-research/spec-format.md`), and for
    each subject the existing data file named by `known_context.per_subject.source_file`
    (replace `{SUBJECT}` with the subject key). A missing data file is recorded, not an error.
 3. Extract every topic in the spec. No topic cap.

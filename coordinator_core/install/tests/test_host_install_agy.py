@@ -22,6 +22,7 @@ def _cfg(tmp_path):
 
 
 URL = "http://127.0.0.1:8767/mcp"
+OURS = {name: {"serverUrl": f"{URL}/{name}"} for name in ("this-repo", "reference-library")}
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +41,7 @@ def test_mutation_switch_refuses_the_host_config_write(tmp_path: Path, monkeypat
 def test_fresh_home_writes_entry_only(tmp_path: Path) -> None:
     r = hia.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hia.MCP_WRITTEN
-    assert json.loads(_cfg(tmp_path).read_text()) == {"mcpServers": {"project-rag": {"serverUrl": URL}}}
+    assert json.loads(_cfg(tmp_path).read_text()) == {"mcpServers": OURS}
     assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
     assert not hasattr(r, "fragment")
@@ -62,8 +63,7 @@ def test_other_servers_and_keys_preserved(tmp_path: Path) -> None:
     assert r.mcp == hia.MCP_WRITTEN
     got = json.loads(cfg.read_text())
     assert got["other"] == 1
-    assert got["mcpServers"]["ctx"] == {"command": "npx", "args": ["x"]}
-    assert got["mcpServers"]["project-rag"] == {"serverUrl": URL}
+    assert got["mcpServers"] == {"ctx": {"command": "npx", "args": ["x"]}, **OURS}
 
 
 def test_check_mode_over_a_zero_byte_config_is_would_write_not_current(tmp_path: Path) -> None:
@@ -80,13 +80,13 @@ def test_empty_config_is_treated_as_empty_object(tmp_path: Path, content) -> Non
     cfg.parent.mkdir(parents=True)
     cfg.write_text(content)
     assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_WRITTEN
-    assert json.loads(cfg.read_text())["mcpServers"]["project-rag"] == {"serverUrl": URL}
+    assert json.loads(cfg.read_text())["mcpServers"] == OURS
 
 
 def test_equal_existing_entry_is_current_and_untouched(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    original = '{"mcpServers": {"project-rag": {"serverUrl": "%s"}}}' % URL
+    original = json.dumps({"mcpServers": OURS})
     cfg.write_bytes(original.encode())
     r = hia.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hia.MCP_CURRENT
@@ -96,7 +96,7 @@ def test_equal_existing_entry_is_current_and_untouched(tmp_path: Path) -> None:
 def test_matching_serverurl_with_extra_keys_is_current_and_untouched(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    original = json.dumps({"mcpServers": {"project-rag": {"serverUrl": URL, "disabled": False}}}).encode()
+    original = json.dumps({"mcpServers": {name: {**entry, "disabled": False} for name, entry in OURS.items()}}).encode()
     cfg.write_bytes(original)
     r = hia.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hia.MCP_CURRENT
@@ -111,7 +111,8 @@ def test_matching_serverurl_with_extra_keys_is_current_and_untouched(tmp_path: P
 def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, command: str, check: bool) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    original = json.dumps({"mcpServers": {"project-rag": {"command": command, "args": [], "disabled": False}}}).encode()
+    original = json.dumps({"mcpServers": {
+        name: {"command": command, "args": ["--server", name], "disabled": False} for name in OURS}}).encode()
     cfg.write_bytes(original)
     r = hia.apply(tmp_path, _env(tmp_path), check=check)
     assert r.mcp == hia.MCP_CURRENT
@@ -122,7 +123,10 @@ def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, comman
     "entry",
     [
         {"command": "/usr/bin/project-rag-mcp-evil"},
+        {"command": "/x/project-rag-mcp", "args": []},
+        {"command": "/x/project-rag-mcp", "args": ["--server", "reference-library"]},
         {"command": "/x/project-rag-mcp", "serverUrl": "http://127.0.0.1:9999/mcp"},
+        {"serverUrl": URL},
         {"serverUrl": "http://127.0.0.1:9999/mcp"},
         {"serverUrl": "http://127.0.0.1:9999/mcp", "disabled": False},
         {"command": "project-rag", "args": ["serve"]},
@@ -132,7 +136,7 @@ def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, comman
 def test_differing_entry_is_drift_never_overwritten(tmp_path: Path, entry) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    original = json.dumps({"mcpServers": {"project-rag": entry}}).encode()
+    original = json.dumps({"mcpServers": {"this-repo": entry}}).encode()
     cfg.write_bytes(original)
     r = hia.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hia.MCP_DRIFT and r.notes
@@ -142,15 +146,39 @@ def test_differing_entry_is_drift_never_overwritten(tmp_path: Path, entry) -> No
 def test_our_address_under_the_unread_url_key_moves_to_server_url(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
-    url = hia.expected_url(_env(tmp_path))
-    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}, "project-rag": {"url": url}}}))
+    unread = {name: {"url": entry["serverUrl"]} for name, entry in OURS.items()}
+    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}, **unread}}))
     before = cfg.read_bytes()
     assert hia.apply(tmp_path, _env(tmp_path), check=True).mcp == hia.MCP_WOULD_REPAIR
     assert cfg.read_bytes() == before
     assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_REPAIRED
-    assert json.loads(cfg.read_text())["mcpServers"] == {
-        "other": {"command": "x"}, "project-rag": {"serverUrl": url}}
+    assert json.loads(cfg.read_text())["mcpServers"] == {"other": {"command": "x"}, **OURS}
     assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_CURRENT
+
+
+@pytest.mark.parametrize("retired", [{"serverUrl": URL}, {"url": URL}])
+@pytest.mark.parametrize("beside", [{}, OURS])
+def test_our_own_single_server_entry_is_removed(tmp_path: Path, retired: dict, beside: dict) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"mcpServers": {"ctx": {"command": "x"}, "project-rag": retired, **beside}}))
+    before = cfg.read_bytes()
+    assert hia.apply(tmp_path, _env(tmp_path), check=True).mcp == hia.MCP_WOULD_WRITE
+    assert cfg.read_bytes() == before
+    r = hia.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == hia.MCP_WRITTEN and any("example-retrieval-repo entry removed" in n for n in r.notes)
+    assert json.loads(cfg.read_text())["mcpServers"] == {"ctx": {"command": "x"}, **OURS}
+    assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_CURRENT
+
+
+@pytest.mark.parametrize("entry", [{"serverUrl": "http://127.0.0.1:9999/mcp"}, {"command": "/x/project-rag-mcp", "args": []}])
+def test_another_example_retrieval_repo_entry_stays_with_a_note(tmp_path: Path, entry: dict) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"mcpServers": {"project-rag": entry}}))
+    r = hia.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == hia.MCP_WRITTEN and any("example-retrieval-repo entry left in place" in n for n in r.notes)
+    assert json.loads(cfg.read_text())["mcpServers"] == {"project-rag": entry, **OURS}
 
 
 @pytest.mark.parametrize(
@@ -203,7 +231,7 @@ def test_hooks_json_never_written(tmp_path: Path) -> None:
 def test_env_overrides_url(tmp_path: Path) -> None:
     hia.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_HOST="localhost", PROJECT_RAG_HTTP_PORT="9001"))
     got = json.loads(_cfg(tmp_path).read_text())
-    assert got["mcpServers"]["project-rag"]["serverUrl"] == "http://localhost:9001/mcp"
+    assert got["mcpServers"]["this-repo"]["serverUrl"] == "http://localhost:9001/mcp/this-repo"
 
 
 def test_config_path_is_the_one_hostplan_names(tmp_path: Path) -> None:

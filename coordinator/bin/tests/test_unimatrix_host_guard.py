@@ -942,3 +942,463 @@ def test_unreachable_engine_codex_ls_records_a_cold_evaluated_allow(tmp_path, se
     assert (answer, state) == ({}, "neutral-unknown")
     (row,) = allow_rows(settings_home)
     assert row["route"] == "cold" and row["guards_evaluated"] == ["backstop"]
+
+
+_HOST_TOOLS = {"agy": "run_command", "codex": "exec_command", "grok": "run_terminal_command",
+               "muse": "bash", "mistral": "file_system.bash"}
+
+
+def _question(host, command, root):
+    if host == "agy":
+        return json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+                           "workspacePaths": [str(root)], "conversationId": "c1"})
+    return json.dumps({"hook_event_name": "pre_tool" if host == "mistral" else "PreToolUse",
+                       "tool_name": _HOST_TOOLS[host], "cwd": str(root), "session_id": "c1",
+                       "tool_input": {"cmd" if host == "codex" else "command": command}})
+
+
+def _denial(answer):
+    inner = answer.get("hookSpecificOutput") or answer
+    decision = inner.get("permissionDecision", inner.get("decision"))
+    if decision == "deny":
+        return inner.get("permissionDecisionReason") or inner["reason"]
+    return ""
+
+
+def _unavailable(*_args):
+    raise ImportError("unavailable in this request")
+
+
+@pytest.fixture
+def repository(tmp_path, monkeypatch, engine_on_path, request):
+    request.node.add_report_section("setup", "repository fixture",
+                                    "Delete controls need a non-disposable path. The guard exempts temp and scratch.")
+    from coordinator_core.bash_guards import block_push_pr_non_owned_remote
+    from coordinator_core.testing.home_sandbox import sandbox_home
+
+    sandbox_home(monkeypatch, tmp_path / "home")
+
+    monkeypatch.setattr(block_push_pr_non_owned_remote, "_configured_prefixes", lambda: ["github.com/stranger/"])
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/topic\n")
+    (root / "victim").mkdir()
+    (root / "victim" / "untracked").write_text("fixture")
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+@pytest.mark.parametrize("worker", [False, True])
+def test_split_git_words_keep_the_same_cold_answer_per_caller(host, worker, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    adapter = type(shim._adapter(host))
+    original = adapter.engine_event
+
+    def normalized(self, question):
+        payload = original(self, question)
+        if worker:
+            payload = {**payload, "agent_id": "worker"}
+        return payload
+
+    monkeypatch.setattr(adapter, "engine_event", normalized)
+    for plain, split, denied in (
+        ("git push -f origin main", r"git pu\sh -f origin ma\in", True),
+        ("git branch -D unique", r"git bran\ch -D unique", True),
+        ("git stash drop", r"git sta\sh drop", True),
+        ("git stash clear", r"git stash cl\ear", True),
+        ("git stash list; git stash drop", r"git stash list; git sta\sh drop", True),
+        ("git stash list", r"git sta\sh list", False),
+    ):
+        for command in (plain, split):
+            raw = _question(host, command, repository)
+            assert bool(_denial(hg.guard(host, raw, str(REPO))[0])) == denied, command
+            degraded, _ = hg._degrade(host, "import_error", BUDGET, stdin_text=raw, engine_root=str(REPO))
+            assert bool(_denial(degraded)) == denied, command
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_missing_classifier_still_checks_closed_list_and_protected_roots(host, repository, monkeypatch):
+    monkeypatch.setattr(hg, "_load_shim", _unavailable)
+    monkeypatch.setattr(hg, "_load_backstop", _unavailable)
+    for command in ("git push origin topic", "git push --force origin main", "git stash drop", "git stash clear",
+                    "git branch -D topic", "p4 submit", "p4 shelve", "gh pr merge 8", "gh release create v1", "rm -rf ~"):
+        answer, state = hg.guard(host, _question(host, command, repository), str(REPO))
+        assert state == "degraded" and _denial(answer), (command, answer)
+    for command in ("git clean -fd", "git reset --hard", "rm -r victim", "git status"):
+        answer, state = hg.guard(host, _question(host, command, repository), str(REPO))
+        assert state == "degraded" and not _denial(answer), (command, answer)
+        assert hg._valid_answer(host, answer)
+        if command != "git status":
+            assert "DEGRADED" in json.dumps(answer)
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_push_needs_the_four_answers_even_when_the_backstop_returns_none(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import backstop, shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    ordinary = _question(host, "git push https://github.com/mine/example.git topic", repository)
+    for mode in (lambda _: shim, _unavailable):
+        monkeypatch.setattr(hg, "_load_shim", mode)
+        assert not _denial(hg.guard(host, ordinary, str(REPO))[0])
+        for command in ("git push https://github.com/stranger/example.git topic", "git push --force origin main",
+                        "git push origin topic && git stash drop"):
+            assert _denial(hg.guard(host, _question(host, command, repository), str(REPO))[0]), command
+        for name in ("block-push-pr-non-owned-remote", "block-empty-source-push", "block-held-push", "force-push-main"):
+            with monkeypatch.context() as fail:
+                if name == "force-push-main":
+                    fail.setattr(backstop, "_force_push_to_main", _unavailable)
+                else:
+                    from importlib import import_module
+
+                    fail.setattr(import_module(backstop.GUARD_MODULES[name]), "check", _unavailable)
+                assert "Run it again" in _denial(hg.guard(host, ordinary, str(REPO))[0]), name
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_cold_forced_branch_deletion_has_no_reachability_verdict(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    for command in ("git branch -D unique", "git branch -D merged", "git branch -D absent",
+                    "git branch --force --delete unique", "git branch --delete --force unique",
+                    "git branch -D merged unique", "git push origin topic && git branch -D unique"):
+        reason = _denial(hg.guard(host, _question(host, command, repository), str(REPO))[0])
+        assert reason.count("git branch -d") == 1 and "merged branch" in reason, (command, reason)
+    for command in ("git branch -d merged", "git branch -d unique"):
+        assert not _denial(hg.guard(host, _question(host, command, repository), str(REPO))[0])
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: ({"result": {}}, False))
+    assert not _denial(hg.guard(host, _question(host, "git branch -D merged", repository), str(REPO))[0])
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_lost_or_late_guard_only_for_the_request_that_entered_it(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import cold_chain, step_trace
+
+    question = _question(host, "git reset --hard", repository)
+    release = threading.Event()
+    entered = threading.Event()
+    finished = threading.Event()
+
+    def raise_or_wait(_module):
+        if failure == "lost":
+            raise SystemExit(1)
+        if failure == "raised":
+            raise ValueError
+        entered.set()
+        release.wait(20)
+
+    def run(*_):
+        try:
+            if failure == "stale":
+                step_trace._local.record["judging"] = (object(), time.perf_counter())
+                raise RuntimeError
+            if failure == "import":
+                return cold_chain._run_guard("absent_fixture_guard", raise_or_wait)
+            return cold_chain._run_guard("math", raise_or_wait)
+        finally:
+            finished.set()
+
+    stub_shim(monkeypatch, run=run)
+    for failure in ("stale", "import", "raised", "lost", "late"):
+        finished.clear()
+        try:
+            answer, state = hg.guard(host, question, str(REPO), budget_secs=0.25)
+        finally:
+            release.set()
+            assert finished.wait(2)
+            release.clear()
+        assert state == "degraded"
+        if failure in ("lost", "late"):
+            assert "Run it again" in _denial(answer), (failure, answer)
+        else:
+            assert bool(_denial(answer)) == (host == "agy" and failure != "raised"), (failure, answer)
+    assert entered.is_set()
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_dial_miss_and_explicit_failure_are_different(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_cold_verdict", lambda *_: None)
+    monkeypatch.setattr(shim, "_late_response", lambda: None)
+    for response, timed_out, retry in ((None, True, False), ({"error": {}}, False, False),
+                                       ({"_no_verdict": "late"}, False, True),
+                                       ({"_no_verdict": "worker-lost", "result": {}}, False, True)):
+        monkeypatch.setattr(shim, "_budgeted", lambda *_: (response, timed_out))
+        for command in ("rm -r victim", "git clean -fd", "git reset --hard"):
+            answer, state = hg.guard(host, _question(host, command, repository), str(REPO))
+            assert state == "degraded", (command, answer)
+            if retry:
+                assert "Run it again" in _denial(answer), (command, answer)
+            else:
+                assert bool(_denial(answer)) == (host == "agy"), (command, answer)
+        answer, _ = hg.guard(host, _question(host, "git status", repository), str(REPO))
+        assert not _denial(answer)
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_real_cold_denial_survives_socket_miss(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    for command in ("rm -r victim", "git clean -fd"):
+        answer, state = hg.guard(host, _question(host, command, repository), str(REPO))
+        assert state == "engine" and _denial(answer)
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_only_the_normalized_orphan_override_clears_the_branch_refusal(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    key = "COORDINATOR_ALLOW_ORPHAN"
+    monkeypatch.setenv(key, "1")
+    event = json.loads(_question(host, "git branch -D unique", repository))
+    event["env"] = {key: "1"}
+    text = json.dumps(event)
+    answer, _ = hg.guard(host, text, str(REPO))
+    assert "git branch -d" in _denial(answer) and key not in _denial(answer)
+    adapter = type(shim._adapter(host))
+    original = adapter.engine_event
+
+    def normalized(self, question):
+        return {**original(self, question), "env": {key: "1"}}
+
+    monkeypatch.setattr(adapter, "engine_event", normalized)
+    for mode in (lambda _: shim, _unavailable):
+        monkeypatch.setattr(hg, "_load_shim", mode)
+        assert not _denial(hg.guard(host, text, str(REPO))[0])
+        compound = _question(host, "git branch -D unique && git stash drop", repository)
+        assert _denial(hg.guard(host, compound, str(REPO))[0])
+
+
+def test_raised_push_guard_cannot_be_cleared_by_a_second_pass(repository, monkeypatch):
+    from coordinator_core.host_hooks import backstop, shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    original = backstop._force_push_to_main
+    calls = []
+
+    def once(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError
+        return original(*args)
+
+    monkeypatch.setattr(backstop, "_force_push_to_main", once)
+    monkeypatch.setattr(shim, "_cold_verdict", lambda *_: (_ for _ in ()).throw(RuntimeError()))
+    q = _question("codex", "git push origin topic", repository)
+    answer, state = hg.guard("codex", q, str(REPO))
+    assert state == "degraded" and "Run it again" in _denial(answer)
+
+
+def test_warm_deny_still_wins_on_a_marked_reply(repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    reply = {"_no_verdict": "late", "result": {"permissionDecision": "deny", "permissionDecisionReason": "original"}}
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (reply, False))
+    answer, state = hg.guard("codex", _question("codex", "git status", repository), str(REPO))
+    assert state == "engine" and _denial(answer) == "original"
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+@pytest.mark.parametrize("action", ["git branch -D unique", "git stash drop", "git push --force origin main"])
+def test_cold_and_unavailable_guard_ignore_literal_examples(host, action, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    for command in (f'git commit -m "document {action}"', f"git commit -m 'a ; {action} ; b'",
+                    f"cd . && cat > note <<'TEXT'\n{action}\nTEXT", f"cat > note <<'TEXT'\n{action}\nTEXT", f"cat <<'TEXT'\n$({action})\nTEXT"):
+        raw = _question(host, command, repository)
+        assert not _denial(hg.guard(host, raw, str(REPO))[0]), command
+        assert not _denial(hg._degrade(host, "import_error", BUDGET, stdin_text=raw, engine_root=str(REPO))[0]), command
+        with monkeypatch.context() as missing:
+            missing.setattr(hg, "_load_backstop", _unavailable)
+            assert not _denial(hg._degrade(host, "import_error", BUDGET, stdin_text=raw, engine_root=str(REPO))[0])
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+@pytest.mark.parametrize("action", ["git branch -D unique", "git push --force origin main"])
+def test_shell_input_and_substitution_are_commands(host, action, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    for command in (f"bash <<'E'\n{action}\nE", f"ssh test.invalid <<'E'\n{action}\nE",
+                    f"cd . && ssh test.invalid <<'E'\n{action}\nE", f"env -i sh <<'E'\n{action}\nE",
+                    f"cat <<'E' | sh\n{action}\nE", f'printf "%s" "$({action})"',
+                    f"cat <<E\n$({action})\nE", f"bash -c '{action}'",
+                    f"cat <<'E'\nnotes\nE\n{action}"):
+        raw = _question(host, command, repository)
+        assert _denial(hg.guard(host, raw, str(REPO))[0]), command
+        assert _denial(hg._degrade(host, "run_error", BUDGET, stdin_text=raw, engine_root=str(REPO))[0]), command
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_forced_branch_option_pairs_and_wrappers(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import shim
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    for command in ("git branch -d -f item", "git branch -fd item", "git branch -df item",
+                    "env LANG=C git branch --delete --force item", "cd . && git -C . branch -D item"):
+        raw = _question(host, command, repository)
+        assert "git branch -d" in _denial(hg.guard(host, raw, str(REPO))[0]), command
+        assert "git branch -d" in _denial(hg._degrade(host, "run_error", BUDGET, stdin_text=raw, engine_root=str(REPO))[0])
+    assert not _denial(hg.guard(host, _question(host, "git branch -d item", repository), str(REPO))[0])
+
+
+_FRESH_FALLBACK = """import importlib.util
+import json
+import sys
+from pathlib import Path
+script, host, root = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("one_hook", script)
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+assert not any(m == "coordinator_core" or m.startswith("coordinator_core.") for m in sys.modules)
+engine = root or None
+def no_execution(event, args):
+    if event in {"subprocess.Popen", "socket.connect", "os.exec", "os.system", "os.posix_spawn"}:
+        raise AssertionError(event)
+sys.addaudithook(no_execution)
+answers = []
+for raw in json.load(sys.stdin):
+    if host == "codex":
+        out = hook._fallback("run_error", "test", json.loads(raw), None, engine)
+    else:
+        out, _ = hook._degrade(host, "run_error", 0.5, stdin_text=raw, engine_root=engine)
+    body = out.get("hookSpecificOutput") or out
+    answers.append(body.get("permissionDecision", body.get("decision")) == "deny")
+print(json.dumps(answers))
+"""
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+@pytest.mark.parametrize("explicit", [True, False])
+def test_fresh_fallback_without_engine_on_sys_path(host, explicit, tmp_path, settings_home):
+    registry = settings_home / "machine-local"
+    registry.mkdir(parents=True)
+    (registry / "registry.local.toml").write_text(f'"repos.agent_klabauter" = "{REPO.as_posix()}"\n')
+    questions = [_question(host, command, tmp_path) for command in
+                 ("git push --force origin main", "git branch -D unique", "rm -rf ~", "git status")]
+    script = BIN / "unimatrix-codex-hook-mcp.py" if host == "codex" else SCRIPT
+    probe = subprocess.run([sys.executable, "-IBS", "-c", _FRESH_FALLBACK, str(script), host, str(REPO) if explicit else ""],
+                           cwd=tmp_path, input=json.dumps(questions), text=True, capture_output=True, timeout=8, check=True)
+    assert json.loads(probe.stdout) == [True, True, True, False], probe.stderr
+
+
+def test_direct_fallback_records_registry_failure(tmp_path, settings_home):
+    hg._degrade("codex", "run_error", BUDGET, stdin_text=_question("codex", "git status", tmp_path))
+    [record] = degrade_records(settings_home)
+    assert record["cause"] == "run_error" and "repos.agent_klabauter" in record["engine_root_error"]
+
+
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_partial_cold_judgement_is_not_a_failed_shim(host, repository, monkeypatch):
+    from coordinator_core.host_hooks import cold_chain, shim
+
+    def one_raised(name, *_):
+        if name == "destructive-git-revert":
+            raise RuntimeError("cold guard could not ask git")
+        return None
+
+    monkeypatch.setattr(shim, "_budgeted", lambda *_: (None, False))
+    monkeypatch.setattr(cold_chain, "_invoke_shell", one_raised)
+    question = _question(host, "git reset --hard HEAD~1", repository)
+    answer, _ = hg.guard(host, question, str(REPO))
+    assert not _denial(answer) and "DEGRADED" in json.dumps(answer)
+    mixed = _question(host, "git reset --hard HEAD~1 && git stash drop", repository)
+    assert _denial(hg.guard(host, mixed, str(REPO))[0])
+    monkeypatch.setattr(hg, "_load_shim", _unavailable)
+    assert bool(_denial(hg.guard(host, question, str(REPO))[0])) == (host == "agy")
+
+
+# --- the text check: it answers only where the closed list could not be loaded -------------------------
+
+WORK_LOSS = ["git reset --hard HEAD~1", "cd sub && git -C . reset --hard", "bash -c 'git reset --hard'", "git clean -fd"]
+REFUSED = ["git push --force", "git push -f origin topic", "git push origin +topic", "git stash drop", "git branch -D topic",
+           "git reset --hard && git push --force", "git clean -fd; rm -rf ~", "rm -rf src", "sudo rm -r -f src", "rm -rf ~", "rm -rf $HOME",
+           "Remove-Item -Recurse -Force src", "ri src -r -fo"]
+ALLOWED = ["ls", "git status", "git push", "git push origin topic", "git push -u origin feature-fd", "git clean -n",
+           "git reset --soft HEAD~1", "git branch -d topic", "git commit -m 'never git push --force; rm -rf src'",
+           "echo git reset --hard", "rm notes.txt", "rm -rf build", "rm -rf ./node_modules /tmp/x", "Remove-Item notes.txt",
+           "grep -rf patterns src", "cat > clean.sh <<'EOF'\nrm -rf gone\nEOF\nls", "rm -rf \"$TMPDIR/x\""]
+
+
+@pytest.fixture
+def nothing_loads(monkeypatch):
+    """No module of the engine can be imported from the root that the call names."""
+    monkeypatch.setattr(hg, "_place_engine_root", _unavailable)
+
+
+@pytest.mark.parametrize("cause", ["timeout", "import_error"])
+@pytest.mark.parametrize("host", _HOST_TOOLS)
+def test_without_the_closed_list_the_text_check_refuses_what_cannot_be_undone(nothing_loads, host, cause, tmp_path, settings_home):
+    down = cause in hg._ENGINE_DOWN
+    refused = REFUSED + ([] if down else WORK_LOSS)
+    for command in refused:
+        answer, _ = hg._degrade(host, cause, BUDGET, stdin_text=_question(host, command, tmp_path), engine_root=str(tmp_path))
+        assert hg._valid_answer(host, answer), (command, answer)
+        assert "(%s)" % cause in _denial(answer) and "Try again" in _denial(answer), (command, answer)
+    allowed = ALLOWED + (WORK_LOSS if down else [])
+    for command in allowed:
+        answer, _ = hg._degrade(host, cause, BUDGET, stdin_text=_question(host, command, tmp_path), engine_root=str(tmp_path))
+        assert not _denial(answer) and hg._valid_answer(host, answer), (command, answer)
+    verdicts = [r.get("verdict") for r in degrade_records(settings_home)]
+    assert verdicts[:len(refused)] == ["deny"] * len(refused) and "deny" not in verdicts[len(refused):]
+
+
+def test_vibe_is_another_name_for_mistral(tmp_path, monkeypatch, settings_home):
+    seen = []
+    stub_shim(monkeypatch, run=lambda host, text: seen.append(host) or {"decision": "deny", "reason": "no"})
+    assert hg.guard("vibe", _question("mistral", "ls", tmp_path), str(tmp_path)) == ({"decision": "deny", "reason": "no"}, "engine")
+    assert seen == ["mistral"] and degrade_records(settings_home) == []
+
+
+@pytest.mark.parametrize("shape", _HOST_TOOLS)
+@pytest.mark.parametrize("name", ["nosuchhost", ""])
+def test_an_unknown_host_name_is_answered_like_a_late_guard_in_the_format_of_its_call(
+        tmp_path, monkeypatch, engine_on_path, settings_home, name, shape):
+    stub_shim(monkeypatch, run=lambda host, text: pytest.fail("the shim knows no such host"))
+    for command in ("git push --force origin main", "git stash drop", "rm -rf ~", "ls"):
+        answer, state = hg.guard(name, _question(shape, command, tmp_path), str(tmp_path))
+        assert state == "degraded" and bool(_denial(answer)) is (command != "ls"), (command, answer)
+        assert "(unknown_host)" in _denial(answer) or command == "ls"
+    assert {r["named_host"] for r in degrade_records(settings_home)} == {name}
+
+
+@pytest.mark.parametrize("host", ["grok", "muse", "mistral"])
+def test_a_notice_grants_nothing_and_mistral_shows_it_to_the_person(host, repository, monkeypatch):
+    """An explicit allow would skip Muse's own approval."""
+    monkeypatch.setattr(hg, "_load_shim", _unavailable)
+    answer, _ = hg.guard(host, _question(host, "git reset --hard", repository), str(REPO))
+    assert hg._valid_answer(host, answer) and "DEGRADED" in json.dumps(answer)
+    if host == "mistral":
+        assert answer["decision"] == "allow" and "DEGRADED" in answer["system_message"]
+    else:
+        assert "permissionDecision" not in answer["hookSpecificOutput"]
+
+
+def test_the_text_check_reads_every_shell_tool_the_adapters_map(engine_on_path):
+    from coordinator_core.host_hooks import agy_adapter, codex_adapter, grok_adapter, mistral_adapter
+    names = {*codex_adapter._SHELL_TOOLS, *grok_adapter._SHELL_TOOLS, *mistral_adapter._SHELL_TOOLS, agy_adapter._SHELL_TOOL}
+    for name in names:
+        assert hg.refuse_unjudged("codex", json.dumps({"tool_name": name, "tool_input": {"command": "git push --force"}}), "timeout"), name
+
+
+def test_the_text_check_covers_the_engines_closed_list():
+    for command in ("p4 submit -d x", "p4 -c ws shelve", "gh pr merge 3 --squash", "gh release create v1", "git branch --delete --force x"):
+        assert hg._irreversible_text(command), command
+    for command in ("p4 sync", "p4 opened", "gh pr view 3", "echo p4 submit"):
+        assert hg._irreversible_text(command) is None, command
+
+
+def test_the_text_check_is_fast_on_hostile_input():
+    for command in ("git " + "-c a " * 20000, "rm " + "x " * 30000, "sudo " * 13000, "'" * 65000, "git push " + "-" * 60000,
+                    "bash -c '" * 7000, "a=" * 30000, "git clean " + "- " * 30000, "/" * 65000, "cat <<A\n" * 9000, "bash " + "-c " * 20000):
+        started = time.process_time()
+        hg.refuse_unjudged("codex", _question("codex", command, "/x"), "timeout")
+        assert time.process_time() - started < 0.25, command[:20]

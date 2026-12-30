@@ -11,7 +11,7 @@ import pytest
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ops.workflow_fire import run_mcp_isolation
 
-SPEC = {"example_retrieval_repo_url": "http://127.0.0.1:9911/mcp"}
+SPEC = {"project_rag_url": "http://127.0.0.1:9911/mcp"}
 
 
 class _Spawned(Exception):
@@ -58,12 +58,12 @@ def test_claude_gets_strict_private_config_env_and_receipt(rig):
     flag = argv.index("--strict-mcp-config")
     assert argv[flag + 1] == "--mcp-config"
     config = json.loads((rig["art"].resolve() / "mcp.json").read_text(encoding="utf-8"))
-    assert config["mcpServers"]["project-rag"]["url"] == SPEC["example_retrieval_repo_url"]
+    assert config["mcpServers"]["project-rag"]["url"] == SPEC["project_rag_url"]
     assert "8767" not in json.dumps(config)
     assert seen["env"]["PROJECT_RAG_HTTP_HOST"] == "127.0.0.1"
     assert seen["env"]["PROJECT_RAG_HTTP_PORT"] == "9911"
     receipt = json.loads((rig["art"].resolve() / "mcp-isolation.json").read_text(encoding="utf-8"))
-    assert receipt["backend"] == "claude" and receipt["example_retrieval_repo_url"] == SPEC["example_retrieval_repo_url"]
+    assert receipt["backend"] == "claude" and receipt["project_rag_url"] == SPEC["project_rag_url"]
     assert receipt["applied"] == argv[flag:]
 
 
@@ -85,7 +85,7 @@ def test_codex_write_stage_blanks_then_adds_the_private_url_before_stdin_dash(ri
     seen = _run(rig, "codex", mcp_isolation=SPEC)
     argv = seen["argv"]
     blank = argv.index("mcp_servers={}")
-    private = argv.index("mcp_servers.project-rag.url=" + json.dumps(SPEC["example_retrieval_repo_url"]))
+    private = argv.index("mcp_servers.project-rag.url=" + json.dumps(SPEC["project_rag_url"]))
     assert blank < private < len(argv) - 1 and argv[-1] == "-"
     assert argv[blank - 1] == "-c" and argv[private - 1] == "-c"
     assert seen["env"]["PROJECT_RAG_HTTP_PORT"] == "9911"
@@ -159,7 +159,7 @@ def test_read_only_planner_gets_the_example_retrieval_repo_url(rig):
 def test_planner_with_mcp_isolation_keeps_only_the_private_url(rig, policy):
     argv = _run(rig, "codex", PLANNER, mcp_isolation=SPEC)["argv"]
     urls = [part for part in argv if part.startswith("mcp_servers.project-rag.url=")]
-    assert urls == ["mcp_servers.project-rag.url=" + json.dumps(SPEC["example_retrieval_repo_url"])]
+    assert urls == ["mcp_servers.project-rag.url=" + json.dumps(SPEC["project_rag_url"])]
 
 
 @pytest.mark.parametrize("backend", ["grok", "agy", "muse", "mistral"])
@@ -172,5 +172,5 @@ def test_family_backend_fails_closed_before_any_spawn(rig, backend):
 
 
 def test_ipv6_loopback_host_is_bracketed_for_nested_resolvers(rig):
-    seen = _run(rig, "claude", mcp_isolation={"example_retrieval_repo_url": "http://[::1]:9911/mcp"})
+    seen = _run(rig, "claude", mcp_isolation={"project_rag_url": "http://[::1]:9911/mcp"})
     assert seen["env"]["PROJECT_RAG_HTTP_HOST"] == "[::1]"

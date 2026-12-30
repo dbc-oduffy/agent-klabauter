@@ -107,12 +107,13 @@ def test_a_failure_count_with_a_nodes_argument_still_refuses():
 @pytest.mark.parametrize("done", [0, 1, 2, 3, 7])
 def test_retest_step_is_exhausted_only_when_a_retest_repeats_its_witness(done):
     finding = ltt.zero_fail_finding("d")
-    fresh = ltt.retest_step([finding], {ltt.RETEST_ATTEMPTS_PARAM: done})
+    base = {"targeted_test_paths": ["t/test_a.py"], ltt.RETEST_ATTEMPTS_PARAM: done}
+    fresh = ltt.retest_step([finding], base)
     repeat = ltt.retest_step(
-        [finding], {ltt.RETEST_ATTEMPTS_PARAM: done, ltt.RETEST_WITNESS_PARAM: fresh["witness"]},
+        [finding], {**base, ltt.RETEST_WITNESS_PARAM: fresh["witness"]},
     )
     changed = ltt.retest_step(
-        [finding], {ltt.RETEST_ATTEMPTS_PARAM: done, ltt.RETEST_WITNESS_PARAM: "some/other_test.py::t"},
+        [finding], {**base, ltt.RETEST_WITNESS_PARAM: "some/other_test.py::t"},
     )
 
     assert "max_attempts" not in fresh and fresh["attempt"] == done + 1

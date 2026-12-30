@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import claims, core, liveness
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -29,7 +30,7 @@ _SID_STALE = "22222222-2222-2222-2222-222222222222"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

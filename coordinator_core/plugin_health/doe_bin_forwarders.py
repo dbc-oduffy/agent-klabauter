@@ -1,90 +1,75 @@
-"""Probe: every DoE `coordinator/bin/*.py` the engine also owns must stay a thin forwarder.
+"""Probe: DoE's `coordinator/bin` and `coordinator/lib` must mirror agent-klabauter's HEAD.
 
-Engine-native port of DoE's `check-bin-forwarders.py`. The name set is derived, not frozen:
-each `*.py` in the DoE clone's `coordinator/bin` whose name is also an entry in the engine's
-`coordinator/bin`, bar the names in `DOE_LIVE`. Each must reference `_engine_forward` and carry
-exactly the canonical forwarder body. Exit 1 listing offenders, 0 when clean or when the DoE clone is unresolvable
-(one note line, never a crash).
+DoE byte-copies the files it ships from agent-klabauter with `setup/sync_bin_lib_from_agent_klabauter.py`. That script
+owns the comparison and its `EXCEPTIONS` table; this probe loads it from the DoE clone and runs its
+dry run, so there is no second rule here to disagree with it. Exit 1 lists each file that differs
+and each stale exception. Exit 0 when in step, or with one `[skip]` line when there is nothing to
+compare: no DoE clone, no sync script in it, or no agent-klabauter checkout registered.
+
+The step id and CLI keep the name `check-bin-forwarders`; the files were thin forwarders until
+2026-12-18.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import List, Optional, Tuple
 
-from coordinator_core.plugin_health.forwarder_drift import _resolve_agent_bin, _resolve_content_root
+from coordinator_core.plugin_health.forwarder_drift import _resolve_content_root
 
-_PROG = "doe-bin-forwarders"
-
-# DoE's hooks/scripts/group-em-autofire.py loads this file by path and calls its functions, so a
-# forwarder cannot stand in for it. The claude-author/scip/fleet-scan scripts run against DoE's own
-# coordinator/bin/lib; the engine copies are older trampolines, so a forwarder would regress them.
-# A name leaves this set only once the engine/DoE split is reconciled.
-DOE_LIVE = frozenset({
-    "group-em-box-notice.py",
-    "claude-author.py",
-    "fleet-claude-md-fleet-rule-scan.py",
-    "gen-claude-author-launcher.py",
-    "gen-claude-author-shim.py",
-    "install-claude-author-wrapper.py",
-    "scip-rebuild-at-ceremony.py",
-})
-
-CANONICAL_CODE = (
-    "import sys",
-    "from pathlib import Path",
-    'sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))',
-    "from _engine_forward import forward",
-    "sys.exit(forward(__file__))",
-)
+_PROG = "doe-bin-mirror"
+SYNC_SCRIPT = "setup/sync_bin_lib_from_agent_klabauter.py"
 
 
-def _code_lines(text: str) -> Tuple[str, ...]:
-    out = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line and not line.startswith("#"):
-            out.append(line)
-    return tuple(out)
+def load_sync(content_root: Path) -> ModuleType:
+    """DoE's sync script as a module, for its comparison only."""
+    name = "_doe_sync_bin_lib_from_agent_klabauter"
+    spec = importlib.util.spec_from_file_location(name, content_root / SYNC_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"no loader for {SYNC_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    # trap: @dataclass resolves annotations through sys.modules, so the module is there while it runs.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(name, None)
+    # trap: `classify` also greps every agent-klabauter-only name out of the whole mirror, seconds of CPU for
+    # a list that is advice and never drift.
+    module.referenced_agent_klabauter_only = lambda *args, **kwargs: []
+    return module
 
 
-def derive_names(doe_bin: Path, engine_bin: Path) -> List[str]:
-    """Sorted `*.py` names present in both bins, excluding `DOE_LIVE`."""
-    return sorted(
-        p.name
-        for p in doe_bin.glob("*.py")
-        if p.name not in DOE_LIVE and p.is_file() and (engine_bin / p.name).exists()
-    )
+def run(*, content_root: Optional[Path] = None, agent_klabauter_root: Optional[Path] = None) -> Tuple[int, List[str]]:
+    """Return (exit code, output lines). Nothing to compare yields rc 0 with a note."""
+    content_root = content_root if content_root is not None else _resolve_content_root()
+    if content_root is None or not (content_root / SYNC_SCRIPT).is_file():
+        return 0, [f"[skip] {_PROG}: no DoE clone with {SYNC_SCRIPT} - nothing to check"]
+    try:
+        sync = load_sync(content_root)
+        if agent_klabauter_root is None:
+            try:
+                agent_klabauter_root = sync.resolve_agent_klabauter_root(content_root)
+            except sync.AgentKlabauterUnresolved as exc:
+                return 0, [f"[skip] {_PROG}: {exc}"]
+        report, _blobs = sync.classify(content_root, agent_klabauter_root)
+        pending, stale = report.pending(), report.stale_exceptions
+    except Exception as exc:
+        # A comparison that did not run is not a clean one.
+        return 1, [f"{_PROG}: the comparison did not run: {exc.__class__.__name__}: {exc}"]
 
-
-def offenders(doe_bin: Path, engine_bin: Path) -> List[str]:
-    """One line per derived name that is not a canonical forwarder."""
-    bad: List[str] = []
-    for name in derive_names(doe_bin, engine_bin):
-        try:
-            text = (doe_bin / name).read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            bad.append(f"{name}: unreadable ({exc.__class__.__name__})")
-            continue
-        if "_engine_forward" not in text:
-            bad.append(f"{name}: does not reference _engine_forward")
-        elif _code_lines(text) != CANONICAL_CODE:
-            bad.append(f"{name}: carries logic beyond the forwarder body")
-    return bad
-
-
-def run(*, content_root: Optional[Path] = None, engine_bin: Optional[Path] = None) -> Tuple[int, List[str]]:
-    """Return (exit code, output lines). Unresolvable inputs yield rc 0 with a note."""
-    root = content_root if content_root is not None else _resolve_content_root()
-    eng = engine_bin if engine_bin is not None else _resolve_agent_bin()
-    doe_bin = root / "coordinator" / "bin" if root is not None else None
-    if doe_bin is None or not doe_bin.is_dir() or eng is None:
-        return 0, [f"[skip] {_PROG}: DoE clone or engine coordinator/bin unresolvable - nothing to check"]
-    bad = offenders(doe_bin, eng)
-    if bad:
-        return 1, ["bin forwarder drift:"] + [f"  {line}" for line in bad]
-    return 0, []
+    lines: List[str] = []
+    if pending:
+        lines.append(f"{len(pending)} DoE bin/lib file(s) differ from agent-klabauter HEAD:")
+        lines += [f"  {path}" for path in pending]
+        lines.append(f"  In the DoE clone run: python3 {SYNC_SCRIPT} --apply")
+    if stale:
+        lines.append(f"{len(stale)} stale EXCEPTIONS entr(y/ies) in DoE's {SYNC_SCRIPT}, delete:")
+        lines += [f"  {path}" for path in stale]
+    return (1 if lines else 0), lines
 
 
 def main(argv: List[str]) -> int:

@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.sizing_accept_unanchored_addition as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.sizing_assemble import unanchored_intent_clauses
 
 # Declared: the op resolves its worktree root through git.
@@ -23,7 +24,7 @@ def _repo(tmp_path: Path) -> Path:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     tmp_path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True, env=env,
+    git_setup.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True, env=env,
                    stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return tmp_path
 

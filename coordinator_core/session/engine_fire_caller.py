@@ -24,7 +24,7 @@ def workflow_agent_emit_exempt(op, env, payload=None) -> bool:
 def engine_fire_refused_message(op, marker) -> str:
     """The one `engine-fire-refused:` wording for `op` refused on `marker` (a `NAME=value` string)."""
     return (f"engine-fire-refused: {op} fires an engine run and is refused from a subagent or engine child "
-            f"({marker}); the main EM session fires engine runs itself.")
+            f"({marker}).")
 
 
 def explicit_worker_marker_text(env) -> str | None:

@@ -15,7 +15,7 @@ Axes (each in its own child process, so a quadratic pass is killed at `--cap-sec
 
 The repetitive maps draw from a 12-value alphabet (most lines `    0.0,`), the shape of
 metahuman-head-vertex-map.json, so difflib's matcher sees many equal lines. Fixtures are built
-under a managed temp dir outside the measured window. A killed axis reports `timed_out: true` and
+under a throwaway folder outside the measured window. A killed axis reports `timed_out: true` and
 `process_time_ms` = the cap as a lower bound. Exit 0 when every axis is under `BAR_MS` and the
 token axis is not refused `run-token-in-flight`, else 1.
 
@@ -357,10 +357,9 @@ def over_bar(row: dict) -> bool:
 
 
 def run(lines: int, cap_secs: float, axes: tuple = AXES) -> list:
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    base = make_managed_temp_dir(prefix="hunk_split_budget_")
+    base = mkdtemp_for_clone(_REPO, prefix="hunk_split_budget_")
     # Both homes point inside `base`: land_run mints and spends run tokens and rewrites the live-run
     # index under the machine-local registry, and the real one is shared with every live session.
     homes = {"COORDINATOR_SETTINGS_HOME": str(base / "settings"), "CLAUDE_CONFIG_DIR": str(base / "config")}

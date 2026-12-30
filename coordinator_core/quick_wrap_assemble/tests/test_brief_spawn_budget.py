@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 import subprocess
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def _git(root: Path, *args: str) -> str:
         "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
     }
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "commit.gpgsign=false", *args],
         cwd=root, capture_output=True, text=True, check=True, env=env, **no_console_creationflags(),
     )

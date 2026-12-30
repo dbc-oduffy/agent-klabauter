@@ -20,14 +20,15 @@ _NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def test_the_driver_passes_args_as_the_second_positional_argument():
     js = driver_js()
-    assert "}, childArgs);" in js
+    assert "}, await _phaseCross(childArgs));" in js
     assert "args: childArgs" not in js
 
 
 def test_a_child_refuses_to_start_without_an_args_object():
     child = child_js(PhaseGroup("stage-1", "const x = a;", ("a",), ("x",)))
-    guard, take = child.splitlines()[1:3]
-    assert "started without its args" in guard and take == "let { a } = args;"
+    lines = child.splitlines()
+    take = lines.index("let { a } = _phaseTake(args);")
+    assert "started without its args" in lines[take - 1]
 
 
 @pytest.mark.skipif(_NODE is None, reason="node is not installed")
@@ -37,6 +38,33 @@ def test_a_child_started_with_no_args_throws_a_named_error(args_literal):
     code = f"new ({_AF})('args', {json.dumps(body)})({args_literal}).then(()=>console.log('RAN'),(e)=>console.log(e.message));"
     done = subprocess.run([_NODE, "-e", code], capture_output=True, text=True, timeout=60, creationflags=_NO_CONSOLE)
     assert done.stdout.strip() == "ask-phase-stage-1 started without its args"
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_promises_cross_a_phase_as_promises_and_other_non_json_values_are_refused_by_name():
+    first = child_js(PhaseGroup("stage-1", (
+        "const down = Object.assign(new Error('agent down'), { name: 'UsageLimit' });\n"
+        "const rows = { a: Promise.resolve('DONE'), b: Promise.reject(down), c: 3 };\nconst leg = Promise.resolve(null);\n"
+        "const gone = Promise.reject(down);"
+    ), (), ("rows", "leg", "gone")))
+    second = child_js(PhaseGroup("stage-2", (
+        "const seen = [await rows.a, await rows.b.catch((e) => e.name + ':' + e.message), rows.c, await leg.catch(() => 'x'), "
+        "await gone.catch((e) => e.message)];"
+    ), ("rows", "leg", "gone"), ("seen",)))
+    bad = {v: child_js(PhaseGroup("stage-1", f"const held = {{ v: {v} }};", (), ("held",)))
+           for v in ("() => 1", "new Set([1])", "new Map()", "/x/", "new Error('e')", "[Promise.resolve(1)]")}
+    strip = [t.split("\n", 1)[1] for t in (first, second, *bad.values())]
+    code = (
+        f"const [a, b, ...bad] = {json.dumps(strip)}.map((t) => new ({_AF})('args', t));"
+        "(async () => { const seen = JSON.parse(await b(JSON.parse(await a({})))).seen; const refused = [];"
+        "for (const f of bad) refused.push(await f({}).then(() => 'crossed', (e) => e.message));"
+        "console.log(JSON.stringify({ seen, refused })); })();"
+    )
+    done = subprocess.run([_NODE, "-e", code], capture_output=True, text=True, timeout=60, creationflags=_NO_CONSOLE)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["seen"] == ["DONE", "UsageLimit:agent down", 3, None, "agent down"]
+    assert out["refused"] == ["phase state held holds a value JSON cannot carry"] * len(bad)
 
 
 _PREFIX = (

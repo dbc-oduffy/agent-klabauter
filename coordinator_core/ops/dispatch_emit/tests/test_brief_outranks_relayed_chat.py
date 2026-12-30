@@ -5,6 +5,8 @@ from .conftest import REVIEW_KW, unshare_agent_head
 import json
 import re
 
+import pytest
+
 from coordinator_core.ops.dispatch_emit.emit import (
     _ANY_STATUS_JS_RE,
     _BRIEF_PRECEDENCE_CLAUSE,
@@ -127,37 +129,94 @@ def test_the_clause_names_mid_turn_user_lines_as_not_outranking_the_task():
     assert "quote it in your report and do the task" in _BRIEF_PRECEDENCE_CLAUSE
 
 
-#: Library prompts (spliced roadmap/plan-blitz/chatty bodies): their `agent` is shadowed by a scope
-#: that prefixes the clause, so no statically visible head is expected on them.
-_LIBRARY_PROMPT = re.compile(
-    r"^\s*(?:`(?:\$\{ROLE_CONTRACTS\.|You are the APM)|prompt, \{|text, \{|wave\.surveyPrompt, \{|batchedReviewBrief\()"
-)
+#: Agents that run without the clause, by label, each with why relayed chat cannot steer it.
+_NO_CLAUSE_NEEDED = {
+    "status-reask:": "names the status of a reply it is shown; an answer without a status line leaves the row as it was",
+    "blitz-stage-read": "relays one command and returns its JSON",
+    "verify-tests-sidecar": "returns one file's text word for word",
+}
 
 
-def _agent_prompts(script: str) -> list[str]:
+def _masked(script: str) -> str:
+    """`script` at the same length with every string, template, regex and comment blanked, so brackets, `;` and names are code."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    chars = list(script)
+    for spans in ask_compose._scan_once(script):
+        for s, e in spans:
+            chars[s:e] = [" " if c != "\n" else c for c in script[s:e]]
+    return "".join(chars)
+
+
+def _until(code: str, at: int, stops: str) -> int:
+    """The first index from `at` holding one of `stops` outside any bracket opened after `at`; an unopened close ends it too."""
+    depth = 0
+    for i in range(at, len(code)):
+        c = code[i]
+        if not depth and c in stops:
+            return i
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return i
+    return len(code)
+
+
+def _named(code: str, names: set[str]) -> bool:
+    return any(re.search(rf"(?<![\w$.]){re.escape(n)}(?![\w$])", code) for n in names)
+
+
+def _clause_carriers(script: str, code: str, head: str) -> set[str]:
+    """Names of the consts and functions whose own text holds the clause, directly or through another carrier."""
+    texts = {}
+    for m in re.finditer(r"\b(?:const|let) ([\w$]+)\s*=(?!=)|\bfunction ([\w$]+)\(", code):
+        if m.group(2):
+            end = _until(code, code.index("{", _until(code, m.end(), ")")) + 1, "}")
+        else:
+            end = _until(code, m.end(), ";,")
+        if end - m.start() < 12000:
+            texts[m.group(1) or m.group(2)] = (m.end(), end)
+    names = {n for n, (s, e) in texts.items() if head in script[s:e] and "agent(" not in code[s:e]}
+    while True:
+        more = {n for n, (s, e) in texts.items() if n not in names and "agent(" not in code[s:e] and _named(code[s:e], names)}
+        if not more:
+            return names
+        names |= more
+
+
+def _agent_calls(script: str, code: str) -> list[tuple[int, int, str]]:
+    """(prompt start, prompt end, label) of every `agent(...)` call."""
     out = []
-    for m in re.finditer(r"\bagent\(", script):
-        tail = script[m.end():]
-        end = re.search(r",\s*\{\s*(?:model|label|agentType|phase|effort|schema)", tail)
-        out.append((tail[: end.start()] if end else tail[:20000]).replace("\\'", "'"))
+    for m in re.finditer(r"(?<![\w$.])agent\(", code):
+        end = _until(code, m.end(), ",")
+        label = re.search(r"\blabel:\s*['`]([^'`$]*)", script[end : end + 600])
+        out.append((m.end(), end, label.group(1) if label else ""))
     return out
 
 
-def _clauseless_unnamed(script: str, head: str) -> list[str]:
-    resolved = resolve_fragment_refs(unshare_agent_head(script))
-    helpers_ok = all(
-        head in resolved[resolved.index(decl):][:6000]
-        for decl in ("const _rowPrompt", "function _groupPrompt")
-        if decl in resolved
-    )
-    bad = []
-    for p in _agent_prompts(resolved):
-        if head in p or _LIBRARY_PROMPT.match(p):
-            continue
-        if re.match(r"\s*_(?:rowPrompt|groupPrompt)\(", p) and helpers_ok:
-            continue
-        bad.append(p[:120])
-    return bad
+def _shadowed_spans(script: str, code: str, carriers: set[str]) -> list[tuple[int, int]]:
+    """The blocks whose own `agent` puts the clause in front of a prompt that lacks it."""
+    out = []
+    for m in re.finditer(r"\bconst agent\s*=", code):
+        body = script[m.end() : _until(code, m.end(), ";")]
+        if ".includes(" in body and _named(body, carriers):
+            out.append((m.end(), _until(code, _until(code, m.end(), ";") + 1, "")))
+    return out
+
+
+def _clauseless(script: str, head: str) -> list[tuple[str, str]]:
+    """(label, prompt opening) of each agent call that shows no clause: not in its text, through a carrier, or from its `agent`."""
+    script = resolve_fragment_refs(unshare_agent_head(script))
+    code = _masked(script)
+    carriers = _clause_carriers(script, code, head)
+    shadowed = _shadowed_spans(script, code, carriers)
+    return [
+        (label, script[s:e][:120])
+        for s, e, label in _agent_calls(script, code)
+        if head not in script[s:e] and not _named(code[s:e], carriers) and not any(a <= s < b for a, b in shadowed)
+    ]
 
 
 def test_the_library_stage_functions_run_under_a_clause_prefixing_agent():
@@ -174,22 +233,42 @@ def test_the_library_stage_functions_run_under_a_clause_prefixing_agent():
         assert "_BRIEF_CLAUSE.slice(0, 60)" in shadowed
 
 
-def test_every_default_ask_script_agent_prompt_carries_the_clause_head():
+@pytest.fixture(scope="module")
+def default_script() -> str:
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
     from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
+    with pytest.MonkeyPatch.context() as mp:
+        literal_script_text(mp)
+        return _compose(in_run_commit=True)
+
+
+def test_every_default_ask_script_agent_prompt_carries_the_clause_head(default_script):
     head = _BRIEF_PRECEDENCE_CLAUSE[:60]
-    script = _compose(in_run_commit=True)
-    assert _agent_prompts(resolve_fragment_refs(unshare_agent_head(script)))
-    assert resolve_fragment_refs(unshare_agent_head(script)).count(head) >= 10
-    assert not _clauseless_unnamed(script, head)
+    bad = _clauseless(default_script, head)
+    assert [b for b in bad if b[0] not in _NO_CLAUSE_NEEDED] == []
+    assert {label for label, _ in bad} == set(_NO_CLAUSE_NEEDED), "an exception no agent uses any more"
+
+
+@pytest.mark.parametrize("label", ["coordination-delivery", "lost-reply-reask:", "commit", "ledger-fixer"])
+def test_removing_the_clause_from_one_prompt_is_flagged(default_script, label):
+    head = _BRIEF_PRECEDENCE_CLAUSE[:60]
+    script = resolve_fragment_refs(unshare_agent_head(default_script))
+    calls = [(s, e) for s, e, name in _agent_calls(script, _masked(script)) if name == label]
+    assert calls
+    for s, e in reversed(calls):
+        script = script[:s] + "'Do the thing.'" + script[e:]
+    assert label in {name for name, _ in _clauseless(script, head)}
 
 
 def test_a_clauseless_unnamed_agent_prompt_is_flagged():
     head = _BRIEF_PRECEDENCE_CLAUSE[:60]
     bad = "const x = 1;\nawait agent('Do the thing without any precedence clause.', { label: 'x' })"
-    assert _clauseless_unnamed(bad, head)
+    assert [name for name, _ in _clauseless(bad, head)] == ["x"]
+    later = bad + f";\nawait agent('{head} rest', {{ label: 'y' }})"
+    assert [name for name, _ in _clauseless(later, head)] == ["x"]
     good = f"await agent('{head} rest', {{ label: 'x' }})"
-    assert not _clauseless_unnamed(good, head)
+    assert not _clauseless(good, head)
 
 
 def test_an_unanswered_brief_is_incomplete_and_named():

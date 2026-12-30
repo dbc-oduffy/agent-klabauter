@@ -46,6 +46,15 @@ console.log(JSON.stringify({calls, prompts, result, thrown}));
 """
 
 
+@pytest.fixture(autouse=True)
+def _readable_composed_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assertions read the composed script's formatted text, which the composer minifies past its byte ceiling."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
+
 def _compose(monkeypatch, root: Path, token: bool) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     return compose_ask_script(
@@ -113,13 +122,13 @@ def test_stage_agent_usage_limit_still_halts_usage_limit(monkeypatch, repo):
     assert out["result"]["halted_by"]["halted"] == HALT_USAGE_LIMIT
 
 
-def test_stage_agent_refused_is_terminal_not_resumable_and_never_replanned():
+def test_stage_agent_refused_is_terminal_not_resumable_and_never_replanned(tmp_path):
     from coordinator_core.ops.dispatch_emit import halted_run
 
     marker = {"status": halted_run.STATUS_HALTED, "halted": HALT_STAGE_AGENT_REFUSED}
-    reply = run_terminality._classify_marker("r1", marker)
+    reply = run_terminality._classify_marker(tmp_path, "r1", marker)
     assert reply["terminal"] is True and reply["resumable"] is False
-    assert run_terminality._classify_marker("r1", {**marker, "halted": HALT_USAGE_LIMIT})["resumable"] is True
+    assert run_terminality._classify_marker(tmp_path, "r1", {**marker, "halted": HALT_USAGE_LIMIT})["resumable"] is True
     assert HALT_STAGE_AGENT_REFUSED in halt_refire.NO_REPLAN_HALTS
     assert HALT_USAGE_LIMIT in halt_refire.NO_REPLAN_HALTS
     assert halt_refire.HALT_STAGE_AGENT_REFUSED == HALT_STAGE_AGENT_REFUSED

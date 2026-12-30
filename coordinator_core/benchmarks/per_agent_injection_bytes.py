@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
 
-RAG_NAG_MARKERS: tuple[str, ...] = ("EXAMPLE-RETRIEVAL-REPO-FIRST", "Code lookup: example-retrieval-repo first.")
+RAG_NAG_MARKERS: tuple[str, ...] = ("PROJECT-RAG-FIRST", "Code lookup: project-rag first.")
 _MCP_TOOL_PREFIX = re.compile(r"^mcp__(.+?)__")
 
 

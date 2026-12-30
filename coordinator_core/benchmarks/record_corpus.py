@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import shutil
@@ -166,10 +167,14 @@ class SharedCorpus:
             if os.path.lexists(target):
                 os.unlink(target)
             source = self.source_root / rel / path
-            if not source.is_file():
+            try:
+                if not source.is_file():
+                    raise FileNotFoundError(source)
+                _copy_file(source, target)
+            except FileNotFoundError:  # the live source dropped it
+                target.unlink(missing_ok=True)
                 del manifest[path]
                 continue
-            _copy_file(source, target)
             fresh = os.stat(target)
             manifest[path] = (fresh.st_size, fresh.st_mtime_ns)
         # Last, deepest first: peers are picked by run-folder mtime, which the steps above move.
@@ -178,11 +183,16 @@ class SharedCorpus:
 
 
 def shared_corpus(source_root: Path, rels: Sequence[str]) -> SharedCorpus:
-    """The process's one `SharedCorpus` for `(source_root, rels)`, in a managed temp dir removed at exit."""
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    """The process's one `SharedCorpus` for `(source_root, rels)`, in `source_root`'s throwaway folder, removed at exit.
+
+    It sits on the volume `record_fixture_repo` mints on, because `attach` renames into its case roots.
+    """
+    from coordinator_core.temp_layout import ensure_throwaway_dir, mkdtemp_in
 
     key = (str(Path(source_root).resolve()), tuple(rels))
     corpus = _SHARED.get(key)
     if corpus is None:
-        corpus = _SHARED[key] = SharedCorpus(source_root, make_managed_temp_dir("record-corpus"), rels)
+        store = mkdtemp_in("rc-", ensure_throwaway_dir(source_root))
+        atexit.register(shutil.rmtree, store, ignore_errors=True)
+        corpus = _SHARED[key] = SharedCorpus(source_root, store, rels)
     return corpus

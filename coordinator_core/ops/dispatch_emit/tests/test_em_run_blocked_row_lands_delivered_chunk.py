@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_stage
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, OwedRow, StageManifest
 from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import gated_rows, slot_withheld_rows
@@ -32,7 +33,7 @@ _C4 = "- id: C4\n  title: measure on the box\n  em_run: true\n  needs_slot: true
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

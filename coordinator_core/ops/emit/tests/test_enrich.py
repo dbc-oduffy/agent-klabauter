@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.emit import enrich
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Declared, not excused: this file spawns real git because the property under test
@@ -21,7 +22,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags())
 
 
 def _commit_date(repo: Path, rel_path: str) -> str | None:

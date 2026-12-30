@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_eviction as hre
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON, stamp_green_leg
 
@@ -52,7 +53,7 @@ def _load(name: str) -> dict:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -243,7 +244,9 @@ def _stage(root: Path, targets: list, failing: list, pre_existing: list, monkeyp
     }
     monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, plan_file, t: dict(result))
     sha = _rgit(root, "rev-parse", "HEAD").strip()
-    dispatch_test_leg._test_leg({"plan_path": f"{RUN_DIR_ROOT}/{RUN}/manifest.json", "run_base_sha": sha}, repo_root=root)
+    dispatch_test_leg._test_leg(
+        {"plan_path": f"{RUN_DIR_ROOT}/{RUN}/manifest.json", "run_base_sha": sha, "wait": True}, repo_root=root
+    )
 
 
 def _land_run(root: Path) -> dict:

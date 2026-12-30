@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -99,7 +100,7 @@ def _assert_fail_open(result: subprocess.CompletedProcess) -> None:
 def _init_tmp_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=repo,
         check=True,

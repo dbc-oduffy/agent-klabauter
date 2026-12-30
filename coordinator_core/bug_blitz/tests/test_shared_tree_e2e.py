@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.bug_blitz import targeted_run
 from coordinator_core.bug_blitz.contract import FailingTest, ParseResult, TargetSpec
 from coordinator_core.hooks import submit_bug_blitz as hook
@@ -37,7 +38,7 @@ _TESTS = (FailingTest(file=TEST, name="test_add", message="assert -1 == 5"),)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import (
@@ -29,11 +30,12 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 PEER = "held-peer"
 SELF = "held-self"
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 _REVIEWED = reviewed()
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -277,7 +279,7 @@ def test_a_clean_declared_path_a_peer_holds_does_not_refuse(repo):
 def test_mutual_declaration_refuses_only_the_junior_run(repo, monkeypatch, committer):
     now = time.time()
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),))
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
+    journaled_write(repo, f"run-{committer}", "a.py", "a\n")
     tokens = {
         "senior": _peer_run(repo, "run-senior", SELF, ["a.py"], minted_at=now - 100),
         "junior": _peer_run(repo, "run-junior", PEER, ["a.py"], minted_at=now - 10),
@@ -295,7 +297,7 @@ def test_mutual_declaration_refuses_only_the_junior_run(repo, monkeypatch, commi
 @pytest.mark.parametrize("claimed", [True, False])
 def test_a_run_never_contests_its_own_manifest_when_its_session_id_is_dropped(repo, claimed):
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),))
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
+    journaled_write(repo, "own-run", "a.py", "a\n")
     (repo / "x.py").write_text("x\n", encoding="utf-8")
     token = _peer_run(repo, "own-run", SELF, ["a.py", "x.py"])
     extra = {"run_token": token} if claimed else {}

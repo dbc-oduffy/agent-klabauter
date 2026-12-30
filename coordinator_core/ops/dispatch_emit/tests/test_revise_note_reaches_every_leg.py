@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_notes
@@ -54,12 +53,8 @@ def test_every_ledger_reading_leg_carries_the_note_as_binding_em_context(repo, m
             assert f"> {LIVE_B}" in leg
         assert f"> {GONE}" not in leg
         assert not any(u in leg for u in UNFRAMED)
-    executor = _executor_prompt(seen["script"])
-    staged_id = re.search(r"_readStagedPrompt\('([^']+)'\)", executor).group(1)
-    briefs = seen["kw"]["staged_out"]
-    assert run_notes.HEADING in executor or run_notes.HEADING in next(
-        t for n, t in briefs.items() if staged_id in n
-    )
+    executor = _executor_prompt(seen)
+    assert run_notes.HEADING in executor and "prompts/revise-notes.md" in executor
 
 
 def test_a_note_accepted_after_compose_reaches_the_view_the_legs_read(repo, composed) -> None:  # noqa: F811

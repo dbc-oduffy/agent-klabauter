@@ -29,7 +29,6 @@ ADMITTED_HEADS = {
 
 # Heads the classifier does not call scoped (footprint `unproven`); left out of ADMITTED_HEADS.
 NOT_ADMITTED_HEADS = {
-    "vitest-yarn": ["yarn", "vitest", "run"],
     "node-test": ["node", "--test"],
 }
 
@@ -76,6 +75,13 @@ def test_suite_shapes_are_not_scoped(repo, cmd) -> None:
 def test_unadmitted_head_is_not_scoped(repo, name, n) -> None:
     cmd = " ".join(NOT_ADMITTED_HEADS[name] + _files(repo, name, n))
     assert classify_runner_footprint(cmd, cwd=str(repo)) != RUNNER_FOOTPRINT_SCOPED
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_yarn_direct_with_files_is_scoped_though_the_selector_never_writes_it(repo, n) -> None:
+    cmd = " ".join(["yarn", "vitest", "run"] + _files(repo, "vitest-yarn", n))
+    assert classify_runner_footprint(cmd, cwd=str(repo)) == RUNNER_FOOTPRINT_SCOPED
+    assert classify_command("yarn vitest run", cwd=str(repo))
 
 
 def test_declared_fast_test_cmd_bare_is_denied_but_files_appended_is_scoped(repo) -> None:

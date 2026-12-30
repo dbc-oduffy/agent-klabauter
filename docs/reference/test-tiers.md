@@ -32,6 +32,9 @@ A `designed_red` test's failure count is itself a live worklist, not a fact to c
 run it and read its own output for the current itemized set rather than trusting a number written
 here.
 
+A test starts no process, in any tier: `docs/reference/tests-start-no-process.md` says what to write instead and holds the
+rule for the few that must.
+
 ## Fast-tier budget
 
 The fast tier is budgeted at **15 minutes (900s) wall clock on the fleet-floor box** (12c/24GB,
@@ -51,6 +54,8 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 - **Ratchet:** `coordinator_core/tests/test_fast_tier_budget_ratchet.py` reads the ledger (no clock,
   no subprocess) and fails when `projected_floor_wall_s` exceeds 900, a `complete`-marked file is
   absent from `moves`, or a listed move does not carry the mark (it would run in no tier).
+
+**Since 24 December 2026** the move list has no worktree sentinel creation test: that advisory is gone. The worktree creation tests remain.
 
 ### Move table (rendered from the ledger)
 
@@ -448,7 +453,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/ops/dispatch_emit/tests/test_design_conformance.py` | 2.2 | complete |
 | `coordinator_core/install/tests/test_write_reaching_modules_declare.py` | 2.2 | complete |
 | `coordinator_core/ops/tests/test_initiatives_store.py` | 2.2 | complete |
-| `coordinator_core/bash_guards/tests/test_block_worktree_sentinel_creation.py` | 2.2 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_emit_verify_leg.py` | 2.2 | complete |
 | `coordinator/bin/tests/test_unimatrix_membership.py` | 2.2 | complete |
 | `coordinator_core/warm/tests/test_every_allowlisted_name_warm_serves.py` | 2.2 | complete |
@@ -952,14 +956,12 @@ treat that gap as open if you're relying on the wrapped form, not just the bare 
 Only the EM. A dispatched subagent never does, nor any subagent of a cloud EM: a dispatch or a
 plan step is not assent, whatever it says. A session the PM addresses directly as EM is the EM,
 whatever brief started it. On a local box the EM runs it under a live `tier-u-grant-cli` grant,
-because peers share the box. On a cloud box no one runs it: `check_test_suite_invocation` denies a
-Tier-U or Tier-F run for every caller there (`_is_cloud_box`, the harness rung read off the
-caller's env), and `AGENTS.md` § Environment states the same. This supersedes the
-2026-09-30 carve-out that let a cloud EM run it with no grant (a 4-core cloud suite run hit the
-7200s cap at 88%). The venue is visible only where the caller's env reaches the guard: the cold
-path and the warm door carry `CLAUDE_CODE_REMOTE`; the http hook leg does not, so there the grant
-leg still decides. See
-`state/improvement-queue/2026-09-30-tier-u-guard-has-no-cloud-em-carve-out.yaml`.
+because peers share the box. On a cloud box the EM runs any tier without a grant, wrapped in
+`with-suite-mutex` and with at most 2 workers on 4 cores (`AGENTS.md` § Environment);
+`check_test_suite_invocation` discharges the grant leg there (`_is_cloud_box`) and keeps the wrapper
+and mutex legs. A run of everything can exceed 7200 s on 4 cores, so split it into parts that resume.
+The venue is visible only where the caller's env reaches the guard: the cold path and the warm door
+carry `CLAUDE_CODE_REMOTE`; the http hook leg does not, so there the grant leg still decides.
 
 ## A green suite re-run is not new evidence
 

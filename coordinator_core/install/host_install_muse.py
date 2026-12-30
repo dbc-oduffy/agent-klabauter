@@ -56,7 +56,8 @@ REQUIRED: tuple[tuple[tuple[str, ...], Any], ...] = (
 )
 
 HOOK_EVENTS = ("SessionStart", "SessionEnd")
-HOOK_OWNER_MARKER = "coordinator_core.session import host_session_registry"
+HOOK_OWNER_MARKERS = ("coordinator_core.session import host_session_registry",
+                      "coordinator_core.session import external_registry")  # invariant: the module's old name stays ours
 
 WORKFLOW_HOOK_EVENTS = ("PreToolUse", "PostToolUse")
 WORKFLOW_HOOK_MATCHER = "workflow"
@@ -64,7 +65,7 @@ WORKFLOW_HOOK_FLAG = "--workflow-hook"
 WORKFLOW_HOOK_SCRIPT = "muse-coordinator.py"
 GUARD_HOOK_EVENT = "PreToolUse"
 # invariant: the muse tool names the guard must intercept (shell, file-edit and spawn tools).
-GUARD_HOOK_MATCHER = "bash|write_file|edit_file|apply_patch|send_session_message|list_peer_sessions|subagent_spawn"
+GUARD_HOOK_MATCHER = "bash|write_file|edit_file|apply_patch|spawn_agent|subagent|subagent_spawn|send_session_message|list_peer_sessions"
 GUARD_HOOK_SCRIPT = "unimatrix-host-guard.py"
 GUARD_HOOK_ARGS = ("--host", "muse")
 WORKFLOW_NAME = "coordinator-engine-run"
@@ -253,8 +254,7 @@ def _guard_owned(handler: Any) -> bool:
 
 def _registry_owned(handler: Any) -> bool:
     command = _command(handler)
-    has_marker = HOOK_OWNER_MARKER in command or "coordinator_core.session import external_registry" in command
-    return has_marker and "--provider" in command and "muse" in command
+    return any(m in command for m in HOOK_OWNER_MARKERS) and "--provider" in command and "muse" in command
 
 
 def _row_owned(handler: Any) -> bool:
@@ -535,6 +535,10 @@ def _get(doc: dict[str, Any], key_path: tuple[str, ...]) -> Any:
 def _merge(doc: dict[str, Any], notes: list[str]) -> bool:
     """Set every REQUIRED key path in doc; True when a value changed, _Blocked when a parent is not an object."""
     plan: list[tuple[tuple[str, ...], Any]] = []
+    # MCP preseed can create settings before the host installer runs. Muse
+    # requires a root schema version even when permissions already has one.
+    if "schema_version" not in doc:
+        plan.append((("schema_version",), 1))
     for key_path, value in REQUIRED:
         node: Any = doc
         for seg in key_path[:-1]:
@@ -618,7 +622,7 @@ def _apply_settings(
     created = False
     try:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
             created = True
         except FileExistsError:
             fd = os.open(lock, os.O_RDWR)
@@ -737,6 +741,8 @@ def _verify_settings(home: Optional[Path], env: Optional[Mapping[str, str]], pla
     if not path.exists():
         return [dotted(k) for k, _ in REQUIRED] + [spec.label for event in _ALL_EVENTS for spec in _specs(event)]
     bad: list[str] = []
+    if "schema_version" not in doc:
+        bad.append("schema_version")
     for key_path, value in REQUIRED:
         got = _get(doc, key_path)
         if got is _MISSING or got != value or type(got) is not type(value):

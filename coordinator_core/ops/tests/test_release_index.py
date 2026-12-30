@@ -13,6 +13,7 @@ from coordinator_core.ipc import get_op_handler
 from coordinator_core.ops import release_index
 from coordinator_core.ops.release_index import ReleaseIndexError, released_names, write_release_index
 from coordinator_core.session import declared_writes
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
         cwd=root,
         check=True,

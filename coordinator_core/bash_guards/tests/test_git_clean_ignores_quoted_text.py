@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards._dc_git_misc import check_destructive_git_clean
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 @pytest.fixture()
 def repo(tmp_path: Path) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(tmp_path), check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

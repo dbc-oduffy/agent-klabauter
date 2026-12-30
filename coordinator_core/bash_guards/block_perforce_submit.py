@@ -16,7 +16,8 @@ server or client the command names (fail closed), for
     (`SERVER_WRITE_VERBS`), and `git p4 submit` / `git-p4 submit`;
   - a p4 command whose subcommand is hidden behind `$(...)`, backticks or a
     variable;
-  - an inline P4Python submit/shelve call.
+  - a P4Python submit/shelve name, unless the whole Bash command is one search
+    command (``_is_single_search``).
 `sync`, `edit`, `revert`, `opened`, `unshelve`, `resolve` and text that only
 mentions p4 (`echo "p4 submit"`, `grep "p4 submit"`) are allowed.
 
@@ -26,9 +27,11 @@ No override: the PM made it a hard requirement.
 from __future__ import annotations
 
 import re
+import shlex
 from typing import Any, Dict, List, Optional
 
 from coordinator_core.bash_guards._command_tokenizer import (
+    exceeds_tokenizable_ceiling,
     resolve_command_positions,
     token_matches_binary,
 )
@@ -36,6 +39,7 @@ from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
+_POSIX_QUOTING_TOOL_NAMES = ("Bash",)
 PRIORITY = 42
 
 POLICY_KEY = "policy.p4_no_submit"
@@ -48,7 +52,7 @@ SERVER_WRITE_VERBS = frozenset(
 _P4_GLOBAL_OPT_WITH_ARG = frozenset(
     {"-c", "-C", "-d", "-H", "-L", "-p", "-P", "-Q", "-r", "-u", "-x", "-z"}
 )
-_PRE_FILTER_RE = re.compile(r"(?i)\bp4|submit|shelve")
+_PRE_FILTER_RE = re.compile(r"(?i)\bp4|submit|shelve|populate")
 _P4PYTHON_RE = re.compile(
     r"""(?ix)
     \brun_(?:submit|shelve|populate)\b
@@ -117,13 +121,56 @@ def _p4_offence(tokens: List[str]) -> Optional[str]:
     return f"p4 {verb}" if verb in SERVER_WRITE_VERBS else None
 
 
-def _offence(cmd: str) -> Optional[str]:
+#: Shell syntax a released search command may hold only inside single quotes.
+_SHELL_CHARS = frozenset("\n;&|<>`$(){}\\")
+
+
+def _is_single_search(cmd: str) -> bool:
+    """True when all of ``cmd`` is one grep, rg or ``git grep`` command with no
+    option that runs a program or writes a file. Any doubt is False."""
+    quote = ""
+    glob = False
+    for c in cmd:
+        glob = glob or (not quote and c in "*?[")
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        # An unquoted `#` starts a comment, whose quotes would desync this scan.
+        elif c in _SHELL_CHARS or (c == "#" and not quote):
+            return False
+        elif quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+    if quote:
+        return False
+    words = cmd.split() if exceeds_tokenizable_ceiling(cmd) else shlex.split(cmd)
+    if words[:1] in (["grep"], ["egrep"], ["fgrep"]):
+        return True
+    # An unquoted glob can expand to a planted file named like a refused option.
+    if glob:
+        return False
+    if words[:1] == ["rg"]:
+        # `-z` / `--search-zip` runs external decompressors.
+        return not any(
+            a.startswith(("--pre", "--hostname-bin", "--search-zip")) or re.match(r"-[^-]*z", a) for a in words[1:]
+        )
+    if words[:2] == ["git", "grep"]:
+        # git accepts abbreviated long options; `-O` also hides in a short-flag cluster.
+        return not any(a.startswith(("--op", "--textc")) or re.match(r"-[^-]*O", a) for a in words[2:])
+    return False
+
+
+def _offence(cmd: str, tool_name: str) -> Optional[str]:
     for resolved in resolve_command_positions(cmd):
         found = _p4_offence(resolved.tokens)
         if found:
             return found
     m = _P4PYTHON_RE.search(cmd)
-    return f"P4Python `{m.group(0)}`" if m else None
+    if m is None or (tool_name in _POSIX_QUOTING_TOOL_NAMES and _is_single_search(cmd)):
+        return None
+    return f"P4Python `{m.group(0)}`"
 
 
 ANCHOR = "P4-SUBMIT-AND-SHELVE-ARE-DENIED-ON-A-NO-SUBMIT-BOX"
@@ -156,7 +203,7 @@ def check(payload: Dict[str, Any]) -> Any:
     cmd = (tool_input.get("command") if isinstance(tool_input, dict) else None) or ""
     if not cmd or not _PRE_FILTER_RE.search(cmd):
         return None
-    offence = _offence(cmd.replace("\r", ""))
+    offence = _offence(cmd.replace("\r", ""), payload["tool_name"])
     if offence is None or not _armed():
         return None
     return _deny_record(offence)

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_tenant_cycle, halted_run, halted_run_landed, halted_withheld_index
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import joint_leg_verdict as jlv
 from coordinator_core.ops.dispatch_emit import land_run_joint as joint
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -27,7 +28,7 @@ B_ONLY = "def helper_b():\n    return 2\n"
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, input=stdin, **no_console_creationflags(),
     )
     return done.stdout.decode("utf-8")

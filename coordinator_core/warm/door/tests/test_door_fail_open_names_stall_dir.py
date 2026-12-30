@@ -110,16 +110,15 @@ def test_a_recoverable_payload_is_classed_recoverable(posix_door, tmp_path, runt
 @pytest.mark.spawns_process
 @pytest.mark.warm_tier
 @_POSIX_ONLY
-def test_an_allowed_irreversible_payload_is_classed_irreversible_and_warns_on_stderr(
+def test_an_unjudged_irreversible_payload_is_classed_irreversible_and_refused(
     posix_door, tmp_path, runtime_base
 ):
     command = "git push --force origin main"
     lines, proc = _run_fail_open_all(posix_door, tmp_path, runtime_base, None, command)
     assert lines and all(" class=irreversible " in line for line in lines), lines
     assert all(line.endswith(" stall_dir=unknown") for line in lines)
-    assert b"irreversible-shaped command allowed UNCHECKED" in proc.stderr
-    assert command.encode() in proc.stderr
-    assert b"DENIED" not in proc.stdout
+    assert b"allowed UNCHECKED" not in proc.stderr
+    assert b"DENIED" in proc.stdout and command.encode() in proc.stdout
 
 
 @pytest.mark.spawns_process

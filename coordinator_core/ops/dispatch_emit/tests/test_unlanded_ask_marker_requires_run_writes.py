@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import unlanded_ask
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_unlanded_ask import (  # noqa: F401
     _now,
     _run,
@@ -30,7 +31,7 @@ WRITES_B = "pkg/module_b.py"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _state(root: Path) -> dict:

@@ -347,7 +347,7 @@ def test_unimatrix_send_with_redirect_or_substitution_or_tee_still_denies() -> N
 def shared_roots(tmp_path, monkeypatch: pytest.MonkeyPatch):
     from coordinator_core.write_guards import _doctrine_surface_paths as dsp
 
-    doe = tmp_path / "DoE-claude"
+    doe = tmp_path / "coordinator-content-repo"
     cfg = tmp_path / "claude-home"
     work = tmp_path / "work"
     for d in (doe, cfg, work):

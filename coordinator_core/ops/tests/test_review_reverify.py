@@ -14,6 +14,7 @@ from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import review_edit_source, review_edits
 from coordinator_core.ops.tests.test_review_tripwires import stage
 from coordinator_core.session.machinery_paths import share_dir
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -538,7 +539,7 @@ def _commit_tracked(root, monkeypatch, rels):
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     for argv in (["init", "-q"], ["add", *rels], ["commit", "-q", "-m", "base"]):
-        subprocess.run(["git", "-C", str(root), *argv], check=True, env=env, capture_output=True, creationflags=_NOWIN)
+        git_setup.run(["git", "-C", str(root), *argv], check=True, env=env, capture_output=True, creationflags=_NOWIN)
     base = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, creationflags=_NOWIN,
     ).stdout.strip()
@@ -612,7 +613,7 @@ def test_removed_created_path_leaves_no_intent_to_add_entry(world, monkeypatch: 
     monkeypatch.setattr(subprocess, "Popen", _REAL_POPEN)
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NOWIN
         ).stdout
 

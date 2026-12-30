@@ -61,7 +61,7 @@ def test_the_sweep_wake_of_a_held_run_spools_nothing_and_refires_once_after_the_
     run_token.sweep_terminal_waiters(repo)
 
     assert spooled == ["stage-wait: blocker ended"]
-    assert stage_wait.read(repo, "waiter")["resumed_by"] == "engine"
+    assert stage_wait.read(repo, "waiter")["woken_at"]
 
 
 def test_the_end_of_a_blocker_run_wakes_a_held_waiter_without_spooling(repo, spooled) -> None:

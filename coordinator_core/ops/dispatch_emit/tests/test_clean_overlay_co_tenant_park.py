@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import live_run_index, run_token, stage_wait
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -30,7 +31,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

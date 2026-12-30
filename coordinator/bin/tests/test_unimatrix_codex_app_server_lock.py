@@ -14,7 +14,7 @@ pytestmark = pytest.mark.complete
 
 BIN = Path(__file__).resolve().parents[1]
 THREAD = "01a1fab0-66ce-7073-b564-27f8c32fc2a7"
-NAME = "coordinator-content-repo-codex-machine-b-lo-25"
+NAME = "coordinator-content-codex-machine-b-lo-25"
 ROOT_ROW = {"cwd": "/w", "source": "cli", "thread_source": "user", "agent_path": None}
 
 
@@ -332,7 +332,7 @@ def test_disconnected_root_is_unavailable_even_when_daemon_retains_it(tmp_path, 
             directory = tmp_path / "settings" / "host-sessions" / "codex"
             directory.mkdir(parents=True)
             peers = {}
-            second_name = "coordinator-content-repo-codex-machine-b-lo-26"
+            second_name = "coordinator-content-codex-machine-b-lo-26"
             for name in (NAME, second_name):
                 async with client(endpoint) as owner:
                     result = await owner.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"})

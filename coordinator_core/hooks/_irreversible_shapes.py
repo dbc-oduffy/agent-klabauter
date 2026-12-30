@@ -23,13 +23,16 @@ _IRREVERSIBLE = (
 )
 
 
-def _irreversible_on_import_failure(command: str) -> str | None:
-    """Name of the irreversible command found in any segment of ``command``, else None."""
+def _forms(command: str):
     if not isinstance(command, str):
-        return None
+        return
     for segment in _SEGMENT_SPLIT.split(command):
         segment = segment.strip()
         for pattern, name in _IRREVERSIBLE:
             if pattern.search(segment):
-                return name
-    return None
+                yield name
+
+
+def _irreversible_on_import_failure(command: str) -> str | None:
+    """Name of the irreversible command found in any segment of ``command``, else None."""
+    return next(_forms(command), None)

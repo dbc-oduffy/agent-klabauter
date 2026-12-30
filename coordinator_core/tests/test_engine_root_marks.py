@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -189,3 +190,40 @@ def test_basetemp_sweeps_keep_engine_marks_under_a_root_inside_temp(tmp_path, mo
     sweep.sweep_once(temp_root=str(tmp_path), sleep=lambda _s: None)
     sweep.sweep_coordinator_roots(temp_root=str(tmp_path), sleep=lambda _s: None, size_budget_bytes=0)
     assert all((f / "work").exists() for f in folders)
+
+
+def _load_publish():
+    path = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "publish.py"
+    spec = importlib.util.spec_from_file_location("engine_root_marks_publish", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_publish_prunes_a_marked_sha_folder_and_keeps_the_mark_when_it_cannot(roots, monkeypatch):
+    publish = _load_publish()
+    sha_dir = roots[0] / ("a" * 40)
+    round_root = run_scratch.ensure_root_entry(sha_dir / "publish-round", "w")
+    publish._prune_sha_round_root(round_root)
+    assert not sha_dir.exists()
+
+    round_root = run_scratch.ensure_root_entry(sha_dir / "publish-round", "w")
+    real_rmdir = Path.rmdir
+
+    def peer_holds(self):
+        if self == sha_dir:
+            raise OSError("a peer round appeared")
+        real_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", peer_holds)
+    publish._prune_sha_round_root(round_root)
+    assert _mark(sha_dir)["owner_kind"] == "engine"
+
+
+def test_publish_still_reports_a_sha_folder_holding_only_our_mark(roots, capsys):
+    publish = _load_publish()
+    sha_dir = run_scratch.ensure_root_entry(roots[0] / ("b" * 40), "w")
+    publish._reap_sha_round_roots()
+    assert sha_dir.is_dir() and str(sha_dir) in capsys.readouterr().err

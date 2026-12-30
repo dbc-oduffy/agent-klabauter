@@ -35,6 +35,8 @@ _TEST_BUDGET_SECS = 0.5
 
 def test_a_wedged_guard_gate_turns_stall_free_red(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _TEST_BUDGET_SECS)
+    # A hook on a held gate gets its held verdict after this wait, so the stall cap must end first.
+    monkeypatch.setattr(server, "_GUARD_HOOK_SLOT_WAIT_SECS", _TEST_BUDGET_SECS)
     cap = _TEST_BUDGET_SECS / 5
     out = bench.measure_concurrent(_fixture(tmp_path), hooks=6, hold_guard_gate=True, stall_cap_secs=cap)
     assert out["answered"] == 0

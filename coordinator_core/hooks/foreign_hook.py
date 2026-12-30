@@ -263,9 +263,11 @@ def warm_hosts(payload: dict) -> dict:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root=None) -> dict:
-    return foreign_hook(params if isinstance(params, dict) else {})
+    payload = payload_of(params)
+    return foreign_hook(payload)
 
 
 @register_op(WARM_OP_NAME)
 def _warm_handler(params: dict, repo_root=None) -> dict:
-    return warm_hosts(payload_of(params))
+    payload = payload_of(params)
+    return warm_hosts(payload)

@@ -390,7 +390,7 @@ def short_tmp_path():
     exactly the `sun_path` overflow this fixture used to work around by
     minting a second short tempdir. These four tests reuse that SAME base as
     their engine root rather than deriving a fresh one, and add the one thing
-    the suite-root fixture does not provide: a build stamp
+    the suite-root fixture does not provide: a build stamp and source head
     (`skew.compute_client_token` refuses an unstamped root, the same refusal
     a real caller meets, so this satisfies it the same way rather than
     weakening the check).
@@ -399,6 +399,7 @@ def short_tmp_path():
     stamp = base / "coordinator_core" / "_engine_stamp"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("test-engine-stamp\n", encoding="utf-8")
+    (stamp.parent / "_engine_source_head").write_text("test-engine-head\n", encoding="utf-8")
     return base
 
 
@@ -414,6 +415,8 @@ def test_a_real_unix_socket_server_answers_a_real_client(short_tmp_path, monkeyp
     spawns here).
     """
     monkeypatch.setenv(breadcrumb.RUNTIME_BASE_ENV, str(short_tmp_path))
+    # The fixture root is not the imported tree; without this the server evicts and exits the process.
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda _root: False)
     path = short_tmp_path / "svc" / "tok.sock"
     listen_socket = election.elect_unix_socket(path)
 

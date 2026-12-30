@@ -1,4 +1,6 @@
-"""box.root_inventory: what sits directly under the scratch, build and durable roots. Reads only.
+"""box.root_inventory: what sits under the scratch, build, durable and tools roots, and what sits outside them. Reads only.
+
+A stray is listed by name and one lstat, never opened.
 
 Invariants: citations are never checked, so every entry reads cited; an entry reads not in use only
 after its whole tree was scanned, and measured only after its walk finished without error. Symlinks
@@ -16,6 +18,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import stat
 import time
 import tomllib
@@ -59,6 +62,29 @@ _MOUNT_POINT_TAG = 0xA0000003
 #: Machine-local lists of names no sweep of this box may look into.
 _CLOSED_KEYS = ("distill.refused_senders", "distill.refused_words", "distill.refused_repos")
 _GIT_READ_MAX = 64 * 1024
+_ROOT_KEYS = ("paths.scratch_root", "paths.build_root", "paths.durable_root")
+#: Installed tools and their weights: listed, and never offered as something that can go.
+_TOOLS_KEY = "paths.tools_root"
+#: Keys whose folder is a documented home of its own, wherever it sits.
+_HOME_KEY_RE = re.compile(r"(?:paths\.[^.]+_root|(?:stores|external_workspaces)\.[^.]+\.path)\Z")
+_SCRATCH_WORDS = frozenset({"scratch", "staging", "temp", "tmp"})
+_BUILD_WORDS = frozenset({"build", "builds"})
+_HOME_OS_NAMES = frozenset(n.casefold() for n in (
+    "Desktop", "Documents", "Downloads", "Library", "Applications", "Movies", "Music", "Pictures", "Public",
+    "Videos", "Templates", "AppData", "Application Data", "Local Settings", "Contacts", "Cookies", "Favorites",
+    "Links", "My Documents", "NetHood", "PrintHood", "Recent", "Saved Games", "Searches", "SendTo", "Start Menu",
+    "3D Objects", "ntuser.dat", "ntuser.ini", "ntuser.pol",
+))
+#: Folders a cloud drive or tool installer makes in home under a fixed name.
+_HOME_INSTALLED_NAMES = frozenset({"dropbox", "google drive", "iclouddrive", "go", "snap"})
+_ANYWHERE_OS_NAMES = frozenset({".ds_store", ".localized", "desktop.ini", "thumbs.db"})
+_WINDOWS_ROOT_OS_NAMES = frozenset(n.casefold() for n in (
+    "Windows", "Program Files", "Program Files (x86)", "ProgramData", "Users", "$Recycle.Bin",
+    "System Volume Information", "Recovery", "PerfLogs", "pagefile.sys", "swapfile.sys", "hiberfil.sys",
+    "Documents and Settings", "$WinREAgent", "$WINDOWS.~BT", "$WINDOWS.~WS", "Config.Msi", "OneDriveTemp",
+    "DumpStack.log", "DumpStack.log.tmp", "inetpub",
+))
+STRAYS_NOTE = "Only names were listed and nothing was opened. This is not a delete list."
 _NO_OWNER_FIELDS = (
     "root", "path", "size_bytes", "size_partial", "owner_status",
     "cited", "cited_by", "cited_count", "citations_partial", "citations_checked",
@@ -198,6 +224,7 @@ def _roots() -> list[dict]:
         ("paths.scratch_root", run_scratch.SCRATCH_PIN_ENV),
         ("paths.build_root", run_scratch.BUILD_PIN_ENV),
         ("paths.durable_root", None),
+        (_TOOLS_KEY, None),
     ):
         value = (os.environ.get(pin) if pin else None) or run_scratch.configured(key)
         if not value:
@@ -489,12 +516,17 @@ def _decode(cursor: str, fingerprint: str) -> dict:
     return payload
 
 
-def _layer(path: Path) -> dict:
-    """One machine-local file flattened, ``{}`` only when it is missing; any other failure raises."""
+def _read_toml(path: Path) -> dict:
+    """One machine-local file parsed, ``{}`` only when it is missing; any other failure raises."""
     try:
-        data = tomllib.loads(machine_resolver.read_bytes_shared(path).decode("utf-8"))
+        return tomllib.loads(machine_resolver.read_bytes_shared(path).decode("utf-8"))
     except (FileNotFoundError, NotADirectoryError):
         return {}
+
+
+def _layer(path: Path) -> dict:
+    """One machine-local file flattened, ``{}`` only when it is missing; any other failure raises."""
+    data = _read_toml(path)
     if path.name.startswith("distill"):
         return machine_resolver._flatten_concern("distill", data)
     return machine_resolver._flatten(data)
@@ -531,6 +563,256 @@ def _repo_named(name: str, repos: dict) -> Optional[str]:
             return key[len("repos."):]
     short = "repos." + name
     return name if short in repos else None
+
+
+def _settings() -> tuple[dict, list[str]]:
+    """``(every machine-local key, names of files that could not be read)``, concern files included."""
+    merged: dict = {}
+    unread: set[str] = set()
+
+    def read(path: Path) -> dict:
+        try:
+            return _read_toml(path)
+        except (OSError, ValueError):
+            unread.add(path.name)
+            return {}
+
+    for reg_dir in reversed(machine_resolver.registry_dirs_checked()):
+        base, local = read(reg_dir / "registry.toml"), read(reg_dir / "registry.local.toml")
+        merged.update(machine_resolver._flatten(base))
+        merged.update(machine_resolver._flatten(local))
+        named = base.get("concerns", [])
+        concerns = [str(c) for c in named] if isinstance(named, list) else []
+        for concern in dict.fromkeys([*concerns, "distill"]):
+            for name in (f"{concern}.toml", f"{concern}.local.toml"):
+                merged.update(machine_resolver._flatten_concern(concern, read(reg_dir / name)))
+    return merged, sorted(unread)
+
+
+def _home() -> Path:
+    return Path.home()
+
+
+def _drive_roots(path: str, flavour: ModuleType = os.path) -> list[str]:
+    """The drive root of ``path``; on POSIX also the volume folder it sits under."""
+    if flavour.sep == "\\":
+        drive = flavour.splitdrive(path)[0]
+        return [drive + "\\"] if drive else []
+    parts = [p for p in path.split("/") if p]
+    roots = ["/"]
+    depth = {"Volumes": 2, "mnt": 2, "media": 3}.get(parts[0] if parts else "")
+    if depth and len(parts) >= depth:
+        roots.append("/" + "/".join(parts[:depth]))
+    return roots
+
+
+def _exempt_homes() -> list[str]:
+    """The settings home, general-work root and Group EM homes; an unreadable one is left out."""
+
+    def settings_root() -> Optional[str]:
+        from coordinator_core._settings_home import settings_home
+
+        return str(settings_home())
+
+    def general_work() -> Optional[str]:
+        from coordinator_core.session import general_work_scope
+
+        return general_work_scope.general_work_root()
+
+    def gem_holder_root() -> Optional[str]:
+        from coordinator_core.group_em import gem_home
+
+        return gem_home.gem_root()
+
+    def gem_home_dir() -> Optional[str]:
+        from coordinator_core.group_em import gem_home
+
+        return str(gem_home.resolve_home())
+
+    found = []
+    for resolve in (settings_root, general_work, gem_holder_root, gem_home_dir):
+        try:
+            value = resolve()
+        except Exception:  # noqa: BLE001 -- an exemption that cannot be read exempts nothing
+            continue
+        if value:
+            found.append(value)
+    return found
+
+
+def _canon(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _within(child: str, parent: str) -> bool:
+    """True when canonical ``child`` is ``parent`` or lies in it."""
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def _expanded_path(value: object, settings: dict, seen: tuple = ()) -> Optional[str]:
+    """``value`` with ``~`` and a leading ``${key}`` expanded, when that is an absolute path; else None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    ref = machine_resolver._KEYREF_RE.match(text)
+    if ref:
+        key, tail = ref.group(1), ref.group(2)
+        if key in seen or len(seen) >= machine_resolver._KEYREF_MAX_DEPTH:
+            return None
+        base = _expanded_path(settings.get(key), settings, (*seen, key))
+        if base is None:
+            return None
+        text = base.rstrip("/\\") + "/" + tail.lstrip("/\\") if tail else base
+    elif text == "~" or text.startswith(("~/", "~\\")):
+        text = str(_home()) + text[1:]
+    return os.path.normpath(text) if os.path.isabs(text) else None
+
+
+def _setting_paths(settings: dict) -> list[tuple[str, str]]:
+    """``(key, path)`` for every setting, and every string of a list setting, that is an absolute path."""
+    out = []
+    for key in sorted(settings):
+        value = settings[key]
+        for item in value if isinstance(value, list) else [value]:
+            path = _expanded_path(item, settings)
+            if path is not None:
+                out.append((key, path))
+    return out
+
+
+def _off_root_settings(paths: list[tuple[str, str]], homes: list[str]) -> list[dict]:
+    """Scratch, staging, build and temp settings whose path is in no documented root or registered repo."""
+    out = []
+    for key, path in paths:
+        words = set(key.lower().replace("_", ".").split("."))
+        if _HOME_KEY_RE.match(key) or not words & (_SCRATCH_WORDS | _BUILD_WORDS):
+            continue
+        canon = _canon(path)
+        if any(_within(canon, home) for home in homes):
+            continue
+        build = words & _BUILD_WORDS and not words & _SCRATCH_WORDS
+        out.append({"key": key, "value": path, "expected_key": _ROOT_KEYS[1 if build else 0]})
+    return out
+
+
+def _is_os_entry(name: str, place: str, where: str, uid: int, flavour: ModuleType = os.path) -> bool:
+    """True for a folder or file the operating system itself keeps at ``place``."""
+    low = name.casefold()
+    if low in _ANYWHERE_OS_NAMES:
+        return True
+    if where == "home":
+        return low in _HOME_OS_NAMES or low in _HOME_INSTALLED_NAMES or low.startswith(("ntuser.dat", "onedrive"))
+    if flavour.sep == "\\":
+        return flavour.splitdrive(place)[1] in ("\\", "/") and low in _WINDOWS_ROOT_OS_NAMES
+    if where == "drive_root" and place != "/":  # what macOS and Linux keep on a mounted volume
+        return low.startswith(".") or low == "lost+found"
+    return place == "/" and uid == 0
+
+
+def _places(roots: list[dict]) -> list[tuple[str, str]]:
+    """``(where, path)`` for the home folder, each root's parent and each drive root, once each."""
+    configured = [os.path.abspath(r["path"]) for r in roots if r["path"] is not None]
+    found = [("home", str(_home()))]
+    found += [("roots_parent", os.path.dirname(path)) for path in configured]
+    found += [("drive_root", drive) for path in configured for drive in _drive_roots(os.path.realpath(path))]
+    once: dict[str, tuple[str, str]] = {}
+    for where, path in found:
+        once.setdefault(_canon(path), (where, path))
+    return list(once.values())
+
+
+def _probable_maker(
+    canon: str, name: str, setting_canons: list[tuple[str, str]], repos: dict
+) -> tuple[Optional[str], str]:
+    for match in (lambda path: path == canon, lambda path: _within(path, canon)):
+        for key, path in setting_canons:
+            if match(path):
+                return key, "setting"
+    wanted = name.lower().replace("_", "-")
+    named = [
+        key for key in sorted(repos)
+        if wanted.startswith(key[len("repos."):].lower().replace("_", "-"))
+    ]
+    if named:
+        return max(named, key=len), "name"
+    return None, "unknown"
+
+
+def _stray_kind(child: "os.DirEntry[str]", info: os.stat_result, device: int) -> str:
+    if stat.S_ISLNK(info.st_mode):
+        return "symlink"
+    if _is_junction(child.path):
+        return "junction"
+    if stat.S_ISDIR(info.st_mode):
+        return "mount" if _other_device(info, device) else "dir"
+    return "file" if stat.S_ISREG(info.st_mode) else "other"
+
+
+def _strays(
+    roots: list[dict], words: Optional[tuple[str, ...]], repos: dict, settings: dict, readable: bool
+) -> dict:
+    """Entries of each place that nobody accounts for. One listing per place, one lstat per entry."""
+    documented = [_canon(r["path"]) for r in roots if r["path"] is not None]
+    owned = [_canon(path) for value in repos.values() if (path := _expanded_path(value, settings))]
+    owned += [_canon(str(_home())), *(_canon(path) for path in _exempt_homes())]
+    setting_canons = [(key, _canon(path)) for key, path in _setting_paths(settings)] if readable else []
+    accounted = documented + owned + [path for key, path in setting_canons if _HOME_KEY_RE.match(key)]
+    places: list[dict] = []
+    entries: list[dict] = []
+    hidden = 0
+    for where, path in _places(roots):
+        place = {"where": where, "path": path, "state": "ok"}
+        places.append(place)
+        if words is not None and _closed_path(path, words):
+            place["state"] = "refused"
+            continue
+        try:
+            device = os.stat(path).st_dev
+            children = _scan_allowed(path, words or ())
+        except FileNotFoundError:
+            place["state"] = "missing"
+            continue
+        except OSError:
+            place["state"] = "unreadable"
+            continue
+        if not readable:
+            place["state"] = "settings_unreadable"
+        base = _canon(path)
+        for child in children:
+            name = child.name
+            if where == "home" and name.startswith("."):
+                hidden += 1
+                continue
+            canon = os.path.join(base, os.path.normcase(name))
+            if any(_within(a, canon) for a in accounted) or any(_within(canon, root) for root in documented):
+                continue
+            try:
+                info = child.stat(follow_symlinks=False)
+                kind, age, uid = _stray_kind(child, info, device), max(0.0, time.time() - info.st_mtime), info.st_uid
+            except OSError:
+                kind, age, uid = "unknown", None, -1
+            if _is_os_entry(name, path, where, uid):
+                continue
+            maker, basis = _probable_maker(canon, name, setting_canons, repos) if readable else (None, "unknown")
+            entries.append({
+                "name": name, "path": os.path.join(path, name), "where": where, "kind": kind,
+                "age_s": age, "probable_maker": maker, "maker_basis": basis,
+            })
+    return {"places": places, "entries": entries, "hidden_in_home": hidden, "note": STRAYS_NOTE}
+
+
+def _outside_roots(roots: list[dict], words: Optional[tuple[str, ...]], lists: str, registry: dict) -> dict:
+    """The reply keys for what sits outside the documented roots."""
+    settings, unread = _settings()
+    readable = lists != "unreadable" and not any(name.startswith("registry") for name in unread)
+    repos = _registered_repos({**settings, **registry})
+    documented = [_canon(r["path"]) for r in roots if r["path"] is not None]
+    homes = documented + [_canon(p) for v in repos.values() if (p := _expanded_path(v, settings))]
+    return {
+        "strays": _strays(roots, words, repos, settings, readable),
+        "off_root_settings": _off_root_settings(_setting_paths(settings), homes),
+        "settings_unread": unread,
+    }
 
 
 def _owner(
@@ -668,6 +950,7 @@ def inventory(cursor: Optional[str] = None, budget_ms: int = DEFAULT_BUDGET_MS) 
             "path": path,
             "kind": kind,
             "withheld": entry["withheld"],
+            "keep": _TOOLS_KEY in roots[entry["root"]]["keys"],
             "size_bytes": size,
             "size_partial": size_partial,
             "age_s": None if entry["mtime"] is None else max(0.0, time.time() - entry["mtime"]),
@@ -688,10 +971,12 @@ def inventory(cursor: Optional[str] = None, budget_ms: int = DEFAULT_BUDGET_MS) 
     unfinished = any(e["kind"] == "dir" and not (r.get("d") and r.get("t")) for e, r in kept)
     next_cursor = _encode(fingerprint, kept) if unfinished else None
     no_owner = sorted(
-        (r for r in rows if r["owner_status"] in ("unowned", "dead")),
+        (r for r in rows if r["owner_status"] in ("unowned", "dead") and not r["keep"]),
         key=lambda r: (-r["size_bytes"], r["path"]),
     )
+    outside = _outside_roots(roots, words, lists, registry)
     return {
+        **outside,
         "rows": rows,
         "roots": roots,
         "owner_not_found": [{k: r[k] for k in _NO_OWNER_FIELDS} for r in no_owner],
@@ -707,7 +992,14 @@ def inventory(cursor: Optional[str] = None, budget_ms: int = DEFAULT_BUDGET_MS) 
 
 @register_op("box.root_inventory", params_schema=_SCHEMA)
 def root_inventory(params: object, repo_root: Optional[Path] = None) -> dict:
-    """Size, age, owner, liveness and in-use marks per entry under the scratch, build and durable roots.
+    """Entries under the scratch, build, durable and tools roots with owner and in-use marks, and strays outside them.
+
+    Each row carries size, age, owner, liveness and in-use marks. `keep` is true under `paths.tools_root`: installed
+    tools and their weights, never in `owner_not_found`.
+    `strays` lists, by name, age and probable maker, the unaccounted folders and files in the home folder, the
+    roots' parents and their drive roots; nothing in them is opened. `off_root_settings` names machine-local
+    scratch, staging, build and temp paths outside every documented root and registered repo, and
+    `settings_unread` the settings files that could not be read.
 
     No argument is needed for a first page; pass the reply's `cursor` back until `complete`: the pass has
     ended. `size_unfinished` and `in_use_unchecked` count what it did not settle, such as entries that did

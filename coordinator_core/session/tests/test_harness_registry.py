@@ -114,6 +114,17 @@ class TestFiletimeConversion:
         assert len(raw) == 18
         assert hr._proc_start_to_epoch(raw) == pytest.approx(epoch, abs=1e-3)
 
+    @pytest.mark.parametrize("as_text", [True, False])
+    def test_filetime_keeps_the_microsecond_a_live_process_is_matched_by(self, as_text) -> None:
+        """`precise_pid_alive` allows 1 us against the process's own start time."""
+        from coordinator_core.session.native_actor import BIRTH_TOLERANCE
+
+        whole = int(time.time()) - 60
+        for tick in range(0, 10_000_000, 99_991):
+            ticks = whole * 10_000_000 + tick + 116444736000000000
+            got = hr._proc_start_to_epoch(str(ticks) if as_text else ticks)
+            assert abs(got - (whole + tick / 1e7)) <= BIRTH_TOLERANCE / 2
+
     def test_digit_string_filetime_out_of_band_still_rejected(self) -> None:
         epoch = time.time() - hr._SANITY_BAND_PAST_SEC - 3600
         assert hr._proc_start_to_epoch(str(_epoch_to_filetime_ticks(epoch))) is None

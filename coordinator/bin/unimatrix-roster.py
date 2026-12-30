@@ -162,7 +162,7 @@ def spawn(cmd, stderr=None):
     """Start a child that can be tree-killed later: its own process group off Windows."""
     if sys.platform == "win32":
         return subprocess.Popen(cmd, stderr=stderr, creationflags=no_window())
-    return subprocess.Popen(cmd, stderr=stderr, start_new_session=True)
+    return subprocess.Popen(cmd, stderr=stderr, start_new_session=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 TASKKILL_ARGV_BUDGET = 8000
@@ -181,14 +181,57 @@ def argv_chunks(items, budget=TASKKILL_ARGV_BUDGET):
         yield chunk
 
 
+def _own_tree(root):
+    """`root` and its true descendants, oldest first, as psutil processes.
+
+    trap: Windows keeps a dead parent's number on its children and gives that number out again, so a
+    detached service looks like a child of any later process with it. A true child is never older than its parent."""
+    import psutil
+    tree = {root.pid: root.create_time()}
+    found = [root]
+    rest = []
+    for child in root.children(recursive=True):
+        try:
+            rest.append((child.create_time(), child.ppid(), child))
+        except psutil.Error:
+            continue
+    for born, parent, child in sorted(rest, key=lambda row: row[0]):
+        if parent in tree and tree[parent] <= born:
+            tree[child.pid] = born
+            found.append(child)
+    return found
+
+
+def _win_tree_kill(pids):
+    """Stop each pid and its true descendants; False when psutil is missing."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    for pid in pids:
+        try:
+            tree = _own_tree(psutil.Process(pid))
+        except psutil.Error:
+            continue
+        for proc in reversed(tree):
+            try:
+                proc.kill()
+            except psutil.Error:
+                continue
+    return True
+
+
 def tree_kill_many(pids):
-    """Stop every pid and its descendants: one taskkill /T per argv chunk on Windows, process groups elsewhere."""
+    """Stop every pid and its descendants: by birth time on Windows, by process group elsewhere."""
     pids = list(pids)
     if not pids:
         return
     if sys.platform == "win32":
+        if _win_tree_kill(pids):
+            return
+        # Without psutil only the named pids: taskkill /T would take a stranger's service with them.
         for chunk in argv_chunks(str(p) for p in pids):
-            subprocess.run(["taskkill", "/T", "/F", *[a for p in chunk for a in ("/PID", p)]],
+            subprocess.run(["taskkill", "/F", *[a for p in chunk for a in ("/PID", p)]],
                            capture_output=True, creationflags=no_window())
         return
     live = {}
@@ -196,6 +239,9 @@ def tree_kill_many(pids):
         try:
             pgid = os.getpgid(pid)
         except ProcessLookupError:
+            continue
+        # trap: a kernel thread is in group 0, and killpg(0) signals the caller's own group.
+        if pgid <= 1:
             continue
         # A pid that shares our own group would take this process down with it.
         if pgid == os.getpgrp():
@@ -935,10 +981,15 @@ def alias_route(alias, key=None) -> "str | None":
         return None
 
 
+_CLOUD_LINK = {"last": (True, "")}  # how the last roster over the door ended: a probe of its own would cost a request
+
+
 def link_probe(remote, tunnel_remote=None, resolve=None, connect=None, key=None, route=None) -> tuple:
     """(ok, reason): the link is up when the LAN alias accepts a TCP connect within PROBE_SECONDS, else has a
     verified route (`route`, default `alias_route`; the reason names it), else the tunnel alias accepts one.
     Spawns nothing while the cached endpoint answers; independent of the roster."""
+    if _core_module("cloud_door").serves(remote):
+        return _CLOUD_LINK["last"]
     reasons = []
     for alias in dict.fromkeys(a for a in (remote, tunnel_remote) if a):
         ok, why = _dial(alias, resolve or ssh_endpoint, connect or _far_dial)
@@ -1204,6 +1255,9 @@ def parse_args(argv) -> argparse.Namespace:
     p.add_argument("--supervisor", type=int, default=None,
                    help="pid this roster exits with; unset, the roster outlives its launcher (autolink detaches it)")
     a = p.parse_args(argv)
+    if _core_module("cloud_door").serves(a.remote):
+        a.key, a.key_defaulted, a.tunnel_remote = "", False, None
+        return a
     a.key_defaulted = not a.key
     if not a.key:
         settings_home()  # the ordinary roster CLI refuses a missing home before any side effect; default_key() itself defaults
@@ -1639,6 +1693,8 @@ AGENT_RECHECK_SECONDS = 60
 def ensure_key_loaded(key, now=None):
     """OSError naming the wait when the encrypted `key` cannot be loaded into the agent; a loaded or
     unencrypted verdict is cached so a poll loop does not respawn ssh-add -l."""
+    if _core_module("cloud_door").configured():
+        return
     clock = time.time() if now is None else now
     if clock - _AGENT_OK.get(key, -AGENT_RECHECK_SECONDS) < AGENT_RECHECK_SECONDS:
         return
@@ -1718,11 +1774,13 @@ ROSTER_RUN_TIMEOUT_SECONDS = 30
 
 def _roster_once(remote, key, tunnel_remote) -> list:
     ensure_key_loaded(key)
-    remote = pick_remote(remote, tunnel_remote, key=key)
+    peer, remote = remote, pick_remote(remote, tunnel_remote, key=key)
     # Direct: the poll keeps its own Windows redial cap (`_capped_fetch`); POSIX shares the box's ControlMaster.
-    r = _box_mux().for_remote(remote, key=key, direct=True, mux_options=lambda h: mux_options(h, key),
+    r = _box_mux().for_remote(remote, key=key, peer=peer, direct=True, mux_options=lambda h: mux_options(h, key),
                               extra=["-o", f"ConnectTimeout={ROSTER_CONNECT_TIMEOUT_SECONDS}", "-o", "ServerAliveInterval=5",
                                      "-o", "ServerAliveCountMax=2"]).run("roster", timeout=ROSTER_RUN_TIMEOUT_SECONDS)
+    if _core_module("cloud_door").serves(remote):
+        _CLOUD_LINK["last"] = (not r.returncode, r.stderr.decode("utf-8", "replace").strip()[-200:] if r.returncode else "")
     if r.returncode:
         err = r.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RosterRefused(r.returncode, err[-1][:200] if err else "")
@@ -2183,6 +2241,8 @@ def remote_ip(remote) -> str:
     and never resolves names itself.
     """
     remote = str(remote or "")
+    if _core_module("cloud_door").serves(remote):
+        return ""
     now = time.monotonic()
     hit = _remote_ips.get(remote)
     if hit is not None and now < hit[1]:

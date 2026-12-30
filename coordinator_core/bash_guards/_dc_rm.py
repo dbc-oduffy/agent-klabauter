@@ -34,15 +34,15 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from coordinator_core.bash_guards import _dc_git_probe, _rm_repo_lookup, _rm_untracked, _unborn_scratch_repo
+from coordinator_core.bash_guards import _dc_git_probe, _ps_blocks, _rm_repo_lookup, _rm_untracked, _unborn_scratch_repo
 from coordinator_core.bash_guards._command_tokenizer import (
     split_unquoted_newlines as _bt_split_unquoted_newlines,
 )
 from coordinator_core.bash_guards._dc_git_probe import (
     _rm_peer_claim_of,
 )
-from coordinator_core.protected_rm_target import _GIT_STORE, _in_git_store, protected_target
-from coordinator_core.bash_guards._rm_work_elsewhere import deny, held_deny, remote_deny
+from coordinator_core.protected_rm_target import FROM_SESSION, UNVERIFIED, WRITE_OUT, _GIT_STORE, _in_git_store, protected_target
+from coordinator_core.bash_guards._rm_work_elsewhere import held_deny, remote_deny, rm_deny
 from coordinator_core.bash_guards._dc_git_shared import _bt_leading_cd_prefix_cwd, _new_git_memo
 from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
@@ -78,8 +78,10 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _resolves_under_machine_root,
     _resolves_under_machine_scratch_root,
     _resolves_under_repo_scratch,
+    _rm_executed_texts,
     _rm_flush_touch,
     _rm_is_rm_segment,
+    _rm_mask_search_patterns,
 )
 from coordinator_core import request_cwd
 
@@ -155,12 +157,23 @@ def check_destructive_rm(
     if not cmd:
         return None
     cmd = _crlf_strip(cmd)
+    # trap: the join below puts a space for a continued line, which hides `$` + newline + quote (`$'...'`).
+    _continued = "\\\n" in cmd
     cmd = _join_backslash_newlines(cmd)
     # Ahead of the heredoc strip: a heredoc can be the script another box runs.
     _remote = None if _unwrapped or _override("COORDINATOR_ALLOW_RM", payload=payload) else remote_deny(cmd)
     if _remote:
         return _remote
     cmd = _strip_heredoc_bodies(cmd)
+    if not _unwrapped and ("{" in cmd or "|" in cmd):
+        _elsewhere = None if _override("COORDINATOR_ALLOW_RM", payload=payload) else _ps_blocks.remote_spelling(cmd)
+        _remote = remote_deny(_elsewhere) if _elsewhere else None
+        if _remote:
+            return _remote
+        _respelled = _ps_blocks.local_spelling(cmd)
+        _respelled_deny = check_destructive_rm(_respelled, session_id, payload) if _respelled else None
+        if _respelled_deny:
+            return _respelled_deny
 
     # The `\brm\b` gate is BASH-shaped: PowerShell's `Remove-Item` and its
     # `ri`/`rd`/`del`/`erase` aliases never contain `rm`. Widen the gate
@@ -194,13 +207,16 @@ def check_destructive_rm(
     # from the path strings, ahead of every leg that needs the target to exist.
     # An unwrapped `sh -c` text was already followed from the outer command's directory,
     # so its relative operands are not judged again against the session's.
-    _protected = (
-        None if rm_override
-        else _protected_rm_target(cmd, _rm_session_cwd, None) if _unwrapped
-        else _protected_rm_target(cmd, _rm_session_cwd)
+    indirect: List[Tuple[str, str, bool]] = []
+    env = (payload or {}).get("env")
+    _protected = None if rm_override else _protected_rm_target(
+        cmd, _rm_session_cwd, None if _unwrapped else FROM_SESSION,
+        indirect=indirect, env=env if isinstance(env, dict) else None,
     )
     if _protected:
-        return deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
+        if _protected[1] == UNVERIFIED:
+            return rm_deny(WRITE_OUT, "deleting an unverified path")
+        return rm_deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
     # A leading `cd <dir> &&` moves the executed command's cwd, and with it the repo.
     _rm_cwd = _bt_leading_cd_prefix_cwd(cmd, _rm_session_cwd) or _rm_session_cwd
 
@@ -300,7 +316,7 @@ def check_destructive_rm(
     # A bare newline separates commands; unsplit, `rm a` + newline + `cd <repo>` reads
     # `cd` and `<repo>` as rm targets and denies the repo root.
     _rm_cmd = _bt_split_unquoted_newlines(cmd)
-    _rm_segments = list(_split_segments(_rm_cmd))
+    _rm_segments = list(_split_segments(_rm_cmd if _continued else _rm_mask_search_patterns(_rm_cmd)))
     #: Segment string -> the flag token that declared recursion, or None when
     #: the segment was parsed and declared none. Only PowerShell-synthesized
     #: segments get an entry; a bash segment is absent and falls through to the
@@ -349,7 +365,11 @@ def check_destructive_rm(
         # so the fail-open posture holds rather than the bash free-text scan
         # below misattributing a PowerShell parse failure as a fail-close.
 
-    for seg in _rm_segments:
+    # Keep resolved names as data. No value from the environment is parsed as a second command.
+    extra = [(word, path) for word, path, contents in indirect if not contents]
+    if extra:
+        _rm_segments.append("rm -r --")
+    for index, seg in enumerate(_rm_segments):
         if not seg.strip():
             continue
 
@@ -462,7 +482,7 @@ def check_destructive_rm(
                 ),
             )
 
-        targets: List[Tuple[str, str]] = []
+        targets: List[Tuple[str, str]] = extra if index == len(_rm_segments) - 1 else []
         for tok in after.split():
             if tok == "--" or tok.startswith("-"):
                 continue
@@ -482,9 +502,7 @@ def check_destructive_rm(
             if "$" in tok:
                 expanded = _expand_home_var(tok)
                 if expanded is None or any(c in expanded for c in ("*", "?", "[")):
-                    # A `$`/`${...}` reference the hook cannot resolve
-                    # in-process is skipped (known bound: no shell environment).
-                    # Only $HOME/${HOME} is resolved, the incident class.
+                    # The quote-aware walk supplies indirect operands separately.
                     continue
                 tok = expanded
             elif any(c in tok for c in ("*", "?", "[")):
@@ -681,7 +699,7 @@ def check_destructive_rm(
                     clone_failed = (
                         None
                         if tgt_is_bare
-                        else _unborn_scratch_repo.clone_failures(tgt_abs, _memo_run_git)
+                        else _unborn_scratch_repo.clone_failure(tgt_abs, _memo_run_git)
                         if _resolves_under_machine_root(tgt_abs, "paths.build_root")
                         and os.path.isdir(os.path.join(tgt_abs, ".git"))
                         else _unborn_scratch_repo.scratch_clone_failures(tgt_abs, _memo_run_git)
@@ -905,10 +923,16 @@ def check_destructive_rm(
         return "is a record folder"
 
     _late_target = None if _unwrapped else protected_target(cmd, _rm_session_cwd, _late_judge)
+    if not _late_target:
+        for word, path, contents in indirect:
+            reason = _late_judge(path, contents, (cmd,))
+            if reason:
+                _late_target = word, reason
+                break
     if _late_target and _late_target[1] != _GIT_STORE:
         return _late[-1]
     if _late_target:
-        return deny(
+        return rm_deny(
             "BLOCKED: 'rm' would delete part of the git store at '%s'. This corrupts/destroys repository history "
             "irreversibly — no checkout, reflog, or stash recovers it." % _late_target[0], "deleting part of the git store")
 
@@ -919,7 +943,7 @@ def check_destructive_rm(
     #: this function's own `payload` parameter, so the recursion below silently
     #: re-scanned with caller context dropped and `_override` fell back to ambient
     #: process env. Forward the parameter explicitly (C14c).
-    for unwrapped_cmd in _shell_c_unwrap_payloads(cmd):
+    for unwrapped_cmd in _shell_c_unwrap_payloads(cmd) + _rm_executed_texts(cmd):
         result = check_destructive_rm(unwrapped_cmd, session_id, payload=payload, _unwrapped=True)
         if result is not None:
             return result

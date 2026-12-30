@@ -40,8 +40,8 @@ def test_send_batch_writes_unregistered_sender_and_records_written(tmp_path, mon
     monkeypatch.setattr(relay, "local_reply_address", lambda line: line)
     sent = []
     monkeypatch.setattr(relay, "_write_line", lambda p, l: sent.append(l))
-    far = json.dumps({"from": "uds:/run/user/1000/cc-socks/18733.sock"}).encode() + b"\n"
-    local = json.dumps({"from": "uds:/s/a.sock"}).encode() + b"\n"
+    far = json.dumps({"from": "uds:/run/user/1000/cc-socks/18733.sock", "message": {"content": "x"}}).encode() + b"\n"
+    local = json.dumps({"from": "uds:/s/a.sock", "message": {"content": "x"}}).encode() + b"\n"
 
     class _In:
         buffer = io.BytesIO(far + local)

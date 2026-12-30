@@ -23,12 +23,13 @@ def _leg(muse, monkeypatch, pid, start="start-1"):
     sid = str(uuid.uuid4())
     record = muse._native_record(sid)
     record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text("{}")
+    record.write_text(json.dumps({
+        "schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
+        "process_generation_hint": f"pid={pid}"}))
     legs = muse._legs()
     legs.mkdir(parents=True, exist_ok=True)
     (legs / f"{sid}.json").write_text(json.dumps({
         "session_id": sid, "pid": pid, "proc_start": start, "native_record": str(record)}))
-    monkeypatch.setattr(muse, "_registered_pid", lambda path, s: pid)
     monkeypatch.setattr(muse.proc, "proc_start", lambda p: start)
     return sid
 

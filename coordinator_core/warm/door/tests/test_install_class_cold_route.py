@@ -25,6 +25,7 @@ the last two tests pin that.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 _DOOR_DIR = Path(__file__).resolve().parents[1]
@@ -160,10 +161,13 @@ def test_gate_runs_before_hook_mode_logic_on_both_doors():
     dispatch brief's third disjunct), not merely out of the warm dial."""
     for source_path in (_DOOR_WINDOWS_C, _DOOR_POSIX_C):
         source = _read(source_path)
-        own_basename_at = source.index("resolve_own_basename();")
+        # The last call is the door's own start; the one before serves another plugin's script.
+        own_basename_at = source.rindex("resolve_own_basename();")
         predicate = _PREDICATE_W if source_path is _DOOR_WINDOWS_C else _PREDICATE_POSIX
         gate_at = source.index(predicate + "(", own_basename_at)
         between = source[own_basename_at:gate_at]
+        # A submit that a launcher issued goes to that launcher's own socket, on macOS only, and takes no other route.
+        between = re.sub(r"#ifdef __APPLE__\n.*?issued_host_submit\(.*?#endif\n", "", between, flags=re.S)
         assert "g_door_hook_mode" not in between, (
             f"{source_path.name} inspects g_door_hook_mode before the "
             "install-class gate runs -- the gate must fire unconditionally, "

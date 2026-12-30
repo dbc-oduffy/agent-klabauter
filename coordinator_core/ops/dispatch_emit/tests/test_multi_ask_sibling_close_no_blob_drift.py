@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.ops.dispatch_emit import ask_contract
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
@@ -36,7 +37,7 @@ SEED = "seed\n"
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

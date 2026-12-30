@@ -77,8 +77,8 @@ WHAT "ESTABLISH" MEANS, MECHANICALLY -- `_boot_isolated_server()` below:
      `COORDINATOR_WARM_GATE_ENGINE_ROOT`) via `warm.engine_root.is_engine_root`.
   2. Hardlink (`os.link`, same-volume, zero data copy -- ~1.4s for this
      package's ~2850 files) ONLY its `coordinator_core/` subtree into a
-     fresh temp directory created under `<source root>/scratch/benchmark-
-     clones/` by `benchmarks.isolated_clone.mkdtemp_for_clone` (the darwin fixture
+     fresh directory in `temp_layout.throwaway_dir` minted by
+     `benchmarks.isolated_clone.mkdtemp_for_clone` (the darwin fixture
      mints the dir itself, without that helper's stale-clone reaper; same drive,
      required for `os.link`; never the default temp dir, which is commonly
      a different drive on this box). It lands INSIDE the source root, not
@@ -173,7 +173,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Tuple
 
 import pytest
 
@@ -197,7 +197,9 @@ from coordinator_core.warm.tests.door_test_support import (
     resolve_stamped_source_root,
 )
 from coordinator_core.session.core import stable_pid_alive
+from coordinator_core import temp_layout
 from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.warm.starter_watch import starter_env
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -543,7 +545,8 @@ def _short_runtime_base() -> Path:
 
 
 @pytest.fixture(scope="module")
-def warm_engine_root_darwin() -> Iterator[Path]:
+def _booted_engine_darwin() -> Iterator[Tuple[Path, Path]]:
+    """Yield `(isolated_root, runtime_base)`; the process env is overlaid only while booting and retiring."""
     if not IS_DARWIN:
         pytest.skip("this fixture boots the POSIX unix-socket election arm -- macOS only")
 
@@ -558,36 +561,41 @@ def warm_engine_root_darwin() -> Iterator[Path]:
     # Not mkdtemp_for_clone: its stale-clone reaper terminates a concurrent
     # run's live server under the shared scratch dir, which the foreign-kill
     # guard refuses at setup. Mint the private dir without reaping peers.
-    clones_dir = source_root / "scratch" / "benchmark-clones"
-    clones_dir.mkdir(parents=True, exist_ok=True)
-    tmp_parent = Path(tempfile.mkdtemp(prefix="warm-door-gate-", dir=str(clones_dir)))
+    clones_dir = temp_layout.ensure_throwaway_dir(source_root, same_volume=True)
+    tmp_parent = temp_layout.mkdtemp_in("wdg-", clones_dir)
     isolated_root = tmp_parent / "clone"
     runtime_base = _short_runtime_base()
     server_pid: Optional[int] = None
-    prior_runtime_base = os.environ.get(breadcrumb.RUNTIME_BASE_ENV)
-    os.environ[breadcrumb.RUNTIME_BASE_ENV] = str(runtime_base)
     try:
-        _hardlink_coordinator_core(source_root, isolated_root)
-        server_pid = _spawn_orphaned_server_darwin(
-            isolated_root, {**os.environ, "COORDINATOR_WARM_LISTENER_AUTOSTART": "0"}
-        )
-        crumb = _wait_for_live_breadcrumb(isolated_root, _BOOT_WAIT_DEADLINE_SECS)
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv(breadcrumb.RUNTIME_BASE_ENV, str(runtime_base))
+            _hardlink_coordinator_core(source_root, isolated_root)
+            server_pid = _spawn_orphaned_server_darwin(
+                isolated_root, {**os.environ, "COORDINATOR_WARM_LISTENER_AUTOSTART": "0", **starter_env()}
+            )
+            crumb = _wait_for_live_breadcrumb(isolated_root, _BOOT_WAIT_DEADLINE_SECS)
         if crumb is None:
             pytest.skip(
                 f"isolated warm server (source={source_root}) did not reach a "
                 f"PID-alive breadcrumb within {_BOOT_WAIT_DEADLINE_SECS}s"
             )
-        yield isolated_root
+        yield isolated_root, runtime_base
     finally:
-        _retire_orphaned_server_darwin(isolated_root, server_pid)
-        reaped = reap_processes_under(tmp_parent)
-        shutil.rmtree(breadcrumb.svc_dir(engine_root=isolated_root), ignore_errors=True)
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv(breadcrumb.RUNTIME_BASE_ENV, str(runtime_base))
+            _retire_orphaned_server_darwin(isolated_root, server_pid)
+            reaped = reap_processes_under(tmp_parent)
+            shutil.rmtree(breadcrumb.svc_dir(engine_root=isolated_root), ignore_errors=True)
         shutil.rmtree(runtime_base, ignore_errors=True)
         rmtree_or_raise(tmp_parent, label="warm_engine_root_darwin", reaped=reaped)
-        if prior_runtime_base is None:
-            os.environ.pop(breadcrumb.RUNTIME_BASE_ENV, None)
-        else:
-            os.environ[breadcrumb.RUNTIME_BASE_ENV] = prior_runtime_base
+
+
+@pytest.fixture
+def warm_engine_root_darwin(_booted_engine_darwin: Tuple[Path, Path]) -> Iterator[Path]:
+    isolated_root, runtime_base = _booted_engine_darwin
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv(breadcrumb.RUNTIME_BASE_ENV, str(runtime_base))
+        yield isolated_root
 
 
 def _invoke_ping_cmd() -> list:

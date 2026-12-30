@@ -78,12 +78,13 @@ def check(
         print(f"{GUARD_NAME}: failed open: {exc!r}", file=sys.stderr)
         return None
     from coordinator_core.bash_guards._rewrite_support import _deny_record, _em_stamped
-    from coordinator_core.guard_messages.alternative_record import EscalationRoute
+    from coordinator_core.guard_messages.alternative_record import AdaptableOffer, EscalationRoute
 
     return _deny_record(
         GUARD_NAME,
         _REASON,
         (
+            AdaptableOffer(template="-nullrhi", what_to_adapt="the same launch command with this flag added"),
             EscalationRoute(
                 report_what="the automation run as a headless leg (`ue:<uproject>::<filter>` test target)",
                 authorize_what="a named render reason passed as `--render-reason <text>`",

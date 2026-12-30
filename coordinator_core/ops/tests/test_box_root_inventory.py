@@ -2,6 +2,7 @@
 import json
 import ntpath
 import os
+import posixpath
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ from coordinator_core.ipc import CallerFacingValidationError
 from coordinator_core.ops import box_root_inventory as bri
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+_real_drive_roots = bri._drive_roots
 
 
 @pytest.fixture
@@ -27,11 +29,21 @@ def box(tmp_path, monkeypatch):
     monkeypatch.delenv(run_scratch.BUILD_PIN_ENV, raising=False)
     monkeypatch.setattr(run_scratch, "configured", values.get)
     monkeypatch.setattr(bri, "_registry", lambda: dict(repos))
+    home = tmp_path / "home"
+    home.mkdir()
+    settings: dict = {}
+    unread: list = []
+    drives: list = []
+    monkeypatch.setattr(bri, "_home", lambda: home)
+    monkeypatch.setattr(bri, "_drive_roots", lambda path, flavour=os.path: list(drives))
+    monkeypatch.setattr(bri, "_settings", lambda: (dict(settings), list(unread)))
+    monkeypatch.setattr(bri, "_exempt_homes", lambda: [])
 
     class Box:
         scratch, build, durable = (tmp_path / n for n in ("scratch", "build", "durable"))
 
     Box.values, Box.repos, Box.tmp = values, repos, tmp_path
+    Box.home, Box.settings, Box.unread, Box.drives = home, settings, unread, drives
     return Box
 
 
@@ -247,7 +259,7 @@ def test_without_the_refusal_lists_nothing_is_opened(box, monkeypatch, state, re
     reply = bri.inventory()
 
     assert reply["refusal_lists"] == state and state in reply["note"] and reply["complete"] is True
-    assert set(opened) == {str(box.scratch), str(box.build), str(box.durable)}
+    assert set(opened) == {str(box.scratch), str(box.build), str(box.durable), str(box.home), str(box.tmp)}
     rows = _by_name(reply)
     assert set(rows) == {"hushed", "plain", "IN-USE-file"}
     for row in rows.values():
@@ -437,15 +449,20 @@ def test_cursor_followed_in_a_fresh_process_each_time(box):
         "import json,sys\n"
         "from coordinator_core import run_scratch\n"
         "from coordinator_core.ops import box_root_inventory as b\n"
-        "values, repos, cursor = json.load(sys.stdin)\n"
+        "values, repos, home, cursor = json.load(sys.stdin)\n"
         "run_scratch.configured = values.get\n"
         "b._registry = lambda: repos\n"
+        "import pathlib\n"
+        "b._home = lambda: pathlib.Path(home)\n"
+        "b._drive_roots = lambda path, flavour=None: []\n"
+        "b._settings = lambda: ({}, [])\n"
+        "b._exempt_homes = lambda: []\n"
         "json.dump(b.inventory(cursor, 1), sys.stdout)\n"
     )
     cursor, calls = None, 0
     while True:
         done = subprocess.run(
-            [sys.executable, "-c", script], input=json.dumps([box.values, box.repos, cursor]),
+            [sys.executable, "-c", script], input=json.dumps([box.values, box.repos, str(box.home), cursor]),
             capture_output=True, text=True, check=True, cwd=REPO_ROOT, timeout=60,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -616,6 +633,233 @@ def test_roots_are_unchanged_and_links_are_not_followed(box):
     assert row["kind"] == "symlink" and row["in_use"] is None and row["owner_status"] == "unknown"
     assert "link" not in {Path(r["path"]).name for r in reply["owner_not_found"]}
     assert _snapshot(box) == before
+
+
+def _strays(reply):
+    return {e["name"]: e for e in reply["strays"]["entries"]}
+
+
+def _places(reply):
+    return [(p["where"], Path(p["path"]), p["state"]) for p in reply["strays"]["places"]]
+
+
+def test_strays_names_folders_and_files_in_home_and_in_the_roots_parent(box):
+    (box.home / "made-up").mkdir()
+    _file(box.home / "loose.txt")
+    _file(box.home / ".toolrc")
+    (box.home / "Documents").mkdir()
+    (box.tmp / "sibling").mkdir()
+
+    reply = bri.root_inventory({})
+
+    strays = _strays(reply)
+    assert strays["made-up"]["kind"] == "dir" and strays["made-up"]["where"] == "home"
+    assert strays["loose.txt"]["kind"] == "file" and strays["loose.txt"]["age_s"] >= 0
+    assert strays["sibling"]["where"] == "roots_parent"
+    assert not {".toolrc", "Documents", "home", "scratch", "build", "durable"} & set(strays)
+    assert reply["strays"]["hidden_in_home"] == 1
+    assert "not a delete list" in reply["strays"]["note"]
+    assert reply["off_root_settings"] == [] and reply["settings_unread"] == []
+
+
+def test_registered_repos_and_what_holds_them_are_accounted_for(box):
+    box.repos["repos.deep"] = str(box.home / "code" / "deep")
+    (box.home / "code" / "deep").mkdir(parents=True)
+    (box.home / "other").mkdir()
+
+    assert set(_strays(bri.inventory())) == {"other"}
+
+
+def test_folders_with_a_documented_key_of_their_own_are_accounted_for(box):
+    keyed = {
+        "paths.tools_root": "tools",
+        "paths.reference_corpora_root": "clones",
+        "stores.likeness.path": "likeness",
+        "external_workspaces.engine.path": "engine",
+    }
+    for key, name in keyed.items():
+        (box.home / name).mkdir()
+        box.settings[key] = str(box.home / name)
+    box.settings["stores.old_scratch.path"] = str(box.home / "likeness")
+    box.settings["tool.cache_dir"] = str(box.home / "cache")
+    (box.home / "cache").mkdir()
+    _file(box.tmp / ".DS_Store")
+
+    reply = bri.inventory()
+
+    assert set(_strays(reply)) == {"cache"} and reply["off_root_settings"] == []
+
+
+def test_installed_tools_are_listed_as_keep_and_never_offered(box):
+    _file(box.tmp / "tools" / "upscaler" / "weights.bin", b"x" * 40)
+    _file(box.scratch / "loose" / "a.bin")
+    box.values["paths.tools_root"] = str(box.tmp / "tools")
+
+    reply = _chain()[-1]
+
+    row = _by_name(reply)["upscaler"]
+    assert row["keep"] is True and row["root"] == "paths.tools_root" and row["size_bytes"] == 40
+    assert _by_name(reply)["loose"]["keep"] is False
+    assert [Path(r["path"]).name for r in reply["owner_not_found"]] == ["loose"]
+    assert "tools" not in _strays(reply)
+
+
+def test_home_that_is_the_roots_parent_is_listed_once(box, monkeypatch):
+    monkeypatch.setattr(bri, "_home", lambda: box.tmp)
+
+    reply = bri.inventory()
+
+    assert [(w, p) for w, p, _ in _places(reply)] == [("home", box.tmp)]
+
+
+def test_the_roots_parent_that_is_accounted_for_is_not_a_stray(box):
+    box.values["paths.scratch_root"] = str(box.tmp / "nest" / "scratch")
+    (box.tmp / "nest" / "scratch").mkdir(parents=True)
+
+    assert "nest" not in _strays(bri.inventory())
+
+
+def test_each_maker_basis(box):
+    box.settings["example_retrieval_repo.staging_root"] = str(box.home / "staging" / "inner")
+    box.repos["repos.project_rag"] = str(box.tmp / "elsewhere" / "project-rag")
+    for name in ("staging", "example_retrieval_repo-staging", "mystery"):
+        (box.home / name).mkdir()
+
+    strays = _strays(bri.inventory())
+
+    assert (strays["staging"]["probable_maker"], strays["staging"]["maker_basis"]) == (
+        "example_retrieval_repo.staging_root", "setting")
+    assert (strays["example_retrieval_repo-staging"]["probable_maker"], strays["example_retrieval_repo-staging"]["maker_basis"]) == (
+        "repos.project_rag", "name")
+    assert (strays["mystery"]["probable_maker"], strays["mystery"]["maker_basis"]) == (None, "unknown")
+
+
+def test_a_setting_that_is_the_stray_is_reported_off_root(box):
+    box.settings["example_retrieval_repo.staging_root"] = str(box.home / "staging")
+    box.settings["paths.scratch_root"] = str(box.tmp / "scratch")
+    box.settings["tool.build_dirs"] = ["~/b1", "relative/b2", 3]
+    box.settings["tool.build_dirs_on"] = True
+    box.settings["repos.x"] = str(box.tmp / "repo-x")
+    box.settings["x.scratch"] = "${repos.x}/scratch"
+    box.settings["x.temp"] = str(box.scratch / "t")
+    box.settings["x.name"] = str(box.home / "nope")
+    (box.home / "staging").mkdir()
+
+    found = bri.inventory()["off_root_settings"]
+
+    assert found == [
+        {"key": "example_retrieval_repo.staging_root", "value": str(box.home / "staging"), "expected_key": "paths.scratch_root"},
+        {"key": "tool.build_dirs", "value": str(box.home / "b1"), "expected_key": "paths.build_root"},
+    ]
+
+
+def test_an_unreadable_place_keeps_its_row(box, monkeypatch):
+    scan = bri._scan
+
+    def refuse(directory):
+        if directory == str(box.home):
+            raise PermissionError(directory)
+        return scan(directory)
+
+    monkeypatch.setattr(bri, "_scan", refuse)
+    box.drives.append(str(box.tmp / "no-drive"))
+
+    states = {where: state for where, _, state in _places(bri.inventory())}
+
+    assert states == {"home": "unreadable", "roots_parent": "ok", "drive_root": "missing"}
+
+
+def test_a_registry_that_cannot_be_read_still_lists_names(box, monkeypatch):
+    (box.home / "staging").mkdir()
+    box.settings["x.staging_root"] = str(box.home / "staging")
+    monkeypatch.setattr(bri, "_registry", lambda: _raise(ValueError("not toml")))
+
+    reply = bri.inventory()
+
+    entry = _strays(reply)["staging"]
+    assert entry["probable_maker"] is None and entry["maker_basis"] == "unknown"
+    assert {state for _, _, state in _places(reply)} == {"settings_unreadable"}
+
+
+def test_a_refused_place_is_not_listed(box):
+    box.repos["distill.refused_words"] = ["home"]
+    (box.home / "made-up").mkdir()
+
+    reply = bri.inventory()
+
+    assert ("home", box.home, "refused") in _places(reply)
+    assert "made-up" not in _strays(reply)
+
+
+def test_no_stray_is_opened(box, monkeypatch):
+    _file(box.home / "made-up" / "f")
+    _file(box.home / "note.txt")
+    _file(box.tmp / "sibling" / ".owner.json")
+    opened = _opens(monkeypatch)
+    real = bri.os.scandir
+    monkeypatch.setattr(bri.os, "scandir", lambda p: opened.append(str(p)) or real(p))
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: opened.append(str(p)) or real_open(p, *a, **k))
+
+    reply = bri.inventory()
+
+    assert {"made-up", "note.txt", "sibling"} <= set(_strays(reply))
+    strays = {e["path"] for e in reply["strays"]["entries"]}
+    assert not [d for d in opened if any(d == s or d.startswith(s + os.sep) for s in strays)]
+
+
+def test_drive_roots_by_path_flavour():
+    assert _real_drive_roots(r"D:\work\scratch", ntpath) == ["D:\\"]
+    assert _real_drive_roots(r"E:\builds", ntpath) == ["E:\\"]
+    assert _real_drive_roots("relative", ntpath) == []
+    assert _real_drive_roots("/srv/scratch", posixpath) == ["/"]
+    assert _real_drive_roots("/Volumes/fast/scratch", posixpath) == ["/", "/Volumes/fast"]
+    assert _real_drive_roots("/mnt/fast/scratch", posixpath) == ["/", "/mnt/fast"]
+    assert _real_drive_roots("/media/me/fast/scratch", posixpath) == ["/", "/media/me/fast"]
+
+
+def test_roots_on_two_drives_give_two_drive_roots(box, monkeypatch):
+    for name in ("d", "e"):
+        (box.tmp / name).mkdir()
+    monkeypatch.setattr(
+        bri, "_drive_roots", lambda path, flavour=os.path: [str(box.tmp / ("e" if "build" in path else "d"))]
+    )
+
+    drives = [p for w, p, _ in _places(bri.inventory()) if w == "drive_root"]
+
+    assert drives == [box.tmp / "d", box.tmp / "e"]
+
+
+@pytest.mark.parametrize("name, place, where, uid, flavour, kept", [
+    ("Documents", "/home/me", "home", 501, posixpath, False),
+    ("NTUSER.DAT.LOG1", r"C:\Users\me", "home", 0, ntpath, False),
+    ("Dropbox", "/home/me", "home", 501, posixpath, False),
+    ("OneDrive - Work", r"C:\Users\me", "home", 0, ntpath, False),
+    (".Trashes", "/Volumes/fast", "drive_root", 0, posixpath, False),
+    ("lost+found", "/mnt/fast", "drive_root", 0, posixpath, False),
+    ("made-up", "/Volumes/fast", "drive_root", 501, posixpath, True),
+    ("DumpStack.log.tmp", "C:\\", "drive_root", 0, ntpath, False),
+    ("Windows", "C:\\", "drive_root", 0, ntpath, False),
+    ("Windows", r"C:\work", "roots_parent", 0, ntpath, True),
+    ("made-up", "C:\\", "drive_root", 0, ntpath, True),
+    ("usr", "/", "drive_root", 0, posixpath, False),
+    ("made-up", "/", "drive_root", 501, posixpath, True),
+    ("made-up", "/srv", "roots_parent", 0, posixpath, True),
+])
+def test_operating_system_entries(name, place, where, uid, flavour, kept):
+    assert bri._is_os_entry(name, place, where, uid, flavour) is not kept
+
+
+def test_settings_read_covers_concern_files(tmp_path, monkeypatch):
+    _file(tmp_path / "registry.toml", b'concerns = ["example_retrieval_repo"]\n"a.one" = "x"\n')
+    _file(tmp_path / "example_retrieval_repo.toml", b'staging_root = "/s"\n')
+    _file(tmp_path / "project_rag.local.toml", b"not = = toml")
+    monkeypatch.setattr(bri.machine_resolver, "registry_dirs_checked", lambda: [tmp_path])
+
+    flat, unread = bri._settings()
+
+    assert flat["example_retrieval_repo.staging_root"] == "/s" and flat["a.one"] == "x"
+    assert unread == ["project_rag.local.toml"]
 
 
 @pytest.mark.parametrize("params", [{"nope": 1}, {"budget_ms": 0}, {"budget_ms": 401}, {"cursor": 3}])

@@ -24,6 +24,7 @@ from typing import Dict, List
 
 import pytest
 
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.bash_guards.tests.guard_message_corpus import (
@@ -47,26 +48,12 @@ _ROWS: List[CorpusRow] = CONFINEMENT_ROWS + ADVISORY_REWRITE_ROWS + PLATFORM_CON
 #: Guards with no EM-audience message branch, each with the reason it cannot speak.
 #: Exact-set pinned: a guard leaving this set needs a speaking row and a fixture entry.
 _SILENT_FOR_EM: Dict[str, str] = {
-    "block-subagent-plan-body-bash-write": "subagent-cohort guard",
     "deny-subagent-engine-fire": "fires only for a subagent caller",
     "block-reviewer-bash-outside-allowlist": "reviewer-cohort guard",
     "block-subagent-destructive-action": "subagent-cohort guard",
     "block-subagent-commit": "subagent-cohort guard",
-    "guard-host-subagent-bash-ban": "subagent-cohort guard",
-    "guard-host-subagent-bash-spawn-shapes": "subagent-cohort guard",
     "guard-subagent-heavy-ue-launch": "subagent-cohort guard",
-    "guard-post-executor-verification": "subagent-cohort guard",
-    "block-drive-root-new-dir-bash-write": "subagent-cohort guard: denies only a payload carrying an agent_id",
-    "block-em-post-fire-product-write": "advisory by ruling: the deny is logged, speaks no envelope",
     "reap-stale-git-lock": "side-effect only; always returns None",
-    "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
-    "block-clone-shaped-cruft": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "block-symlink-escape-bash-write": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "refuse-unrecordable-detached-spawn": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
-    "guard-recursive-grep-repo-root": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
-    "guard-self-clone-into-repo": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
-    "guard-msys-ps-wait": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
-    "guard-codex-exec-windows-sandbox": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
 }
 
 _SESSION_RE = re.compile(r"guard-message-corpus-audience-[a-z]+-[0-9a-f]{32}")
@@ -78,7 +65,7 @@ _DAY_BRANCH_RE = re.compile(r"work/[A-Za-z0-9_-]+/\d{4}-\d{2}-\d{2}")
 _OWNER_MACHINE_DATE_RE = re.compile(r"(<owner>/<machine>/)\d{4}-\d{2}-\d{2}")
 _PYTHON_PATH = r'(?:\$HOME|~|/|[A-Za-z]:)[^"\s]*python[0-9.]*(?:\.exe)?'
 #: A quoted interpreter path, or an unquoted one standing alone as a command word.
-_PYTHON_RE = re.compile(r'"%s"|(?<![^\s"\'])%s(?=[\s"\'])' % (_PYTHON_PATH, _PYTHON_PATH))
+_PYTHON_RE = re.compile(r'"%s"|(?<![^\s"\'`])%s(?=[\s"\'`])' % (_PYTHON_PATH, _PYTHON_PATH))
 #: macOS resolves a tmp dir through `/private`, which a guard that realpaths its target
 #: renders in front of the scratch span.
 _REALPATH_PREFIX_RE = re.compile(r"/private(?=<scratch>)")
@@ -96,12 +83,14 @@ def _drop_platform_clauses(text: str) -> str:
 
 def _normalise_text(text: str) -> str:
     """Rewrite only what varies per fire or per host: session ids, the per-row scratch
-    dir, the day-branch name a guard suggests, the interpreter path it renders, the macOS
+    dir, the day-branch name a guard suggests, the interpreter path it renders, the name of
+    the settings home (legacy on a box not migrated yet), the macOS
     `/private` realpath prefix, and Windows-only clauses."""
     text = _SESSION_RE.sub("<session>", text)
     text = _DAY_BRANCH_RE.sub("work/<machine>/<date>", text)
     text = _OWNER_MACHINE_DATE_RE.sub(r"\1<date>", text)
     text = _PYTHON_RE.sub("<python>", text)
+    text = text.replace(f"~/{LEGACY_SETTINGS_DIR_NAME}/", f"~/{SETTINGS_DIR_NAME}/")
     for start, end in sorted(fixture_scratch_spans(text), reverse=True):
         span = text[start:end].replace("\\", "/")
         span = _SCRATCH_RE.sub("<scratch>", span)
@@ -132,6 +121,8 @@ def render_all() -> Dict[str, str]:
         # The write-bump guards stand down on a host with no fleet; pin the host so the
         # render does not depend on where it runs.
         mp.setenv("COORDINATOR_CAP_FLEET_PRESENT", "1")
+        # A cloud box needs no suite grant, which shortens the suite guard's text.
+        mp.delenv("CLAUDE_CODE_REMOTE", raising=False)
         for row in _ROWS:
             if not row.expected_speaker:
                 continue

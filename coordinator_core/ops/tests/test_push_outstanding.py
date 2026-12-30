@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.hooks.auto_push as auto_push_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.push_outstanding as push_outstanding_mod
 from coordinator_core.hooks.auto_push import CONTRACT_PUBLISH_TIMEOUT_SECS
 from coordinator_core.ops.ceremony.push import PushOutcome
@@ -40,7 +41,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _git(args, cwd) -> None:
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # popup-intentional-last-resort
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -52,7 +53,7 @@ def _git(args, cwd) -> None:
 
 def _git_stdout(args, cwd) -> str:
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # popup-intentional-last-resort
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -648,24 +649,24 @@ def test_cockpit_publish_fires_on_first_push_with_no_upstream_range(monkeypatch,
 def _repo_with_remote(tmp_path, *, outstanding: bool):
     """A real repo with its own bare remote, ahead by one commit or level."""
     bare = tmp_path / "bare.git"
-    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "--bare", "-q", str(bare)], check=True, **no_console_creationflags())
     work = tmp_path / "work"
     # A `work/*` branch, not the init default: the branch gate declines
     # anything else, which would make a "did not publish" assertion pass for
     # the wrong reason.
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--initial-branch", "work/probe", str(work)], check=True, **no_console_creationflags())
     for k, v in (("user.email", "t@t"), ("user.name", "t")):
-        subprocess.run(["git", "-C", str(work), "config", k, v], check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(work), "config", k, v], check=True, **no_console_creationflags())
     (work / "a.txt").write_text("one\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(work), "add", "--", "a.txt"], check=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(work), "commit", "-qm", "one", "--", "a.txt"], check=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(work), "remote", "add", "origin", str(bare)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(work), "add", "--", "a.txt"], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(work), "commit", "-qm", "one", "--", "a.txt"], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(work), "remote", "add", "origin", str(bare)], check=True, **no_console_creationflags())
     subprocess.run(["git", "-C", str(work), "push", "-q", "-u", "origin", "HEAD"], check=True, **no_console_creationflags())
     if outstanding:
         (work / "a.txt").write_text("two\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(work), "add", "--", "a.txt"], check=True, **no_console_creationflags())
-        subprocess.run(["git", "-C", str(work), "commit", "-qm", "two", "--", "a.txt"], check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(work), "add", "--", "a.txt"], check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(work), "commit", "-qm", "two", "--", "a.txt"], check=True, **no_console_creationflags())
     return work, bare
 
 

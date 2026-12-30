@@ -131,7 +131,7 @@ def test_the_same_text_with_order_rows_in_the_call_is_not_unapplied(repo):
     assert reply["ok"] is True and "unapplied" not in reply
 
 
-@pytest.mark.parametrize("text", ["Order U1x ahead of the rest", "put c4 first", "run C3-F before C3"])
+@pytest.mark.parametrize("text", ["Order U1x ahead of the rest", "put c4 first", "run C4-F before C4"])
 def test_lowercase_and_suffixed_chunk_ids_are_detected_as_unapplied_ordering(repo, text):
     reply = rl._handler({"run_id": RUN, "note": text}, repo_root=repo)
     assert reply["unapplied"] == [{"kind": "ordering", "text": text, "use": "order_rows"}]

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_profile
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_marker as marker
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
@@ -35,8 +36,8 @@ def _track(repo: Path, rel: Path) -> Path:
     target = repo / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# doctrine\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", str(rel)], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(repo), "add", str(rel)], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", "track doctrine"],
         check=True,
         creationflags=_NO_WINDOW,
@@ -55,7 +56,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for var in ("TMPDIR", "TEMP", "TMP"):
         monkeypatch.delenv(var, raising=False)
     rag = seeded_repo(tmp_path / "project-rag", name="Test")
-    doe = seeded_repo(tmp_path / "DoE-claude", name="Test")
+    doe = seeded_repo(tmp_path / "coordinator-content-repo", name="Test")
     target = _track(doe, _DOCTRINE)
     plain = _track(doe, Path("docs") / "note.md")
     session_start.write_session_start_record(sid, launch_cwd=str(rag))

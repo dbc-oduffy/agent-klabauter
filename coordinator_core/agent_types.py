@@ -15,9 +15,9 @@ import json
 import mmap
 import re
 from pathlib import Path
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Container, Dict, Iterable, Optional, Tuple
 
-__all__ = ["loaded_agent_types", "lean_agents_available", "substitute_agent_type"]
+__all__ = ["DefinedAgentTypes", "loaded_agent_types", "lean_agents_available", "substitute_agent_type"]
 
 _PREFIX = "coordinator:"
 _LEAN = _PREFIX + "lean-"
@@ -140,6 +140,17 @@ def lean_agents_available(
     return loaded is not None and all(_PREFIX + stem in loaded for stem in stems)
 
 
+class DefinedAgentTypes(Container):
+    """The `coordinator:<stem>` types with a definition in `directory`, asked for by name; the folder is never listed."""
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and name.startswith(_PREFIX) and (
+            self._directory / f"{name[len(_PREFIX):]}.md").is_file()
+
+
 def _lists_web_search(agent_type: str, plugin_root: Optional[str]) -> bool:
     directory = _agents_dir(plugin_root)
     if directory is None:
@@ -171,7 +182,7 @@ def _chain(agent_type: str, plugin_root: Optional[str]) -> Tuple[str, ...]:
 def substitute_agent_type(
     agent_type: str,
     *,
-    on_disk: Iterable[str],
+    on_disk: Container[str],
     loaded: Optional[Iterable[str]],
     plugin_root: Optional[str] = None,
 ) -> Optional[str]:
@@ -181,7 +192,6 @@ def substitute_agent_type(
     unusable and any other coordinator type must be in `on_disk`; harness types (no namespace) are
     usable. `general-purpose` and `claude` are never returned, and `enricher` is never a chain
     member. `executor` and `git-commit-agent` have no substitute."""
-    disk = frozenset(on_disk)
     known = None if loaded is None else frozenset(loaded)
 
     def usable(name: str) -> bool:
@@ -191,7 +201,7 @@ def substitute_agent_type(
             return name in known
         if name.startswith(_LEAN):
             return False
-        return name in disk or not name.startswith(_PREFIX)
+        return name in on_disk or not name.startswith(_PREFIX)
 
     if usable(agent_type):
         return agent_type

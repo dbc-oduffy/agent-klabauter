@@ -153,21 +153,18 @@ def test_reemit_with_a_mismatched_prior_fire_carrier_is_refused_before_any_row_s
     assert not (tmp_path / "scratch").exists()
 
 
-def test_reemit_writes_the_deferred_script_with_every_param_and_a_receipt_of_its_bytes(tmp_path, monkeypatch):
+def test_reemit_writes_the_script_and_a_receipt_of_its_bytes(tmp_path, monkeypatch):
+    import hashlib
     import json
 
     from coordinator_core.ops.dispatch_emit import reemit
+    from coordinator_core.ops.dispatch_emit.tests.test_inventory_binds_sizing_per_row import _install_belts, _repo
 
-    emit_params = {"inventory_path": (tmp_path / "inv.md").as_posix(), "target_root": tmp_path.as_posix(), **_OPAQUE}
-    reply = reemit._handler({"params": emit_params}, tmp_path / ".git")
+    repo, inventory = _repo(tmp_path)
+    _install_belts(monkeypatch, tmp_path)
+    emit_params = {"inventory_path": inventory.as_posix(), "target_root": repo.as_posix()}
+    reply = reemit._handler({"params": emit_params}, repo / ".git")
     assert reply["ok"] is True, reply
-    script = tmp_path / reply["script_path"]
-    spills = sorted((tmp_path / "scratch" / "warp").glob("defer-params-*.headless.json"))
-    assert len(spills) == 1
-    carried = json.loads(spills[0].read_text(encoding="utf-8"))
-    assert {k: carried[k] for k in emit_params} == emit_params
-    assert carried["_bind_chain_carry"] == script.name.removesuffix(".workflow.mjs")
+    script = repo / reply["script_path"]
     receipt = json.loads(script.with_name(script.name + ".emitted.json").read_text(encoding="utf-8"))
-    import hashlib
-
     assert hashlib.sha256(script.read_bytes()).hexdigest() in json.dumps(receipt)

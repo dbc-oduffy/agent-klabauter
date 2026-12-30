@@ -251,10 +251,9 @@ def measure(dirs: int = DEFAULT_DIRS, calls: int = DEFAULT_CALLS, warmup: int = 
     """Build the fixture, split the warm phases, then (unless `skip_engine`) bill the real warm engine's calls."""
     from coordinator_core.benchmarks import ask_gate_cold_route_second_call as cold
     from coordinator_core.benchmarks import fixture_settings_home
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch = make_managed_temp_dir(prefix="ask-gate-warm-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="ask-gate-warm-")
     try:
         root = scratch / "repo"
         root.mkdir()

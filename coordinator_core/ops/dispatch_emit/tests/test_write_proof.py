@@ -354,6 +354,18 @@ def test_an_unreadable_manifest_of_an_inline_script_proves_nothing(repo) -> None
     assert out["refused"] == REFUSED, out
 
 
+def test_a_record_dir_that_lost_everything_but_the_falsifier_job_is_still_judged(repo) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import falsifier_job, write_proof
+
+    _two_files(repo)
+    prod._write(repo, SECOND, BASE + "more\n")
+    home = record_dir(repo, "lost")
+    home.mkdir(parents=True)
+    (home / falsifier_job.JOB_FILE).write_text("{}", encoding="utf-8")
+
+    assert write_proof.unproven(repo, "lost", [SECOND]) == {SECOND}
+
+
 # ---- the remedy
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.external_workspace.vcs_guard_contract import TOKEN_ENV
+from coordinator_core.testing import git_setup
 from coordinator_core.ipc import CallerFacingValidationError
 from coordinator_core.ops import external_workspace_rehydrate as op
 
@@ -20,7 +21,7 @@ _IDENT = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
 
 def _git(args, cwd=None):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, creationflags=_NO_WINDOW
     )
     assert proc.returncode == 0, proc.stderr

@@ -1,11 +1,7 @@
 """The publish round's materialise step must not serialise per-file create latency.
 
-Hang path (EM faulthandler repro, scratch/sweep-repro/fh/): in a 2368s `--no-commit` round,
-`publish._extract_git_archive` spent 1499.5s in `tarfile.extractall` (10 of 10 stack snapshots sat in
-`tarfile.makefile`'s `open(path, "wb")` / close), against 9.9s measured on a quiet box. One thread
-creates ~5k files back to back, so per-file create latency on a loaded Windows box multiplies by the
-file count with nothing to overlap it. Pinned here on tmp_path fixtures with a stalled create, bounded
-by a join timeout; no real round, no git.
+`publish._extract_git_archive` hands every file create to one `git checkout-index` with parallel
+checkout workers, so a slow create is overlapped instead of paid once per file in turn.
 
 Run: python -m pytest coordinator/bin/tests/test_publish_clone_hang_path.py -q
 """
@@ -13,22 +9,20 @@ Run: python -m pytest coordinator/bin/tests/test_publish_clone_hang_path.py -q
 from __future__ import annotations
 
 import importlib.util
-import io
+import shutil
 import subprocess
 import sys
-import tarfile
-import threading
-import time
-import traceback
 from pathlib import Path
 
 import pytest
 
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+
 _BIN_DIR = Path(__file__).resolve().parent.parent
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _FILES = 24
-_STALL_SECS = 0.15
-_JOIN_BOUND_SECS = 30.0
+_CPUS = 8
 
 
 def _load_publish_module():
@@ -43,80 +37,53 @@ def _load_publish_module():
 publish = _load_publish_module()
 
 
-def _fake_git_archive(monkeypatch) -> None:
-    """Stub `git archive -o <path>` so it writes a real tar of `_FILES` small files."""
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,
+    ).stdout
+
+
+@pytest.fixture
+def fixture_repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "dir").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    for key, value in (("user.email", "t@agent-klabauter.test"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        _git(root, "config", key, value)
+    for index in range(_FILES):
+        (root / "dir" / f"file{index}.txt").write_bytes(f"payload {index}\n".encode())
+    _git(root, "add", "--all")
+    _git(root, "commit", "-q", "-m", "fixture")
     monkeypatch.setattr(publish, "_required_pathspec_for_toplevel", lambda toplevel, sha=None: ())
-
-    def _run(cmd, **_kwargs):
-        out = Path(cmd[cmd.index("-o") + 1])
-        with tarfile.open(out, "w") as tar:
-            for index in range(_FILES):
-                data = f"payload {index}\n".encode()
-                info = tarfile.TarInfo(f"dir/file{index}.txt")
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(publish.subprocess, "run", _run)
+    return root, _git(root, "rev-parse", "HEAD").strip()
 
 
-def _stall_file_creates(monkeypatch, stall_secs: float) -> None:
-    """Every tarfile file create takes `stall_secs`, the way an antivirus-scanned NTFS create does."""
-    real_open = tarfile.bltn_open
-
-    def _slow_open(path, mode="r", *args, **kwargs):
-        if "w" in mode:
-            time.sleep(stall_secs)
-        return real_open(path, mode, *args, **kwargs)
-
-    monkeypatch.setattr(tarfile, "bltn_open", _slow_open)
-
-
-def _extract_bounded(tmp_path: Path) -> "tuple[float, Path | None, str]":
-    """Run `_extract_git_archive` on a worker thread; return (elapsed, result, stuck-frame text)."""
-    box: dict = {}
-
-    def _target() -> None:
-        try:
-            box["result"] = publish._extract_git_archive(tmp_path, "SHA")
-        except BaseException as exc:  # noqa: BLE001 - surfaced through the assertion below
-            box["error"] = exc
-
-    worker = threading.Thread(target=_target, daemon=True)
-    start = time.perf_counter()
-    worker.start()
-    worker.join(_JOIN_BOUND_SECS)
-    elapsed = time.perf_counter() - start
-    stuck = ""
-    if worker.is_alive():
-        frame = sys._current_frames().get(worker.ident)
-        stuck = "".join(traceback.format_stack(frame)) if frame is not None else ""
-    if "error" in box:
-        raise box["error"]
-    return elapsed, box.get("result"), stuck
-
-
-def test_extraction_unstalled_materialises_every_file(monkeypatch, tmp_path):
+def test_extraction_unstalled_materialises_every_file(fixture_repo):
     """The accepting side: the tree lands complete when nothing is slow."""
-    _fake_git_archive(monkeypatch)
-    elapsed, shadow, _ = _extract_bounded(tmp_path)
-    assert shadow is not None
-    assert len(list((shadow / "dir").glob("file*.txt"))) == _FILES
-    assert elapsed < _JOIN_BOUND_SECS
+    shadow = publish._extract_git_archive(*fixture_repo)
+    try:
+        landed = {path.name: path.read_bytes() for path in (shadow / "dir").iterdir()}
+        assert landed == {f"file{index}.txt": f"payload {index}\n".encode() for index in range(_FILES)}
+    finally:
+        shutil.rmtree(shadow, ignore_errors=True)
 
 
-@pytest.mark.pending_fix
-def test_extraction_overlaps_per_file_create_latency(monkeypatch, tmp_path):
-    """Hang path: `_extract_git_archive` -> `tarfile.extractall` -> `makefile` -> `open(path, "wb")` runs
-    the creates serially, so `_FILES * _STALL_SECS` is paid in full. Overlapped creates finish in a
-    fraction of it."""
-    _fake_git_archive(monkeypatch)
-    _stall_file_creates(monkeypatch, _STALL_SECS)
-    serial_secs = _FILES * _STALL_SECS
-    elapsed, shadow, stuck = _extract_bounded(tmp_path)
-    assert shadow is not None, f"extraction did not finish within {_JOIN_BOUND_SECS}s; blocked at:\n{stuck}"
-    assert len(list((shadow / "dir").glob("file*.txt"))) == _FILES
-    assert elapsed < serial_secs / 2, (
-        f"{_FILES} file creates stalled {_STALL_SECS}s each took {elapsed:.2f}s (serial cost {serial_secs:.2f}s): "
-        "publish._extract_git_archive blocks one thread in tarfile.extractall -> makefile -> open(path, 'wb') per file"
-    )
+def test_extraction_writes_every_file_from_one_parallel_checkout(fixture_repo, monkeypatch):
+    """Every file is written by one `checkout-index` run with more than one checkout worker."""
+    spawned: "list[list[str]]" = []
+    real_run = subprocess.run
+
+    def _recording_run(cmd, *args, **kwargs):
+        spawned.append([str(part) for part in cmd])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(publish.os, "cpu_count", lambda: _CPUS)
+    monkeypatch.setattr(publish.subprocess, "run", _recording_run)
+
+    shadow = publish._extract_git_archive(*fixture_repo)
+    try:
+        writers = [cmd for cmd in spawned if "checkout-index" in cmd]
+        assert len(writers) == 1, spawned
+        assert f"checkout.workers={_CPUS // 2}" in writers[0], writers[0]
+    finally:
+        shutil.rmtree(shadow, ignore_errors=True)

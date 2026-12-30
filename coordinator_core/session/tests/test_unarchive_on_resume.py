@@ -98,8 +98,9 @@ def test_dispatch_leg_gates_on_resume(repo, source, restored) -> None:
     assert os.path.isfile(os.path.join(_live(repo), "marker.txt")) is restored
 
 
-def test_end_to_end_guard_rearms(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.bash_guards import guard_post_executor_verification as g
+def test_resume_restores_the_dispatch_record(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+    record = Path(_live(repo)) / "dispatched-agents.txt"
 
     monkeypatch.setattr(
         "coordinator_core.bash_guards._write_bump_session_start.delete_settings_home_session_record",
@@ -108,8 +109,8 @@ def test_end_to_end_guard_rearms(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     os.makedirs(_live(repo))
     with open(os.path.join(_live(repo), "dispatched-agents.txt"), "w", encoding="utf-8") as fh:
         fh.write("a1\tt\tcoordinator:executor\n")
-    assert g.executor_reported({}, SID, str(repo)) is True
+    assert record.read_text(encoding="utf-8") == "a1\tt\tcoordinator:executor\n"
     assert scope.archive(SID, str(repo)) is True
-    assert g.executor_reported({}, SID, str(repo)) is False
+    assert not record.exists()
     assert scope.unarchive_on_resume(SID, str(repo)) is True
-    assert g.executor_reported({}, SID, str(repo)) is True
+    assert record.read_text(encoding="utf-8") == "a1\tt\tcoordinator:executor\n"

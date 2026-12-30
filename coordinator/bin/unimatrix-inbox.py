@@ -56,6 +56,18 @@ FAR_SOCKET_FIELD = "macSocketPath"
 log = None
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def settings_home():
     env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
     new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
@@ -273,7 +285,7 @@ def _run(a):
         key = fh.read().strip()
     remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
     # The key goes over ssh stdin only, never argv or the log.
-    p = _box_mux().for_remote(remote, key=a.key).subscribe(
+    p = _box_mux().for_remote(remote, key=a.key, peer=a.remote).subscribe(
         f"{'reply-inbox' if a.reply_inbox else 'inbox'} {a.name}", registration_payload(entry, key))
     far_err = threading.Thread(target=log_far_stderr, args=(p.stderr,), daemon=True)
     far_err.start()
@@ -480,6 +492,13 @@ def _script_stamp(path) -> "int | None":
 MUX_SCRIPT_STAMP = _script_stamp(MUX_SCRIPT)
 
 
+def _descriptor_or_devnull(stream) -> int:
+    try:
+        return stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return subprocess.DEVNULL
+
+
 def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
     """Replace this process with the same command line when `script` was rewritten since `baseline`.
     POSIX execs in place (same pid); Windows relaunches, waits, and exits with the child's code."""
@@ -488,11 +507,18 @@ def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
     stamp = _script_stamp(script)
     if stamp is None or stamp == (MUX_SCRIPT_STAMP if baseline is None else baseline):
         return
-    cmd = [sys.executable, script, *(sys.argv[1:] if argv is None else argv)]
+    cmd = [_python(), script, *(sys.argv[1:] if argv is None else argv)]
     log.write(f"inbox mux re-exec: {script} changed on disk\n")
     try:
         if IS_WIN:
-            os._exit(subprocess.call(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+            os._exit(
+                subprocess.call(
+                    cmd,
+                    stdout=_descriptor_or_devnull(sys.stdout),
+                    stderr=_descriptor_or_devnull(sys.stderr),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            )
         os.execv(sys.executable, cmd)
     except OSError as e:
         MUX_SCRIPT_STAMP = stamp
@@ -546,6 +572,10 @@ def mux_add_frame(name, pid, endpoint) -> "dict | None":
     step = "entry"
     try:
         entry = _mux_entry_text(base, pid, endpoint)
+        door = _roster()._core_module("cloud_door")
+        if door.configured():
+            row = json.loads(entry)
+            entry = json.dumps({**row, "name": door.mirror_name(row)})
         step = "key"
         key_path = _mux_key_path(base, pid, endpoint)
         with open(key_path, encoding="utf-8") as fh:
@@ -670,7 +700,7 @@ def mux_main(argv):
 
 def _mux_run(a):
     remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
-    p = _box_mux().for_remote(remote, key=a.key).subscribe("inbox-mux", b"")
+    p = _box_mux().for_remote(remote, key=a.key, peer=a.remote).subscribe("inbox-mux", b"")
     usage = []
 
     def watch_stderr():

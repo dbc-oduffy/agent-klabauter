@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, held, record
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.ipc import dispatch_message
 from coordinator_core.ops.dispatch_emit import live_run_index, requirements_ledger, run_token, stage_wait_status
@@ -131,7 +132,7 @@ class Box:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", str(root), *args],
         check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -270,6 +271,9 @@ def test_unidentified_em_has_no_queue_acceptance_or_launch(box, em):
     assert header["reason"] == "identity-unresolved" and not header.get("queued")
     box.tick()
     assert box.emits == 0 and box.fires == []
+    drain.run(str(box.root))
+    header, _ = record.read_entry(record.entry_path(str(box.root), result["spool_id"]))
+    assert not header.get("attempts"), "an entry no attempt can mint is not tried again and again"
 
 
 @pytest.mark.parametrize("backend", ["codex", "claude"])
@@ -323,7 +327,8 @@ def test_a_chain_submitted_together_fires_in_order(box):
 
 
 @pytest.mark.parametrize("backend", ["codex", "claude"])
-def test_five_proven_unstarted_launches_keep_the_entry_and_the_sixth_fires_it_once(box, em, backend):
+def test_five_proven_unstarted_launches_keep_the_entry_and_the_sixth_fires_it_once(box, em, backend, monkeypatch):
+    monkeypatch.setattr(headless, "_halt_failed_fire", lambda *a, **k: None)  # pins the drain's retry count, not the fire's own halt
     em["provider"] = backend
     blocker = box.live_run()
     result = box.dispatch({"sizing": OPERATING_GUIDE, "after_run": {"run_id": blocker}})

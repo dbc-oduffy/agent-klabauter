@@ -1,7 +1,6 @@
 """Pins the EM engine-ask section of the rendered peer-doctrine block, and DoE's mirror of the template.
 
-Agent-klabauter's template, beside unimatrix-install, is the only edit point. DoE keeps a byte-identical
-mirror because its mirrored installer renders from the copy beside itself (G-EM ruling 2026-11-16).
+DoE owns the wording; agent-klabauter ships a byte-identical copy beside unimatrix-install. DoE's own copy stays because its mirrored installer renders from the copy beside itself (G-EM ruling 2026-11-16).
 """
 import importlib.util
 import re
@@ -31,7 +30,7 @@ def _em_section(text):
     return text[start:end]
 
 
-@pytest.mark.parametrize("token", ["ask_source: pm", "workflow.fire_wait", "workflow.revise", "WORKER ROLE", "live-peers/SKILL.md"])
+@pytest.mark.parametrize("token", ["ask_source: pm", "workflow.revise", "WORKER ROLE", "live-peers/SKILL.md"])
 def test_block_carries_route_token(block, token):
     assert token in block
 
@@ -41,9 +40,10 @@ def test_each_host_block_carries_its_own_engine_ask_submit(tmp_path, host):
     assert "coordinator-invoke engine_ask.submit" in ui.render_peer_doctrine(tmp_path, host=host)
 
 
-def test_em_section_names_the_single_blocking_fire_wait(block):
-    em = _em_section(block)
-    assert "then `workflow.fire_wait`" in em
+@pytest.mark.parametrize("host", FOREIGN_HOSTS)
+def test_each_host_names_the_single_blocking_fire_wait_after_its_submit(tmp_path, host):
+    em = _em_section(ui.render_peer_doctrine(tmp_path, host=host))
+    assert em.count("workflow.fire_wait") == 1 and em.index("engine_ask.submit") < em.index("workflow.fire_wait")
     assert "workflow.fire_status" not in em
 
 
@@ -72,7 +72,6 @@ def _doe_template():
     return path
 
 
-@pytest.mark.xfail(reason="DoE mirror is ported once the memo peer-doctrine-launch-reference-to-live-peers lands", strict=True)
 def test_doe_mirror_of_the_template_is_byte_identical():
     doe = _doe_template()
     assert doe.read_bytes() == ui.PEER_DOCTRINE_TEMPLATE.read_bytes(), (

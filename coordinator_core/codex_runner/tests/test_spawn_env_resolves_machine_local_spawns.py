@@ -41,6 +41,7 @@ def test_spawned_child_resolves_machine_local_key(build_env, settings_home, tmp_
          "import sys; sys.path.insert(0, sys.argv[1]); "
          "from claude_machine_local import repos; print(repos.probe_repo)", str(settings_home / "bin")],
         env=build_env(), capture_output=True, text=True, timeout=20,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert child.returncode == 0, child.stderr
     assert Path(child.stdout.strip()) == tmp_path

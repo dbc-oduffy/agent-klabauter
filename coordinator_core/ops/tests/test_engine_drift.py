@@ -18,6 +18,7 @@ from coordinator_core.ops.engine_drift import (
     classify_drift,
     probe_engine_drift,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.engine_version import MIN_KNOWN_GOOD_SHA
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -140,7 +141,7 @@ def _head_and_oldest_reachable():
     """HEAD and the oldest commit reachable from it: an ancestor by construction on any history,
     including one rewritten after `MIN_KNOWN_GOOD_SHA` was pinned (that floor need not be reachable)."""
     def _git_out(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], capture_output=True, text=True, cwd="coordinator_core",
             **no_console_creationflags(),
         ).stdout.split()
@@ -172,7 +173,7 @@ class TestGitIsBehindRealAncestry:
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], capture_output=True, text=True, cwd=str(cwd), check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -202,6 +203,8 @@ class TestDiagnoseIndeterminate:
         shas = _commit_repo(tmp_path / "src")
         _git(tmp_path, "clone", "-q", "--depth", "1", (tmp_path / "src").as_uri(), "shallow")
         assert _diagnose_indeterminate(shas[0], tmp_path / "shallow") == CAUSE_SHALLOW
+        (tmp_path / "shallow" / "sub").mkdir()
+        assert _diagnose_indeterminate(shas[0], tmp_path / "shallow" / "sub") == CAUSE_SHALLOW
 
     def test_floor_present_is_generic_git_error(self, tmp_path):
         shas = _commit_repo(tmp_path / "full")
@@ -350,11 +353,11 @@ class TestProbeMirrorStamp:
     def test_mirror_only_verdict_spawns_no_git_of_its_own(self, tmp_path, monkeypatch):
         mirror = self._mirror_only(tmp_path, monkeypatch, "head")
         with patch("coordinator_core.ops.engine_drift.git_predicate") as gp, patch(
-            "coordinator_core.ops.engine_drift.run_git"
-        ) as rg:
+            "subprocess.Popen"
+        ) as popen:
             assert probe_engine_drift(mirror)["state"] == "current"
         gp.assert_not_called()
-        rg.assert_not_called()
+        popen.assert_not_called()
 
     def test_registered_source_ignores_origin_candidate(self, tmp_path, monkeypatch):
         shas, mirror = self._setup(tmp_path, monkeypatch, lambda s: s[2], 0)
@@ -410,7 +413,7 @@ class TestProbeMirrorUnstampedFallbacks:
         (mirror / "coordinator_core").mkdir()
         (mirror / "coordinator_core" / "_engine_stamp").write_text("sha:" + "3" * 40 + "\n")
         result = probe_engine_drift(mirror)
-        assert result["basis"] == "stamp-file"
+        assert result["basis"] == "published-stamp"
         assert result["running_sha"] == "3" * 40
 
     def test_merge_head_of_last_fetched_candidate_is_current(self, tmp_path, monkeypatch):

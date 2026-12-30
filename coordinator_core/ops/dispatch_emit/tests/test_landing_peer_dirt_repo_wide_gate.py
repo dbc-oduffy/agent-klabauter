@@ -51,7 +51,7 @@ def test_a_gate_red_green_at_head_plus_landing_paths_lands(tmp_path):
 
 
 def test_a_gate_red_by_the_runs_own_bytes_still_refuses(tmp_path):
-    params = _fresh_red(tmp_path, owed_cleared=[])
+    params = _fresh_red(tmp_path, owed_cleared=[], foreign=[], unverified=[GATE_NODE])
 
     findings, check = li.landing_test_gate(tmp_path, params, RUN_ID)
 

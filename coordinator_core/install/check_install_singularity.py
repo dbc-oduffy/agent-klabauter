@@ -6,11 +6,11 @@ Port of coordinator-content-repo coordinator/lib/check-install-singularity.sh: e
 exactly one canonical coordinator tree is reachable. Two shapes are
 recognized:
   Pre-cutover (~/.claude shape): canonical tree =
-    ~/.claude/plugins/coordinator-claude (flat install; coordinator source
+    ~/.claude/plugins/agent-coordinator (flat install; coordinator source
     lives inside ~/.claude).
   Maximalist post-W4.2 shape: canonical tree = DoE clone resolved via
-    plugin.mirrors.coordinator-claude.live_path in registry.local.toml
-    (delivered live via --plugin-dir; ~/.claude/plugins/coordinator-claude is
+    plugin.mirrors.agent-coordinator.live_path in registry.local.toml
+    (delivered live via --plugin-dir; ~/.claude/plugins/agent-coordinator is
     ABSENT).
   Published-clone shape: CLAUDE_PLUGIN_ROOT names a git clone of the
     agent-coordinator marketplace and every other enumerated tree is a path an
@@ -45,7 +45,7 @@ bash oracle):
 False-FAIL guards (verbatim from the bash oracle):
   (a) Every enumerated tree is canonicalized (symlink-resolved) and deduped
       before the >1 test. The registry live_path and flat
-      ~/.claude/plugins/coordinator-claude commonly resolve to the same
+      ~/.claude/plugins/agent-coordinator commonly resolve to the same
       canonical path on a normal install (both normalize to the plugin-root
       level after stripping a trailing /coordinator component).
   (b) Dedupe leaves <=1 distinct tree -> exit 0 via the count check (renamed
@@ -104,6 +104,11 @@ from typing import Dict, List, Optional, Tuple
 
 from coordinator_core import machine_resolver
 from coordinator_core._settings_home import is_doubled_claude_home
+from coordinator_core.install.hook_plane_verdict import (
+    PUBLISHED_MARKET,
+    coordinator_cache_segment,
+    registered_coordinator_marketplace,
+)
 from coordinator_core.path_identity import dir_identity
 
 # ---------------------------------------------------------------------------
@@ -214,7 +219,7 @@ def _claude_base_dir() -> Optional[str]:
 
 
 def _registry_live_path(_claude_base: Optional[str]) -> str:
-    """Read plugin.mirrors.coordinator-claude.live_path from the canonical
+    """Read plugin.mirrors.agent-coordinator.live_path from the canonical
     settings-home registry (``machine_resolver.registry_get``). ``_claude_base``
     is accepted (underscore-prefixed: unused by convention) for call-site
     symmetry with the other CHECK-4 inputs but is NOT used to locate the
@@ -232,7 +237,7 @@ def _registry_live_path(_claude_base: Optional[str]) -> str:
     ``machine_resolver.registry_get``.
     """
     try:
-        return machine_resolver.registry_get("plugin.mirrors.coordinator-claude.live_path") or ""
+        return machine_resolver.registry_get("plugin.mirrors.agent-coordinator.live_path") or ""
     except ValueError:
         return ""
 
@@ -258,47 +263,36 @@ def _read_json(path: str) -> Optional[dict]:
         return None
 
 
-def _settings_coordinator_path(file_path: str) -> str:
-    """Read coordinator-claude marketplace path from a settings JSON file
-    (settings.json or settings.local.json).
-    Path is at: extraKnownMarketplaces["agent-coordinator"|"coordinator-claude"]["source"]["path"].
-    Returns empty string on any failure."""
-    data = _read_json(file_path)
-    if data is None:
-        return ""
-    mkts = data.get("extraKnownMarketplaces", {})
-    if isinstance(mkts, dict):
-        entry = mkts.get("agent-coordinator")
-        if not isinstance(entry, dict):
-            entry = mkts.get("coordinator-claude", {})
-    else:
-        entry = {}
-    if not isinstance(entry, dict):
-        return ""
-    src = entry.get("source", {})
-    if not isinstance(src, dict):
-        return ""
-    path = src.get("path", "")
-    return str(path) if path else ""
+def _coordinator_marketplace_names(claude_base: str) -> Tuple[str, ...]:
+    """Marketplace names a coordinator entry may sit under: the registered one, then the published one."""
+    registered = registered_coordinator_marketplace(claude_base)
+    return tuple(dict.fromkeys(([registered[0]] if registered else []) + [PUBLISHED_MARKET]))
 
 
-def _known_marketplaces_coordinator_path(file_path: str) -> str:
-    """Read coordinator-claude marketplace path from known_marketplaces.json.
-    Path is at: ["agent-coordinator"|"coordinator-claude"]["source"]["path"].
-    Returns empty string on any failure."""
+def _marketplace_source_path(marketplaces: object, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, source.path)` of the first of `names` with a dict entry in `marketplaces`, else `("", "")`."""
+    if not isinstance(marketplaces, dict):
+        return "", ""
+    for name in names:
+        entry = marketplaces.get(name)
+        if isinstance(entry, dict):
+            src = entry.get("source", {})
+            path = src.get("path", "") if isinstance(src, dict) else ""
+            return name, str(path) if path else ""
+    return "", ""
+
+
+def _settings_coordinator_path(file_path: str, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, path)` of the coordinator marketplace in a settings JSON file's extraKnownMarketplaces."""
     data = _read_json(file_path)
-    if data is None:
-        return ""
-    entry = data.get("agent-coordinator")
-    if not isinstance(entry, dict):
-        entry = data.get("coordinator-claude", {})
-    if not isinstance(entry, dict):
-        return ""
-    src = entry.get("source", {})
-    if not isinstance(src, dict):
-        return ""
-    path = src.get("path", "")
-    return str(path) if path else ""
+    if not isinstance(data, dict):
+        return "", ""
+    return _marketplace_source_path(data.get("extraKnownMarketplaces", {}), names)
+
+
+def _known_marketplaces_coordinator_path(file_path: str, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, path)` of the coordinator marketplace in known_marketplaces.json."""
+    return _marketplace_source_path(_read_json(file_path), names)
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +305,7 @@ def _looks_like_coordinator_tree(d: str) -> bool:
     that happens to sit at a candidate path?
 
     Existence alone is NOT evidence of an install. The harness and coordinator's
-    own doctor create ``~/.claude/plugins/coordinator-claude/data/`` purely for
+    own doctor create ``~/.claude/plugins/agent-coordinator/data/`` purely for
     runtime state, with no plugin content in it. Counting that as a second
     "tree" made this gate fail-loud on a machine in the *expected* post-W4.2
     maximalist shape, and the printed remediation told the operator to delete a
@@ -494,7 +488,7 @@ def _check4_tree_enumeration(
     component), canonicalize, then dedupe.
 
     Paths enumerated:
-      - Flat installed path: ~/.claude/plugins/coordinator-claude
+      - Flat installed path: ~/.claude/plugins/agent-coordinator
       - Registry live_path (strip /coordinator to get plugin root)
       - COORDINATOR_CLONE (already at plugin-root level — has the .git)
       - COORDINATOR_ROOT (strip /coordinator if content-subdir shape)
@@ -506,7 +500,7 @@ def _check4_tree_enumeration(
     trees = _TreeSet()
 
     if claude_base:
-        trees.add(f"{claude_base}/plugins/coordinator-claude")
+        trees.add(f"{claude_base}/plugins/agent-coordinator")
 
     live_path = _registry_live_path(claude_base)
     if live_path:
@@ -615,7 +609,8 @@ def _doe_with_fallback(trees: _TreeSet, claude_base: str, live_path: str) -> boo
     live = Path(_to_plugin_root(live_path)).resolve()
     if not (live / ".coordinator-dev-repo").is_file() or not (live / ".git").exists():
         return False
-    cache = (Path(claude_base) / "plugins" / "cache" / "coordinator-claude" / "coordinator").resolve()
+    segment = coordinator_cache_segment(claude_base)
+    cache = (Path(claude_base) / "plugins" / "cache" / segment / "coordinator").resolve()
     paths = {Path(path).resolve() for path in trees.paths}
     others = paths - {live}
     return len(others) == 1 and next(iter(others)).parent == cache and live in paths
@@ -624,9 +619,9 @@ def _doe_with_fallback(trees: _TreeSet, claude_base: str, live_path: str) -> boo
 def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tuple[str, str, dict]]:
     """CHECK 5 — Settings tri-file cross-check.
 
-    Compare the coordinator-claude marketplace path across three settings
+    Compare the coordinator marketplace path across three settings
     files. Absent settings.local.json -> concordant (not a disagreement).
-    FAIL only when two PRESENT files name different coordinator-claude paths
+    FAIL only when two PRESENT files name different coordinator marketplace paths
     (after canonical dedupe when the directories exist on disk).
 
     Returns (msg, remedy, found_paths) on failure, else None. found_paths
@@ -636,13 +631,10 @@ def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tupl
     settings_local = f"{claude_base}/settings.local.json"
     known_mkts = f"{claude_base}/plugins/known_marketplaces.json"
 
-    p_settings = _settings_coordinator_path(settings_json) if Path(settings_json).is_file() else ""
-    # Guard: only read settings.local.json if it exists (absent -> concordant
-    # per false-FAIL guard c)
-    p_local = _settings_coordinator_path(settings_local) if Path(settings_local).is_file() else ""
-    p_known = (
-        _known_marketplaces_coordinator_path(known_mkts) if Path(known_mkts).is_file() else ""
-    )
+    names = _coordinator_marketplace_names(claude_base)
+    n_settings, p_settings = _settings_coordinator_path(settings_json, names)
+    n_local, p_local = _settings_coordinator_path(settings_local, names)
+    n_known, p_known = _known_marketplaces_coordinator_path(known_mkts, names)
 
     mkt_seen: "Dict[str, int]" = {}
 
@@ -663,23 +655,24 @@ def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tupl
         return None
 
     found = {"settings.json": p_settings, "settings.local.json": p_local, "known_marketplaces.json": p_known}
+    market = next(n for n, path in ((n_settings, p_settings), (n_local, p_local), (n_known, p_known)) if path)
 
     if live_path:
         return (
-            f"Settings files disagree on the coordinator-claude marketplace path "
+            f"Settings files disagree on the {market} marketplace path "
             f"({len(mkt_seen)} distinct paths found).",
-            "Maximalist post-W4.2 shape: Remove the coordinator-claude marketplace entry from "
+            f"Maximalist post-W4.2 shape: Remove the {market} marketplace entry from "
             "all present settings files — in this shape the coordinator is delivered via "
             "--plugin-dir and must NOT appear as a marketplace path. Re-run "
             "platform-localize.sh to regenerate known_marketplaces.json without the "
-            "coordinator-claude entry.",
+            f"{market} entry.",
             found,
         )
     return (
-        f"Settings files disagree on the coordinator-claude marketplace path "
+        f"Settings files disagree on the {market} marketplace path "
         f"({len(mkt_seen)} distinct paths found).",
         "Pre-cutover shape: Re-run platform-localize.sh (fires on SessionStart) so all "
-        "present settings files agree on ${CLAUDE_HOME:-$HOME}/.claude/plugins/coordinator-claude.",
+        "present settings files agree on ${CLAUDE_HOME:-$HOME}/.claude/plugins/agent-coordinator.",
         found,
     )
 
@@ -750,9 +743,9 @@ def run() -> Tuple[int, str, str]:
         else:
             remedy = (
                 "Expected: exactly one canonical tree. Post-W4.2 maximalist shape: the DoE "
-                "clone (resolved via plugin.mirrors.coordinator-claude.live_path in "
-                "registry.local.toml) is the sole tree — ~/.claude/plugins/coordinator-claude "
-                "must be absent. Pre-cutover shape: ~/.claude/plugins/coordinator-claude is "
+                "clone (resolved via plugin.mirrors.agent-coordinator.live_path in "
+                "registry.local.toml) is the sole tree — ~/.claude/plugins/agent-coordinator "
+                "must be absent. Pre-cutover shape: ~/.claude/plugins/agent-coordinator is "
                 "the sole tree — no live_path in the registry. A stray second tree (e.g. "
                 "~/coordinator-claude, a worktree, or a COORDINATOR_CLONE/ROOT/"
                 "CLAUDE_PLUGIN_ROOT pointing elsewhere) is never the expected shape. Remove "

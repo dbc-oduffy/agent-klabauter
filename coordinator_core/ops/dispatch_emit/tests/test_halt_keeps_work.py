@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate, kept_work, reply_sidecar, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests._node_support import GATE_SLOT
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
@@ -18,6 +19,7 @@ from coordinator_core.ops.dispatch_emit.emit import _dispatch_report_path
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -34,7 +36,7 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -94,7 +96,8 @@ def _halt(root: Path, halted: dict) -> dict:
     _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"sizing_rel": REL}) + "\n")
     params = {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: halted}
     out = terminal_commit._handler(params, repo_root=root / ".git")
-    assert out["committed"] is True, out
+    if not out["committed"]:
+        records_commit_sha(out)
     return out
 
 

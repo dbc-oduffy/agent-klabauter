@@ -17,10 +17,12 @@ def test_clause_names_the_cli_with_the_briefs_repo_root():
 
 
 def test_clause_keeps_plan_path_slot_count():
+    plain, _ = criterion_judge_brief(_judge_review(), stage_schemas=_SCHEMAS, **_BASE)
     prompt, _ = criterion_judge_brief(
         _judge_review(), stage_schemas=_SCHEMAS, repo_root="/work/the-repo", **_BASE
     )
-    assert prompt.count(_BASE["plan_path"]) == 2
+    assert plain.count(_BASE["plan_path"]) >= 2
+    assert prompt.count(_BASE["plan_path"]) == plain.count(_BASE["plan_path"])
 
 
 def test_no_repo_root_leaves_the_prompt_byte_identical():

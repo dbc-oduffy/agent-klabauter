@@ -185,23 +185,11 @@ REGISTRY: Dict[str, EmitterSpec] = {
             "hookSpecificOutput envelope)."
         ),
     ),
-    "block_worktree_sentinel_creation": EmitterSpec(
-        name="block_worktree_sentinel_creation",
-        cls=FiringClass.ASK,
-        alternative_required=False,
-        notes=(
-            "Canonical legal-zero-alternative case (this chunk's own "
-            "brief, and _alternative_liveness.py's negative-spec): a pure "
-            "policy deny with a deliberate misdirection carve-out -- "
-            "naming no alternative is the considered behavior, not an "
-            "omission."
-        ),
-    ),
     "block_approval_sentinel_creation": EmitterSpec(
         name="block_approval_sentinel_creation",
         cls=FiringClass.ASK,
         alternative_required=False,
-        notes="Same shape as block_worktree_sentinel_creation above.",
+        notes="This policy message deliberately offers no alternative.",
     ),
 }
 
@@ -312,12 +300,6 @@ def _trigger_nudge_dispatch_brief_still_violates() -> bool:
     return evaluate_ask_text(brief_text, alternative_required=spec.alternative_required).violated
 
 
-def _trigger_worktree_sentinel_still_violates() -> bool:
-    result = altlive.LIVE_TRIGGERS["block_worktree_sentinel_creation"]()
-    spec = REGISTRY["block_worktree_sentinel_creation"]
-    return evaluate_ask(result, alternative_required=spec.alternative_required).violated
-
-
 def _trigger_approval_sentinel_still_violates() -> bool:
     result = altlive.LIVE_TRIGGERS["block_approval_sentinel_creation"]()
     spec = REGISTRY["block_approval_sentinel_creation"]
@@ -332,7 +314,6 @@ LIVE_VIOLATION_CHECKS: Dict[str, Callable[[], bool]] = {
     "check_multiprobe_banner_rewrite": _trigger_multiprobe_banner_still_violates,
     "guard_inprocess_search": _trigger_inprocess_search_still_violates,
     "nudge_em_code_dispatch_brief": _trigger_nudge_dispatch_brief_still_violates,
-    "block_worktree_sentinel_creation": _trigger_worktree_sentinel_still_violates,
     "block_approval_sentinel_creation": _trigger_approval_sentinel_still_violates,
 }
 

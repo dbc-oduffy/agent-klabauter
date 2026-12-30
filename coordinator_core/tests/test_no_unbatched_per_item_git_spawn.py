@@ -150,6 +150,11 @@ caused a real false suppression.
      nested in a per-item loop would be falsely suppressed. Added 2026-08-19, retiring the three
      MISCLASSIFIED `retry-loop` keys structurally; measured, zero collateral. See
      `_is_retry_loop`.
+ 11. Returned call, zip of literals, regex match method. A call whose own statement is a `return`
+     runs once per invocation unless a `try` with handlers or `finally`, or a `with`, inside the
+     loop can swallow its failure (`_is_single_shot_terminal`). `zip(...)` of constant literal
+     iterables is a constant literal iterable. A method of a `re.finditer` match variable is no
+     route b or c site (`_is_regex_match_method`).
 
 SEVEN DETECTION ROUTES (six per gate-substrate.md Task C, plus g added out-of-band -- see its
 own entry below), restricted to the high-precision stratum:
@@ -191,7 +196,9 @@ own entry below), restricted to the high-precision stratum:
                     `session_attribution.trailer_foreign_shas(..., run=_run)` shape). TIGHT rule,
                     deliberately: a loose "resolves to any transitive spawner" version measured
                     189 near-all-false hits against this repo; requiring a runner-SHAPED position
-                    is what keeps it at the measured 1 true positive.
+                    is what keeps it at the measured 1 true positive. No site when the callee is
+                    the builtin `len`/`isinstance`, or when the enclosing function (methods
+                    included) proves the argument is data -- see `_name_is_locally_bound_data`.
   e-generic-runner -- the callee resolves to a "generic runner" -- a single-parameter function
                     whose body forwards that parameter, unchanged, as the argv-bearing arg of a
                     recognized spawn call (the `_run(argv)` wrapper idiom) -- and the ACTUAL
@@ -352,7 +359,7 @@ import gc
 import hashlib
 import pathlib
 import re
-from typing import Callable, Mapping
+from typing import Callable, Container, Mapping
 
 import pytest
 
@@ -361,6 +368,7 @@ from coordinator_core.spawn_policy import (
     is_test_tree_site,
     sites_in_source,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.spawn_policy.detect import (
     _RECOGNIZED as _DETECT_RECOGNIZED,
     _TRACKED_MODULES as _DETECT_TRACKED_MODULES,
@@ -790,6 +798,14 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # success. There is no common argv to batch, and running every side in one go does more
         # work than the short-circuit it replaces.
         ('coordinator_core/ops/setup_chain_walker.py', 'command_succeeds_native', '_run_probe_argv', 0),
+        # 2026-12-24 -- # class: structural-floor. `unimatrix-pair main` (fetch by hand) asks the
+        # recorded addresses of ONE box in turn and stops at the first that returns a snapshot.
+        # Each try is a separate ssh connection, so no single call can cover two addresses.
+        ('coordinator/bin/unimatrix-pair.py', 'main', 'run', 0),
+        # 2026-12-24 -- # class: structural-floor. `reconcile_plugin` (install only) repeats
+        # `grok plugin uninstall` until the name is no longer registered: one call removes one
+        # registration, and the registry is read again before the next. Bounded by those found.
+        ('coordinator_core/install/host_install_grok.py', 'reconcile_plugin', 'run', 0),
         # 2026-10-07 -- # class: structural-floor. `central_run_due.main` counts universal lessons
         # per lessons file through DoE's `extract-lessons.py extract <one file>`, a single-file
         # CLI owned by DoE whose per-file `# record_count:` is the attribution the breakdown
@@ -812,6 +828,13 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # floor and nothing further batches; N is the count of conflicting scopes in one landing's
         # targeted set, bounded by the shared RETEST_CHILD_TIMEOUT_SECS deadline.
         ('coordinator_core/ops/dispatch_emit/retest_targeted.py', '_run_pass', '_run_session', 0),
+        # 2026-12-23 -- # class: structural-floor. The three conditional re-runs of that one
+        # pytest session: without the kept-tier filter, with the marker, and with absolute ids.
+        # Each depends on the previous session's exit code and log. At most 3 extra per
+        # conflicting conftest scope, under the same shared deadline.
+        ('coordinator_core/ops/dispatch_emit/retest_targeted.py', '_run_pass', '_run_session', 1),
+        ('coordinator_core/ops/dispatch_emit/retest_targeted.py', '_run_pass', '_run_session', 2),
+        ('coordinator_core/ops/dispatch_emit/retest_targeted.py', '_run_pass', '_run_session', 3),
         # 2026-09-18 -- # class: measurement-is-the-loop. `stable-suite-run.py::_triage_isolation`
         # re-runs each already-FAILED node id alone, in its own process, to decide GENUINE
         # (fails alone too) vs. ORDER-DEPENDENT (passes alone). The per-node process boundary IS
@@ -859,21 +882,74 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
             "_ro_git",
             0,
         ),
-        # 2026-11-09 -- # class: structural-floor. N MEMBER HOSTS, N SSH.
-        # `unimatrix-pair.py::_push_all` pushes the signed snapshot to each member: `push_one`
-        # targets exactly one `user@host` per call, and no ssh invocation reaches two hosts.
-        ("coordinator/bin/unimatrix-pair.py", "_push_all", "push_one", 0),
-        # 2026-11-13 -- # class: structural-floor. N MEMBER ALIASES, N `ssh -G`.
-        # `ssh -G` resolves exactly one destination per call (extra operands are the remote
-        # command), so mapping each member alias to its HostName is one spawn per alias. Each
-        # alias is one distinct member box; the resolved name is cached across calls and an
-        # alias whose own name matches returns before any spawn.
-        ("coordinator/bin/unimatrix-autolink.py", "member_alias", "ssh_hostname", 0),
         # 2026-11-09 -- # class: structural-floor. N PEERS, N DETACHED SUPERVISORS.
         # `unimatrix-autolink.py::run.link_all` calls `link_peer` once per roster alias; each
         # call starts that alias's own detached supervisors, long-lived processes bound to one
         # remote. No single process can supervise two peers.
         ("coordinator/bin/unimatrix-autolink.py", "run.link_all", "link_peer", 0),
+        # 2026-12-23 -- # class: structural-floor. Each pending row owns a different closing-check
+        # argv. Bounded by the pending rows of one run under one shared
+        # CLOSING_CHECK_TIMEOUT_S deadline.
+        ("coordinator_core/ops/dispatch_emit/halted_run_landed.py", "_oracle_gate", "closing_check_passes", 0),
+        # 2026-12-23 -- # class: structural-floor. The same check, one per open flag with its own
+        # argv; a passed row is closed and not run again. Bounded by the open flags.
+        ("coordinator_core/ops/dispatch_emit/pending_oracle.py", "refire_closed", "closing_check_passes", 0),
+        # 2026-12-23 -- # class: structural-floor. Each row cites its own command; a repeated
+        # command (with its row text, for a doc readback) is skipped. Bounded by the distinct
+        # commands, all inside WIRED_RERUN_BUDGET_S.
+        ("coordinator_core/ops/dispatch_emit/requirements_ledger.py", "_rerun_wired_commands", "rerun_wired_check", 0),
+        # 2026-12-23 -- # class: structural-floor. One engine launch per project and filter,
+        # each with its own record. Bounded by the run's `ue:` targets under one shared deadline.
+        ("coordinator_core/ops/workflow_fire/headless.py", "_run_ue_legs", "run_headless_leg", 0),
+        # 2026-12-23 -- # class: structural-floor. Each stage is a different program fed by the
+        # previous stage's output. Bounded by the stages of one command under SITES_TIMEOUT_S.
+        ("coordinator_core/verify_coverage/coverage.py", "_run_sites", "run", 0),
+        # 2026-12-23 -- # class: structural-floor. One clone per remote repository. Bounded by
+        # the registered mirror keys not already in the round.
+        ("coordinator/bin/publish.py", "_clone_round_mirrors", "_run_git_streaming", 0),
+        # 2026-12-23 -- # class: structural-floor. One ancestry check per source repository,
+        # returning on the first match. Bounded by the distinct source toplevels.
+        ("coordinator/bin/publish.py", "_stamp_outside_exported_refusal", "run_git", 0),
+        # 2026-12-23 -- # class: structural-floor. One ssh probe per remote box. Bounded by the
+        # member boxes; `probe_box` itself tries at most ROUTES_TRIED addresses.
+        ("coordinator/bin/unimatrix-inbound-gate.py", "run_gate", "probe_box", 0),
+        # 2026-12-23 -- # class: structural-floor. One ssh per member host. Bounded by the
+        # member boxes other than this one.
+        ("coordinator/bin/unimatrix-pair.py", "_push_all", "push_member", 0),
+        # 2026-12-23 -- # class: structural-floor. Tries the next address only while the box
+        # reads offline. Bounded by the addresses recorded for that box.
+        ("coordinator/bin/unimatrix-pair.py", "push_member", "push_one", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. Each case runs one hook script and
+        # compares the files that script changed. Bounded by the labelled cases plus the saved
+        # payloads times the ledger legs.
+        ("coordinator/bin/check-dispatch-event-parity.py", "check_applicability", "_run", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. Each cold start is the sample.
+        # Bounded by --runs (default DEFAULT_RUNS).
+        ("coordinator/bin/measure-codex-hook-budget.py", "main", "measure_cold", 0),
+        # 2026-12-23 -- # class: structural-floor. setup.py joins several hosts as
+        # `rc = rc or ...`, so one failure skips later hosts and one exit code does not name the
+        # host; the loop also checks agy straight after its own step. Bounded by the hosts chosen
+        # for enrolment.
+        ("coordinator_core/install/coordinator_install_entry.py", "main", "call", 0),
+        # 2026-12-23 -- # class: structural-floor. Each repo installs its own dependencies into
+        # its own .venv. Bounded by the registered repos under FLEET_COLLECT_TOTAL_BUDGET_S.
+        ("coordinator_core/install/fleet_test_env.py", "fleet_test_env_items", "_install_deps", 0),
+        # 2026-12-23 -- # class: structural-floor. Each repo's tests are collected in its own
+        # folder by its own .venv interpreter (the engine's when it has none). Bounded by the
+        # registered repos under FLEET_COLLECT_TOTAL_BUDGET_S.
+        ("coordinator_core/install/fleet_test_env.py", "fleet_test_env_items", "_probe", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. The overlap of two separate runs is the
+        # result. Bounded at two.
+        ("coordinator_core/benchmarks/box_concurrency_probe.py", "run_pair", "_launch", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. Each child is one run, killed or ended
+        # normally. Bounded by --runs.
+        ("coordinator_core/benchmarks/cruft_growth_probe.py", "run_probe", "spawn_child", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. Each replay is one sample in a fresh
+        # interpreter. Bounded by the planned replays.
+        ("coordinator_core/benchmarks/land_run_run_count_scaling.py", "main", "replay", 0),
+        # 2026-12-23 -- # class: measurement-is-the-loop. Each launch is one variant's token
+        # sample. Bounded at two.
+        ("coordinator_core/benchmarks/worker_lean_launch_k1.py", "main", "measure", 0),
     }
 )
 
@@ -1110,6 +1186,9 @@ def _function_local_literal_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) ->
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
                 if func.attr != "append":
                     disqualified.add(func.value.id)
+            #: The builtin `zip` only reads its arguments.
+            if isinstance(func, ast.Name) and func.id == "zip":
+                continue
             #: Passed as an argument -- the callee may mutate it by any amount.
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
                 if isinstance(arg, ast.Name):
@@ -1140,6 +1219,10 @@ def _is_constant_literal_iterable(node: ast.expr, literal_names: "set[str] | _Sc
     inner = _unwrap_literal_wrapper(node)
     if isinstance(inner, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
         return True
+    if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id == "zip":
+        return bool(inner.args) and all(
+            _is_constant_literal_iterable(arg, literal_names) for arg in inner.args
+        )
     if isinstance(inner, ast.Name) and inner.id in literal_names:
         return True
     return False
@@ -1357,14 +1440,39 @@ def _argv_list_elts(
     return None
 
 
-def _is_fixed_interpreter_expr(expr: ast.expr) -> bool:
+def _interpreter_names(func_defs: Mapping, relpath: str, fn: ast.AST | None) -> frozenset[str]:
+    """Names `fn` binds once, to a call of a function of the same file that returns `sys.executable`
+    on some path: such a function answers which interpreter to start, so the name holds one."""
+    if fn is None:
+        return frozenset()
+    bound: dict[str, int] = {}
+    found: set[str] = set()
+    for node in _walk(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound[node.id] = bound.get(node.id, 0) + 1
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            continue
+        if not (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)):
+            continue
+        chooser = func_defs.get((relpath, node.value.func.id))
+        if chooser is not None and any(
+            isinstance(sub, ast.Return) and sub.value is not None and _is_fixed_interpreter_expr(sub.value)
+            for sub in _walk(chooser)
+        ):
+            found.add(node.targets[0].id)
+    return frozenset(name for name in found if bound[name] == 1 and name not in _func_params(fn))
+
+
+def _is_fixed_interpreter_expr(expr: ast.expr, interpreters: frozenset[str] = frozenset()) -> bool:
     """True for `sys.executable` -- the one program name in this tree that is FIXED while the
-    thing actually being run varies.
+    thing actually being run varies -- and for a name in `interpreters` (`_interpreter_names`).
 
     Deliberately just this. A parameter named `interpreter` might hold a fixed interpreter or
     might be the very thing varying per iteration, and a suppressor that guessed would silence
     a real fan-out over interpreters. `sys.executable` is unambiguous: it is this process's own
     interpreter, constant for the run."""
+    if isinstance(expr, ast.Name):
+        return expr.id in interpreters
     return (
         isinstance(expr, ast.Attribute)
         and expr.attr == "executable"
@@ -1374,7 +1482,7 @@ def _is_fixed_interpreter_expr(expr: ast.expr) -> bool:
 
 
 def _program_identity_expr(
-    argv_arg: ast.expr, bindings: dict[str, ast.expr] | None = None
+    argv_arg: ast.expr, bindings: dict[str, ast.expr] | None = None, interpreters: frozenset[str] = frozenset()
 ) -> ast.expr | None:
     """The expression that names WHICH PROGRAM this spawn runs -- argv[0] normally, but argv[1]
     when argv[0] is a fixed interpreter.
@@ -1394,7 +1502,7 @@ def _program_identity_expr(
     if not elts:
         return _argv0_expr(argv_arg, bindings)
     head = elts[0]
-    if not _is_fixed_interpreter_expr(head):
+    if not _is_fixed_interpreter_expr(head, interpreters):
         return head
     if len(elts) < 2:
         return None
@@ -1406,7 +1514,8 @@ def _program_identity_expr(
 
 
 def _program_identity_varies_with_loop_target(
-    call: ast.Call, tainted: frozenset[str], bindings: dict[str, ast.expr] | None = None
+    call: ast.Call, tainted: frozenset[str], bindings: dict[str, ast.expr] | None = None,
+    interpreters: frozenset[str] = frozenset(),
 ) -> bool:
     """DISCRIMINATOR 11 -- a different PROGRAM each iteration, read at the slot that actually
     names the program.
@@ -1422,7 +1531,7 @@ def _program_identity_varies_with_loop_target(
     discriminator 6 already shipped once."""
     if not tainted or not call.args:
         return False
-    identity = _program_identity_expr(call.args[0], bindings)
+    identity = _program_identity_expr(call.args[0], bindings, interpreters)
     if identity is None:
         return False
     return bool(_names_in(identity) & tainted)
@@ -1785,6 +1894,78 @@ class _FuncIndex:
     resolved_imports_by_file: dict[str, dict[str, set[tuple[str, str]]]] = dataclasses.field(
         default_factory=dict
     )
+    #: (module, module-level name) -> the methods of the repo class that name is an instance of,
+    #: for a class that starts no process (route e's receiver check).
+    inprocess_objects: dict[tuple[str, str], frozenset[str]] = dataclasses.field(
+        default_factory=dict
+    )
+
+
+def _inprocess_objects(
+    tree: ast.Module, spawning_enclosing: set[str]
+) -> tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]:
+    """`(name, methods, callee names in the class)` for each module-level `NAME = Class(...)` whose
+    class stands in the same file, has no bases and holds no spawn site. A name bound more than
+    once, or declared `global` in a function, proves nothing and is left out."""
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef) and not n.bases and not n.keywords}
+    if not classes:
+        return ()
+    bound: dict[str, int] = {}
+    made: dict[str, ast.ClassDef] = {}
+    for node in _iter_stmts(tree):
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                bound[name] = bound.get(name, 0) + 2
+    for node in tree.body:
+        for sub in ast.walk(node) if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else ():
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                bound[sub.id] = bound.get(sub.id, 0) + 1
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            func = node.value.func
+            if isinstance(target, ast.Name) and isinstance(func, ast.Name) and func.id in classes:
+                made[target.id] = classes[func.id]
+    out = []
+    for name, cls in made.items():
+        if bound.get(name) != 1 or any(e == cls.name or e.startswith(cls.name + ".") for e in spawning_enclosing):
+            continue
+        called: set[str] = set()
+        for sub in ast.walk(cls):
+            if not isinstance(sub, ast.Call):
+                continue
+            if isinstance(sub.func, ast.Name):
+                called.add(sub.func.id)
+            elif isinstance(sub.func, ast.Attribute) and not (
+                isinstance(sub.func.value, ast.Name) and sub.func.value.id in ("self", "cls")
+            ):
+                called.add(sub.func.attr)
+        methods = {m.name for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        out.append((name, tuple(sorted(methods)), tuple(sorted(called))))
+    return tuple(out)
+
+
+def _calls_inprocess_object(index: _FuncIndex, relpath: str, call: ast.Call, scope_fns: list) -> bool:
+    """True when `call` is `<object>.<method>(...)` and the object is proven to be an instance from
+    `inprocess_objects`: `NAME.method` (own module or imported) or `module.NAME.method`. Route e
+    knows a runner by its bare name only, and a method of such an object is not that function."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return False
+    receiver = func.value
+    root = receiver.value if isinstance(receiver, ast.Attribute) else receiver
+    if not isinstance(root, ast.Name):
+        return False
+    for fn in scope_fns:
+        if root.id in _func_params(fn) or any(
+            isinstance(n, ast.Name) and n.id == root.id and isinstance(n.ctx, ast.Store) for n in _walk(fn)
+        ):
+            return False
+    pairs = index.resolved_imports_by_file.get(relpath, {}).get(root.id) or ()
+    if isinstance(receiver, ast.Attribute):
+        keys = [(f"{module}.{orig}", receiver.attr) for orig, module in pairs]
+    else:
+        keys = [(module, orig) for orig, module in pairs] or [(_relpath_to_module(relpath), root.id)]
+    return bool(keys) and all(func.attr in index.inprocess_objects.get(key, frozenset()) for key in keys)
 
 
 def _generic_runner_param(
@@ -2267,6 +2448,7 @@ class _FileSummary:
     raw_imports: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
     param_defaults: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
     funcs: tuple[_FuncSummary, ...]
+    objects: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
 
 
 def _flow_facts(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> _FlowFacts:
@@ -2391,6 +2573,37 @@ def _summarise(record: _FileRecord) -> _FileSummary:
             (scope, tuple(bound.items())) for (_rp, scope), bound in defaults.items()
         ),
         funcs=tuple(funcs),
+        objects=_inprocess_objects(tree, spawning_enclosing),
+    )
+
+
+_HARNESS_PACKAGE = "coordinator_core.testing"
+
+
+def _runner_key(relpath: str, name: str) -> str:
+    """The key of a runner in `runner_shaped_funcs`: its bare name, or `coordinator_core.testing:<name>`
+    for one of the test harness (`_is_runner_shaped`)."""
+    in_harness = _relpath_to_module(relpath).startswith(_HARNESS_PACKAGE + ".")
+    return f"{_HARNESS_PACKAGE}:{name}" if in_harness else name
+
+
+def _is_runner_shaped(index: _FuncIndex, relpath: str, call: ast.Call, callee: str, scope_fns: list) -> bool:
+    """Route e knows a runner by its bare name only. The harness stands in for `subprocess` and so has
+    a `run` and a `call`. In a file with no `from` import of the harness, a method of that name
+    (`ws.call("thread/read", ...)`) and a function that stands in the calling one are others; a bare
+    name bound any other way (`run = runner or _run_grok`) can be a spawner and counts."""
+    if callee in index.runner_shaped_funcs:
+        return True
+    if f"{_HARNESS_PACKAGE}:{callee}" not in index.runner_shaped_funcs:
+        return False
+    imported = index.resolved_imports_by_file.get(relpath, {})
+    if any(f"{module}.{orig}".startswith(_HARNESS_PACKAGE) for pairs in imported.values() for orig, module in pairs):
+        return True
+    return isinstance(call.func, ast.Name) and not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == callee
+        for fn in scope_fns
+        for node in _walk(fn)
+        if node is not fn
     )
 
 
@@ -2426,8 +2639,13 @@ def _merge_summaries(summaries: list[_FileSummary]) -> _FuncIndex:
                 index.same_module_direct_spawn[(relpath, name)] = True
                 if func.verb_gated is not None:
                     index.verb_gated_spawn_verbs[(relpath, name)] = frozenset(func.verb_gated)
-            if func.runner_param is not None and name not in index.runner_shaped_funcs:
-                index.runner_shaped_funcs[name] = func.runner_param
+            if func.runner_param is not None:
+                index.runner_shaped_funcs.setdefault(_runner_key(relpath, name), func.runner_param)
+
+    for summary in summaries:
+        for name, methods, called in summary.objects:
+            if not any(callee in index.direct_spawn_funcs for callee in called):
+                index.inprocess_objects[(_relpath_to_module(summary.relpath), name)] = frozenset(methods)
 
     module_to_relpath = {_relpath_to_module(s.relpath): s.relpath for s in summaries}
     index.resolved_imports_by_file = _resolve_imports_by_file(raw_imports_by_file, module_to_relpath)
@@ -2966,6 +3184,20 @@ def _is_single_shot_terminal(
 
     indexed, ancestors_by_call = _loop_facts(loop).statement_index
     ancestors = ancestors_by_call.get(id(call), ())
+
+    #: A returned call exits the function, unless a handler, `finally` or context manager inside
+    #: the loop can swallow its exception and let the next item run.
+    if (
+        ancestors
+        and isinstance(ancestors[0], ast.Return)
+        and not any(
+            isinstance(stmt, (ast.With, ast.AsyncWith))
+            or getattr(stmt, "handlers", None)
+            or getattr(stmt, "finalbody", None)
+            for stmt in ancestors
+        )
+    ):
+        return True
 
     for stmt in ancestors:
         _stmt, body = indexed[id(stmt)]
@@ -4535,7 +4767,216 @@ def _resolve_runner_shaped_arg_name(value: ast.expr) -> str | None:
     return value.id if isinstance(value, ast.Name) else None
 
 
-def _name_is_locally_bound_data(fn: ast.AST | None, name: str) -> bool:
+def _scope_functions(tree: ast.Module, enclosing: str) -> list[ast.AST]:
+    """The outermost function(s) on the dotted `enclosing` path, looking through classes."""
+    body: list[ast.stmt] = tree.body
+    for part in enclosing.split("."):
+        named = [
+            n
+            for n in body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == part
+        ]
+        functions = [n for n in named if not isinstance(n, ast.ClassDef)]
+        if functions:
+            return functions
+        if not named:
+            return []
+        body = named[-1].body
+    return []
+
+
+_INERT_BUILTINS = frozenset({"len", "isinstance"})
+
+
+def _file_binds_name(tree: ast.Module, name: str) -> bool:
+    """Whether any definition, import, assignment or parameter in the file binds `name`."""
+    for node in _walk(tree):
+        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            return True
+        if isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name:
+            return True
+        if isinstance(node, ast.arg) and node.arg == name:
+            return True
+    return False
+
+
+def _is_inert_builtin_call(call: ast.Call, tree: ast.Module) -> bool:
+    """A bare `len`/`isinstance` call, which starts nothing whatever it is handed."""
+    func = call.func
+    return isinstance(func, ast.Name) and func.id in _INERT_BUILTINS and not _file_binds_name(tree, func.id)
+
+
+_DATA_ANNOTATIONS = frozenset({"str", "bytes", "int", "float", "bool"})
+
+
+def _is_data_annotation(annotation: ast.expr | None) -> bool:
+    if isinstance(annotation, ast.Name):
+        return annotation.id in _DATA_ANNOTATIONS
+    return isinstance(annotation, ast.Constant) and annotation.value in _DATA_ANNOTATIONS
+
+
+def _bindings_of(fn: ast.AST, name: str) -> list[tuple[ast.AST, ast.expr | None]]:
+    """Every `(binding node, bound value)` for `name` anywhere under `fn`. The value is None for a
+    binding form that has no single value expression (parameter, unpacking, augmented, import...)."""
+    values: dict[int, ast.expr] = {}
+    found: list[tuple[ast.AST, ast.expr | None]] = []
+    nodes = _walk(fn)
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                values[id(target)] = node.value
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            values[id(node.target)] = node.value
+    for node in nodes:
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            continue
+        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
+            found.append((node, values.get(id(node))))
+        elif isinstance(node, ast.arg) and node.arg == name:
+            found.append((node, None))
+        elif isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name:
+            found.append((node, None))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+            found.append((node, None))
+        elif node is not fn and name in (
+            getattr(node, "name", None) if not isinstance(node, ast.alias) else None,
+            getattr(node, "rest", None),
+        ):
+            found.append((node, None))
+    bare_annotations = {
+        id(n.target) for n in nodes if isinstance(n, ast.AnnAssign) and n.value is None
+    }
+    return [(node, value) for node, value in found if id(node) not in bare_annotations]
+
+
+def _own_scope_nodes(fn: ast.AST) -> set[int]:
+    """ids of the nodes in `fn`'s own scope, nested function, lambda and class bodies excluded."""
+    own: set[int] = set()
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        own.add(id(node))
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+    return own
+
+
+def _is_plain_local_class(tree: ast.Module, name: str) -> bool:
+    """`name` is a class of this file whose instances cannot be called."""
+    classes = [n for n in _walk(tree) if isinstance(n, ast.ClassDef) and n.name == name]
+    for cls in classes:
+        if cls.bases or cls.keywords:
+            return False
+        for member in cls.body:
+            if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if member.name in ("__call__", "__new__"):
+                    return False
+            elif "__call__" in {n.id for n in _walk(member) if isinstance(n, ast.Name)}:
+                return False
+    return bool(classes)
+
+
+def _is_data_shape(
+    value: ast.expr, fn: ast.AST, tree: ast.Module, spawner_names: "Container[str]"
+) -> bool:
+    """Positive proof that `value` evaluates to something that is not a runner."""
+    if isinstance(value, ast.Subscript):
+        return isinstance(value.slice, ast.Slice)
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        if isinstance(value, ast.Dict):
+            elements = [*value.keys, *value.values]
+        else:
+            elements = list(value.elts)
+        if any(element is None or isinstance(element, ast.Starred) for element in elements):
+            return False
+        for element in elements:
+            for node in _walk(element):
+                if isinstance(node, ast.Name) and node.id in spawner_names:
+                    return False
+                if isinstance(node, ast.Attribute) and node.attr in spawner_names:
+                    return False
+        return True
+    if isinstance(value, ast.IfExp):
+        return _is_data_shape(value.body, fn, tree, spawner_names) and _is_data_shape(
+            value.orelse, fn, tree, spawner_names
+        )
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return not _bindings_of(fn, value.func.id) and _is_plain_local_class(tree, value.func.id)
+    if isinstance(value, ast.Attribute) and value.attr in ("name", "stem", "suffix"):
+        base = value.value
+        if isinstance(base, ast.Attribute) and base.attr == "parent":
+            base = base.value
+        if not isinstance(base, ast.Name):
+            return False
+        bound = [v for _node, v in _bindings_of(fn, base.id)]
+        return len(bound) == 1 and isinstance(bound[0], ast.BinOp) and isinstance(bound[0].op, ast.Div)
+    return False
+
+
+def _every_binding_is_data(
+    fn: ast.AST, name: str, tree: ast.Module, spawner_names: "Container[str]"
+) -> bool:
+    """`name` is bound in `fn`'s own scope and every binding of it under `fn` is a data shape."""
+    bindings = _bindings_of(fn, name)
+    if not bindings:
+        return False
+    own = _own_scope_nodes(fn)
+    if not any(id(node) in own for node, _value in bindings):
+        return False
+    args = fn.args  # type: ignore[attr-defined]
+    annotated = {
+        id(a)
+        for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+        if _is_data_annotation(a.annotation)
+    }
+    for node, value in bindings:
+        if isinstance(node, ast.arg):
+            if id(node) not in annotated:
+                return False
+        elif value is None or not _is_data_shape(value, fn, tree, spawner_names):
+            return False
+    return True
+
+
+def _is_regex_match_method(fn: ast.AST | None, call: ast.Call) -> bool:
+    """`m.<attr>(...)` inside a loop over `re.finditer(...)` whose target is `m`, `m` having no
+    other kind of binding -- a `re.Match` method."""
+    func = call.func
+    if fn is None or not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+        return False
+    name = func.value.id
+    match_targets: set[int] = set()
+    enclosed = False
+    for loop in _walk(fn):
+        if isinstance(loop, (ast.For, ast.AsyncFor)):
+            pairs = [(loop.target, loop.iter)]
+        elif isinstance(loop, _COMPREHENSIONS):
+            pairs = [(g.target, g.iter) for g in loop.generators]
+        else:
+            continue
+        for target, iterable in pairs:
+            if (
+                isinstance(target, ast.Name)
+                and target.id == name
+                and isinstance(iterable, ast.Call)
+                and isinstance(iterable.func, ast.Attribute)
+                and iterable.func.attr == "finditer"
+                and isinstance(iterable.func.value, ast.Name)
+                and iterable.func.value.id == "re"
+            ):
+                match_targets.add(id(target))
+                enclosed = enclosed or any(node is call for node in _walk(loop))
+    return enclosed and all(id(node) in match_targets for node, _value in _bindings_of(fn, name))
+
+
+def _name_is_locally_bound_data(
+    fn: ast.AST | None,
+    name: str,
+    tree: ast.Module | None = None,
+    spawner_names: "Container[str]" = (),
+) -> bool:
     """True when `name` is bound inside `fn` to something that provably is NOT a callable, so a
     runner-shaped IDENTIFIER at a call site there cannot denote a runner.
 
@@ -4552,8 +4993,7 @@ def _name_is_locally_bound_data(fn: ast.AST | None, name: str) -> bool:
       `fix_concrete_path_citations.fenced_line_numbers` -- `run = m.group(1) if m else ""`;
       `run` is a fence's backtick run, the callee is the builtin `len`.
 
-    Two decisive binding shapes, both structural and both narrow enough to leave the real
-    injected-runner sites standing:
+    Two shapes decide on any one binding:
 
       ITERATION TARGET -- a `for`/comprehension target is the loop's per-item value. Nothing in
       this codebase iterates a collection OF runners and injects the element.
@@ -4563,8 +5003,9 @@ def _name_is_locally_bound_data(fn: ast.AST | None, name: str) -> bool:
       and the site two frozen inventory rows depend on) has no literal leaf and survives, as
       does any plain `run = _run` alias.
 
-    A parameter binding is deliberately NOT a decline: the injectable-runner seam this route
-    exists to see is spelled exactly that way."""
+    The other data shapes (`_is_data_shape`, plus a parameter annotated str/bytes/int/float/bool)
+    count only when EVERY binding of the name is one. An unannotated parameter is never data: the
+    injectable-runner seam this route exists to see is spelled exactly that way."""
     if fn is None:
         return False
     for node in _walk(fn):
@@ -4580,7 +5021,7 @@ def _name_is_locally_bound_data(fn: ast.AST | None, name: str) -> bool:
                 for leaf in _walk(node.value)
             ):
                 return True
-    return False
+    return tree is not None and _every_binding_is_data(fn, name, tree, spawner_names)
 
 
 def _find_injected_runner_name(call: ast.Call) -> str | None:
@@ -4817,6 +5258,7 @@ def _file_verdicts(
             node,
             loop_visitor.call_loop_taint.get(key, frozenset()),
             loop_visitor.call_argv0_bindings.get(key),
+            _interpreter_names(index.func_defs, relpath, index.func_defs.get((relpath, enclosing))),
         ):
             continue
         # Discriminator 8: argv0 varies with the loop target ACROSS ONE HELPER HOP -- the
@@ -4948,6 +5390,8 @@ def _file_verdicts(
         ):
             continue
         route: str | None = None
+        scope_fns = _scope_functions(tree, enclosing)
+        is_match_method = _is_regex_match_method(scope_fns[-1] if scope_fns else None, node)
 
         # route a-direct: the call itself is a recognized spawn. Both halves are
         # required -- the line carries a detected spawn AND this call is the spawn on it,
@@ -4957,7 +5401,7 @@ def _file_verdicts(
 
         if route is None and callee is not None:
             # route b-local-helper: same-module function directly spawns.
-            if (relpath, callee) in index.same_module_direct_spawn:
+            if (relpath, callee) in index.same_module_direct_spawn and not is_match_method:
                 # Discriminator 5: a verb-dispatching chokepoint spawns only for the
                 # verbs in its own statically-resolvable allowlist. This call site's
                 # literal verb is not one, so it creates no process.
@@ -4985,7 +5429,7 @@ def _file_verdicts(
                 )
             else:
                 _reaches_spawner = False
-            if _reaches_spawner:
+            if _reaches_spawner and not is_match_method:
                 route = "c-cross-module"
 
             # route e-generic-runner: callee is runner-shaped (a single-parameter
@@ -4994,8 +5438,9 @@ def _file_verdicts(
             # argument position 0) and THIS call passes an argv-shaped argument.
             if (
                 route is None
-                and callee in index.runner_shaped_funcs
+                and _is_runner_shaped(index, relpath, node, callee, scope_fns)
                 and _call_arg_is_argv_shaped(node, 0)
+                and not _calls_inprocess_object(index, relpath, node, scope_fns)
             ):
                 route = "e-generic-runner"
 
@@ -5006,12 +5451,17 @@ def _file_verdicts(
             # route f's import check below. The repo-wide `direct_spawn_funcs` lookup is
             # load-bearing and stays (see `_write_route_d_injected_runner_bare_name_
             # collision`), so the collision is refused at the identifier instead: a name
-            # bound HERE to a loop item or a literal is not the runner it collides with.
+            # bound HERE to data is not the runner it collides with.
             if (
                 runner_name is not None
                 and runner_name in index.direct_spawn_funcs
-                and not _name_is_locally_bound_data(
-                    index.func_defs.get((relpath, enclosing.split(".")[0])), runner_name
+                and not _is_inert_builtin_call(node, tree)
+                and not (
+                    scope_fns
+                    and all(
+                        _name_is_locally_bound_data(fn, runner_name, tree, index.direct_spawn_funcs)
+                        for fn in scope_fns
+                    )
                 )
             ):
                 route = "d-injected"
@@ -5823,6 +6273,7 @@ _DISCRIMINATOR_PINS: dict[str, tuple[str, ...]] = {
         "test_discriminator_argv_binding_declines_shlex_split_of_a_non_tainted_command",
         "test_discriminator_argv_binding_declines_a_non_shlex_call_rhs",
     ),
+    "_interpreter_names": ("test_discriminator_chosen_interpreter_declines_another_program",),
     "_argv0_varies_through_helper": (
         "test_discriminator_argv0_through_helper_declines_a_constant_program",
         "test_discriminator_argv0_through_helper_declines_an_unfilled_slot",
@@ -5878,6 +6329,7 @@ _DISCRIMINATOR_PINS: dict[str, tuple[str, ...]] = {
     "_is_single_shot_terminal": (
         "test_discriminator_single_shot_terminal_declines_sibling_conditional_terminator",
         "test_discriminator_single_shot_terminal_nested_loop_break_still_flagged",
+        "test_discriminator_returned_call_still_flagged_when_failure_is_swallowed",
     ),
     #: `_has_enclosing_loop` is the `has_outer_loop` half of discriminator 17: it is what stops a
     #: `break`-only single-shot proof from being trusted when the loop it exits is itself nested.
@@ -5906,6 +6358,7 @@ _DISCRIMINATOR_PINS: dict[str, tuple[str, ...]] = {
         "test_discriminator_verb_gated_chokepoint_spawning_verb_still_flagged",
         "test_discriminator_annotated_module_name_without_a_literal_still_flagged",
         "test_discriminator_function_local_literal_declines_an_unbounded_grow",
+        "test_discriminator_zip_of_input_sized_lists_still_flagged",
     ),
 }
 
@@ -6588,6 +7041,76 @@ def test_route_e_generic_runner_positive_non_git_argv(tmp_path: Path) -> None:
     assert matches[0].callee == "_run"
 
 
+_GATE_CLASS_SRC = (
+    "class Gate:\n"
+    "    def run(self, key, fn):\n"
+    "        return fn()\n"
+    "GATE = Gate()\n"
+)
+_RUN_WRAPPER_SRC = "import subprocess\n\ndef run(argv):\n    return subprocess.run(argv)\n"
+
+
+def _route_e_sites(tmp_path: Path, gate_src: str, caller_src: str) -> list[AmpSite]:
+    (tmp_path / "runner_mod.py").write_text(_RUN_WRAPPER_SRC, encoding="utf-8")
+    (tmp_path / "gate_mod.py").write_text(gate_src, encoding="utf-8")
+    (tmp_path / "caller.py").write_text(caller_src, encoding="utf-8")
+    return [v for v in find_unbatched_per_item_spawns((tmp_path,)) if v.route == "e-generic-runner"]
+
+
+def _loop(head: str, call: str, params: str = "items") -> str:
+    return f"{head}\ndef check({params}):\n    for item in items:\n        {call}(('k', item), lambda: 1)\n"
+
+
+@pytest.mark.parametrize("caller", [
+    _loop("from gate_mod import GATE\n", "GATE.run"),
+    _loop("from gate_mod import GATE as G\n", "G.run"),
+], ids=["name", "alias"])
+def test_route_e_ignores_a_method_of_an_object_that_starts_no_process(tmp_path: Path, caller: str) -> None:
+    assert _route_e_sites(tmp_path, _GATE_CLASS_SRC, caller) == []
+
+
+def test_route_e_ignores_such_an_object_in_the_calling_module(tmp_path: Path) -> None:
+    assert _route_e_sites(tmp_path, "", _loop(_GATE_CLASS_SRC, "GATE.run")) == []
+
+
+@pytest.mark.parametrize("gate_src, caller", [
+    ("", _loop("import runner_mod\n", "runner_mod.run")),
+    ("import subprocess\n" + _GATE_CLASS_SRC.replace("return fn()", "return subprocess.run(['x', key])"),
+     _loop("from gate_mod import GATE\n", "GATE.run")),
+    ("import runner_mod\n" + _GATE_CLASS_SRC.replace("return fn()", "return runner_mod.run(['x', key])"),
+     _loop("from gate_mod import GATE\n", "GATE.run")),
+    (_GATE_CLASS_SRC + "import runner_mod\nGATE = runner_mod\n", _loop("from gate_mod import GATE\n", "GATE.run")),
+    (_GATE_CLASS_SRC, _loop("from gate_mod import GATE\n", "GATE.run", "items, GATE")),
+    (_GATE_CLASS_SRC.replace("def run", "def other"), _loop("from gate_mod import GATE\n", "GATE.run")),
+], ids=["real-runner", "method-spawns", "method-calls-a-spawner", "rebound", "parameter-of-that-name", "no-such-method"])
+def test_route_e_still_reports_a_run_that_may_start_a_process(tmp_path: Path, gate_src: str, caller: str) -> None:
+    assert [v.callee for v in _route_e_sites(tmp_path, gate_src, caller)] == ["run"]
+
+
+def test_the_idle_tick_gate_is_no_per_item_spawn() -> None:
+    sites = {(s.path, s.enclosing) for s in _gate_violations() if s.callee == "run"}
+    assert not [s for s in sites if s[0] == "coordinator_core/ops/dispatch_emit/stranded_wait.py"]
+
+
+@pytest.mark.parametrize("caller, reported", [
+    ("async def check(ws, items):\n    for item in items:\n        await ws.call('thread/read', {'id': item})\n", []),
+    ("from coordinator_core.testing import git_setup\n\ndef check(items):\n    for item in items:\n"
+     "        git_setup.call(['git', 'show', item])\n", ["call"]),
+    ("def check(items):\n    def call(name):\n        return name\n    for item in items:\n        call(f'a {item}')\n", []),
+    ("def check(items, runner):\n    call = runner\n    for item in items:\n        call(['git', 'show', item])\n", ["call"]),
+], ids=["method", "from-import", "nested-function", "bound-name"])
+def test_route_e_tells_a_runner_of_the_test_harness_from_another_function_of_its_name(
+    tmp_path: Path, caller: str, reported: list
+) -> None:
+    harness = tmp_path / "coordinator_core" / "testing"
+    harness.mkdir(parents=True)
+    (harness / "git_setup.py").write_text(
+        "import subprocess\n\ndef call(argv):\n    return subprocess.run(argv).returncode\n", encoding="utf-8")
+    (tmp_path / "caller.py").write_text(caller, encoding="utf-8")
+    sites = [v for v in find_unbatched_per_item_spawns((tmp_path,)) if v.path.endswith("caller.py")]
+    assert [v.callee for v in sites] == reported
+
+
 def test_route_e_negative_argument_not_argv_shaped(tmp_path: Path) -> None:
     """Negative control that survives AC11: route e reads the call site's argument SHAPE, and a
     bare `Name` is not statically an argv. Conservative by construction -- see
@@ -7213,6 +7736,49 @@ def test_discriminator_program_identity_behind_a_fixed_interpreter_not_flagged(t
         encoding="utf-8",
     )
     assert find_unbatched_per_item_spawns((tmp_path,)) == []
+
+
+_CHOOSER_SRC = (
+    "import shutil\n"
+    "import subprocess\n"
+    "import sys\n"
+    "\n"
+    "def _chosen():\n"
+    "    for name in ('python3', 'python'):\n"
+    "        if shutil.which(name):\n"
+    "            return shutil.which(name)\n"
+    "    return {fallback}\n"
+    "\n"
+    "def run_all(scripts):\n"
+    "    program = _chosen()\n"
+    "    for script in scripts:\n"
+    "{rebind}"
+    "        subprocess.run({argv})\n"
+)
+
+
+def _chooser_sites(tmp_path: Path, fallback: str, rebind: str, argv: str) -> list[tuple[str, str]]:
+    (tmp_path / "chosen.py").write_text(
+        _CHOOSER_SRC.format(fallback=fallback, rebind=rebind, argv=argv), encoding="utf-8")
+    return [(site.enclosing, site.callee) for site in find_unbatched_per_item_spawns((tmp_path,))]
+
+
+def test_discriminator_program_identity_looks_past_a_chosen_interpreter(tmp_path: Path) -> None:
+    """Discriminator 11 looks past an interpreter that a function of the same file chose, too."""
+    assert _chooser_sites(tmp_path, "sys.executable", "", "[program, script]") == []
+
+
+@pytest.mark.parametrize("fallback, rebind, argv", [
+    ("'git'", "", "[program, script]"),
+    ("sys.executable", "", "[program, '-m', script]"),
+    ("sys.executable", "", "[program, 'tool.py', script]"),
+    ("sys.executable", "        program = 'git'\n", "[program, script]"),
+], ids=["no-interpreter", "flag", "fixed-script", "rebound"])
+def test_discriminator_chosen_interpreter_declines_another_program(
+    tmp_path: Path, fallback: str, rebind: str, argv: str
+) -> None:
+    violations = _chooser_sites(tmp_path, fallback, rebind, argv)
+    assert violations == [("run_all", "run")]
 
 
 def test_discriminator_program_identity_declines_behind_an_interpreter_flag(tmp_path: Path) -> None:
@@ -8369,6 +8935,192 @@ def test_discriminator_root_scoped_declines_a_non_git_program(tmp_path: Path) ->
     assert [site.enclosing for site in violations] == ["check"]
 
 
+def _sites_beside_a_spawner_named_run(tmp_path: Path, source: str) -> list[AmpSite]:
+    """Scans `source` next to an unrelated module whose function `run` spawns."""
+    (tmp_path / "spawner.py").write_text(
+        "import subprocess\n\ndef run(argv):\n    subprocess.run(argv)\n", encoding="utf-8"
+    )
+    (tmp_path / "subject.py").write_text(source, encoding="utf-8")
+    return find_unbatched_per_item_spawns((tmp_path,))
+
+
+def test_route_d_declines_a_method_local_runner_shaped_name(tmp_path: Path) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        "class Reaper:\n"
+        "    def reap(self, root):\n"
+        "        for run in self.children(root):\n"
+        "            self.note(run)\n",
+    )
+    assert violations == []
+
+
+def test_route_d_still_reports_a_method_passing_an_injected_runner(tmp_path: Path) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        "class Reaper:\n"
+        "    def reap(self, items, run):\n"
+        "        for item in items:\n"
+        "            consume(item, run)\n",
+    )
+    assert [site.enclosing for site in violations] == ["Reaper.reap"]
+
+
+def test_route_d_declines_an_inert_builtin_callee_only(tmp_path: Path) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        "def check(items, run):\n"
+        "    for item in items:\n"
+        "        len(run)\n"
+        "        isinstance(run, list)\n"
+        "        consume(run)\n",
+    )
+    assert [site.callee for site in violations] == ["consume"]
+
+
+def test_route_d_still_reports_a_file_defined_len(tmp_path: Path) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        "def len(value):\n"
+        "    return value\n\n"
+        "def check(items, run):\n"
+        "    for item in items:\n"
+        "        len(run)\n",
+    )
+    assert [site.callee for site in violations] == ["len"]
+
+
+@pytest.mark.parametrize(
+    "preamble, params, binding",
+    [
+        ("", "items", "run = item[item:]"),
+        ("", "items", "run: list = []"),
+        ("", "items", "run = (item,)"),
+        ("", "items", "run = [item] if item else []"),
+        ("class _Run:\n    pass\n\n", "items", "run = _Run()"),
+        ("", "items, root", "target = root / item\n        run = target.parent.name"),
+        ("", "items, run: str", "pass"),
+        ("", "items, run: 'int'", "pass"),
+    ],
+)
+def test_route_d_declines_a_runner_shaped_name_proven_to_be_data(
+    tmp_path: Path, preamble: str, params: str, binding: str
+) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        f"{preamble}def check({params}):\n"
+        "    for item in items:\n"
+        f"        {binding}\n"
+        "        consume(item, run)\n",
+    )
+    assert violations == []
+
+
+@pytest.mark.parametrize(
+    "preamble, params, binding",
+    [
+        ("", "items, self", "run = self._runner"),
+        ("", "items, other", "run = items[item:]\n        run = other"),
+        ("", "items, run", "pass"),
+        ("", "items, run: Callable", "pass"),
+        ("", "items", "run = items[item]"),
+        ("def run_tool():\n    import subprocess\n    subprocess.run(['x'])\n\n", "items", "run = [run_tool]"),
+        ("class _Run:\n    def __call__(self):\n        pass\n\n", "items", "run = _Run()"),
+        ("class _Run(Base):\n    pass\n\n", "items", "run = _Run()"),
+    ],
+)
+def test_route_d_still_reports_a_runner_shaped_name_not_proven_data(
+    tmp_path: Path, preamble: str, params: str, binding: str
+) -> None:
+    violations = _sites_beside_a_spawner_named_run(
+        tmp_path,
+        f"{preamble}def check({params}):\n"
+        "    for item in items:\n"
+        f"        {binding}\n"
+        "        consume(item, run)\n",
+    )
+    assert [site.callee for site in violations] == ["consume"]
+
+
+_SSH_SRC = "import subprocess\n\ndef ssh(a):\n    return subprocess.run(['ssh', a])\n\n"
+
+
+def test_discriminator_returned_call_not_flagged(tmp_path: Path) -> None:
+    (tmp_path / "returned.py").write_text(
+        _SSH_SRC + "def main(args):\n"
+        "    for a in args:\n"
+        "        if a:\n"
+        "            return ssh(a)\n",
+        encoding="utf-8",
+    )
+    assert find_unbatched_per_item_spawns((tmp_path,)) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "        try:\n            return ssh(a)\n        except OSError:\n            continue\n",
+        "        with suppress(OSError):\n            return ssh(a)\n",
+    ],
+)
+def test_discriminator_returned_call_still_flagged_when_failure_is_swallowed(
+    tmp_path: Path, body: str
+) -> None:
+    (tmp_path / "swallowed.py").write_text(
+        _SSH_SRC + "def main(args):\n    for a in args:\n" + body, encoding="utf-8"
+    )
+    violations = find_unbatched_per_item_spawns((tmp_path,))
+    assert [site.enclosing for site in violations] == ["main"]
+
+
+def test_discriminator_zip_of_literals_not_flagged(tmp_path: Path) -> None:
+    (tmp_path / "steps.py").write_text(
+        _SSH_SRC + "def seed(dest):\n"
+        "    steps = (('clone', dest), ('fetch', dest))\n"
+        "    labels = ('seed', 'fetch')\n"
+        "    for step, label in zip(steps, labels):\n"
+        "        ssh(step)\n",
+        encoding="utf-8",
+    )
+    assert find_unbatched_per_item_spawns((tmp_path,)) == []
+
+
+def test_discriminator_zip_of_input_sized_lists_still_flagged(tmp_path: Path) -> None:
+    (tmp_path / "pairs.py").write_text(
+        _SSH_SRC + "def seed(steps, labels):\n"
+        "    for step, label in zip(steps, labels):\n"
+        "        ssh(step)\n",
+        encoding="utf-8",
+    )
+    violations = find_unbatched_per_item_spawns((tmp_path,))
+    assert [site.enclosing for site in violations] == ["seed"]
+
+
+_START_SRC = "import re\nimport subprocess\n\ndef start():\n    subprocess.run(['x'])\n\n"
+
+
+def test_discriminator_regex_match_method_not_flagged(tmp_path: Path) -> None:
+    (tmp_path / "splice.py").write_text(
+        _START_SRC + "def splice(source):\n"
+        "    for match in re.finditer('k', source):\n"
+        "        for newline in re.finditer('n', source):\n"
+        "            match.start()\n",
+        encoding="utf-8",
+    )
+    assert find_unbatched_per_item_spawns((tmp_path,)) == []
+
+
+def test_discriminator_same_method_name_off_another_iterable_still_flagged(tmp_path: Path) -> None:
+    (tmp_path / "clients.py").write_text(
+        _START_SRC + "def boot(clients):\n"
+        "    for match in clients:\n"
+        "        match.start()\n",
+        encoding="utf-8",
+    )
+    violations = find_unbatched_per_item_spawns((tmp_path,))
+    assert [site.enclosing for site in violations] == ["boot"]
+
+
 def _write_route_d_injected_runner_bare_name_collision(tmp_path) -> None:
     """Route d resolves `_find_injected_runner_name`'s result BY BARE NAME, repo-wide
     (`runner_name in index.direct_spawn_funcs`), mirroring route f's own documented imprecision
@@ -9112,7 +9864,7 @@ def _review_prep_spawn_counts(root: pathlib.Path, n_paths: int, n_halted: int) -
     from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
 
     def git(*args: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout.strip()
@@ -9191,12 +9943,10 @@ def _rm_verdict_with_status_batch(tmp_path, monkeypatch, status_result):
 
     monkeypatch.setattr(_dc_git_probe, "_run_git", fake)
     monkeypatch.chdir(repo)
-    import subprocess as _sp
-
     # Tracked, or the guard finds the untracked file by itself and never asks for the status.
     for args in (["init", "-q"], ["add", "work"],
                  ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "work"]):
-        _sp.run(["git", *args], cwd=repo, check=True, capture_output=True)
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True)
     return dc.check_destructive_rm(f"rm -rf {repo / 'work'}", session_id="fail-closed", payload={"cwd": str(repo)})
 
 

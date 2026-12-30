@@ -51,6 +51,7 @@ import json
 import threading
 
 from coordinator_core import tracker_entities, tracker_store
+from coordinator_core.testing import git_setup
 from coordinator_core import tracker_transitions as tt
 from coordinator_core.tracker_entities import (
     CLOSURE_FIDELITY_VALUES,
@@ -99,7 +100,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,
@@ -908,6 +909,34 @@ def test_ac8_identical_applied_at_resolves_by_observed_at(repo_root):
     _write_raw_event_line(shard, earlier_observed)
 
     assert current_state(item_id, "code_complete", repo_root=repo_root) == "retracted"
+
+
+def test_axis_fold_re_sorts_applied_at_as_instants(repo_root):
+    """`_fold_axis_states` re-sorts `read_events`' output; as text the assert would win."""
+    item_id = _make_item(repo_root)
+    for to_state, stamp in (
+        ("asserted", "2026-08-11T10:00:00Z"),
+        ("retracted", "2026-08-11T10:00:00.5Z"),
+    ):
+        _write_raw_event_line(
+            shard_path(repo_root),
+            _raw_transition_event(item_id, "code_complete", to_state, event_id=f"evt-{to_state}", applied_at=stamp),
+        )
+    assert current_state(item_id, "code_complete", repo_root=repo_root) == "retracted"
+
+
+def test_cross_shard_cycle_drops_the_edge_later_in_time_not_in_text(repo_root):
+    a_id, b_id = mint_person_id(), mint_person_id()
+    emit_person_created(a_id, display_name="A", repo_root=repo_root)
+    emit_person_created(b_id, display_name="B", repo_root=repo_root)
+    for machine, edge in (
+        ("machine-a", _raw_merge_event(a_id, b_id, applied_at="2026-08-11T10:00:00Z", event_id="evt-a")),
+        ("machine-b", _raw_merge_event(b_id, a_id, applied_at="2026-08-11T10:00:00.5Z", event_id="evt-b")),
+    ):
+        _write_raw_event_line(shard_path(repo_root, machine=machine), edge)
+    registry = fold_person_registry(repo_root=repo_root)
+    assert resolve_person(a_id, registry=registry) == b_id
+    assert resolve_person(b_id, registry=registry) == b_id
 
 
 def test_ac8_identical_applied_at_and_observed_at_resolves_by_id(repo_root):

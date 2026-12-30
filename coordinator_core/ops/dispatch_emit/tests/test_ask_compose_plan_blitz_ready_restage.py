@@ -26,7 +26,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle impo
     stage_reply,
     stage_root,
 )
-from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
+from coordinator_core.ops.dispatch_emit.tests._node_support import fill_gate, payload_file
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -100,12 +100,12 @@ def _run(script: str, *, read=None, tamper=None) -> dict:
     read = {"stage_reply": stage_reply(_DISK)} if read is None else read
     cfg = {
         "token": _TOKEN, "commit": _LANDED, **readers_cfg(),
-        "replies": {"gate": _GATE, "gate-stage": _GATE},
+        "replies": {"gate": {**_GATE, "run_id": "run-1"}, "gate-stage": {**_GATE, "run_id": "run-1"}},
         "read": read,
     }
     if tamper is not None:
         tamper()
-    script = script.replace(json.dumps({_GATE_SLOT: True}, separators=(",", ":")), json.dumps({**_GATE, "run_id": "run-1"}, separators=(",", ":")))
+    script = fill_gate(script, _GATE)
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),

@@ -35,7 +35,7 @@ anchors:
      this root, so without this anchor every one of them false-rejects its
      own repo as untrusted, or
   4. the registry-resolved coordinator plugin mirror
-     (``plugin.mirrors.coordinator-claude.live_path``) — the SERVED plugin
+     (``plugin.mirrors.agent-coordinator.live_path``) — the SERVED plugin
      tree, which is a different thing from the authoring checkout anchor
      2 names and needs its own anchor wherever the two diverge (a cloud
      container serves a flat published mirror while ``repos.content_root``
@@ -86,7 +86,7 @@ from coordinator_core._settings_home import (
     default_settings_home,
 )
 from coordinator_core.content_root import _LEGACY_POINTER, POINTER_NAME
-from coordinator_core.machine_resolver import _flatten, _load_toml
+from coordinator_core.machine_resolver import _flatten, _load_toml, expand_keyref
 
 
 class UntrustedRootError(RuntimeError):
@@ -158,7 +158,8 @@ def _home_from_env(env: dict) -> str:
 
 
 def _registry_key(settings_home_dir: str, key: str) -> Optional[str]:
-    return _registry_key_exact(settings_home_dir, key)
+    value = _registry_key_exact(settings_home_dir, key)
+    return value and (expand_keyref(value, lambda ref: _registry_key_exact(settings_home_dir, ref)) or None)
 
 
 def _registry_key_exact(settings_home_dir: str, key: str) -> Optional[str]:
@@ -184,7 +185,7 @@ AGENT_KLABAUTER_KEY = "repos.agent_klabauter"
 #: checkout. On a workstation both spellings resolve to one tree and the
 #: distinction is invisible; where they diverge, only this key can say which
 #: directory a session's `CLAUDE_PLUGIN_ROOT` legitimately came from.
-PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.coordinator-claude.live_path"
+PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.agent-coordinator.live_path"
 
 
 def _plugin_mirror_root(env: dict) -> str:
@@ -470,7 +471,7 @@ def _at_or_under(root_cmp: str, anchor: str) -> bool:
     """Whether ``root_cmp`` IS ``anchor`` or sits strictly beneath it.
 
     The registry-resolved anchors (``repos.content_root``, ``repos.agent_klabauter``,
-    ``plugin.mirrors.coordinator-claude.live_path``)
+    ``plugin.mirrors.agent-coordinator.live_path``)
     name a content root that is itself a legitimate ``CLAUDE_PLUGIN_ROOT``, not
     merely the parent of one. A strict-descendant-only match trusted
     ``<clone>/coordinator`` while rejecting ``<clone>`` — which is the exact
@@ -566,16 +567,15 @@ def installed_cache_plugin_root(env: dict | None = None) -> str:
         return ""
     best_path = ""
     best_key: tuple | None = None
-    for market in ("agent-coordinator", "coordinator-claude"):
-        base = os.path.join(home, ".claude", "plugins", "cache", market, "coordinator")
-        try:
-            versions = [d for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
-        except OSError:
-            continue
-        for d in versions:
-            key = _version_key(d)
-            if best_key is None or key > best_key:
-                best_key, best_path = key, os.path.join(base, d)
+    base = os.path.join(home, ".claude", "plugins", "cache", "agent-coordinator", "coordinator")
+    try:
+        versions = [d for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
+    except OSError:
+        return ""
+    for d in versions:
+        key = _version_key(d)
+        if best_key is None or key > best_key:
+            best_key, best_path = key, os.path.join(base, d)
     return best_path
 
 

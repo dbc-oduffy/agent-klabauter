@@ -25,10 +25,10 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _halt(repo: Path, run_id: str = RUN) -> Path:
+def _halt(repo: Path, run_id: str = RUN, halted: str = "review_blocked") -> Path:
     rd = repo / RECORD_DIR_ROOT / run_id
     rd.mkdir(parents=True)
-    halted_run.mark_halted(rd, SIZING, {"status": "halted", "halted": "review_blocked", "sizing_rel": SIZING})
+    halted_run.mark_halted(rd, SIZING, {"status": "halted", "halted": halted, "sizing_rel": SIZING})
     return rd
 
 
@@ -103,8 +103,9 @@ def test_unreadable_marker_still_surfaces(repo) -> None:
 
 def test_a_run_resume_paused_refuses_is_not_advertised_in_the_block_or_the_listing(repo, monkeypatch) -> None:
     monkeypatch.setattr(halt_pauses, "_sizing_missing", lambda root, sizing_rel: False)
-    accepted = _halt(repo)
-    refused = _halt(repo, "run-notwarp")  # resume_paused refuses a run id that is not a warp-* or ask-* run
+    # usage_limit is the one kind whose advertised route is resume_paused.
+    accepted = _halt(repo, halted="usage_limit")
+    refused = _halt(repo, "run-notwarp", halted="usage_limit")  # resume_paused refuses a non warp-*/ask-* run id
     assert halt_pauses.resume_gate_refusal(repo, RUN) is None
     reason = halt_pauses.resume_gate_refusal(repo, "run-notwarp")
     assert reason and "is not halted" in reason

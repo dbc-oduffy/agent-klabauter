@@ -111,7 +111,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # ask_compose JS halts: the halted record carries the computed revise-and-refire next_action, so the halt
     # commit keeps the run's work and the refire resumes it.
     "not_closeable": (MECHANICAL, "halt-record-carries-refire-next-action"),
-    "stop_rule": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "stop_rule": (DECISION, None),
     # An executor threw: the record carries a same-sizing refire. A provider refusal is the PM's to review.
     "executor_error": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "provider_refusal": (DECISION, None),
@@ -182,6 +182,13 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "driver_exited_unstaged": (DECISION, None),
     # A driver exited not_landed over a staged run: the staged work is kept and a refire resumes it.
     "driver_exited_staged_not_landed": (MECHANICAL, "refire-resumes-kept-work"),
+    # Wrapper kinds: the reason inside may name a decision kind, which wins (`wrapped_kind`).
+    "commit": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "ledger-check": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    # The run's process died after it began; its kept work resumes.
+    "died_mid_stage": (MECHANICAL, "refire-resumes-kept-work"),
+    # Nothing was started, so there is no kept work to resume.
+    "minted_without_dispatch": (MECHANICAL, "refire-same-sizing"),
     # The halted record carries the computed next_action (refire, re-review, or replan to the widened scope).
     "premise_widened": (MECHANICAL, "refire-replans-widened-scope"),
     "outside_footprint": (MECHANICAL, "refire-replans-widened-scope"),
@@ -264,6 +271,12 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "closure_unresolved": "the closure imports names no halted run supplies: landing it ships code whose imports do not resolve",
     "cross_repo_owner_red": "the owner repo's own tests are red or ran none for this footprint: a refire re-derives the same empty home selection, and routing the change would hand the owner EM a red footprint",
     "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
+    # A human answer or act is owed; no engine step supplies it.
+    "stop_rule": "the run met its own stop rule: a restart meets the same stop, so the EM's answer is what changes the outcome",
+    "needs_context": "a leg lacks context only a human can supply: proceeding guesses it",
+    "incomplete": "a coordination delivery was held, refused or unanswered: continuing claims a message nobody received",
+    "test_relay_hook_denied": "a hook denied the test relay: a refire reproduces the denial, and the permission is the user's",
+    "driver_exited_unstaged": "the fire exited before staging: with no resolvable sizing, abandoning the run is the owner's call",
     # Landed state: the commit stands and cannot be un-landed by a refire.
     "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",
 }
@@ -327,6 +340,34 @@ def review_blocked_kind(halted: dict) -> str:
         if not isinstance(ident, str) or not _TEST_ID_RE.match(ident.strip()):
             return "review_blocked"
     return REVIEW_BLOCKED_FAILING_TEST
+
+
+_WRAPPER_KINDS = ("commit", "ledger-check")
+#: A reason's opening words -> the kind they name, where the words are not the kind's own spelling.
+_REASON_OPENINGS = (
+    (re.compile(r"criterion[ _]not_met\b"), "criterion_not_met"),
+    (re.compile(r"review blocked\b(?! by \d+ failing test)"), "review_blocked"),
+)
+_REASON_KIND_RE = re.compile(r"(?:land-not-landed: |refused: |refusal: )?([A-Za-z][\w-]*)(?=:|\s|$)")
+
+
+def wrapped_kind(halted: dict) -> str:
+    """The HALT_REMEDY key a halted record is classed by.
+
+    A `commit` or `ledger-check` halt only says where the run stopped: when its reason opens with an irreversible
+    kind, that kind wins. The match is on the opening words, since a reason also quotes file names and row text."""
+    kind = halted.get("halted")
+    if kind == "review_blocked":
+        return review_blocked_kind(halted)
+    reason = halted.get("reason")
+    if kind not in _WRAPPER_KINDS or not isinstance(reason, str):
+        return kind if isinstance(kind, str) else ""
+    text = reason.strip()
+    for opening, inner in _REASON_OPENINGS:
+        if opening.match(text):
+            return inner
+    named = _REASON_KIND_RE.match(text)
+    return named.group(1) if named and is_irreversible(named.group(1)) else kind
 
 
 def is_irreversible(kind: str) -> bool:

@@ -211,6 +211,10 @@ async def _reap_sessions(repo_root: "Optional[str]", source: object = None) -> N
     if not _session_reap_due(repo_root):
         return
     try:
+        from coordinator_core.ops.records_off_switch import prune_held
+
+        if repo_root and prune_held(repo_root):
+            return
         from coordinator_core.ops.session.reap import _handler as _reap_handler
 
         common_dir = None
@@ -241,7 +245,8 @@ async def _drain_index_resyncs(repo_root: "Optional[str]") -> None:
 
 @register_op("hooks.sweep_boot")
 async def _handler(params: dict, repo_root=None) -> dict:
-    source = payload_of(params).get("source")
+    payload = payload_of(params)
+    source = payload.get("source")
 
     _selfheal_forwarders()
 

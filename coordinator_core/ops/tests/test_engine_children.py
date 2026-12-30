@@ -94,6 +94,25 @@ def test_no_owner_no_ledger(home, cleanup):
     assert not (home / ec.LEDGER_KEY).exists()
 
 
+@pytest.mark.parametrize(
+    "caller_kw, flags, stderr",
+    [({}, 0x08000000, 2), ({"creationflags": 0x10, "stdout": subprocess.DEVNULL}, 0x10, None)],
+)
+def test_unowned_spawn_gets_no_window_flag_and_caller_flag_wins(monkeypatch, caller_kw, flags, stderr):
+    seen: dict = {}
+
+    class _Proc:
+        def __init__(self, argv, **kw):
+            seen.update(kw)
+
+    monkeypatch.setattr(ec, "no_console_creationflags", lambda: {"creationflags": 0x08000000})
+    monkeypatch.setattr(ec.sys, "platform", "win32")
+    monkeypatch.setattr(ec.subprocess, "Popen", _Proc)
+    ec.spawn_recorded(["x"], None, **caller_kw)
+    assert seen["creationflags"] == flags
+    assert seen.get("stderr") == stderr
+
+
 def test_recorded_child_env_drops_owner_key(home, tmp_path, monkeypatch, cleanup):
     monkeypatch.setenv(ec.OWNER_ENV, "own1")
     out = tmp_path / "env.txt"
@@ -135,7 +154,7 @@ def test_reap_after_spawner_exit(home, tmp_path, cleanup):
         """
     )
     env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
-    subprocess.run([sys.executable, "-c", spawner], cwd=REPO_ROOT, env=env, check=True, timeout=60)
+    subprocess.run([sys.executable, "-c", spawner], cwd=REPO_ROOT, env=env, check=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     rpid = int(_wait_for(rfile))
     gpid = int(_wait_for(gfile))
     cleanup.extend([rpid, gpid])

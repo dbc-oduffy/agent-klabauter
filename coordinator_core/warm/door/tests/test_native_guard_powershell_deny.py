@@ -76,6 +76,7 @@ def engineless(door, tmp_path_factory):
         COORDINATOR_WARM_RUNTIME_BASE=str(short_runtime),
         COORDINATOR_SETTINGS_HOME=str(base / "settings-home"),
         COORDINATOR_DOOR_STDIN_MODE="hook",
+        COORDINATOR_ALLOW_UNJUDGED="1",  # without it a push that no judge saw is refused for that
     )
 
     def run(payload: dict) -> tuple[bool, str]:
@@ -86,7 +87,7 @@ def engineless(door, tmp_path_factory):
         assert proc.returncode == 0, proc.stderr
         text = proc.stdout.decode("utf-8", "replace")
         decision = json.loads(text).get("hookSpecificOutput", {}).get("permissionDecision", "")
-        return decision == "deny", text
+        return decision == "deny" and "no engine verdict" not in text, text  # a push that no judge saw is refused for that
 
     try:
         yield run

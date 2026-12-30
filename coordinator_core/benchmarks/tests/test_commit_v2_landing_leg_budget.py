@@ -35,9 +35,10 @@ def leg(tmp_path_factory):
     patch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     try:
         repo = shape.build_fixture(tmp_path_factory.mktemp("leg"))
-        yield repo, shape.run_leg(repo)
+        report = shape.run_leg(repo)
     finally:
-        patch.undo()
+        patch.undo()  # before the yield: a module-teardown undo reads as an env leak of the last test
+    yield repo, report
 
 
 def test_the_fixture_claims_the_ignored_set_and_the_leg_lands_the_product(leg):

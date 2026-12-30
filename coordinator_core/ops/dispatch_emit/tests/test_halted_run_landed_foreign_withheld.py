@@ -13,8 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
+from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import halted_run_landed as hrl
-from coordinator_core.ops.dispatch_emit import halted_record_eviction, kept_work
+from coordinator_core.ops.dispatch_emit import kept_work
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_halt_withheld_only_run_changed_paths import _baseline
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_halt_record import (  # noqa: F401
@@ -67,7 +70,7 @@ def test_halt_drops_a_path_only_a_peer_edited_after_the_run_checkpoint(repo) -> 
 
     out = _call(repo, HALT)
 
-    assert out["withheld"] == {"own2.py": halted_record_eviction.EVICTED_PARKED}
+    assert out["withheld"] == {"own2.py": "halt-record-only"}
 
 
 def test_halt_keeps_a_path_its_own_kept_record_fingerprints(repo) -> None:
@@ -91,10 +94,12 @@ def test_halt_withholds_every_path_when_no_checkpoint_landed_it(repo) -> None:
 def test_default_call_records_the_halted_run_landed_with_its_own_sha(repo) -> None:
     _halt_shape(repo)
     _chain_readable(repo)
-    assert _call(repo, HALT)["committed"] is True
+    assert _call(repo, HALT)["halt_commit"]["committed"] is True
     record_dir = repo / RECORD_DIR_ROOT / RUN
-    blob = json.loads((record_dir / "evicted.json").read_text(encoding="utf-8"))["own2.py"]["blob"]
-    _write(repo, "own2.py", (record_dir / "withheld-blobs" / blob).read_text(encoding="utf-8"))
+    blob = json.loads((record_dir / "withheld-own-delta.json").read_text(encoding="utf-8"))["paths"]["own2.py"]["blob"]
+    kind, data = git_objects.read_object(resolve_git_common_dir(repo), blob)
+    assert kind == "blob"
+    _write(repo, "own2.py", data.decode("utf-8"))
     landed = _commit(repo, "hand-land own2", "own2.py")
 
     out = hrl._handler({"run_id": RUN, "sha": landed}, repo)
@@ -126,7 +131,7 @@ def _peer_run(root: Path, paths: list, status: str = "landed", name: str = "warp
 def _ten_withheld(tmp_path: Path):
     """Ten withheld paths: five the landing sha changes, five that hold only a peer's dirt."""
     def git(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+        return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                               check=True, capture_output=True, text=True, **no_console_creationflags()).stdout.strip()
 
     own = [f"own{i}.py" for i in range(5)]
@@ -303,7 +308,7 @@ def test_naming_the_runs_own_kept_path_does_not_excuse_a_sha_lacking_its_blobs(t
     (tmp_path / "unrelated.txt").write_text("x\n", encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     for args in (["add", "unrelated.txt"], ["commit", "-q", "-m", "unrelated"]):
-        subprocess.run([*git, *args], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run([*git, *args], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tmp_path), check=True, capture_output=True,
                           text=True, **no_console_creationflags()).stdout.strip()
     kept_work.write(tmp_path / "state" / "warp" / rid, {"C1": {"paths": {"peer0.py": "0" * 40}}}, None)

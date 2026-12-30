@@ -126,6 +126,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import difflib
+import hashlib
 import os
 import re
 import sys
@@ -218,8 +219,6 @@ from coordinator_core.execute_plan_assemble.falsifier_shape import (
     _plan_is_m_plus,
     goal_falsifier_defect,
 )
-
-from coordinator_core.execute_plan_assemble.falsifier_run import run_recorded_falsifier
 
 #: Re-exported from `goal_gate` (the light leaf `plan_status_transition`
 #: imports so the implemented flip never loads this module): one definition,
@@ -1586,8 +1585,12 @@ _CLOSE_OUT_PARTIAL_FIELD = "close_out_last_partial"
 #: Sizes below L keep the recorded-verdict path; every other tshirt value runs the falsifier.
 _BELOW_L_TSHIRTS = frozenset({"XS", "S", "M"})
 
-#: Wall bound on the plan's own falsifier child, under `ipc.DISPATCH_TIMEOUT_SECS`.
-L_PLUS_FALSIFIER_TIMEOUT_S: float = 20.0
+#: The age at which a detached falsifier job is taken to be hung. The slowest measured
+#: falsifier took 4.3 s (ladder_xl.py, which indexes a project); the 3600 s floor governs.
+L_PLUS_FALSIFIER_TIMEOUT_S: float = 3600.0
+
+#: Where a plan's falsifier job is kept, keyed by `plan_id` or a hash of the plan path.
+_FALSIFIER_RUNS_DIR = ".coordinator-local/falsifier-runs"
 
 
 def _plan_is_l_plus_fail_closed(fm: dict, root: Path) -> bool:
@@ -1611,11 +1614,67 @@ def _plan_is_l_plus_fail_closed(fm: dict, root: Path) -> bool:
     return tshirt.strip().upper() not in _BELOW_L_TSHIRTS
 
 
-def _evaluate_l_plus_falsifier_gate(plan_text: str, root: Path) -> Optional[dict[str, Any]]:
-    """At L+, run the plan's `prime_exit_criterion.falsifier.how` and report
+def _falsifier_job_dir(fm: dict, plan_path_rel: str, root: Path) -> Path:
+    plan_id = fm.get("plan_id")
+    if isinstance(plan_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", plan_id):
+        key = plan_id
+    else:
+        key = hashlib.sha256(plan_path_rel.encode("utf-8")).hexdigest()[:16]
+    return root / _FALSIFIER_RUNS_DIR / key
+
+
+def _falsifier_result(job: dict) -> dict[str, Any]:
+    ran = bool(job.get("ran"))
+    result = {
+        "passed": ran and job.get("exit_code") == 0,
+        "ran": ran,
+        "exit_code": job.get("exit_code"),
+        "detail": job.get("output") or "",
+    }
+    for key in ("commit", "blobs"):
+        if key in job:
+            result[key] = job[key]
+    return result
+
+
+def _falsifier_unsettled(detail: str, *, pending: bool) -> dict[str, Any]:
+    result = {"passed": False, "ran": False, "exit_code": None, "detail": detail}
+    if pending:
+        result["pending"] = True
+    return result
+
+
+def repeat_close_out_after_falsifier(root: Path, plan_path: str, job: dict) -> None:
+    """The falsifier job's `then` step: the same close-out again, so the stored
+    result decides the stamp. Raises when the close-out fails, which the job records."""
+    previous = os.getcwd()
+    os.chdir(root)
+    try:
+        code, result = close_out_and_stamp(
+            plan_path, repo_root=Path(root), settled_token=job.get("token")
+        )
+    finally:
+        os.chdir(previous)
+    if code != EXIT_OK:
+        raise RuntimeError(f"close-out after the falsifier failed: {result.get('error')}")
+
+
+def _evaluate_l_plus_falsifier_gate(
+    plan_text: str,
+    root: Path,
+    plan_path_rel: str,
+    *,
+    dry_run: bool = False,
+    settled_token: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """At L+, report the plan's `prime_exit_criterion.falsifier.how` as
     `{"passed": bool, "ran": bool, "exit_code": ..., "detail": str}`; `passed` is
     True only for a command that ran and exited 0 (indeterminate is not a pass).
-    `None` when the plan is below L or carries no usable falsifier. Never raises."""
+    The command runs in a detached job: a current result also carries `commit` and
+    `blobs`, and otherwise the job is started (never under `dry_run`) and the result
+    carries `pending: True`. `settled_token` names the job whose `then` step this is;
+    it never starts another. `None` when the plan is below L or carries no usable
+    falsifier. Never raises."""
     split = split_frontmatter(plan_text)
     if split is None:
         return None
@@ -1628,15 +1687,48 @@ def _evaluate_l_plus_falsifier_gate(plan_text: str, root: Path) -> Optional[dict
     block = _falsifier_block(fm.get("prime_exit_criterion"))
     if block is None or not _plan_is_l_plus_fail_closed(fm, root):
         return None
-    observation = run_recorded_falsifier(
-        block["how"], repo_root=root, timeout_s=L_PLUS_FALSIFIER_TIMEOUT_S
+    from coordinator_core.ops.dispatch_emit import falsifier_job
+
+    how = block["how"]
+    try:
+        job_dir = _falsifier_job_dir(fm, plan_path_rel, root)
+        paths = falsifier_job.declared_paths(root, None, plan_path_rel)
+        job = falsifier_job.read(job_dir)
+        if job is not None and job.get("state") == "done":
+            settled = settled_token is not None and job.get("token") == settled_token
+            # An indeterminate result is run again, except by the step it triggered.
+            if settled and not job.get("ran"):
+                return _falsifier_result(job)
+            stale = falsifier_job.stale_reason(root, job, how, paths)
+            if stale is None and (job.get("ran") or job.get("died_twice")):
+                return _falsifier_result(job)
+            if settled:
+                return _falsifier_unsettled(f"{stale}; run close-out again", pending=False)
+        if dry_run:
+            return _falsifier_unsettled("falsifier not started: dry run", pending=True)
+        job = falsifier_job.start(
+            root,
+            job_dir,
+            how,
+            None,
+            paths,
+            L_PLUS_FALSIFIER_TIMEOUT_S,
+            {
+                "module": __spec__.name,
+                "function": repeat_close_out_after_falsifier.__name__,
+                "args": [str(root / plan_path_rel)],
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 -- a gate that cannot run is not a pass
+        return _falsifier_unsettled(
+            f"falsifier job failed: {type(exc).__name__}: {exc}", pending=False
+        )
+    if job.get("state") == "done":
+        return _falsifier_result(job)
+    return _falsifier_unsettled(
+        "the falsifier is running outside this call; the close-out repeats when it ends",
+        pending=True,
     )
-    return {
-        "passed": observation.passed is True,
-        "ran": observation.ran,
-        "exit_code": observation.exit_code,
-        "detail": observation.output,
-    }
 
 
 def _close_out_partial_stamp_value(
@@ -2048,7 +2140,11 @@ def _code_rows_from_checkpoints(
 
 
 def close_out_and_stamp(
-    plan_path: str, *, repo_root: Optional[Path] = None, dry_run: bool = False
+    plan_path: str,
+    *,
+    repo_root: Optional[Path] = None,
+    dry_run: bool = False,
+    settled_token: Optional[str] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Decide full-shipped vs. halted, stamp `status: implemented` on the
     full-shipped path only, then land one scoped commit covering every path
@@ -2279,6 +2375,26 @@ def close_out_and_stamp(
             if spine_error is not None:
                 return EXIT_BUSINESS_FAIL, {"error": spine_error, "dry_run": dry_run}
 
+    premise_rows_closed: list[str] = []
+    if locate_fenced_block(text).status == LocateStatus.LOCATED:
+        premise_rows, _premise_error = _parse_spine_rows(text, plan_path_rel)
+        closes = _refused_premise_closes(live_path, premise_rows)
+        if closes:
+            try:
+                if dry_run:
+                    text, premise_rows_closed = _close_refused_rows(text, closes)
+                else:
+                    premise_rows_closed = stamp_premise_closes(live_path, closes, root)
+                    text = live_path.read_text(encoding="utf-8", errors="replace")
+            except (MutateAbort, LockTimeout) as exc:
+                print(f"premise rows left open: {exc}", file=sys.stderr)
+        if premise_rows_closed:
+            shipped, missing, evidence_backed, spine_error = _determine_shipped(
+                text, plan_path_rel, root
+            )
+            if spine_error is not None:
+                return EXIT_BUSINESS_FAIL, {"error": spine_error, "dry_run": dry_run}
+
     plan_deliverable_id = _plan_deliverable_id(text)
 
     # `rows` is re-derived here (rather than threaded out of
@@ -2357,7 +2473,9 @@ def close_out_and_stamp(
     # Runs under dry_run too (a read), so both legs report one verdict.
     falsifier_gate: Optional[dict[str, Any]] = None
     if status_target == "implemented":
-        falsifier_gate = _evaluate_l_plus_falsifier_gate(text, root)
+        falsifier_gate = _evaluate_l_plus_falsifier_gate(
+            text, root, plan_path_rel, dry_run=dry_run, settled_token=settled_token
+        )
         if falsifier_gate is not None and not falsifier_gate["passed"]:
             status_target = None
 
@@ -2596,7 +2714,11 @@ def close_out_and_stamp(
     # so this write is folded into the SAME commit as any AC8 auto-resolve
     # that also fired this run, rather than needing a second commit.
     partial_evaluation_stamped = False
-    falsifier_failed = falsifier_gate is not None and not falsifier_gate["passed"]
+    # Pending refuses the stamp but is not a failure: the partial marker is never rewritten.
+    falsifier_pending = falsifier_gate is not None and bool(falsifier_gate.get("pending"))
+    falsifier_failed = (
+        falsifier_gate is not None and not falsifier_gate["passed"] and not falsifier_pending
+    )
     if status_target is None and (missing or falsifier_failed):
         new_text = _stamp_close_out_partial_evaluation(
             text, missing, falsifier_failed=falsifier_failed
@@ -2640,6 +2762,11 @@ def close_out_and_stamp(
             f"close-out: {plan_path_rel} not stamped -- review_stamp refused "
             f"({review_stamp_gate['reason']})"
         )
+    elif falsifier_pending:
+        subject = (
+            f"close-out: {plan_path_rel} not stamped -- L+ prime exit criterion "
+            "falsifier running"
+        )
     elif falsifier_failed:
         subject = (
             f"close-out: {plan_path_rel} partial -- L+ prime exit criterion "
@@ -2657,7 +2784,7 @@ def close_out_and_stamp(
     # case; `wrote_anything` is this function's actual single source of
     # truth for "did I change anything" that Defect 3's commit-gating
     # rationale refers to.
-    wrote_anything = stamped or partial_evaluation_stamped or bool(checkpoint_rows_coded)
+    wrote_anything = stamped or partial_evaluation_stamped or bool(checkpoint_rows_coded) or bool(premise_rows_closed)
     stage_paths = [plan_path_rel]
     from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path, read_row_evidence
 
@@ -2876,6 +3003,11 @@ def close_out_and_stamp(
             f"{plan_path_rel}: not stamped -- review_stamp refused "
             f"({review_stamp_gate['reason']})"
         )
+    elif falsifier_pending:
+        message = (
+            f"{plan_path_rel}: not stamped -- the L+ prime exit criterion falsifier "
+            f"is running. {falsifier_gate['detail']}"
+        )
     elif falsifier_failed:
         message = (
             f"{plan_path_rel}: not stamped -- the L+ prime exit criterion falsifier "
@@ -2982,6 +3114,8 @@ def close_out_and_stamp(
         "origin_stub_close": origin_stub_result,
         "gates": {"repo_identity": repo_identity_gate},
     }
+    if premise_rows_closed:
+        result["premise_rows_closed"] = premise_rows_closed
     # `goal_gate` is added ONLY when the C2 gate was actually consulted at
     # all (`goal_gate is not None` -- a plan that never declared a
     # `prime_exit_criterion` never reaches `_evaluate_goal_falsifier_gate`
@@ -3012,50 +3146,92 @@ def close_out_and_stamp(
     return EXIT_OK, result
 
 
-def stamp_premise_closes(plan_path: Path, closes: dict, root: Path) -> list[str]:
-    """Stamp each open row in ``closes`` (``{row_id: {chunk, verdict, ref}}``) ``wont_do`` with its ``premise_close``.
+def _refused_premise_closes(plan_path: Path, rows: Optional[list[Any]]) -> dict[str, dict]:
+    """``{row_id: {chunk, verdict, ref}}`` of the open rows whose premise is recorded ``no`` and which close now.
 
-    One locked read-modify-write; rows already closed are left as they are. Returns the ids stamped.
+    trap: a ``wont_do`` predecessor counts as satisfied, so closing a row that an open row still
+    depends on would dispatch that dependent at the next stage. Such a row stays open."""
+    from coordinator_core.ops.dispatch_emit import premise_gate
+
+    open_rows = {
+        str(r["id"]): r for r in rows or []
+        if isinstance(r, dict) and r.get("id") and not r.get("deferred") and _row_disposition(r) == _OPEN
+    }
+
+    def _edges(row: dict) -> list[dict]:
+        edges = row.get("depends_on")
+        return [e for e in edges if isinstance(e, dict)] if isinstance(edges, list) else []
+
+    if not any(e.get("gate_kind") == premise_gate.EPISTEMIC_PREMISE for r in open_rows.values() for e in _edges(r)):
+        return {}
+    verdicts = premise_gate.read_premise_verdicts(plan_path)
+    by_id = {r["id"]: r for r in rows or [] if isinstance(r, dict) and r.get("id")}
+    closes: dict[str, dict] = {}
+    for row_id, row in open_rows.items():
+        outcome = premise_gate.evaluate_premise_gate(row, by_id, verdicts, True)
+        if outcome.action == "close_wont_do" and outcome.cite:
+            closes[row_id] = outcome.cite
+    while True:
+        needed = {str(e.get("chunk")) for row_id, r in open_rows.items() if row_id not in closes for e in _edges(r)}
+        held = needed & closes.keys()
+        if not held:
+            return closes
+        for row_id in held:
+            del closes[row_id]
+
+
+def _close_refused_rows(old_text: str, closes: dict) -> tuple[str, list[str]]:
+    """``old_text`` with each open row in ``closes`` stamped ``wont_do`` and its ``premise_close``, and their ids.
+
     `plan_tasks_mutate._stamp` refuses disposition fields, so the stamp is applied here with its helpers.
     Raises MutateAbort when the spine is absent or a stamped row fails schema validation."""
     import copy
 
-    from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
     from coordinator_core.frontmatter.schema_validate import is_governed_plan, parse_frontmatter
     from coordinator_core.ops import plan_tasks_mutate as ptm
 
+    located = locate_fenced_block(old_text)
+    if located.status is not LocateStatus.LOCATED:
+        raise MutateAbort("premise-close: task spine is absent or malformed")
+    fm = parse_frontmatter(old_text).get("frontmatter")
+    fm = fm if isinstance(fm, dict) else {}
+    rows = ptm._parse_rows_or_abort(located.body, "premise-close")
+    original = copy.deepcopy(rows)
+    stamped: list[str] = []
+    for row in rows:
+        cite = closes.get(row.get("id")) if isinstance(row, dict) else None
+        if cite is None or (row.get("disposition") or "open") != "open":
+            continue
+        ref = cite.get("ref") or "none"
+        row["disposition"] = "wont_do"
+        row["premise_close"] = {"chunk": cite["chunk"], "verdict": cite.get("verdict"), "ref": ref}
+        row["disposition_detail"] = (
+            f"Premise {cite['chunk']} recorded {cite.get('verdict')} (ref {ref}); the epistemic-premise "
+            "gate closes this row and no executor is dispatched."
+        )
+        row["case_against"] = (
+            f"The premise {cite['chunk']} could still be recorded yes later; re-open the row if its verdict is revised."
+        )
+        stamped.append(row["id"])
+    if not stamped:
+        return old_text, []
+    rows = ptm._reposition_rows_for_d5(rows)
+    ptm._validate_all(
+        rows, governed=is_governed_plan(fm), touched_ids=set(stamped), plan_created=fm.get("created"),
+    )
+    return ptm._splice_body(old_text, located.span, ptm._patch_body(located.body, original, rows)), stamped
+
+
+def stamp_premise_closes(plan_path: Path, closes: dict, root: Path) -> list[str]:
+    """Stamp each open row in ``closes`` (``{row_id: {chunk, verdict, ref}}``) ``wont_do`` with its ``premise_close``.
+
+    One locked read-modify-write; rows already closed are left as they are. Returns the ids stamped."""
     stamped: list[str] = []
 
     def mutate(old_text: str) -> str:
-        located = locate_fenced_block(old_text)
-        if located.status is not LocateStatus.LOCATED:
-            raise MutateAbort("premise-close: task spine is absent or malformed")
-        fm = parse_frontmatter(old_text).get("frontmatter")
-        fm = fm if isinstance(fm, dict) else {}
-        rows = ptm._parse_rows_or_abort(located.body, "premise-close")
-        original = copy.deepcopy(rows)
-        for row in rows:
-            cite = closes.get(row.get("id")) if isinstance(row, dict) else None
-            if cite is None or (row.get("disposition") or "open") != "open":
-                continue
-            ref = cite.get("ref") or "none"
-            row["disposition"] = "wont_do"
-            row["premise_close"] = {"chunk": cite["chunk"], "verdict": cite.get("verdict"), "ref": ref}
-            row["disposition_detail"] = (
-                f"Premise {cite['chunk']} recorded {cite.get('verdict')} (ref {ref}); the epistemic-premise "
-                "gate closes this row and no executor is dispatched."
-            )
-            row["case_against"] = (
-                f"The premise {cite['chunk']} could still be recorded yes later; re-open the row if its verdict is revised."
-            )
-            stamped.append(row["id"])
-        if not stamped:
-            return old_text
-        rows = ptm._reposition_rows_for_d5(rows)
-        ptm._validate_all(
-            rows, governed=is_governed_plan(fm), touched_ids=set(stamped), plan_created=fm.get("created"),
-        )
-        return ptm._splice_body(old_text, located.span, ptm._patch_body(located.body, original, rows))
+        new_text, ids = _close_refused_rows(old_text, closes)
+        stamped[:] = ids
+        return new_text
 
     locked_rmw(Path(plan_path), mutate, repo_root=Path(root))
     return stamped

@@ -626,15 +626,25 @@ def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
 # sizing without one. `_writes` is the script's footprint; a script without it leaves the call as built.
 # A halt whose `revised_at` is after the run's mint stamp leaves the call without writes: the footprint
 # was recorded at emission, so the refire re-derives it from the revised sizing.
+# A refused landing's `paths` join `writes`; where `writes` cannot be rewritten they travel as `add_writes`,
+# never as `writes`, which would replace the plan's write set with the refused paths alone.
 _WITH_FOOTPRINT_JS = "\n".join(
     [
         "function _withFootprint(_call) {",
-        "  if (typeof _call !== 'string' || typeof _writes === 'undefined' || !Array.isArray(_writes) || !_writes.length) return _call;",
-        "  if (_call.includes('\"writes\"')) return _call;",
+        "  if (typeof _call !== 'string') return _call;",
+        "  let _refused = [];",
+        "  try { if (_commit && _commit.committed !== true && _commit.refused && Array.isArray(_commit.paths)) _refused = _commit.paths.filter((_p) => typeof _p === 'string' && _p); } catch (_e) {}",
+        "  const _foot = typeof _writes !== 'undefined' && Array.isArray(_writes) ? _writes : [];",
         "  const _ms = typeof _runId === 'string' ? /(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})/.exec(_runId) : null;",
         "  const _rev = typeof _halted === 'object' && _halted && typeof _halted.revised_at === 'string' ? _halted.revised_at : '';",
-        "  if (_ms && _rev && _rev > _ms[1] + '-' + _ms[2] + '-' + _ms[3] + 'T' + _ms[4] + ':' + _ms[5] + ':' + _ms[6] + 'Z') return _call;",
-        "  return _call.replace(/(args: \\{\"sizing\": \"[^\"]*\")\\}\\}\\)$/, (_m, _head) => _head + ', \"writes\": ' + JSON.stringify(_writes) + '}})');",
+        "  const _revised = !!(_ms && _rev && _rev > _ms[1] + '-' + _ms[2] + '-' + _ms[3] + 'T' + _ms[4] + ':' + _ms[5] + ':' + _ms[6] + 'Z');",
+        "  if (_foot.length && !_revised && !_call.includes('\"writes\"')) {",
+        "    const _all = _refused.length ? [...new Set([..._foot, ..._refused])] : _foot;",
+        "    const _out = _call.replace(/(args: \\{\"sizing\": \"[^\"]*\")\\}\\}\\)$/, (_m, _head) => _head + ', \"writes\": ' + JSON.stringify(_all) + '}})');",
+        "    if (_out !== _call) return _out;",
+        "  }",
+        "  if (!_refused.length || _call.includes('\"add_writes\"')) return _call;",
+        "  return _call.replace(/(args: \\{\"sizing\": .*)\\}\\}\\)$/, (_m, _head) => _head + ', \"add_writes\": ' + JSON.stringify([...new Set(_refused)]) + '}})');",
         "}",
     ]
 )

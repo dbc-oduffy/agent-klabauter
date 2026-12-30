@@ -24,8 +24,10 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
+from coordinator_core import conftest as suite_conftest
 from coordinator_core.warm import breadcrumb, lifecycle, pair_stop, server
 from coordinator_core.warm.client import ENGINE_SKEW
 
@@ -47,6 +49,10 @@ sys.path.insert(0, os.environ["PSW_REPO"])
 root = Path(os.environ["PSW_ROOT"])
 stop_token = os.environ["PSW_STOP_TOKEN"]
 from coordinator_core.warm import breadcrumb, server
+
+# The fixture root is not the tree this child imported from, so the moved-tree check would read it as
+# swapped on the first request and evict the server.
+server._engine_landing.tree_moved_since_import = lambda _root: False
 
 
 def _body(msg, caller):
@@ -271,6 +277,33 @@ class _Leg:
         return f"leg {self.tag}: error={self.error!r} line={self.line!r}"
 
 
+#: (pid, create_time) of every process seen under a server this module spawned.
+_OWN_DESCENDANTS: set = set()
+
+
+def _own_descendants_of(pid: int) -> None:
+    for child in psutil.Process(pid).children(recursive=True):
+        _OWN_DESCENDANTS.add((child.pid, child.create_time()))
+
+
+@pytest.fixture(autouse=True)
+def _reparented_descendants_stay_ours(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop signals the old server's resource tracker after the server has exited. POSIX has
+    reparented it by then, so the suite's foreign-kill tripwire can no longer walk back to this
+    process; admit exactly the descendants recorded while the server was alive."""
+    walk = suite_conftest._is_own_process_tree
+
+    def _is_own(pid: int) -> bool:
+        if walk(pid):
+            return True
+        try:
+            return (pid, psutil.Process(pid).create_time()) in _OWN_DESCENDANTS
+        except psutil.Error:
+            return False
+
+    monkeypatch.setattr(suite_conftest, "_is_own_process_tree", _is_own)
+
+
 class _Stop:
     """The production handover stop, on its own thread."""
 
@@ -280,6 +313,7 @@ class _Stop:
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> "_Stop":
+        _own_descendants_of(self._old.pid)
         self._thread.start()
         return self
 

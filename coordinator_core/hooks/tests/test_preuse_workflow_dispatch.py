@@ -232,6 +232,69 @@ def test_later_rewriter_supersedes_threaded_script_and_args_merge(monkeypatch):
     assert out["hookSpecificOutput"]["updatedInput"] == {"args": {"a": 1}, "script": "stripped"}
 
 
+def test_admitted_submission_drops_path_and_preserves_later_rewrite(monkeypatch, tmp_path):
+    from coordinator_core.hooks.allow_emitted_workflow_fire import ReceiptScriptSnapshot, receipt_script_snapshot
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
+    snapshot = ReceiptScriptSnapshot(tmp_path / "ask.mjs", b"original")
+    monkeypatch.setattr(admission, "admitted_snapshot", lambda *a, **kw: snapshot)
+    seen = []
+    _install(monkeypatch, {
+        pwd._SUBMISSION_MODULES["hooks.submit_engine_ask"]: _rewrite(scriptPath="ask.mjs", args={"a": 1}),
+        _mod("block_workflow_foreign_emission"): lambda payload: seen.append(receipt_script_snapshot(payload)) or {},
+        _mod("block_workflow_unmodeled_agent"): _rewrite(script="pinned", args={"a": 1}),
+        _mod("strip_worktree_isolation"): _rewrite(script="stripped"),
+        _mod("allow_emitted_workflow_fire"): lambda payload: seen.append(receipt_script_snapshot(payload)) or {},
+    })
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": {"name": "engine-ask"}})
+    assert seen == [snapshot, snapshot]
+    assert out["hookSpecificOutput"]["updatedInput"] == {"script": "stripped", "args": {"a": 1}}
+
+
+@pytest.mark.parametrize("tier_answer", [{}, RuntimeError("tier leg failed")])
+def test_admitted_bytes_remain_bound_when_tier_leg_is_skipped(monkeypatch, tmp_path, tier_answer):
+    from coordinator_core.hooks.allow_emitted_workflow_fire import ReceiptScriptSnapshot
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
+    snapshot = ReceiptScriptSnapshot(tmp_path / "ask.mjs", b"original")
+    snapshots = iter((snapshot, None))
+    monkeypatch.setattr(admission, "admitted_snapshot", lambda *a, **kw: next(snapshots))
+    _install(monkeypatch, {
+        _mod("block_workflow_unmodeled_agent"): tier_answer,
+        _mod("allow_emitted_workflow_fire"): {
+            "hookSpecificOutput": {"hookEventName": _PRE, "permissionDecision": "allow",
+                                   "permissionDecisionReason": "receipt verified"},
+        },
+    })
+    payload = {"tool_name": "Workflow", "tool_input": {"scriptPath": str(snapshot.path), "args": {"a": 1}}}
+    hso = pwd._handler(payload)["hookSpecificOutput"]
+    assert hso["updatedInput"] == {"script": "original", "args": {"a": 1}}
+    assert hso["permissionDecision"] == "allow"
+    assert hso["permissionDecisionReason"] == "receipt verified"
+
+
+@pytest.mark.parametrize("tier_answer", [{}, RuntimeError("tier leg failed")])
+def test_unchanged_admitted_path_survives_skipped_tier_leg(monkeypatch, tmp_path, tier_answer):
+    from coordinator_core.hooks.allow_emitted_workflow_fire import ReceiptScriptSnapshot
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
+    snapshot = ReceiptScriptSnapshot(tmp_path / "ask.mjs", b"original")
+    monkeypatch.setattr(admission, "admitted_snapshot", lambda *a, **kw: snapshot)
+    _install(monkeypatch, {_mod("block_workflow_unmodeled_agent"): tier_answer})
+    original = {"scriptPath": "./ask.mjs", "args": {"a": 1}}
+    out = pwd._handler({"tool_name": "Workflow", "tool_input": original})
+    assert out["hookSpecificOutput"]["updatedInput"] == original
+
+
+def test_no_admission_does_not_make_an_inline_handoff(monkeypatch, tmp_path):
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
+    monkeypatch.setattr(admission, "admitted_snapshot", lambda *a: None)
+    _install(monkeypatch, {})
+    payload = {"tool_name": "Workflow", "tool_input": {"scriptPath": str(tmp_path / "ask.mjs")}}
+    assert pwd._handler(payload) == {}
+
+
 def test_raising_leg_is_skipped_and_later_legs_still_run(monkeypatch):
     _install(monkeypatch, {
         _mod("block_workflow_foreign_emission"): RuntimeError("x"),

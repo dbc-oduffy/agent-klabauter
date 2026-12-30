@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_stage import REVISIONS_HEADING, stage
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import SIZING_REL, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -34,7 +35,7 @@ def _live_run(repo, run_id):  # noqa: F811
         "deliverable_id": "dlv-xs-abc123",
     }
     (repo / SIZING_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     rl.start(repo, run_id)
     rl.bind(repo, run_id, SIZING_REL)
 

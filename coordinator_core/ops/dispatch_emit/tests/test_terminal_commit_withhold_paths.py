@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import (
     ChunkCommit,
     CommitRequest,
@@ -28,12 +29,13 @@ RUN = "ask-20261016T110000-bbbbbb"
 OLD_RUN = "ask-20261016T100000-aaaaaa"
 SIZING = "state/sizings/s.yaml"
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 _REVIEWED = reviewed()
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -64,9 +66,9 @@ def _withhold(repo: Path, run: str, entries: list) -> None:
 
 
 def _request(repo: Path) -> CommitRequest:
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
-    (repo / "b.py").write_text("b\n", encoding="utf-8")
-    (repo / "c.py").write_text("c\n", encoding="utf-8")
+    journaled_write(repo, RUN, "a.py", "a\n")
+    journaled_write(repo, RUN, "b.py", "b\n")
+    journaled_write(repo, RUN, "c.py", "c\n")
     return CommitRequest(
         chunks=(
             ChunkCommit(id="C1", title="t1", paths=("a.py",)),
@@ -151,7 +153,7 @@ def test_all_withheld_never_commits_the_run_state_record(repo):
     head = _git(["rev-parse", "HEAD"], repo)
     out = _run(repo, request)
     assert out["committed"] is False and out["nothing_to_commit"] is True, out
-    assert f"state/warp/{RUN}/withhold.jsonl" in out["run_artifacts"]["ignored_excluded"], out
+    assert f"state/warp/{RUN}/withhold.jsonl" not in _git(["ls-files"], repo)
     assert _git(["rev-parse", "HEAD"], repo) == head
     assert "?? b.py" in _status(repo)
     assert list(out["withheld_chunks"]) == ["C2"]
@@ -185,7 +187,7 @@ def test_a_predecessor_dirs_withhold_applies_to_the_refire(repo):
     request = _request(repo)
     for run in (OLD_RUN, RUN):
         d = repo / "state" / "warp" / run
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
         (d / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
     (repo / "state" / "sizings").mkdir(parents=True)
     (repo / SIZING).write_text("id: s\n", encoding="utf-8")
@@ -209,7 +211,7 @@ def test_the_runs_own_entry_wins_over_a_predecessors(repo):
     request = _request(repo)
     for run in (OLD_RUN, RUN):
         d = repo / "state" / "warp" / run
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
         (d / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
     (repo / "state" / "sizings").mkdir(parents=True)
     (repo / SIZING).write_text("id: s\n", encoding="utf-8")

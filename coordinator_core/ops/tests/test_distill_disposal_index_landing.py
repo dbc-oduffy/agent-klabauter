@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import distill_apply_disposal as mod
 from coordinator_core.ops import warp_consumed_cleanup as wcc
 from coordinator_core.ops.distill_stamp_disposal import manifest_path_for_run
@@ -32,7 +33,7 @@ _FOREIGN = "foreign.txt"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -152,6 +153,7 @@ def test_a_cancelled_call_stops_a_git_child_that_never_ends(repo, monkeypatch, i
     assert children[0].returncode not in (None, 0)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the restore sleeps for ever; the limit must cut it off")
 def test_a_restore_that_never_ends_is_cut_off(repo, monkeypatch) -> None:
     root, harvest, before = repo
     monkeypatch.setattr(mod, "_RESTORE_LIMIT_S", 0.2)

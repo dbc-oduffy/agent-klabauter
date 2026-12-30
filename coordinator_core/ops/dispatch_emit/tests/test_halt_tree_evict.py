@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 
 from coordinator_core.ops.dispatch_emit import halt_tree_evict as hte
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from pathlib import Path
 import pytest
@@ -84,7 +85,7 @@ def _git(repo, *args) -> None:
 
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    subprocess.run(["git", *args], cwd=repo, env=env, check=True,
+    git_setup.run(["git", *args], cwd=repo, env=env, check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -161,7 +162,7 @@ def _git_repo(tmp_path, files):
 
     full = {**os.environ, **env}
     for cmd in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
-        subprocess.run(["git", *cmd], cwd=repo, env=full, check=True,
+        git_setup.run(["git", *cmd], cwd=repo, env=full, check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return repo
 

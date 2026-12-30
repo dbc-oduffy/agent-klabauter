@@ -26,8 +26,8 @@ def push_restore_dirt_aside(params: dict, worktree_root: Path) -> dict:
     if record_id:
         try:
             return dirt_aside.restore(worktree_root, str(record_id))
-        except (OSError, ValueError, KeyError) as exc:
-            return {"exit_code": 1, "error": f"push.restore_dirt_aside: record {record_id!r} unreadable: {exc}"}
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            return {"exit_code": 1, "error": f"push.restore_dirt_aside: record {record_id!r} not restored: {exc}"}
     return {"exit_code": 1, "error": "push.restore_dirt_aside: pass {list: true} or {record: <id>}"}
 
 

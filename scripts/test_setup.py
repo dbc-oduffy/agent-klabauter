@@ -81,6 +81,16 @@ def setup_mod():
     return _load_setup_module()
 
 
+@pytest.fixture
+def published_engine(setup_mod, monkeypatch):
+    """A box with a published engine, whatever this one has: main() refuses without one."""
+    root = str(_SETUP_PY_PATH.parent.parent)
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)  # main() refuses to register over a dispatch override
+    monkeypatch.setattr(
+        setup_mod._engine_root_module(), "coordinator_engine_root_with_class", lambda: (root, "resolved-engine")
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_pin_relaunch(setup_mod, monkeypatch):
     # main() re-execs under the example-retrieval-repo pin when it differs from sys.executable; that
@@ -1070,6 +1080,7 @@ def test_flag_pair_violation_accept_only(setup_mod):
     assert setup_mod.main(["--accept-missing-deps-risk"]) == setup_mod.EXIT_FLAG_PAIR_VIOLATION
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_check_mode_returns_run_check_exit_code_before_flag_pair_gate(setup_mod, monkeypatch):
     monkeypatch.setattr(setup_mod, "run_check", lambda root, **kw: 7)
     assert setup_mod.main(["--check"]) == 7
@@ -1139,6 +1150,7 @@ def test_run_preflight_advisory_failure_still_exits_zero(setup_mod, monkeypatch)
     assert setup_mod.run_preflight() == 0
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_register_only_does_not_provision_dependencies(setup_mod, monkeypatch, tmp_path):
     """`--register-only` is registration + verification; PROVISIONING is neither.
 
@@ -1231,6 +1243,7 @@ def test_main_deps_only_fails_when_deps_land_in_another_interpreter(setup_mod, m
     assert "FAIL [deps]" in err and other in err
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_without_register_only_still_provisions(setup_mod, monkeypatch, tmp_path):
     """The skip is scoped to the flag — an ordinary run must still provision."""
     calls = []
@@ -1249,6 +1262,7 @@ def test_main_without_register_only_still_provisions(setup_mod, monkeypatch, tmp
     ("identity", "expected"),
     [("engine-authoring", False), ("engine-mirror", True), (None, False)],
 )
+@pytest.mark.usefixtures("published_engine")
 def test_main_only_the_published_checkout_installs_the_engine(setup_mod, monkeypatch, identity, expected, tmp_path):
     """PM ruling, regressed repeatedly: a dev-tree run must never editable-
     install itself into the box's shared interpreters. Pins the identity ->
@@ -1835,7 +1849,7 @@ def test_sibling_mirror_resolves_content_source_from_registry(setup_mod, monkeyp
     _add_source_evidence(source)
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"plugin.mirrors.coordinator-claude.source_path": str(source)},
+        {"plugin.mirrors.agent-coordinator.source_path": str(source)},
     )
     root, res = setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())
     assert root == source and root != mirror
@@ -1854,14 +1868,14 @@ def test_content_root_key_wins_over_source_path_and_mirror_is_never_chosen(setup
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(a),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == a
     # content_root naming the mirror itself is skipped; source_path is used instead
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(tmp_path / "X" / "agent-coordinator"),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
 
@@ -1872,7 +1886,7 @@ def test_sibling_mirror_without_registry_source_still_exits_90_naming_the_keys(s
         setup_mod.check_coordinator_claude_dep(repo, setup_mod.Args())
     assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
     err = capsys.readouterr().err
-    assert "plugin.mirrors.coordinator-claude.source_path" in err
+    assert "plugin.mirrors.agent-coordinator.source_path" in err
     assert "engine.working_repos.content_root" in err
     assert "--skip-dep-check" not in err
 
@@ -1881,11 +1895,11 @@ def test_dead_content_root_is_skipped_with_advisory_and_falls_through(setup_mod,
     b = tmp_path / "b"
     b.mkdir()
     _add_source_evidence(b)
-    dead = tmp_path / "gone" / "DoE-claude"
+    dead = tmp_path / "gone" / "coordinator-content-repo"
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(dead),
-         "plugin.mirrors.coordinator-claude.source_path": str(b)},
+         "plugin.mirrors.agent-coordinator.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
     assert "engine.working_repos.content_root" in capsys.readouterr().err
@@ -4298,7 +4312,7 @@ def test_a_source_key_pointed_at_the_published_mirror_does_not_count(setup_mod, 
 
 def test_channel_is_candidate_with_the_doe_source_tree(setup_mod, monkeypatch, tmp_path):
     _no_engine_source(monkeypatch)
-    doe = tmp_path / "DoE-claude"
+    doe = tmp_path / "coordinator-content-repo"
     (doe / "coordinator" / "cockpit-contract").mkdir(parents=True)
     assert "DoE source tree" in setup_mod._authoring_tree_on_box(doe)
 
@@ -4592,6 +4606,7 @@ def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypa
     assert calls == [(root / "coordinator" / "bin", sys.executable, False)]
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_skip_fleet_test_env_flag_reaches_run_check_and_needs_check(setup_mod, monkeypatch, capsys):
     from coordinator_core.install import setup_check
 
@@ -4628,6 +4643,7 @@ def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, m
     assert calls == []
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_install_warns_never_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
@@ -4669,6 +4685,7 @@ def test_statusline_absence_passes_but_a_stale_or_unresolvable_command_still_fai
     assert not setup_mod.statusline_absence_is_not_a_fail([other])[0].ok
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_register_only_exits_nonzero_when_forwarders_missing(setup_mod, monkeypatch, tmp_path):
     """Registration alone cannot vouch for the box: a missing forwarder member fails the run."""
     _stub_settings_home(setup_mod, monkeypatch, tmp_path)
@@ -4747,7 +4764,7 @@ def test_f20_evidence_collects_pointer_and_registry_keys(setup_mod, monkeypatch,
         monkeypatch,
         tmp_path,
         "[engine.working_repos]\ncontent_root = '/reg/content'\n"
-        "[plugin.mirrors.coordinator-claude]\nlive_path = '/reg/live'\n",
+        "[plugin.mirrors.agent-coordinator]\nlive_path = '/reg/live'\n",
         pointer="/ptr",
     )
     values = [v for v in setup_mod._doe_evidence_values() if v]
@@ -4949,7 +4966,7 @@ def test_plugin_root_source_path_resolves_to_clone_root(setup_mod, monkeypatch, 
     _add_source_evidence(plugin)
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"plugin.mirrors.coordinator-claude.source_path": str(plugin)},
+        {"plugin.mirrors.agent-coordinator.source_path": str(plugin)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == clone
 

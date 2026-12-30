@@ -154,9 +154,10 @@ def main(argv: list) -> int:
     args = ap.parse_args(argv)
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir, mkdtemp_in
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.temp_layout import mkdtemp_in
 
-    workdir = make_managed_temp_dir(prefix="lghp-") if args.dir is None else mkdtemp_in("lghp-", args.dir)
+    workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lghp-") if args.dir is None else mkdtemp_in("lghp-", args.dir)
     try:
         with fixture_settings_home(workdir):
             result = probe(workdir, args.hold_secs)

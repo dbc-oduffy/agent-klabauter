@@ -497,6 +497,9 @@ class TestNoSubprocessSpawnedByRevParse(unittest.TestCase):
         # same technique as the already-allowlisted
         # handoff-reconcile-close-terminal.py, not this plan's to migrate.
         "handoff-backfill-claim-stamp.py",
+        # Class-C: `git -C <repo_root> rev-parse --show-toplevel` where
+        # `repo_root` is the caller-passed scan root, never the process cwd.
+        "check-doctrine-citations.py",
         # Named class-C individually in Anti-scope:
         "check-global-doctrine-mirror.py",
         "regen-cockpit-schema.py",

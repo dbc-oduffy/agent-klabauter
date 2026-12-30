@@ -14,6 +14,7 @@ import os
 import pytest
 
 from coordinator_core.ops.scope_warning_resolve import VALID_RESOLUTIONS, main, resolve
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
@@ -159,7 +160,7 @@ def test_main_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
     import subprocess
 
     root, log = _make_repo(tmp_path)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(root)
     rc = main(["test-session-1", "1", "legitimate-mine"])
     captured = capsys.readouterr()

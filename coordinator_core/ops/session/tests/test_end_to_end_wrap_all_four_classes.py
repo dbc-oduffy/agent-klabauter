@@ -31,7 +31,8 @@ one writer module survives — `coordinator_core.subagent_sandbox.provision_repo
 
 Then runs a real wrap ceremony — `safe_commit_offer.commit_session_offer`
 only; this test does not drive Step 2.5 directly (C6 landed, AC8 met) — and
-asserts NONE of the fixtures remain dirty afterward.
+asserts the session's own source file lands, while its sidecars, which are
+machine-local (`coordinator_core.git.machine_local_paths`), are never offered.
 
 Negative half, in the SAME tree (both halves or the proof is worthless):
 a live peer session's own artifact, written under `state/subagent-share/
@@ -57,7 +58,8 @@ import pytest
 import yaml
 
 from coordinator_core.ops.session import safe_commit_offer
-from coordinator_core.session import core
+from coordinator_core.testing import git_setup
+from coordinator_core.session import core, scope
 from coordinator_core.subagent_sandbox.provision_report import _provision
 from coordinator_core.subagent_sandbox.provision_report import main as provision_report_main
 from coordinator_core.win_portability import (
@@ -75,19 +77,19 @@ C2_ELIGIBLE_TYPE = "coordinator:code-reviewer"
 
 
 def _make_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"], cwd=tmp_path, check=True,
         **no_console_passthrough_kwargs(),
     )
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -111,7 +113,7 @@ def _write_policy(tmp_path: Path, *eligible_types: str) -> Path:
     return path
 
 
-def test_wrap_leaves_none_of_the_surviving_writer_fixtures_dirty_and_refuses_peer_artifact(
+def test_wrap_commits_own_work_and_leaves_sidecars_and_peer_artifacts_alone(
     tmp_path, monkeypatch, capsys
 ) -> None:
     repo_root = tmp_path / "repo"
@@ -155,48 +157,43 @@ def test_wrap_leaves_none_of_the_surviving_writer_fixtures_dirty_and_refuses_pee
     c2_rel = json.loads(captured.out.splitlines()[0])["report_sidecar"]
     assert (repo / c2_rel).is_file()
 
+    own_rel, peer_own_rel = "mine.py", "peer.py"
+    for sid, rel in ((session_id, own_rel), (peer_id, peer_own_rel)):
+        (repo / rel).write_text("x = 1\n", encoding="utf-8")
+        scope.touch(sid, rel, cwd=str(repo))
 
     before = _dirty_status(repo)
-    for rel in (c1_mine_rel, c2_rel, peer_rel):
+    for rel in (c1_mine_rel, c2_rel, peer_rel, own_rel, peer_own_rel):
         assert rel in before, f"fixture failure: {rel!r} is not dirty before the wrap"
 
     offer = safe_commit_offer.compute_offer(session_id, cwd=str(repo))
-    for rel in (c1_mine_rel, c2_rel):
-        assert rel in offer["safe_paths"], (
-            f"{rel!r} did not reach safe_paths: safe_paths={offer['safe_paths']!r} "
-            f"orphans={offer['orphans']!r} excluded={offer['excluded']!r}"
-        )
-    assert peer_rel not in offer["safe_paths"]
+    assert offer["safe_paths"] == [own_rel], (
+        f"safe_paths={offer['safe_paths']!r} orphans={offer['orphans']!r} excluded={offer['excluded']!r}"
+    )
     ownership = offer["ownership"]
     assert ownership["degraded"] is False
 
     _mine, peer_map = safe_commit_offer.full_ownership_map(session_id, cwd=str(repo))
-    peer_entry = peer_map.get(peer_rel)
-    assert peer_entry is not None, (
-        f"peer artifact {peer_rel!r} was not attributed to a named peer: "
-        f"peer_map={peer_map!r}"
-    )
-    assert peer_entry["owner"] == peer_id
+    for rel in (peer_rel, peer_own_rel):
+        assert (peer_map.get(rel) or {}).get("owner") == peer_id, f"{rel!r}: peer_map={peer_map!r}"
 
     report = safe_commit_offer.commit_session_offer(session_id, cwd=str(repo))
     assert report["failed_groups"] == [], report["failed_groups"]
 
     after = _dirty_status(repo)
+    assert own_rel not in after, f"{own_rel!r} is still dirty after the wrap:\n{after}"
     for rel in (c1_mine_rel, c2_rel):
-        assert rel not in after, (
-            f"{rel!r} is STILL dirty after the wrap — the writer's claim did "
-            f"not survive to a committable state: git status:\n{after}"
-        )
+        assert rel in after and (repo / rel).is_file(), f"{rel!r} is machine-local and never committed:\n{after}"
 
     # -----------------------------------------------------------------
     # THE NEGATIVE HALF: the live peer's artifact is untouched — still
     # dirty (never swept), never committed by this session's wrap.
     # -----------------------------------------------------------------
-    assert peer_rel in after, (
-        "a live peer's artifact was swept by this session's wrap — exactly "
-        f"the cross-session-sweep incident this plan exists to prevent:\n{after}"
-    )
+    for rel in (peer_rel, peer_own_rel):
+        assert rel in after, (
+            "a live peer's artifact was swept by this session's wrap — exactly "
+            f"the cross-session-sweep incident this plan exists to prevent:\n{after}"
+        )
 
     committed_paths = {p for g in report["groups"] for p in g["paths"]}
-    assert peer_rel not in committed_paths
-    assert {c1_mine_rel, c2_rel} <= committed_paths
+    assert committed_paths == {own_rel}

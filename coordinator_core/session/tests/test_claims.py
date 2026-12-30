@@ -30,6 +30,7 @@ recipe-t4a-coordinator-session-hub.md § claims.py
 from __future__ import annotations
 
 from coordinator_core.tests.git_seed import seeded_repo
+from coordinator_core.testing import git_setup
 import json
 import os
 import shutil
@@ -2858,10 +2859,10 @@ class TestBackfillReapedFromSession:
 def _add_and_commit_tracked(repo, rel, content):
     path = Path(repo) / rel
     path.write_text(content)
-    subprocess.run(
+    git_setup.run(
         ["git", "add", rel], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", f"add {rel}"],
         cwd=repo,
         check=True,
@@ -3141,10 +3142,10 @@ class TestRelocateTouchedPathDirectory:
         (Path(repo) / "dir").mkdir()
         _add_and_commit_tracked(repo, "dir/a.py", "claimed\n")
         (Path(repo) / "dir" / "b.py").write_text("never touched\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "dir/b.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add dir/b.py"],
             cwd=repo,
             check=True,
@@ -3167,10 +3168,10 @@ class TestRelocateTouchedPathDirectory:
         repo = _make_repo(tmp_path)
         (Path(repo) / "dir").mkdir()
         (Path(repo) / "dir" / "a.py").write_text("never touched\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "dir/a.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add dir/a.py"],
             cwd=repo,
             check=True,
@@ -3276,7 +3277,7 @@ class TestReleasePhantomClaims:
         core.init("mine", cwd=str(repo))
         staged = Path(repo) / "staged.py"
         staged.write_text("new content\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "staged.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
         scope.touch("mine", "staged.py", cwd=str(repo))

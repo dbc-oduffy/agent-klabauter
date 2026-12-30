@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -23,7 +24,7 @@ UNRELATED = "pkg/unrelated.py"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -63,19 +64,18 @@ def _leg(root, base, out):
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_a_dirty_module_an_overlaid_test_imports_is_carried_and_the_test_runs(run_repo, tmp_path):
+def test_a_green_through_a_dirty_module_nobody_claims_is_no_pass_and_names_it(run_repo, tmp_path):
     root, base = run_repo
     _put(root, PEER, "VALUE = 1\nPEER_ONLY = 2\n")
     _put(root, OWNED, "from pkg.peer import PEER_ONLY\n\n\ndef test_owned():\n    assert PEER_ONLY == 2\n")
 
     receipt = _leg(root, base, tmp_path / "o.json")
 
-    assert receipt["tests_run"] >= 1, receipt
-    assert "zero_run_cause" not in receipt, receipt
-    assert PEER in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["status_after"] != "pass" and receipt["peer_edits_verdict"] == "needs-peer-edit", receipt
+    assert [e["path"] for e in receipt["peer_edits"]] == [PEER], receipt
 
 
-def test_the_closure_follows_a_dirty_module_through_another_dirty_module(run_repo, tmp_path):
+def test_a_green_through_two_dirty_modules_names_both(run_repo, tmp_path):
     root, base = run_repo
     _put(root, HOP, "from pkg.peer import PEER_ONLY\n\nHOPPED = PEER_ONLY\n")
     _put(root, PEER, "VALUE = 1\nPEER_ONLY = 2\n")
@@ -83,8 +83,8 @@ def test_the_closure_follows_a_dirty_module_through_another_dirty_module(run_rep
 
     receipt = _leg(root, base, tmp_path / "o.json")
 
-    assert receipt["tests_run"] >= 1 and "zero_run_cause" not in receipt, receipt
-    assert {HOP, PEER} <= set(receipt["own_tree"]["overlaid"]), receipt
+    assert receipt["status_after"] != "pass" and receipt["peer_edits_verdict"] == "needs-peer-edit", receipt
+    assert {e["path"] for e in receipt["peer_edits"]} == {HOP, PEER}, receipt
 
 
 def test_a_dirty_module_no_overlaid_file_imports_stays_at_head(run_repo, tmp_path):

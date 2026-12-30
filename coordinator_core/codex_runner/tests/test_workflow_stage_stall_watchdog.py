@@ -1,6 +1,7 @@
 """A Codex stage whose stream is silent past the stall window is killed and retried."""
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -111,7 +112,7 @@ def test_stall_kills_descendants(tmp_path: Path) -> None:
 
     parent = subprocess.Popen([sys.executable, "-c",
                                "import subprocess,sys,time;"
-                               "subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);time.sleep(60)"])
+                               "subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);time.sleep(60)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         deadline = time.monotonic() + 10
         while not psutil.Process(parent.pid).children() and time.monotonic() < deadline:

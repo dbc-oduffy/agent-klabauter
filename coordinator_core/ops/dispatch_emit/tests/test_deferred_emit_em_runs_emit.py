@@ -67,7 +67,7 @@ def test_a_refused_or_raising_fan_child_emit_names_the_run(monkeypatch, tmp_path
     assert "warp-child-2" in mod._emit_child_reply(tmp_path, child, {})["error"]
 
 
-def test_several_minted_runs_are_refused_naming_the_minted_op_and_write_no_script(monkeypatch, tmp_path) -> None:
+def test_several_minted_runs_are_allowed_onto_a_notice_naming_the_minted_op(monkeypatch, tmp_path) -> None:
     import time
 
     monkeypatch.setattr(mod, "_unminted_tail", lambda call, ids: "")
@@ -76,9 +76,13 @@ def test_several_minted_runs_are_refused_naming_the_minted_op_and_write_no_scrip
     monkeypatch.setattr(mod, "_reader_holding_runs", lambda root, ids: [])
     envelope = mod._minted_start_envelope(tmp_path, ["warp-a-1", "warp-b-2"], time.monotonic() + 1.0)
     hso = envelope["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "deny"
-    assert mod._MINTED_OP in hso["permissionDecisionReason"]
-    assert not (tmp_path / "scratch").exists()
+    assert hso["permissionDecision"] == "allow"
+    reason = hso["permissionDecisionReason"]
+    assert mod._MINTED_OP in reason and "warp-a-1, warp-b-2" in reason and "Do not re-submit" in reason
+    notice = Path(hso["updatedInput"]["scriptPath"])
+    assert notice.name.startswith("minted-notice-") and list((tmp_path / "scratch" / "warp").glob("*.mjs")) == [notice]
+    body = notice.read_text(encoding="utf-8")
+    assert '"warp-a-1", "warp-b-2"' in body and "agent(" not in body
 
 
 def test_the_hook_emits_inline_and_names_the_minted_run(repo):

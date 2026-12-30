@@ -81,6 +81,7 @@ from typing import Optional, Tuple
 import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.testing.golden import assert_matches_golden, is_capturing, load_golden
 
 # Real-git spawn is load-bearing: fixtures build a real git repo
@@ -323,7 +324,7 @@ def _init_git_repo(path: Path) -> None:
 
     The branch is a work branch: memo.transition refuses to commit on main/master."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "work/parity", str(path)],
         capture_output=True, check=True,
         creationflags=_CFLAGS,
@@ -333,7 +334,7 @@ def _init_git_repo(path: Path) -> None:
         ["user.name", "Parity Test"],
         ["commit.gpgsign", "false"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "config"] + cfg_args,
             cwd=str(path), capture_output=True, check=True,
             creationflags=_CFLAGS,
@@ -541,11 +542,11 @@ def _write_memo(path: Path, content: str) -> None:
         capture_output=True, text=True, check=True, creationflags=_CFLAGS,
     ).stdout.strip()
     rel = str(path.relative_to(Path(repo)))
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "add", "--", rel],
         check=True, capture_output=True, creationflags=_CFLAGS,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "commit", "-m", "deliver memo", "--", rel],
         check=True, capture_output=True, creationflags=_CFLAGS, env=env,
     )

@@ -23,4 +23,4 @@ def test_a_resume_composition_names_no_export_the_worker_must_hand_make(monkeypa
     assert "--base-export " not in script and "run-base export" not in script and "test-landing" not in script
     for tail in re.findall(r"landing_export([^`]*)`", script):
         assert "--base-sha" not in tail, tail
-    assert f"coordinator_core.testing.baseline_export --sha {SHA}" in script
+    assert "--export-run --run-id run-1 --repo-root" in script and SHA in script

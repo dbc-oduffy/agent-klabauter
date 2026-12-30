@@ -1,6 +1,7 @@
 """The portable engine command is bound to the argv-only runner at delivery, and that runner resolves the engine
 root from machine-local when the agent shell inherits no COORDINATOR_ENGINE_ROOT, instead of dying
 ModuleNotFoundError (a zero-run test leg)."""
+import json
 import os
 import shlex
 import subprocess
@@ -12,6 +13,7 @@ from coordinator_core.ops.workflow_fire.worker_preamble import bind_engine_comma
 
 ENGINE = Path(__file__).resolve().parents[4]
 RUNNER = ENGINE / "coordinator_core" / "run_engine_module.py"
+KEY = "repos.agent_klabauter"
 
 
 def _argv(module: str) -> list[str]:
@@ -19,29 +21,33 @@ def _argv(module: str) -> list[str]:
     return [sys.executable, "-S", str(RUNNER), "-", module]
 
 
-def _fake_machine_local(bin_dir: Path, value: str) -> None:
-    bin_dir.mkdir()
-    if os.name == "nt":
-        (bin_dir / "machine-local.cmd").write_text(f"@echo {value}\r\n", encoding="utf-8")
-    else:
-        script = bin_dir / "machine-local"
-        script.write_text(f"#!/bin/sh\necho '{value}'\n", encoding="utf-8")
-        script.chmod(0o755)
+def _fake_settings_home(home: Path, value: str) -> None:
+    (home / "bin").mkdir(parents=True)
+    reader = ENGINE / "coordinator" / "templates" / "bin" / "_machine_local.py"
+    (home / "bin" / reader.name).write_bytes(reader.read_bytes())
+    (home / "machine-local").mkdir()
+    # The reader answers a `repos.*` key from registry.local.toml, never registry.toml.
+    (home / "machine-local" / "registry.local.toml").write_text(
+        f"{json.dumps(KEY)} = {json.dumps(value)}\n", encoding="utf-8"
+    )
 
 
-def _env(bin_dir: Path) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in ("COORDINATOR_ENGINE_ROOT", "PYTHONPATH")}
-    env["PATH"] = str(bin_dir)
+def _env(home: Path) -> dict:
+    dropped = ("COORDINATOR_ENGINE_ROOT", "PYTHONPATH", "CLAUDE_CONFIG_DIR", "MACHINE_LOCAL_IMPL",
+               "MACHINE_LOCAL_REGISTRY_DIR", "REPO_" + KEY.partition(".")[2].upper())
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    env["COORDINATOR_SETTINGS_HOME"] = str(home)
+    env["CLAUDE_HOME"] = str(home)
     return env
 
 
 def _run(tmp_path: Path, value: str) -> subprocess.CompletedProcess:
-    bin_dir = tmp_path / "bin"
-    _fake_machine_local(bin_dir, value)
+    home = tmp_path / "settings-home"
+    _fake_settings_home(home, value)
     cwd = tmp_path / "consumer"
     cwd.mkdir()
-    return subprocess.run(_argv("coordinator_core.ops.test_leg_run"), cwd=cwd, env=_env(bin_dir),
-                          capture_output=True, text=True, timeout=120)
+    return subprocess.run(_argv("coordinator_core.ops.test_leg_run"), cwd=cwd, env=_env(home),
+                          capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_unset_engine_root_resolves_through_machine_local(tmp_path):
@@ -56,7 +62,7 @@ def test_unresolvable_engine_root_exits_with_the_named_remedy(tmp_path):
     proc = _run(tmp_path, str(tmp_path / "no-engine-here"))
     assert proc.returncode != 0
     assert "ModuleNotFoundError" not in proc.stderr
-    assert "machine-local set repos.agent_klabauter" in proc.stderr
+    assert f"machine-local set {KEY}" in proc.stderr
 
 
 def test_the_runner_never_names_the_agent_klabauter_registry_key():

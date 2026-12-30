@@ -238,3 +238,19 @@ def test_orphan_staged_keeps_the_stage_wait_unless_the_driver_is_positively_dead
     reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
     assert reply["stage_wait_removed"] is False and reply["released"] is False
     assert stage_wait.read(repo, "ask-1") is not None, variant
+
+
+@pytest.mark.parametrize("owner", [False, True])
+def test_only_a_release_that_marks_abandoned_commits_the_run_record(tmp_path: Path, monkeypatch, owner: bool) -> None:
+    from coordinator_core.ops.dispatch_emit import run_record_set
+
+    repo = _repo(tmp_path)
+    _run_dir(repo)
+    _patch_idle(monkeypatch, owner=owner)
+    calls = []
+    landed = {"sha": "abc", "paths": ["state/warp/ask-1/run.json"]}
+    monkeypatch.setattr(run_record_set, "commit_run_record", lambda *a: calls.append(a[2]) or landed)
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["abandoned_marked"] is not owner
+    assert reply.get("record_commit") == (None if owner else landed)
+    assert calls == ([] if owner else ["ask-1"])

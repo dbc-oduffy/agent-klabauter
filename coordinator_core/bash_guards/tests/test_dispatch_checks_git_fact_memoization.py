@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards.dispatch_checks import (
     check_destructive_git_clean,
     check_destructive_git_orphan,
@@ -32,7 +33,7 @@ def _deny_reason(result) -> str:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,

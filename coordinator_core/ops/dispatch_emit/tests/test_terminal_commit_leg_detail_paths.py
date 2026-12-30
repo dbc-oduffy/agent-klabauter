@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_close, terminal_commit
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -18,7 +19,7 @@ PEER_PATH = "Z:/coordinator-content-repo/coordinator/x.md"  # abs-path-ok: liter
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True, **no_console_creationflags()
     )
 

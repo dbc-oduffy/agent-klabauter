@@ -26,6 +26,7 @@ import pathlib
 import pytest
 from pathlib import Path
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -124,7 +125,7 @@ def test_git_aware_walk_excludes_publish_staging_dir(tmp_path: Path) -> None:
     root = tmp_path
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "init", "-q"], check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -157,7 +158,7 @@ def test_tracked_publish_staging_dir_is_scanned_and_flagged(tmp_path: Path) -> N
     import subprocess
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "init", "-q"], check=True, creationflags=creationflags,
     )
     (root / "README.md").write_text("hello\n", encoding="utf-8")
@@ -166,7 +167,7 @@ def test_tracked_publish_staging_dir_is_scanned_and_flagged(tmp_path: Path) -> N
     codename_dirname = "mak" + "ima"
     leaked = staging_dir / f"{codename_dirname}-notes.txt"
     leaked.write_text("pre-transform source\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "add", "-A", "-f"], check=True, creationflags=creationflags,
     )
 
@@ -184,7 +185,7 @@ def test_untracked_publish_staging_dir_is_absent_from_the_tracked_enumeration(tm
     root = tmp_path
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "init", "-q"], check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -202,7 +203,7 @@ def test_basename_containing_publish_staging_is_still_included(tmp_path: Path) -
     root = tmp_path
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git_setup.run(["git", "init", "-q", str(root)], check=True)
     payload = root / "coordinator" / "x-publish-staging-y.py"
     payload.parent.mkdir(parents=True)
     payload.write_text("pass\n", encoding="utf-8")

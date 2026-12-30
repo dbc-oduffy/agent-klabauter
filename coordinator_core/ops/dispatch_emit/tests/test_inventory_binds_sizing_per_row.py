@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import emit as emit_module
 from coordinator_core.ops.dispatch_emit import op as op_mod
 from coordinator_core.ops.dispatch_emit import research_belt_gate_op as gate_op
@@ -18,7 +19,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_emit_research_belts import _p
 from coordinator_core.ops.dispatch_emit.tests.test_emit_wake_digest import _V5_FRAGMENT, _V5_STAGE_SCHEMAS
 from coordinator_core.session.record_homes import home_dir
 
-pytestmark = pytest.mark.complete
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("readable_compose")]
 
 _RUN_ID = "20261209T000000-sizing"
 _HEADER = (
@@ -60,7 +61,7 @@ def _footprint(prefix: str, n: int) -> str:
 
 def _repo(tmp_path: Path, *, sized: tuple[str, ...] = tuple(_PLANS)) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     lines = []
     for plan, (prefix, sizing) in _PLANS.items():
         path = repo / plan

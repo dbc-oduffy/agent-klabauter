@@ -65,6 +65,33 @@ _REAL_TEST_MODULES = {
     "test_scoped_pytest.py",  # real unit test of the scoped pytest runner
     "test_spawn_depth.py",  # real unit test of the spawn-depth guard
     "test_watch_parent.py",  # real unit test of the parent watcher
+    "test_baseline_export_inherit_rebind.py",
+    "test_early_exit_guard.py",
+    "test_fast_tier_profile.py",
+    "test_fast_tier_profile_spawns.py",
+    "test_fs_containment_spawns.py",
+    "test_git_setup.py",
+    "test_green_run_exit_status.py",
+    "test_leg_batch.py",
+    "test_leg_credit.py",
+    "test_nested_session_guard_spawns.py",
+    "test_node_host.py",
+    "test_node_starts.py",
+    "test_owner_watchdog_spawns.py",
+    "test_process_starts.py",
+    "test_registry_sandbox_real_registry_guard.py",
+    "test_restricted_ancestor.py",
+    "test_scan_report.py",
+    "test_scoped_pytest_spawns.py",
+    "test_settings_home_guard.py",
+    "test_script_host.py",
+    "test_ssh_keygen.py",
+    "test_suite_admission.py",
+    "test_suite_admission_custody.py",
+    "test_tier_collect_skip.py",
+    "test_tier_t_slots_spawns.py",
+    "test_tmp_git_repo.py",
+    "test_validation_blob_export.py",
 }
 
 

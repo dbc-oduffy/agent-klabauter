@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import (
     ChunkCommit,
@@ -34,7 +35,7 @@ _TOKENS: dict = {}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -329,7 +330,7 @@ def _call(repo: Path, **extra) -> dict:
     """The ask-run call over `ask`'s fixture, driven through the retained `dispatch.terminal_commit`."""
     params = {
         "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": ask._REVIEWED, "session_id": ask._SID,
-        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]}, **extra,
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}, **extra,
     }
     return terminal_commit._handler(params, repo_root=repo / ".git")
 

@@ -19,9 +19,14 @@ PROTECTED_HEADINGS = (
 )
 RAW_DUMP_MAX_FENCE_BYTES = 2000
 
-# Summed UTF-8 bytes of every executor brief for tests/fixtures/brief_trim/plan.md, staged by
-# ask_stage.stage before the trim landed; re-measured 2026-11-19 after staged-brief growth (38059 at 2026-11-03; 40429 at HEAD d937354202).
-BRIEF_BYTES_BASELINE = 40429
+# Summed UTF-8 bytes of every executor brief for tests/fixtures/brief_trim/plan.md, staged by ask_stage.stage, with
+# box-bound spellings held at a fixed length. The text every row carries is counted three times; its growth over
+# d937354202 (40429) is the recorded-ask and requirements paragraph (2e18c35b8ea), the claim of a CLI-written path,
+# the rules for a peer's red target and for one live tree (764c87bab4c), the reply lines for a background refusal,
+# an owed measurement, work already at HEAD, a one-line reason and a hook continuation (cb21ca90614, 5b2e8f470a3,
+# 4957b333197, d717860ad75, c36791d9830), the row-local block (818ba88fc51), the owed pytest row (5fc26c2505b) and
+# the sidecar.write form (c05b1c7bf91).
+BRIEF_BYTES_BASELINE = 53065
 
 _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})")
 

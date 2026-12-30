@@ -10,7 +10,7 @@ This wrapper is where that answer lives: it blocks until a slot frees, runs the
 command, and releases on the way out. The guard's job reduces to requiring the
 wrapper; the counting happens here, where the command's lifetime is known.
 
-WAITING is the design for a fan-out that passes `--wait`: scoped runs COMPLETE,
+WAITING is the design for a fan-out that passes --wait: scoped runs COMPLETE,
 taking K at a time, so the bound shows up as latency. The default wait is short;
 when it elapses the wrapper refuses (exit 75) naming the blocker, never runs
 unserialized.

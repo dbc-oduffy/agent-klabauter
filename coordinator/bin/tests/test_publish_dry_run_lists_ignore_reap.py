@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -49,7 +50,7 @@ publish = _load_publish_module()
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 
@@ -89,7 +90,7 @@ class World:
         self.source = tmp_path / "source-repo"
         self.src = self.source / "src"
         self.dest = tmp_path / "dest-repo"
-        _init_repo(self.source, self_origin=False)
+        _init_repo(self.source, self_origin=True)
         _init_repo(self.dest, self_origin=True)
         with (self.dest / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(".percolate/\n")

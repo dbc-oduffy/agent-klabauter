@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import os
 import subprocess
@@ -43,7 +44,7 @@ def _run(argv, capsys, env_extra=None):
 
 
 def _init_repo(tmp_path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(tmp_path), check=True,
         timeout=10, stdin=subprocess.DEVNULL,
         **no_console_creationflags(),

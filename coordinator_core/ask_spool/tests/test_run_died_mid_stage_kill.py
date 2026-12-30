@@ -148,6 +148,9 @@ def _resumed_orphan(root, run_id=RESUMED, *, stage="staged", session="sess-resum
     from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_phase_at
 
     rec = _record(root, run_id, session)
+    sizing = root / SIZING_REL
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text("sizing_id: orphan\n", encoding="utf-8")
     (rec / "run.json").write_text(json.dumps({"sizing_rel": SIZING_REL}), encoding="utf-8")
     if stage == "staged":
         write_run_stage_at(rec, "staged")
@@ -173,7 +176,9 @@ def test_a_phase_set_run_with_no_token_and_no_marker_is_halted_and_listed_by_pau
     assert _marker(tmp_path, RESUMED)["halted"] == drain.RUN_DIED_MID_STAGE
     pause = _paused(tmp_path)[RESUMED]
     assert pause.halt_kind == drain.RUN_DIED_MID_STAGE
-    assert pause.resume_command == halt_pauses.resume_command_for(RESUMED)
+    assert pause.resume_command == (
+        f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": "{SIZING_REL}", "resume_run_id": "{RESUMED}"}}}})'
+    )
 
 
 def test_a_phase_set_run_with_a_run_dir_is_halted_too(tmp_path):

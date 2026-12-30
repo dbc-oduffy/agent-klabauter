@@ -12,7 +12,7 @@ import pytest
 from coordinator_core.ops.workflow_fire import run_mcp_isolation as iso
 
 PRIVATE = "http://127.0.0.1:9911/mcp"
-SPEC = {"example_retrieval_repo_url": PRIVATE}
+SPEC = {"project_rag_url": PRIVATE}
 
 
 @pytest.fixture(autouse=True)
@@ -32,20 +32,20 @@ def test_none_passes_through():
     "https://127.0.0.1:9911/mcp",
 ])
 def test_private_loopback_urls_are_accepted(url):
-    assert iso.validate({"example_retrieval_repo_url": url}) == {"example_retrieval_repo_url": url}
+    assert iso.validate({"project_rag_url": url}) == {"project_rag_url": url}
 
 
 @pytest.mark.parametrize("value", [
     "http://127.0.0.1:9911/mcp",
-    ["example_retrieval_repo_url"],
+    ["project_rag_url"],
     {},
-    {"example_retrieval_repo_url": ""},
-    {"example_retrieval_repo_url": 9911},
-    {"example_retrieval_repo_url": PRIVATE, "extra": 1},
-    {"example_retrieval_repo_url": "ftp://127.0.0.1:9911/mcp"},
-    {"example_retrieval_repo_url": "http://example.com:9911/mcp"},
-    {"example_retrieval_repo_url": "http://192.168.0.5:9911/mcp"},
-    {"example_retrieval_repo_url": "http://127.0.0.1:notaport/mcp"},
+    {"project_rag_url": ""},
+    {"project_rag_url": 9911},
+    {"project_rag_url": PRIVATE, "extra": 1},
+    {"project_rag_url": "ftp://127.0.0.1:9911/mcp"},
+    {"project_rag_url": "http://example.com:9911/mcp"},
+    {"project_rag_url": "http://192.168.0.5:9911/mcp"},
+    {"project_rag_url": "http://127.0.0.1:notaport/mcp"},
 ])
 def test_malformed_or_non_loopback_specs_are_refused(value):
     with pytest.raises(ValueError, match="mcp_isolation"):
@@ -62,7 +62,7 @@ def test_malformed_or_non_loopback_specs_are_refused(value):
 ])
 def test_every_loopback_spelling_of_the_shared_listener_is_refused(url):
     with pytest.raises(ValueError, match="shared"):
-        iso.validate({"example_retrieval_repo_url": url})
+        iso.validate({"project_rag_url": url})
 
 
 def test_shared_port_follows_the_environment(monkeypatch):
@@ -70,7 +70,7 @@ def test_shared_port_follows_the_environment(monkeypatch):
     with pytest.raises(ValueError, match="shared"):
         iso.validate(SPEC)
     with pytest.raises(ValueError, match="shared"):
-        iso.validate({"example_retrieval_repo_url": "http://127.0.0.1:8767/mcp"})
+        iso.validate({"project_rag_url": "http://127.0.0.1:8767/mcp"})
 
 
 def test_claude_argv_writes_only_the_private_server(tmp_path):
@@ -134,7 +134,7 @@ def test_receipt_records_backend_url_applied_and_refused_shared(tmp_path):
     assert path == tmp_path / "mcp-isolation.json"
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "backend": "codex",
-        "example_retrieval_repo_url": PRIVATE,
+        "project_rag_url": PRIVATE,
         "applied": tail,
         "shared_url_refused": "http://127.0.0.1:8767/mcp",
     }
