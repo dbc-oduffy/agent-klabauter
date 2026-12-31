@@ -429,6 +429,7 @@ _SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
     ("scripts/flip/fresh/empty_box.py", _COPYTREE): (
         "copies the engine and the plugin without `.git` onto a tmpfs that ends with the trial's mount namespace"
     ),
+    ("scripts/flip/hosts/launches_live.py", _COPYTREE): "copies the plugin's folders into the trial folder, not a repo",
     ("scripts/flip/hosts/sizing_live.py", _COPYTREE): "copies the plugin's workflow stubs into the trial folder, not a repo",
     ("scripts/flip/real/box.py", _COPYTREE): (
         "installs the plugin into the home folder of the box that the person running it names"
